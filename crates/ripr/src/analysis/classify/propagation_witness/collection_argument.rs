@@ -394,6 +394,13 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
             replaced = true;
             break;
         }
+        // #18524: the name still holds the lent value, but the test may have
+        // emptied or overwritten what the owner wrote (`v.clear()`,
+        // `mem::take(&mut v)`, `v[0] = ..`) and refilled it. Fail closed.
+        if statement_may_rewrite_receiver(&stmt, receiver, first_loan.syntax(), &owner_call) {
+            replaced = true;
+            break;
+        }
         let expr = match stmt {
             ast::Stmt::LetStmt(binding) => binding.initializer(),
             other => statement_expression(other),
@@ -412,6 +419,183 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
                         && owner_call(call, position)
                 })
             })
+        })
+}
+
+/// Methods that leave every element the owner wrote in place. Anything else
+/// called on the receiver between the owner call and the read may discard,
+/// overwrite or hide that write (`clear`, `truncate`, `retain`, `fill`,
+/// `iter_mut`, `pop`, ...), and an additive call can mask a partial read.
+const CONTENT_PRESERVING_METHODS: &[&str] = &[
+    "as_slice",
+    "capacity",
+    "clone",
+    "contains",
+    "first",
+    "get",
+    "is_empty",
+    "iter",
+    "last",
+    "len",
+    "reserve",
+    "reserve_exact",
+    "reverse",
+    "shrink_to_fit",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "sort_unstable_by",
+    "sort_unstable_by_key",
+    "to_owned",
+    "to_vec",
+];
+
+/// Std macros that only format or check their arguments.
+const READ_ONLY_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "print",
+    "println",
+];
+
+/// #18524: may `statement` rewrite the contents the owner wrote into
+/// `receiver`, without rebinding the name? Only syntax after `loan` counts.
+/// A `&mut receiver` lent anywhere other than an owner call position, a
+/// method call on the receiver outside [`CONTENT_PRESERVING_METHODS`], an
+/// index write, or an unknown macro naming the receiver all count. A nested
+/// `fn` item or a closure whose parameters rebind the name cannot reach it.
+fn statement_may_rewrite_receiver(
+    statement: &ast::Stmt,
+    receiver: &str,
+    loan: &SyntaxNode,
+    owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
+) -> bool {
+    if matches!(statement, ast::Stmt::Item(_)) {
+        return false;
+    }
+    let after_loan = loan.text_range().end();
+    let reaches = |node: &SyntaxNode| {
+        node.text_range().start() >= after_loan
+            && !node
+                .ancestors()
+                .take_while(|ancestor| ancestor != statement.syntax())
+                .any(|ancestor| {
+                    ast::Fn::can_cast(ancestor.kind())
+                        || ast::ClosureExpr::cast(ancestor).is_some_and(|closure| {
+                            closure.param_list().is_some_and(|params| {
+                                params
+                                    .params()
+                                    .filter_map(|param| param.pat())
+                                    .any(|pat| binds_local(&pat, receiver))
+                            })
+                        })
+                })
+    };
+    statement
+        .syntax()
+        .descendants()
+        .filter(reaches)
+        .any(|node| {
+            if let Some(borrow) = ast::RefExpr::cast(node.clone()) {
+                return borrows_local(&borrow, receiver) && !lent_to_owner(&borrow, owner_call);
+            }
+            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+                return call
+                    .receiver()
+                    .is_some_and(|place| bare_local(&place, receiver))
+                    && call
+                        .name_ref()
+                        .is_none_or(|name| !CONTENT_PRESERVING_METHODS.contains(&&*name.text()));
+            }
+            if let Some(bin) = ast::BinExpr::cast(node.clone()) {
+                return matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+                    && bin
+                        .lhs()
+                        .is_some_and(|place| indexes_local(&place, receiver));
+            }
+            if let Some(call) = ast::MacroCall::cast(node) {
+                return macro_may_rewrite(&call, receiver);
+            }
+            false
+        })
+}
+
+fn lent_to_owner(
+    borrow: &ast::RefExpr,
+    owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
+) -> bool {
+    let Some(args) = borrow.syntax().parent().and_then(ast::ArgList::cast) else {
+        return false;
+    };
+    let Some(call) = args.syntax().parent().and_then(ast::CallExpr::cast) else {
+        return false;
+    };
+    args.args()
+        .position(|arg| arg.syntax() == borrow.syntax())
+        .is_some_and(|position| owner_call(&call, position))
+}
+
+fn indexes_local(place: &ast::Expr, local: &str) -> bool {
+    match place {
+        ast::Expr::IndexExpr(index) => index
+            .base()
+            .is_some_and(|base| bare_local(&base, local) || indexes_local(&base, local)),
+        ast::Expr::FieldExpr(field) => field
+            .expr()
+            .is_some_and(|inner| indexes_local(&inner, local)),
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| indexes_local(&inner, local)),
+        _ => false,
+    }
+}
+
+/// A macro body is unparsed tokens. Inside a read-only std macro the name
+/// may appear only as a plain read or a preserving method call; any other
+/// macro that names the receiver fails closed.
+fn macro_may_rewrite(call: &ast::MacroCall, receiver: &str) -> bool {
+    let Some(tokens) = call.token_tree() else {
+        return false;
+    };
+    let tokens: Vec<_> = tokens
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    let named = |token: &ra_ap_syntax::SyntaxToken| {
+        token.kind() == SyntaxKind::IDENT
+            && token.text().strip_prefix("r#").unwrap_or(token.text()) == receiver
+    };
+    if !tokens.iter().any(named) {
+        return false;
+    }
+    let read_only = call
+        .path()
+        .and_then(|path| path.segment()?.name_ref())
+        .is_some_and(|name| READ_ONLY_MACROS.contains(&&*name.text()));
+    !read_only
+        || tokens.iter().enumerate().any(|(at, token)| {
+            if !named(token) {
+                return false;
+            }
+            let previous = at.checked_sub(1).and_then(|before| tokens.get(before));
+            let next = tokens.get(at + 1).map(|next| next.kind());
+            let method = tokens.get(at + 2);
+            previous.is_some_and(|before| before.kind() == SyntaxKind::MUT_KW)
+                || matches!(next, Some(SyntaxKind::EQ | SyntaxKind::L_BRACK))
+                || (next == Some(SyntaxKind::DOT)
+                    && method
+                        .is_none_or(|method| !CONTENT_PRESERVING_METHODS.contains(&method.text())))
         })
 }
 

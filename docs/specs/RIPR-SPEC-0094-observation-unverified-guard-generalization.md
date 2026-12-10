@@ -217,6 +217,12 @@ subject** to be that same receiver, and to end there:
 - `assert_eq!(items, expected)` observes the collection passed to the owner.
   If the test rebinds or reassigns `items` between the call and the assertion,
   the assertion reads the replacement and the push stays unverified (#18410).
+  The same holds when the test keeps the name but may discard or overwrite the
+  owner's write first: a later `&mut items` lent anywhere but an owner call
+  (`mem::take`, `mem::swap`), a method other than a read, `reserve` or a sort
+  (`clear`, `truncate`, `retain`, `fill`, `pop`, `iter_mut`, a push), an index
+  write, or an unknown macro naming `items` (#18524). This is fail closed: a
+  harmless push or `dedup` also withholds credit.
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
