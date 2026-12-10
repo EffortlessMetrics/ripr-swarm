@@ -1470,42 +1470,34 @@ impl TwinIndependence<'_> {
         let masked = mask_comments_and_strings(&self.test.body);
         let end = read_window_end(&masked, self.test.start_line, self.read_line).min(before_use);
         let window = &masked[..end];
-        let mut declarations = Vec::new();
-        for (at, rest) in twin_let_patterns(window) {
-            let pattern = rest.split(['=', ';']).next().unwrap_or_default();
-            if !twin_tokens(pattern)
-                .iter()
-                .any(|&(from, to)| &pattern[from..to] == binding)
-            {
-                continue;
-            }
-            let simple = rest
-                .strip_prefix("mut")
-                .filter(|after| after.starts_with(char::is_whitespace))
-                .map_or(rest, str::trim_start);
-            let rhs = simple
-                .strip_prefix(binding)
-                .filter(|after| !after.starts_with(twin_ident))
-                .and_then(|after| after.split(';').next()?.split_once('='))
-                .map(|(_, rhs)| rhs);
-            let scope_end = super::transitive_reach::enclosing_block_end(window, at);
-            declarations.push((at, scope_end, rhs));
-        }
+        let Some(declarations) =
+            crate::analysis::syntax::local_let_values(&self.test.body, binding)
+        else {
+            return false;
+        };
         // The assignment and the read must refer to the same declaration. A
         // write to a shadow in a closed block cannot replace the outer value.
         let declaration_at = |pos| {
             declarations
                 .iter()
                 .rev()
-                .find(|&&(at, end, _)| at < pos && pos <= end)
+                .find(|local| local.visible_from <= pos && pos < local.scope_end)
         };
         let live = declaration_at(window.len());
         let mut values = Vec::new();
-        if let Some(&(at, _, rhs)) = live {
-            values.push((at, rhs));
+        if let Some(local) = live {
+            values.push((
+                local.at,
+                local.rhs.clone().and_then(|range| masked.get(range)),
+            ));
         }
-        for (from, to) in twin_tokens(window) {
-            if &window[from..to] != binding || declaration_at(from) != live {
+        let binding_tokens: Vec<_> = twin_tokens(window)
+            .into_iter()
+            .filter(|&(from, to)| &window[from..to] == binding)
+            .collect();
+        let live_at_use = live.map(|local| local.at);
+        for &(from, to) in &binding_tokens {
+            if declaration_at(from).map(|local| local.at) != live_at_use {
                 continue;
             }
             let before = window[..from].trim_end();
@@ -1523,10 +1515,26 @@ impl TwinIndependence<'_> {
             }
         }
         let Some(&(live_at, _)) = values.first() else {
-            // No declaration in the test (a parameter, a loop variable).
-            return true;
+            // No independently established value at this use.
+            return false;
         };
-        let after_decl = &window[live_at..];
+        let mut visible = std::borrow::Cow::Borrowed(&window[live_at..]);
+        for &(from, to) in &binding_tokens {
+            if from >= live_at
+                && (declaration_at(from).map(|local| local.at) != live_at_use
+                    || declarations.iter().any(|local| {
+                        Some(local.at) != live_at_use
+                            && local.at <= from
+                            && from < local.pattern_end
+                    }))
+            {
+                // Method and escape checks read only this lexical binding's uses.
+                visible
+                    .to_mut()
+                    .replace_range(from - live_at..to - live_at, &" ".repeat(to - from));
+            }
+        }
+        let after_decl = visible.as_ref();
         let owner_call = format!("{binding}.{}(", self.owner);
         if after_decl.replace(' ', "").contains(&owner_call) {
             return false;

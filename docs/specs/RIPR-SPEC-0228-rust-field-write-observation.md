@@ -191,9 +191,11 @@ side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
 later plain reassignment (`d = make_bag(20)`) of that same binding. A write to
-a block-local shadow ends with its block. A conditional write to the outer
-binding can leave either value at the assertion. An alias reads the value
-visible at its initializer. Parentheses preserve the enclosed value. It is independent only when
+a block-local shadow ends with its block. A new `let` enters scope after its
+initializer, so a write inside it may still change the preceding binding. A
+conditional write can leave either value at the assertion. An alias reads the
+value visible at its initializer. Parentheses preserve the enclosed value.
+It is independent only when
 that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
 `0..n`), a struct or array literal, `vec![..]` or a call whose callee
 is resolvable and owner-free: every same-named same-crate body (a same-file

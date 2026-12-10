@@ -81,7 +81,8 @@ pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
     fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
-    name_scope_for_file, name_scope_for_items, name_scopes_for_fn, use_item_bindings,
+    local_let_values, name_scope_for_file, name_scope_for_items, name_scopes_for_fn,
+    use_item_bindings,
 };
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;

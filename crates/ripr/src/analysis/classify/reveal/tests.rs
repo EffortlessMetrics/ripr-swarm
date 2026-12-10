@@ -8769,6 +8769,12 @@ fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
     assert!(ok(
         "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
     ));
+    assert!(!ok(
+        "let mut d = expected(); { let d = { d = make_bag(20); expected() }; let _ = d; }"
+    ));
+    assert!(ok(
+        "let d = expected(); { let mut d = Bag::new(); d.add(20); }"
+    ));
     assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
     assert!(ok("let mut d = make_bag(20); { d = expected(); }"));
     assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
