@@ -708,3 +708,36 @@ fn cfg_attr_introduces_a_bare_sibling_only_under_a_predicate_known_true() {
         assert_eq!(attribute_introduces_bare(text, word), expected, "{text}");
     }
 }
+
+/// #17464: only a feature outside the possibly-enabled set settles a gate;
+/// `test`, target atoms, features that may be on and `cfg_attr` stay open.
+#[test]
+fn features_that_cannot_be_on_settle_a_gate() {
+    let enabled: std::collections::BTreeSet<String> = ["default", "fast"]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    for (text, expected) in [
+        ("#[cfg(feature = \"extra\")]", Some(false)),
+        ("#[cfg(not(feature = \"extra\"))]", Some(true)),
+        ("#[cfg(not(feature = r\"extra\"))]", Some(true)),
+        ("#![cfg(not(feature = \"extra\"))]", Some(true)),
+        ("#[cfg(all(feature = \"extra\", unix))]", Some(false)),
+        ("#[cfg(not(all(feature = \"extra\", unix)))]", Some(true)),
+        ("#[cfg(any(feature = \"extra\", unix))]", None),
+        ("#[cfg(not(any(feature = \"extra\", unix)))]", None),
+        ("#[cfg(feature = \"fast\")]", None),
+        ("#[cfg(not(feature = \"fast\"))]", None),
+        ("#[cfg(test)]", None),
+        ("#[cfg(not(test))]", None),
+        ("#[cfg_attr(feature = \"extra\", cfg(any()))]", None),
+        ("#[cfg(feature = \"extra\"", None),
+        ("#[inline]", Some(true)),
+    ] {
+        assert_eq!(
+            attribute_availability_with_features_off(text, &enabled),
+            expected,
+            "{text}"
+        );
+    }
+}
