@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0115"
 tests = [
   "crates/ripr/src/analysis/extract/calls/tests.rs::non_ascii_call_name_is_read_whole",
+  "crates/ripr/src/analysis/extract/calls/tests.rs::rust_unicode_whitespace_ends_a_call_name",
 ]
 fixtures = [
   "fixtures/rust_non_ascii_owner_name_reach",
