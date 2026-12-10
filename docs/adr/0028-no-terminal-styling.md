@@ -11,7 +11,9 @@ an ANSI escape sequence; the only escape-adjacent code removes control
 characters from text that came from the analyzed repository
 (`crates/ripr/src/terminal_text.rs`, `crates/ripr/src/stderr_guard.rs`). The
 package has no styling dependency and never reads `NO_COLOR`, `CLICOLOR`,
-`CLICOLOR_FORCE`, `FORCE_COLOR`, `TERM` or `COLORTERM`.
+`CLICOLOR_FORCE`, `FORCE_COLOR` or `COLORTERM`. It reads `TERM` only to tell a
+`dumb` terminal apart for the progress form described below, never for
+styling.
 
 Terminal detection does exist, for a different purpose. The CLI asks whether
 stderr is a terminal to choose how progress is shown
@@ -19,7 +21,13 @@ stderr is a terminal to choose how progress is shown
 itself with a carriage return, and off one it is written as plain lines or not
 at all. It also asks whether stdin is a terminal before printing a note on
 stderr that it is waiting for input. Those checks select stderr behavior only.
-They never select styling and never change the report on stdout.
+They never select styling and never change the report on stdout. A stderr
+terminal counts as interactive for progress only when `TERM` is not `dumb` and
+no CI system is detected (`CI` or `TF_BUILD` set to anything but empty, `0` or
+`false`): a CI job that allocates a pseudo-terminal keeps every carriage-return
+redraw in its log, so there stderr is treated as on a pipe: progress is written
+as plain lines, and a machine format silences it unless `RIPR_PROGRESS` is set
+to a value other than empty, `0` or `false`.
 
 That behavior was pinned for one route only: `ripr help --json` must be
 byte-identical under those variables
@@ -38,7 +46,11 @@ reader can take the absence of styling for an unfinished feature.
   or off one. The carriage return that redraws the stderr progress row on a
   terminal is the one control character `ripr` writes for presentation.
 - `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `FORCE_COLOR`, `TERM` and
-  `COLORTERM` are intentionally inert. `NO_COLOR` is satisfied trivially. The
+  `COLORTERM` are intentionally inert for styling. (`TERM=dumb`, like a
+  detected CI system, only makes a terminal stderr behave like a pipe for
+  progress: plain lines instead of in-place redraw, and a machine format
+  silenced unless `RIPR_PROGRESS` is on, for example `RIPR_PROGRESS=1`; see
+  Context.) `NO_COLOR` is satisfied trivially. The
   force variables do not turn styling on, because there is none to turn on.
 - Emphasis in human output is carried by text: headings, labels, indentation
   and the fixed vocabulary of exposure classes. The `✓` marks in `ripr doctor`
