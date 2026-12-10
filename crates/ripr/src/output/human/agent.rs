@@ -1082,10 +1082,21 @@ fn terminal_line(
                     "done=preview-language evidence is advisory only; a related test appears to observe this change, so there is no test-side gap to fix; verify the assertion independently; static advisory, not runtime proof\n"
                         .to_string()
                 }
-                None => {
-                    "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; an independent test-side improvement may still be possible; static advisory, not runtime proof\n"
-                        .to_string()
-                }
+                // #18721: a named analysis limit (the human `Safe next action`
+                // and `Analyzer limit:` line) is the reason, not the language:
+                // say so, and give the same by-hand step, instead of hinting
+                // that a test-side improvement is waiting.
+                None => match triage
+                    .selected
+                    .and_then(|finding| finding.static_limit_kind.as_ref())
+                {
+                    Some(kind) => format!(
+                        "stop=an analysis limit ({}) keeps ripr from judging whether a test notices this preview-language change, so no guided repair is offered; check by hand whether a test observes it; static advisory, not runtime proof\n",
+                        super::evidence_lines::plain_static_limit(kind.as_str())
+                    ),
+                    None => "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; an independent test-side improvement may still be possible; static advisory, not runtime proof\n"
+                        .to_string(),
+                },
             }
         }
         // #14423: on the base branch the empty range is the base compared
