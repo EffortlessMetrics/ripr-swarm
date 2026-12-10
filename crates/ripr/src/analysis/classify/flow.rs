@@ -6,6 +6,8 @@ use super::propagation_witness::{
 use super::text::{exact_error_variant, question_mark_error_variant, spells_result_err};
 use crate::domain::*;
 
+mod deferred_body;
+
 pub(in crate::analysis) fn propagation_evidence(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
@@ -145,6 +147,19 @@ pub(in crate::analysis) fn local_flow_sinks(
             probe.location.line,
             owner.clone(),
         )],
+        // #18694: an error built inside a closure or `async` block is that
+        // body's value; the owner may never run it, so the owner's exit pins
+        // cannot witness it.
+        ProbeFamily::ErrorPath
+            if deferred_body::error_built_in_closure_or_async_block(probe, owner_fn) =>
+        {
+            vec![flow_sink(
+                FlowSinkKind::Unknown,
+                "error value is built in a closure or async block, not returned by the owner; propagation unknown",
+                probe.location.line,
+                owner.clone(),
+            )]
+        }
         ProbeFamily::ErrorPath => vec![flow_sink(
             FlowSinkKind::ErrorVariant,
             error_path_sink_text(probe, owner_fn),

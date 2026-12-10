@@ -11,6 +11,7 @@ Linked issues:
 - #1168
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
+- #18694 (an error built in a closure or `async` block, Part F)
 
 Linked PRs:
 
@@ -293,6 +294,29 @@ The rule is text-only over the masked assertion and can only withhold credit,
 which removes repair candidates' false strong grips and never adds one.
 Fixture: `ok-assertion-failure-seam` in the evidence-promotion honesty corpus.
 
+### Part F — an error built in a closure or `async` block (#18694)
+
+An `error_path` change whose error construction sits inside a closure or
+`async` block of the owner builds that body's value, not the owner's. The
+owner may never run the body (an uncalled `let _retry = || { .. }`), and
+when it does the value leaves through the body's caller. #6904 already skips
+a one-line `return Err(..)` there; the payload line of a `return Err(..)` that
+rustfmt split over several lines, a tail `Err(..)` of an inline closure and
+an `Ok(Err(..))` payload reached the error sink anyway, so an exact pin on
+the owner's own `return Err(E::Code(8))` credited the unrelated change.
+
+The innermost function-like node (`fn`, closure, `async` block) that the
+bounded parser finds around the changed expression decides. A closure or
+`async` block that is not a call argument gives the probe an unknown sink, so
+propagation reads `unknown` and the finding `propagation_unknown`. A nested
+`fn` keeps its existing reading. A closure or `async` block handed straight to
+a call (`.map_err(|_| E::X)?`, `.ok_or_else(|| ..)`, `spawn(async { .. })`)
+keeps the existing reading, because which calls run their argument is not
+resolved; that is a known limit, not a credit rule. An owner body the parser
+refuses keeps the existing reading. Fixture:
+`err_uncalled_closure_payload_control` in the evidence-promotion honesty
+corpus.
+
 ## Non-Goals
 
 - Does NOT recognize `expect_err` in a middle position (only at the end of the
@@ -412,6 +436,10 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `error_path_removed_variant_remapped_not_credited` (fixture) | Part D remapped-result negative |
 | `error_path_removed_variant_diagnostic_not_credited` (fixture) | Part D diagnostic-text negative |
 | `error_path_removed_variant_shadowed_not_credited` (fixture) | Part D shadowed-owner negative |
+| `an_error_built_in_a_closure_or_async_block_is_not_the_owners` | Part F closure/async positives |
+| `an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading` | Part F owner, call-argument and nested-fn controls |
+| `closure_error_path_has_no_owner_sink_and_unknown_propagation` | Part F production sink and propagation |
+| `err_uncalled_closure_payload_control` (fixture) | Part F honesty corpus row |
 
 ## Acceptance Examples
 
@@ -462,6 +490,7 @@ Evidence
 | Part C `question_mark_error_variant` | `crates/ripr/src/analysis/classify/text/error_variant.rs` |
 | Part C owner-enclosure gate and error sink | `crates/ripr/src/analysis/classify/flow.rs` |
 | Part C ReturnExpr enclosure for ErrorPath shapes (#6904) | `crates/ripr/src/analysis/syntax/ra.rs` |
+| Part F closure/`async` block enclosure for the error sink | `crates/ripr/src/analysis/classify/flow/deferred_body.rs` |
 | Part C established witness edge, FFI word check | `crates/ripr/src/analysis/classify/propagation_witness.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
