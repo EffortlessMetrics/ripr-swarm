@@ -414,7 +414,13 @@ mock expectations, and custom `assert_*` helpers.
   exact result pin (#18100 J2). For a single-line replacement, an assertion
   on a direct imported free-function call with literal positional inputs
   establishes discrimination when the call returns None on one side and
-  raises or returns another literal on the other. The assertion must be a
+  raises or returns another literal on the other. A raise counts only when
+  it names an ordinary builtin exception class (for example `ValueError`)
+  with literal arguments and no cause, in a module that does not bind that
+  name. A runner skip (`unittest.SkipTest`, `pytest.skip.Exception` or a
+  local subclass) skips the test instead of failing it, so it, a bare
+  re-raise, a computed argument or cause, and a `BaseException` exit such as
+  `SystemExit` leave the outcome unresolved. The assertion must be a
   direct statement reached after at most literal expressions, simple local
   assignments of literals, or `pass`. A surrounding exception handler or context
   manager can absorb a raise. Inline comments and multiline formatting do
