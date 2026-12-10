@@ -106,6 +106,7 @@ pub(crate) fn canonical_agent_receipt_verify_render(
     if let Err(reason) =
         crate::agent::artifact::validate_comparable_pair(&before_identity, &after_identity)
     {
+        let reason = reason.to_string();
         let kind = if reason.contains("base revisions") {
             "incomparable_base_revision"
         } else {
