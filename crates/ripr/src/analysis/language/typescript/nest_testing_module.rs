@@ -22,8 +22,10 @@
 //!   `controllers` array; a spread entry refuses the module, and a
 //!   `{ provide: X, ... }` entry refuses `X` (`useValue`, `useClass` and
 //!   `useFactory` hand back another object);
-//! - the write is `<module>.get(X)` or `<module>.resolve(X)` with exactly
-//!   that one argument, optionally awaited and with type arguments.
+//! - the write is `<module>.get(X)` (optionally awaited) or
+//!   `await <module>.resolve(X)` with exactly that one argument, with or
+//!   without type arguments; `resolve` returns a Promise, so an unawaited
+//!   `resolve` hands back the Promise rather than the class.
 
 use super::*;
 
@@ -153,14 +155,15 @@ fn compiled_module_classes(init: &Expression<'_>) -> Option<Vec<String>> {
 }
 
 /// The class `expression` resolves from one of `modules`:
-/// `<module>.get(X)` or `<module>.resolve(X)`, optionally awaited.
+/// `<module>.get(X)`, optionally awaited, or `await <module>.resolve(X)`.
+/// Nest's `resolve` returns a Promise, so an unawaited `resolve` refuses.
 pub(super) fn resolved_class(
     expression: &Expression<'_>,
     modules: &[TestingModule],
 ) -> Option<String> {
-    let expression = match expression.without_parentheses() {
-        Expression::AwaitExpression(awaited) => awaited.argument.without_parentheses(),
-        other => other,
+    let (expression, awaited) = match expression.without_parentheses() {
+        Expression::AwaitExpression(awaited) => (awaited.argument.without_parentheses(), true),
+        other => (other, false),
     };
     let Expression::CallExpression(call) = expression else {
         return None;
@@ -170,7 +173,11 @@ pub(super) fn resolved_class(
     };
     if call.optional
         || member.optional
-        || !matches!(member.property.name.as_str(), "get" | "resolve")
+        || !match member.property.name.as_str() {
+            "get" => true,
+            "resolve" => awaited,
+            _ => false,
+        }
     {
         return None;
     }

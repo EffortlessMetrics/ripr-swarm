@@ -113,6 +113,11 @@ fn a_testing_module_that_does_not_hand_back_the_class_stays_unrelated() -> Resul
             "registry.get(AppService)",
         ),
         (
+            "nest-unawaited-resolve",
+            "Test.createTestingModule({ providers: [AppService] })",
+            "module.resolve(AppService)",
+        ),
+        (
             "nest-token",
             "Test.createTestingModule({ providers: [AppService] })",
             "module.get('AppService')",
