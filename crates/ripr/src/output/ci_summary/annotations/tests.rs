@@ -115,6 +115,65 @@ fn identical_notices_on_one_line_print_once_but_warnings_do_not_collapse() -> Re
     Ok(())
 }
 
+/// #18043: a seam on an unchanged line displaced onto a changed line that
+/// already carries the same "no test to suggest" notice prints once, as
+/// the notice about the placed line; a displaced actionable card keeps its
+/// warning and its gap-line prefix.
+#[test]
+fn a_displaced_notice_repeating_the_placed_line_notice_prints_once() -> Result<(), String> {
+    let card = |state: &str, mode: &str, seam_line: u64| {
+        json!({
+            "gap_state": state,
+            "placement": { "path": "src/lib.rs", "line": 3, "mode": mode },
+            "source_location": { "line": seam_line },
+            "seam": { "line": seam_line, "expression": "total" },
+            "reason": "RIPR has no test to suggest here."
+        })
+    };
+    let on_line = card("static_limitation", "exact_seam_line", 3);
+    let displaced = card("static_limitation", "owner_function_changed_line", 5);
+    // Constructs: the displaced card really is displaced, the other is not.
+    assert!(crate::output::review_comments::displaced_seam_prefix(&displaced).is_some());
+    assert!(crate::output::review_comments::displaced_seam_prefix(&on_line).is_none());
+    let expected =
+        format!("::notice file=src/lib.rs,line=3,{TITLE}::RIPR has no test to suggest here.\n");
+    for comments in [
+        json!([on_line.clone(), displaced.clone()]),
+        // Order does not matter: the placed line's own notice is kept.
+        json!([displaced.clone(), on_line.clone()]),
+    ] {
+        assert_eq!(rendered(&json!({ "comments": comments }))?, expected);
+    }
+    // A displaced notice alone still names the line it is about.
+    assert_eq!(
+        rendered(&json!({ "comments": [displaced.clone()] }))?,
+        format!(
+            "::notice file=src/lib.rs,line=3,{TITLE}::Gap at line 5 (`total`) of this function: \
+             RIPR has no test to suggest here.\n"
+        )
+    );
+    // A different limitation on the same line is not a repeat.
+    let mut other = displaced.clone();
+    other["reason"] = json!("Fixture input is opaque.");
+    assert_eq!(
+        rendered(&json!({ "comments": [on_line.clone(), other] }))?,
+        format!(
+            "{expected}::notice file=src/lib.rs,line=3,{TITLE}::Gap at line 5 (`total`) of this \
+             function: Fixture input is opaque.\n"
+        )
+    );
+    // Control: a displaced actionable card stays a warning with its prefix.
+    let gap = card("actionable", "owner_function_changed_line", 5);
+    assert_eq!(
+        rendered(&json!({ "comments": [on_line, gap] }))?,
+        format!(
+            "{expected}::warning file=src/lib.rs,line=3,{TITLE}::Gap at line 5 (`total`) of this \
+             function: RIPR has no test to suggest here.\n"
+        )
+    );
+    Ok(())
+}
+
 #[test]
 fn a_document_without_placed_comments_prints_nothing() -> Result<(), String> {
     // Constructs: each document parses as the shape its case names.
