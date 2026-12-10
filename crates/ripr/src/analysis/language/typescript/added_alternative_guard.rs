@@ -103,6 +103,9 @@ const SEARCH_METHODS: [&str; 8] = [
     "lastIndexOf",
 ];
 
+/// The [`SEARCH_METHODS`] that return a position, not a value or a boolean.
+const INDEX_METHODS: [&str; 4] = ["findIndex", "findLastIndex", "indexOf", "lastIndexOf"];
+
 /// The alternative `new_line` adds to `old_line`, when `new_line` is
 /// `old_line` with one inserted span that is a string element of a searched
 /// array literal or a whole appended `.replace(...)` / `.replaceAll(...)`.
@@ -174,6 +177,7 @@ fn added_array_element(
     let after: String = new[end..].iter().collect();
     let trimmed = inserted.trim();
     let (before_end, after_start) = (before.trim_end(), after.trim_start());
+    let appended_last = trimmed.starts_with(',') && after_start.starts_with(']');
     let element = if let Some(rest) = trimmed.strip_prefix(',') {
         // `, "c"` after an element, before `]` or the next `,`.
         if before_end.ends_with(['[', ',']) || !after_start.starts_with([']', ',']) {
@@ -203,6 +207,13 @@ fn added_array_element(
         tail.strip_prefix(**method)
             .is_some_and(|rest| rest.trim_start().starts_with('('))
     })?;
+    // An index-returning search shifts every later match when an element
+    // goes in before the end: `["a"].indexOf(s)` is 0 for `"a"` and
+    // `["z", "a"].indexOf(s)` is 1, so a test of an existing input already
+    // tells the versions apart (#17417 review).
+    if INDEX_METHODS.contains(method) && !appended_last {
+        return None;
+    }
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ArrayElement {
             method: (*method).to_string(),

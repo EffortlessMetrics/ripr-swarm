@@ -43,6 +43,42 @@ fn leading_and_middle_elements_are_added_alternatives() {
 }
 
 #[test]
+fn index_searches_read_only_an_appended_element() {
+    // Prepending or inserting shifts the position of every later element,
+    // so an exact index assertion on an existing input sees the change.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["a"].indexOf(input);"#,
+            r#"return ["z", "a"].indexOf(input);"#
+        ),
+        None
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["a", "c"].findIndex((p) => s.startsWith(p));"#,
+            r#"return ["a", "b", "c"].findIndex((p) => s.startsWith(p));"#
+        ),
+        None
+    );
+    // Appending leaves every existing position as it was.
+    assert_eq!(
+        needles(
+            r#"return ["a"].indexOf(input);"#,
+            r#"return ["a", "z"].indexOf(input);"#
+        ),
+        Some(vec!["z".to_string()])
+    );
+    // A value search is not shifted by a leading element.
+    assert_eq!(
+        needles(
+            r#"return ["a"].includes(input);"#,
+            r#"return ["z", "a"].includes(input);"#
+        ),
+        Some(vec!["z".to_string()])
+    );
+}
+
+#[test]
 fn unsearched_or_non_literal_arrays_are_not_alternatives() {
     // A returned array changes every result: any exact assertion sees it.
     assert_eq!(
