@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,6 +11,6 @@
+ pub fn make(c: char, idx: usize) -> Result<u8, DecodeError> {
+     if c.is_ascii_digit() {
+-        return Err(DecodeError::InvalidChar { c, index: idx + 1 });
++        return Err(DecodeError::InvalidChar { c, index: idx + 2 });
+     }
+     Err(fallback())
+ }

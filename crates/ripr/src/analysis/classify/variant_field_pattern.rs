@@ -138,6 +138,9 @@ pub(super) fn production_literal_heads(
                         .any(|(start, end)| (*start..=*end).contains(&line))
                 })
                 .count()
+                // #17873: a rename (`use E::Last as Other;`) lets `Other {`
+                // build the value with no `Last {` head to count.
+                + renamed::rename_sites(&masked, last)
         })
         .sum()
 }
@@ -250,6 +253,8 @@ fn enum_bodies(masked: &str) -> Vec<std::ops::Range<usize>> {
     }
     bodies
 }
+
+mod renamed;
 
 /// The byte offsets of the `Last {` heads in `masked`.
 fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Item = usize> + 'm {
