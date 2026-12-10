@@ -312,7 +312,7 @@ fn given_a_helper_method_that_is_not_established_then_the_test_stays_unrelated()
         // Decorated: a staticmethod, a classmethod or any wrapper.
         "class TestTotal(unittest.TestCase):\n    @staticmethod\n    def run_total(n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
         // Branches before the return.
-        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        if n:\n            return total(n)\n        return 0\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        if n > 0:\n            return total(n)\n        return 0\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
         // Defined twice in the class body.
         "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def run_total(self, n):\n        return n\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
         // A class attribute of the same name rebinds it.
