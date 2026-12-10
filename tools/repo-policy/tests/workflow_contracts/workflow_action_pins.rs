@@ -301,7 +301,7 @@ const PINS: &[Pin] = &[
         "taiki-e/install-action",
         "v2.90.3",
         "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-        Some("tool: cargo-deny"),
+        Some("tool: cargo-deny@0.20.2"),
         1,
     ),
     (
