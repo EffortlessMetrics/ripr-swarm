@@ -293,8 +293,9 @@ impl ReviewCommentsReceiptRun {
             ));
         }
         drop(temp);
-        if let Err(err) = fs::rename(&temp_path, path) {
+        if let Err(err) = crate::atomic_file::replace_retry::rename_replacing(&temp_path, path) {
             if err.kind() != std::io::ErrorKind::AlreadyExists {
+                let err = crate::atomic_file::replace_retry::with_holder_hint(path, err);
                 let _ = fs::remove_file(&temp_path);
                 return Err(format!(
                     "publish review-comments receipt failed: {err}; check that the path exists and is writable, then rerun"
@@ -308,7 +309,8 @@ impl ReviewCommentsReceiptRun {
                 let _ = fs::remove_file(&temp_path);
                 format!("replace review-comments receipt failed: {remove_err}; check the parent directory and destination file are writable, then rerun")
             })?;
-            fs::rename(&temp_path, path).map_err(|rename_err| {
+            crate::atomic_file::replace_retry::rename_replacing(&temp_path, path).map_err(|rename_err| {
+                let rename_err = crate::atomic_file::replace_retry::with_holder_hint(path, rename_err);
                 let _ = fs::remove_file(&temp_path);
                 format!("publish review-comments receipt failed: {rename_err}; check the parent directory and destination file are writable, then rerun")
             })?;
