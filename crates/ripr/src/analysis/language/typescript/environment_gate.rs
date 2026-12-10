@@ -153,13 +153,19 @@ pub(crate) fn environment_if_keeps_credit(
 }
 
 /// An environment `switch` keeps its assertions only when it has a `default`
-/// arm and every arm with statements holds one. `arm_holds` answers for one
-/// arm's statements.
+/// arm, every arm with statements holds one, and the last arm has statements:
+/// an empty arm falls through into the next one, so an empty last arm
+/// (`default:` with nothing after it) runs no assertion at all. `arm_holds`
+/// answers for one arm's statements.
 pub(crate) fn environment_switch_keeps_credit<'a>(
     switch: &SwitchStatement<'a>,
     mut arm_holds: impl FnMut(&[Statement<'a>]) -> bool,
 ) -> bool {
     switch.cases.iter().any(|case| case.test.is_none())
+        && switch
+            .cases
+            .last()
+            .is_some_and(|case| !case.consequent.is_empty())
         && switch
             .cases
             .iter()

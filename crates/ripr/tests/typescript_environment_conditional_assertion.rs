@@ -203,6 +203,9 @@ fn an_assertion_gated_on_the_environment_earns_no_credit() -> Result<(), String>
         "  if (process.env.X) { expect(price(2)).toBe(10); }",
         "  if (process.platform === 'win32') { expect(price(2)).toBe(10); }",
         "  switch (process.platform) { case 'win32': expect(price(2)).toBe(10); break; }",
+        // A trailing empty `default:` runs no assertion on other platforms.
+        "  switch (process.platform) { case 'win32': expect(price(2)).toBe(10); break; default: }",
+        "  switch (process.platform) { default: expect(price(2)).toBe(10); break; case 'win32': }",
     ] {
         assert_withheld(Flavor::Vitest, body)?;
     }
@@ -264,6 +267,8 @@ fn environment_reads_that_do_not_gate_the_assertion_keep_credit() -> Result<(), 
         // Both arms assert: one of them runs.
         "  if (process.platform === 'win32') { expect(price(2)).toBe(10); } else { expect(price(2)).toBe(10); }",
         "  switch (process.platform) { case 'win32': expect(price(2)).toBe(10); break; default: expect(price(2)).toBe(10); }",
+        // An empty arm that falls through into an asserting arm still asserts.
+        "  switch (process.platform) { case 'win32': case 'linux': expect(price(2)).toBe(10); break; default: expect(price(2)).toBe(10); }",
         // The environment branch holds no assertion.
         "  if (process.env.DEBUG) { console.log('x'); }\n  expect(price(2)).toBe(10);",
         // A guard that throws fails the test instead of passing it.
