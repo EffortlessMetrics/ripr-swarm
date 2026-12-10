@@ -3345,8 +3345,15 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     let Some(facts) = index.files().get(file) else {
         return false;
     };
+    // A macro the file defines or calls in item position may splice an item
+    // that rebinds the crate name, unless every such macro is in view and
+    // none can emit a type-namespace binder (#17827).
     if facts.source.contains("include!")
-        || super::call_identity::source_may_splice_items(&facts.source, true)
+        || (super::call_identity::source_may_splice_items(&facts.source, true)
+            && !super::call_identity::local_macros_cannot_rebind_path_root(
+                &facts.source,
+                crate_name,
+            ))
     {
         return false;
     }
