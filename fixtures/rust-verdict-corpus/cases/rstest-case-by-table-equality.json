@@ -9,7 +9,7 @@
   "edit_kind": "behavior_preserving_rewrite",
   "behavior_family": "predicate_boundary",
   "test_shape": "rstest_case_by_constant_table",
-  "hard_case": "The inputs exist only as rstest `#[case(100)]` / `#[case(99)]` rows crossed with a constant-row `for right in [99, 100]` loop; the `left < right` row (99, 100) that kills `left <= right` comes from the second case only (#7127, #18002).",
+  "hard_case": "The inputs exist only as rstest `#[case(100)]` / `#[case(99)]` rows crossed with a constant-row `for right in [99, 100]` loop; the row (99, 100), where left < right, that kills the `left <= right` mutant, comes from the second case only (#7127, #18002).",
   "truth": {
     "state": "discriminated",
     "method": "runtime_mutant_kill",
