@@ -5961,11 +5961,16 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
     // chmod bumps ctime, so the stat witness no longer matches the
     // stored mapping even though the bytes are identical: the fast
     // path must decline rather than pair the key with a corpus no
-    // stored fingerprint witnesses (issue #3848).
+    // stored fingerprint witnesses (issue #3848). Whether the real
+    // chmod moves the real ctime depends on filesystem granularity
+    // (#18023), so the movement is injected into the witness instead.
     let source = root.join("src/lib.rs");
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
         .map_err(|err| format!("revoke source permissions: {err}"))?;
-    let outcome = try_no_impact_fast_path(&root, &config, &changed, &[]);
+    let outcome = {
+        let _ctime_moved = crate::analysis::seam_cache::ctime_skew_tests::apply(1);
+        try_no_impact_fast_path(&root, &config, &changed, &[])
+    };
     // Restore before asserting so the temp dir cleans up.
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))
         .map_err(|err| format!("restore source permissions: {err}"))?;
@@ -5982,6 +5987,33 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
             "permission-only change must decline, not error: {error}"
         )),
     }?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// Negative control for the permission-only test: with an unmoved witness the
+/// same warm corpus takes the fast path, so the decline above is caused by the
+/// injected ctime movement alone. A fast path that accepted a moved ctime would
+/// fail the declining test; one that declined an unmoved witness fails here.
+#[cfg(unix)]
+#[test]
+fn no_impact_unmoved_ctime_witness_takes_fast_path_control() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let root = make_tempdir("no-impact-ctime-control")?;
+    no_impact_layout(&root)?;
+    let config = RiprConfig::default();
+    let changed = vec![PathBuf::from("docs/notes.md")];
+    workspace_cache_key_at_with_config(&root, &config)?;
+    let outcome = try_no_impact_fast_path(&root, &config, &changed, &[])?;
+    match outcome {
+        NoImpactOutcome::Fast(_) => {}
+        NoImpactOutcome::Declined(reason) => {
+            return Err(format!(
+                "unmoved witness must take the fast path, got fallback {}",
+                reason.as_str()
+            ));
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
