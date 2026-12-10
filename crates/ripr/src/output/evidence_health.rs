@@ -186,7 +186,8 @@ impl EvidenceHealthCalibration {
     pub(crate) fn from_json(source: String, contents: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(contents)
             .map_err(|err| format!("failed to parse mutation calibration context: {err}; regenerate the input with the command that wrote it, then rerun"))?;
-        check_calibration_context_shape(&source, &value)?;
+        super::mutation_calibration::check_calibration_context_shape(&value)
+            .map_err(|reason| format!("mutation calibration context {source} {reason}"))?;
         Ok(Self {
             status: "loaded".to_string(),
             source: Some(source),
@@ -200,55 +201,6 @@ impl EvidenceHealthCalibration {
             unmatched_runtime_total: calibration_total(&value, "unmatched_mutants_total"),
         })
     }
-}
-
-/// Schema versions `ripr calibrate cargo-mutants` has written. Only these are
-/// read as calibration context; anything else would load as zeros or as
-/// numbers whose meaning evidence-health does not know (#16527).
-const READABLE_CALIBRATION_SCHEMAS: [&str; 3] = [
-    "0.1",
-    "0.2",
-    crate::output::mutation_calibration::MUTATION_CALIBRATION_SCHEMA_VERSION,
-];
-
-/// Refuse a calibration context that `ripr calibrate` did not write: a
-/// missing or unknown `schema_version`, or no `metrics` (or legacy `summary`)
-/// object to read the totals from. Without this check any JSON file reported
-/// `status: "loaded"` with zero or forged totals (#16527).
-fn check_calibration_context_shape(source: &str, value: &Value) -> Result<(), String> {
-    let readable = READABLE_CALIBRATION_SCHEMAS.join(", ");
-    match value.get("schema_version") {
-        Some(Value::String(version))
-            if READABLE_CALIBRATION_SCHEMAS.contains(&version.as_str()) => {}
-        Some(found) => {
-            let mut found = found.to_string();
-            if found.len() > 64 {
-                let cut = (0..=64)
-                    .rev()
-                    .find(|i| found.is_char_boundary(*i))
-                    .unwrap_or(0);
-                found.truncate(cut);
-                found.push_str("...");
-            }
-            return Err(format!(
-                "mutation calibration context {source} has schema_version {found}; evidence-health reads `ripr calibrate` output at schema {readable}; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
-            ));
-        }
-        None => {
-            return Err(format!(
-                "mutation calibration context {source} has no schema_version, so it was not written by `ripr calibrate`; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
-            ));
-        }
-    }
-    let has_totals = ["metrics", "summary"]
-        .iter()
-        .any(|section| value.get(*section).is_some_and(Value::is_object));
-    if !has_totals {
-        return Err(format!(
-            "mutation calibration context {source} has no metrics object to read calibration totals from; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun"
-        ));
-    }
-    Ok(())
 }
 
 /// One-line terminal headline for the written report, so a first run shows
