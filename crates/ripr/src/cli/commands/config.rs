@@ -111,6 +111,15 @@ fn show_config(options: &ConfigShowOptions) -> Result<String, String> {
     }
 }
 
+/// The value a `ripr check` in this root uses: the key when set, otherwise
+/// the check input's own default.
+fn effective_include_unchanged_tests(config: &RiprConfig) -> bool {
+    config
+        .analysis()
+        .include_unchanged_tests()
+        .unwrap_or(crate::app::CheckInput::default().include_unchanged_tests)
+}
+
 fn languages_provenance(config: &RiprConfig) -> &'static str {
     if languages_enabled_is_explicit(config) {
         "explicit"
@@ -166,9 +175,15 @@ fn render_config_show_human(root: &Path, config: &RiprConfig, detected: &[&'stat
     }
     lines.push("Analysis:".to_string());
     lines.push(format!("  mode: {mode_line}"));
-    if let Some(include_unchanged) = config.analysis().include_unchanged_tests() {
-        lines.push(format!("  include_unchanged_tests: {include_unchanged}"));
-    }
+    // A check run without the key includes unchanged tests (`CheckInput`'s
+    // default), so print that effective value rather than omitting the row.
+    let include_unchanged_line = match config.analysis().include_unchanged_tests() {
+        Some(include) => include.to_string(),
+        None => format!("{} (default)", effective_include_unchanged_tests(config)),
+    };
+    lines.push(format!(
+        "  include_unchanged_tests: {include_unchanged_line}"
+    ));
     lines.push("Oracles:".to_string());
     lines.push(format!(
         "  snapshot_strength: {}",
@@ -268,7 +283,8 @@ fn render_config_show_json(
         "analysis": {
             "mode": effective_mode,
             "mode_explicit": config.analysis().mode().is_some(),
-            "include_unchanged_tests": config.analysis().include_unchanged_tests(),
+            "include_unchanged_tests": effective_include_unchanged_tests(config),
+            "include_unchanged_tests_explicit": config.analysis().include_unchanged_tests().is_some(),
         },
         "oracles": {
             "snapshot_strength": oracles.snapshot_strength.as_str(),

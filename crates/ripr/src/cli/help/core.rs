@@ -77,7 +77,7 @@ target, languages.*.handwritten_files) must each name a file under the root.
 Use `ripr config show --help` to inspect the resolved root, active languages,
 and effective settings.
 "#;
-pub(super) const CONFIG_SHOW_HELP: &str = r#"Show the effective repository configuration and language provenance.
+pub(super) const CONFIG_SHOW_HELP: &str = r#"Show effective configuration and where language settings come from.
 
 Usage: ripr config show [--root PATH] [--json]
 
@@ -88,8 +88,8 @@ Options:
   --json       Print the effective configuration as JSON.
 
 Read-only inspection of the resolved workspace root, governing ripr.toml (or
-built-in defaults), active languages with provenance (`explicit` or
-`auto-detected`), effective analysis.mode, oracles, severity, lsp,
+built-in defaults), active languages and whether each is `explicit` or
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
 reports.max_related_tests, and suppressions.path. Exits 0 on valid
 configuration and 2 on invalid configuration or usage errors.
 "#;

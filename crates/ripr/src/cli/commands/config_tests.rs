@@ -369,6 +369,9 @@ fn show_without_ripr_toml_reports_built_in_defaults_and_auto_detected_languages(
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )
     .map_err(|err| format!("write Cargo.toml: {err}"))?;
+    // Without the Python language the loader refuses a Python project it cannot
+    // analyze, so the marker is written only where the detection is asserted.
+    #[cfg(feature = "lang-python")]
     fs::write(
         root.join("pyproject.toml"),
         "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
@@ -391,6 +394,10 @@ fn show_without_ripr_toml_reports_built_in_defaults_and_auto_detected_languages(
     assert!(
         human.contains("mode: draft (default)"),
         "expected default draft mode in human output: {human}"
+    );
+    assert!(
+        human.contains("include_unchanged_tests: true (default)"),
+        "expected the check default for unchanged tests in human output: {human}"
     );
     assert!(
         human.contains("path: .ripr/suppressions.toml (default)"),
@@ -423,6 +430,8 @@ fn show_without_ripr_toml_reports_built_in_defaults_and_auto_detected_languages(
     );
     assert_eq!(doc["analysis"]["mode"], "draft");
     assert_eq!(doc["analysis"]["mode_explicit"], false);
+    assert_eq!(doc["analysis"]["include_unchanged_tests"], true);
+    assert_eq!(doc["analysis"]["include_unchanged_tests_explicit"], false);
     assert_eq!(doc["oracles"]["snapshot_strength"], "medium");
     assert_eq!(doc["oracles"]["mock_expectation_strength"], "medium");
     assert_eq!(doc["oracles"]["broad_error_strength"], "weak");
@@ -496,7 +505,9 @@ path = "custom/suppressions.toml"
         "expected custom max_related_tests: {human}"
     );
     assert!(
-        human.contains("path: custom/suppressions.toml") && !human.contains("(default)"),
+        human
+            .lines()
+            .any(|line| line == "  path: custom/suppressions.toml"),
         "expected custom suppressions path: {human}"
     );
 
@@ -565,12 +576,18 @@ fn show_rejects_malformed_ripr_toml() -> Result<(), String> {
     let root = temp_workspace("show-invalid")?;
     fs::write(root.join("ripr.toml"), "[analysis\n")
         .map_err(|err| format!("write invalid ripr.toml: {err}"))?;
-    let err = show_config(&ConfigShowOptions {
+    let err = match show_config(&ConfigShowOptions {
         root,
         root_explicit: true,
         json: true,
-    })
-    .expect_err("malformed ripr.toml must fail config show");
+    }) {
+        Ok(output) => {
+            return Err(format!(
+                "malformed ripr.toml must fail config show, got: {output}"
+            ));
+        }
+        Err(err) => err,
+    };
     assert!(
         err.contains("ripr.toml"),
         "expected path-qualified config error, got: {err}"

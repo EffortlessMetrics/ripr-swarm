@@ -518,7 +518,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:config.show",
-        summary: "Show effective repository configuration and language provenance.",
+        summary: "Show effective configuration and where language settings come from.",
         task: "Check configuration",
         workflows: &["setup"],
         operation: CommandOperation::ReadOnly,
