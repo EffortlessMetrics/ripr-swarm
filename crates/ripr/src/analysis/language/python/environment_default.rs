@@ -112,6 +112,65 @@ pub(super) fn plain_fixture_scope(file: &std::path::Path, source: &str) -> bool 
     })
 }
 
+/// Whether a file's only dynamic-writer spelling is `monkeypatch`, used only
+/// as a bare `def` parameter or as the receiver of `setenv(` or `delenv(`.
+/// Those calls change `os.environ`, never a module attribute, so the
+/// file's words need not count as possible attribute writes (#13723). Any
+/// other use (`monkeypatch.setattr`, an annotation, a helper argument, an
+/// alias) or any other writer spelling keeps the whole file dynamic.
+pub(super) fn environment_only_monkeypatch(source: &str) -> bool {
+    use super::module_constants::mentions_identifier;
+    use super::module_value::DYNAMIC_WRITERS;
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    if !mentions_identifier(source, "monkeypatch")
+        || source.contains("sys.modules")
+        || DYNAMIC_WRITERS
+            .iter()
+            .any(|writer| *writer != "monkeypatch" && mentions_identifier(source, writer))
+    {
+        return false;
+    }
+    let Ok(tokens) = lex(source, Mode::Module)
+        .map(|token| token.map(|(tok, _)| tok))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    // Depth of the parentheses of the `def` header being read, if any.
+    let mut header: Option<usize> = None;
+    for (at, tok) in tokens.iter().enumerate() {
+        let previous = at.checked_sub(1).and_then(|before| tokens.get(before));
+        let next = tokens.get(at + 1);
+        match tok {
+            Tok::Lpar if header.is_some() => header = header.map(|depth| depth + 1),
+            Tok::Lpar
+                if matches!(previous, Some(Tok::Name { .. }))
+                    && matches!(at.checked_sub(2).and_then(|i| tokens.get(i)), Some(Tok::Def)) =>
+            {
+                header = Some(1);
+            }
+            Tok::Rpar if header.is_some() => {
+                header = header.and_then(|depth| depth.checked_sub(1).filter(|d| *d > 0));
+            }
+            Tok::Name { name } if name.as_str() == "monkeypatch" => {
+                let parameter = header == Some(1)
+                    && matches!(previous, Some(Tok::Lpar | Tok::Comma))
+                    && matches!(next, Some(Tok::Rpar | Tok::Comma));
+                let environment_call = matches!(next, Some(Tok::Dot))
+                    && matches!(tokens.get(at + 2), Some(Tok::Name { name })
+                        if matches!(name.as_str(), "setenv" | "delenv"))
+                    && matches!(tokens.get(at + 3), Some(Tok::Lpar))
+                    && !matches!(previous, Some(Tok::Dot));
+                if !(parameter || environment_call) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 pub(super) fn environment_default_reading(
     owner: &PythonOwner,
     foreign: &ForeignWrites,
@@ -121,6 +180,9 @@ pub(super) fn environment_default_reading(
     after: &str,
     candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<EnvironmentReading> {
+    // The related test's own `monkeypatch.setenv`/`delenv` would otherwise
+    // mark every word of its file as a possible attribute write.
+    let foreign = foreign.environment_view().unwrap_or(foreign);
     if !after.contains("environ")
         || owner.owner_kind != Some(OwnerKind::Function)
         || !owner.parameters.is_empty()
@@ -320,6 +382,24 @@ mod tests {
             Some(&production),
         )
         .ok_or_else(|| "expected a changed return finding".to_owned())
+    }
+
+    #[test]
+    fn environment_only_monkeypatch_accepts_only_parameter_and_environment_calls() {
+        let accepted = "def test_a(monkeypatch):\n    monkeypatch.setenv('K', 'v')\n\ndef test_b(tmp_path, monkeypatch):\n    monkeypatch.delenv('K', raising=False)\n";
+        assert!(super::environment_only_monkeypatch(accepted));
+        for refused in [
+            "def test_a(monkeypatch):\n    monkeypatch.setattr('m.f', None)\n",
+            "def test_a(monkeypatch: object):\n    monkeypatch.setenv('K', 'v')\n",
+            "def test_a(monkeypatch):\n    helper(monkeypatch)\n",
+            "def test_a(monkeypatch):\n    mp = monkeypatch\n    mp.setenv('K', 'v')\n",
+            "def monkeypatch():\n    return None\n",
+            "def test_a(monkeypatch):\n    monkeypatch.setenv('K', vars())\n",
+            "import sys\ndef test_a(monkeypatch):\n    monkeypatch.setenv('K', str(sys.modules))\n",
+            "def test_a():\n    return None\n",
+        ] {
+            assert!(!super::environment_only_monkeypatch(refused), "{refused}");
+        }
     }
 
     #[test]
