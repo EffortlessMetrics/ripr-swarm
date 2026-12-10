@@ -67,7 +67,8 @@ const TYPESCRIPT_BOUNDS: [Bound; 2] = [
 ];
 
 /// Measured 52 with the per-thread module parse memo (#17677): each distinct
-/// text once per thread, the three files on two threads plus 46 snippets.
+/// text once per thread: the two source files and the empty `__init__.py`
+/// on two threads, plus 46 snippets.
 /// With the memo bypassed it was 123, well over the ceiling.
 #[cfg(feature = "lang-python")]
 const PYTHON_BOUNDS: [Bound; 1] = [("python_module_parses", 26, 65)];

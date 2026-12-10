@@ -26,8 +26,8 @@
 //! * `typescript_parse_workers_started`: large-stack parse worker threads
 //!   started. One per calling thread is the design; a worker retires after
 //!   ten idle seconds, so a long run can start a few more.
-//! * `python_module_parses`: calls that miss the per-thread Python module
-//!   parse memo and reach the parser. Snippet and body parses outside it are
+//! * `python_module_parses`: calls that miss (or, over its per-text cap,
+//!   bypass) the per-thread Python module parse memo and reach the parser. Snippet and body parses outside it are
 //!   not counted.
 //!
 //! The counters are process-wide and never reset, so a long-lived server
@@ -75,7 +75,8 @@ pub(crate) fn record_typescript_parse_worker_started() {
     bump(&TYPESCRIPT_PARSE_WORKERS_STARTED);
 }
 
-/// One Python module parse missed the memo, passed the nesting budget and ran.
+/// One Python module parse missed or bypassed the memo, passed the nesting
+/// budget and ran.
 #[cfg(feature = "lang-python")]
 pub(crate) fn record_python_module_parse() {
     bump(&PYTHON_MODULE_PARSES);

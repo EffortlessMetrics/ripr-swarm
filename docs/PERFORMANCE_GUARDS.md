@@ -117,8 +117,8 @@ atomics at each language's shared parse entry (`analysis/work_counts.rs`):
   `rust_syntax_parses`, the edition parses those calls ran;
 - `typescript_parse_jobs`: `parse_on_worker` calls past the nesting budget,
   and `typescript_parse_workers_started`, large-stack worker threads started;
-- `python_module_parses`: calls that miss the per-thread Python module parse
-  memo and reach the parser.
+- `python_module_parses`: calls that miss (or, over its per-text cap, bypass)
+  the per-thread Python module parse memo and reach the parser.
 
 It fails when a bounded count is over its ceiling or under its floor, when a
 count for another language is not zero, or when the line is missing, repeated
@@ -143,7 +143,8 @@ bypassed (the pre-#17677 shape) it made 123 parses.
 
 The Rust count is far above one per file because the classifier also parses
 test bodies, owner bodies and rewritten snippets as files. The Python count is
-each distinct text once per thread: the three files on each of two threads plus
+each distinct text once per thread: the two source files and the empty
+`shop/__init__.py` on each of two threads plus
 46 snippets (range headers, test bodies, assertions). Both are recorded as they
 are; a change that removes more parses lowers the bounds.
 
