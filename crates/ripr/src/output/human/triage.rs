@@ -1512,6 +1512,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
+                | RepairRouteRefusal::NoGitRepository
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
                 | RepairRouteRefusal::PatchHasNoRevisions
         )
