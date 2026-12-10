@@ -3,7 +3,7 @@
 
 use super::*;
 
-const PATH_OWNER: &str = "class P:\n    def __init__(self, at):\n        self.at = at\n\n    def is_dir(self) -> bool:\n        return not self.at or self.at.endswith(\"/\")\n\n    def name(self):\n        return self.at\n";
+const PATH_OWNER: &str = "class P():\n    def __init__(self, at):\n        self.at = at\n\n    def is_dir(self) -> bool:\n        return not self.at or self.at.endswith(\"/\")\n\n    def name(self):\n        return self.at\n";
 
 fn tests_in(body: &[&str]) -> String {
     let lines: String = body.iter().map(|line| format!("    {line}\n")).collect();
@@ -112,7 +112,7 @@ fn given_a_method_without_a_provable_bool_return_then_the_assert_stays_smoke() {
         "    def is_dir(self):\n        return not self.at\n\n    is_dir = None\n",
         "    def is_dir(self):\n        return not self.at\n\n    def is_dir(self):\n        return 1\n",
     ] {
-        let owner = format!("class P:\n{method}");
+        let owner = format!("class P():\n{method}");
         let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
         assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
     }
@@ -128,7 +128,7 @@ fn given_a_provable_bool_method_form_then_the_assert_is_an_exact_pin() {
         "    def is_dir(self):\n        return isinstance(self.at, str)\n",
         "    def is_dir(self):\n        \"\"\"Doc.\"\"\"\n        return True\n",
     ] {
-        let owner = format!("class P:\n{method}");
+        let owner = format!("class P():\n{method}");
         let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
         assert_eq!(strengths, vec![OracleStrength::Strong], "{owner}");
     }
@@ -145,7 +145,7 @@ fn given_a_string_predicate_on_self_in_a_method_then_the_assert_stays_smoke() {
         "    def is_dir(self):\n        return self.at.startswith(\"/\") and self.at.isalpha()\n",
     ] {
         let owner =
-            format!("class P:\n    def __init__(self, at):\n        self.at = at\n\n{method}");
+            format!("class P():\n    def __init__(self, at):\n        self.at = at\n\n{method}");
         let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
         assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
     }
@@ -293,7 +293,7 @@ fn given_a_class_defined_in_the_test_file_then_the_assert_stays_smoke() {
 
 #[test]
 fn given_a_rebound_builtin_predicate_then_the_assert_stays_smoke() {
-    let owner = "def isinstance(a, b):\n    return a\n\n\nclass P:\n    def is_dir(self):\n        return isinstance(self.at, str)\n";
+    let owner = "def isinstance(a, b):\n    return a\n\n\nclass P():\n    def is_dir(self):\n        return isinstance(self.at, str)\n";
     let strengths = credited_strengths(owner, &tests_in(&["assert P(\"\").is_dir()"]));
     assert_eq!(strengths, vec![OracleStrength::Smoke]);
 }
@@ -301,7 +301,7 @@ fn given_a_rebound_builtin_predicate_then_the_assert_stays_smoke() {
 #[test]
 fn given_an_ambiguous_or_foreign_class_then_the_assert_stays_smoke() {
     // Two classes define the method, only one is imported: the import decides.
-    let two = format!("{PATH_OWNER}\n\nclass Q:\n    def is_dir(self):\n        return self.at\n");
+    let two = format!("{PATH_OWNER}\n\nclass Q():\n    def is_dir(self):\n        return self.at\n");
     assert_eq!(
         credited_strengths(&two, &tests_in(&["assert P(\"\").is_dir()"])),
         vec![OracleStrength::Strong]
@@ -314,7 +314,7 @@ fn given_an_ambiguous_or_foreign_class_then_the_assert_stays_smoke() {
     // A class twice defined in the module, a class import from elsewhere, a
     // decorated class or a construction hook.
     for owner in [
-        format!("{PATH_OWNER}\n\nclass P:\n    pass\n"),
+        format!("{PATH_OWNER}\n\nclass P():\n    pass\n"),
         format!("@wrap\n{PATH_OWNER}"),
         format!("{PATH_OWNER}\n    def __new__(cls, at):\n        return other\n"),
     ] {
@@ -406,7 +406,7 @@ fn given_a_class_rewrite_in_the_test_file_outside_the_test_then_the_assert_stays
 fn given_an_init_that_does_more_than_store_plain_values_then_the_assert_stays_smoke() {
     let check = |init: &str| {
         let owner = format!(
-            "class P:\n{init}\n    def is_dir(self) -> bool:\n        return self.at == \"\"\n"
+            "class P():\n{init}\n    def is_dir(self) -> bool:\n        return self.at == \"\"\n"
         );
         credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]))
     };
