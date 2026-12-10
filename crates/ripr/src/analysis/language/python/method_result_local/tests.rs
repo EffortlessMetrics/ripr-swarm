@@ -102,6 +102,29 @@ fn a_wide_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
     Ok(())
 }
 
+/// #18730 review: a hexadecimal integer key is not the string key it spells.
+#[test]
+fn a_hex_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
+    const OWNER: &str =
+        "class View:\n    def build(self):\n        return {0x10: 20, \"0x10\": 7}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = OWNER.lines().nth(2).ok_or("expected the line")?;
+    let selectors = changed_result_selectors(
+        Some(OWNER),
+        owner,
+        3,
+        line,
+        Some("        return {0x10: 10, \"0x10\": 7}"),
+    )
+    .unwrap_or_default();
+    assert!(!selectors.iter().any(|key| key == "0x10"), "{selectors:?}");
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);

@@ -17,7 +17,7 @@
 
 use super::guard_activation::leading_whitespace;
 use super::related_tests::{is_python_identifier_char, python_text_hides_code};
-use super::sink_alignment::{blank_quoted_strings, dict_changed_keys_and_values};
+use super::sink_alignment::blank_quoted_strings;
 use super::{PythonOwner, PythonTest};
 
 /// Calls that change a container or object in place.
@@ -59,18 +59,12 @@ pub(super) fn changed_result_selectors(
     line_text: &str,
     old_line_text: Option<&str>,
 ) -> Option<Vec<String>> {
-    let mut selectors = match dict_changed_keys_and_values(old_line_text, line_text) {
-        // The dict-literal reader drops quotes, so an integer-looking key may
-        // be `0` or `"0"`; neither is selected, at any width (#18730 review).
-        Some((keys, _)) => keys
-            .into_iter()
-            .filter(|key| !is_integer_text(key))
-            .map(|key| string_selector(&key))
-            .collect(),
-        None => match old_line_text {
-            Some(old) => changed_line_selectors(line_text, old),
-            None => line_selectors(line_text),
-        },
+    // Keys come from the typed selector reader, never from the dict-literal
+    // reader, which drops quotes: `0x10` and `"0x10"`, or `0` and `"0"`, must
+    // stay distinct keys (#18730 review).
+    let mut selectors = match old_line_text {
+        Some(old) => changed_line_selectors(line_text, old),
+        None => line_selectors(line_text),
     };
     // A changed line that stores nothing writes through later stores only
     // when they depend on it (#18730 review): a changed condition through the
