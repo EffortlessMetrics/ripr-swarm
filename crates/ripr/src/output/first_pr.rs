@@ -2133,7 +2133,7 @@ fn with_extension(path: &str, extension: &str) -> String {
 ///
 /// `ripr first-pr --root .` makes `root` end in a `CurDir` component, so a
 /// plain `root.join(...)` renders as `/repo/./target/ripr/reports/start-here.md`
-/// in the `Start here:`, `Artifacts:` and `Wrote` lines � a path nobody would
+/// in the `Start here:`, `Artifacts:` and `Wrote` lines — a path nobody would
 /// type, on the command whose whole job is handing a reader a file to open.
 /// Collecting the components drops the interior `CurDir` while keeping both a
 /// leading `./`, which other surfaces already render, and every `ParentDir`:
@@ -2177,7 +2177,7 @@ fn normalized_path(path: &Path) -> String {
 
 /// The selected root first-pr displays are rendered against: `--root` as
 /// the invocation spelled it, which `loop_commands::bound_root` resolves
-/// once against this process's working directory � the same directory
+/// once against this process's working directory — the same directory
 /// `repo_root` resolved it against. Typed recovery binds to the same root so
 /// a display and its spec cannot name different repositories (#3999).
 fn display_selected_root(options: &FirstPrOptions) -> &Path {
