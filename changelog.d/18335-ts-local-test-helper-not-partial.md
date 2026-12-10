@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a title-less generic call of a `test` or `it` helper imported from a relative module, such as superstruct's `test/typings` type checks (`import { test } from '..'; test<T>((x) => ...)`), no longer marks every change as analysis incomplete. Calls of a runner's or the global `test`, calls without type arguments, titled calls and member callees are still disclosed when the extractor does not index them (#18335).
