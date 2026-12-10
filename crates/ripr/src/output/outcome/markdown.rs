@@ -43,7 +43,7 @@ pub(crate) fn render_targeted_test_outcome_md(report: &TargetedTestOutcomeReport
     }
 
     push_targeted_outcome_movements_md(&mut out, "Moved", &report.moved);
-    push_targeted_outcome_movements_md(&mut out, "Unchanged", &report.unchanged);
+    push_targeted_outcome_unchanged_md(&mut out, &report.unchanged);
     push_targeted_outcome_movements_md(&mut out, "Regressed", &report.regressed);
     push_targeted_outcome_seams_md(&mut out, "New", &report.new);
     push_targeted_outcome_seams_md(&mut out, "Removed", &report.removed);
@@ -101,6 +101,13 @@ fn push_targeted_outcome_movements_md(
         out.push_str("None.\n");
         return;
     }
+    push_targeted_outcome_movement_items_md(out, movements.iter());
+}
+
+fn push_targeted_outcome_movement_items_md<'a>(
+    out: &mut String,
+    movements: impl IntoIterator<Item = &'a TargetedTestOutcomeMovement>,
+) {
     for movement in movements {
         out.push_str(&format!(
             "- {} {}:{} {} -> {} ({}; gap {})\n",
@@ -120,6 +127,47 @@ fn push_targeted_outcome_movements_md(
         {
             out.push_str(&format!("  - no movement: {}\n", inline_prose(reason)));
         }
+    }
+}
+
+/// Above this many quiet unchanged spots, the Unchanged section prints one
+/// count line per no-movement reason instead of one bullet per spot (#17342).
+/// A repo-wide snapshot pair holds hundreds of spots, and listing each one
+/// buried the few that moved; a small report keeps naming its spots.
+pub(super) const UNCHANGED_LISTED_LIMIT: usize = 10;
+
+/// The Unchanged section. A spot whose evidence changed while its grip class
+/// did not is always listed: that delta is the reason to read the section.
+/// Quiet spots (no evidence delta, with a recorded no-movement reason) are
+/// listed while few; past `UNCHANGED_LISTED_LIMIT` they collapse to a count
+/// per reason, so a capped-value caveat keeps its own line, and the JSON
+/// format still lists every spot.
+fn push_targeted_outcome_unchanged_md(out: &mut String, unchanged: &[TargetedTestOutcomeMovement]) {
+    let (quiet, listed): (Vec<_>, Vec<_>) = unchanged.iter().partition(|movement| {
+        movement.evidence_delta.is_empty() && movement.no_movement_reason.is_some()
+    });
+    if quiet.len() <= UNCHANGED_LISTED_LIMIT {
+        push_targeted_outcome_movements_md(out, "Unchanged", unchanged);
+        return;
+    }
+    out.push_str("\n## Unchanged\n\n");
+    let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
+    for movement in &quiet {
+        if let Some(reason) = movement.no_movement_reason.as_deref() {
+            *by_reason.entry(reason).or_default() += 1;
+        }
+    }
+    for (reason, count) in &by_reason {
+        let noun = if *count == 1 { "spot" } else { "spots" };
+        out.push_str(&format!("- {count} {noun}: {}\n", inline_prose(reason)));
+    }
+    out.push_str(&format!(
+        "\n{} unchanged spots are not listed one by one; rerun with `--format json` to list every spot.\n",
+        quiet.len()
+    ));
+    if !listed.is_empty() {
+        out.push_str("\nUnchanged grip class, changed evidence:\n\n");
+        push_targeted_outcome_movement_items_md(out, listed);
     }
 }
 
