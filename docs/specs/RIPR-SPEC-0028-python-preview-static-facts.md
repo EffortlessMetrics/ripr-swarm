@@ -340,13 +340,20 @@ mock expectations, and custom `assert_*` helpers.
     Hypothesis input (#15310), which counts as the row's literal. A bare
     `assert recv.m(lit, ..)` / `assert not recv.m(..)` is read the same way when
     `recv` is an inline `Cls(..)` or a local whose only binding in the test
-    function is one top-level `name = Cls(..)` before the assertion, `Cls`
-    resolves to the one workspace class that owns the method, and the method
-    provably returns `bool` (#18687); a fixture, parameter, attribute, factory
-    result or dotted constructor receiver stays smoke. A call of a known-bool
-    builtin (`isinstance`, `callable`, `hasattr`, `issubclass`) or string
-    predicate (`startswith`, `endswith`, `isdigit`, ..) on a plain operand
-    counts as a `bool` operand for functions and methods alike. The patch veto is narrowed
+    function is one top-level `name = Cls(..)` before the assertion (no
+    attribute write on the local), every constructor argument is a literal,
+    `Cls` is imported from the module of the one workspace class that owns the
+    method, and the method provably returns `bool` (#18687). The class has no
+    decorator, keyword, base other than `object`, `__new__` or
+    `__getattribute__`, and its module does not replace the method (`X.m = ..`,
+    `del X.m`, `setattr(`); a fixture, parameter, attribute, factory result,
+    dotted constructor or non-literal constructor argument stays smoke. A call
+    of a known-bool builtin (`isinstance`, `callable`, `hasattr`, `issubclass`)
+    counts as a `bool` operand; so does a string predicate (`startswith`,
+    `endswith`, `isdigit`, ..) on a plain operand in a function, but not on an
+    operand rooted at `self` in a method. Residual, not proven: a custom
+    `__eq__` returning a non-bool, a lying `-> bool` annotation, and a custom
+    string-like predicate on a module global read by a plain function. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,
     `delattr` or `monkey` is an exact `monkeypatch.setenv(` / `delenv(` /

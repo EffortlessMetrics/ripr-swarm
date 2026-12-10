@@ -858,11 +858,13 @@ fn method_bool_call(
     };
     let receiver = match method.value.as_ref() {
         Expr::Call(constructor) => match constructor.func.as_ref() {
-            Expr::Name(class) => super::PythonBoolReceiver {
-                class: class.id.to_string(),
-                local: None,
-                settled: true,
-            },
+            Expr::Name(class) if is_literal_constructor_call(constructor) => {
+                super::PythonBoolReceiver {
+                    class: class.id.to_string(),
+                    local: None,
+                    settled: true,
+                }
+            }
             _ => return None,
         },
         Expr::Name(local) => super::PythonBoolReceiver {
@@ -875,6 +877,17 @@ fn method_bool_call(
     let mut bool_call = literal_bool_call_args(call, method.attr.as_str(), negated, source)?;
     bool_call.receiver = Some(receiver);
     Some(bool_call)
+}
+
+/// Whether every constructor argument is a literal (`is_literal_argument`), with
+/// no `*args` or `**kwargs`: a fake or fixture argument may change what the
+/// receiver's attributes hold (#18687).
+pub(super) fn is_literal_constructor_call(call: &ast::ExprCall) -> bool {
+    call.args.iter().all(is_literal_argument)
+        && call
+            .keywords
+            .iter()
+            .all(|keyword| keyword.arg.is_some() && is_literal_argument(&keyword.value))
 }
 
 /// A number, string, bool or `None` literal, with an optional sign on a number.

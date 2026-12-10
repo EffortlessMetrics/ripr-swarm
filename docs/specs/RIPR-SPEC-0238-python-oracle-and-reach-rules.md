@@ -1283,9 +1283,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     the assertion smoke. The same credit applies to `assert recv.m(lit, ..)`
     when `recv` provably is an instance of the one workspace class that owns
     the undecorated method `m`: an inline `Cls(..)`, or a local bound exactly
-    once, at the test's top level before the assertion, to `Cls(..)`; no
-    fixture, parameter, attribute or factory receiver qualifies (#18687). A
-    known-bool builtin or string-predicate call is a `bool` operand. Native Python repo analysis uses this same bare-call
+    once, at the test's top level before the assertion, to `Cls(..)` and never
+    written through an attribute. Every constructor argument must be a
+    literal; no fixture, parameter, attribute or factory receiver qualifies.
+    The class is imported from its owner module and has no keyword, base other
+    than `object`, `__new__` or `__getattribute__`, and the owner module does
+    not replace the method (`X.m = ..`, `del X.m`, `setattr(`) (#18687). A
+    known-bool builtin is a `bool` operand, and so is a string-predicate call
+    on a plain operand except one rooted at `self` in a method. Residual, not
+    proven: a custom `__eq__` returning a non-bool, a lying `-> bool`
+    annotation, and a custom string-like predicate on a module global read by
+    a plain function. Native Python repo analysis uses this same bare-call
     rule when the selected inventory is complete and the source identifies
     the callee. A capped or incomplete inventory cannot establish uniqueness
     for this credit (#10945).

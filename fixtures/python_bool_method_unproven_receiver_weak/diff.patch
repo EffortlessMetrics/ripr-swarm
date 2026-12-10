@@ -1,0 +1,23 @@
+--- a/rules.py
++++ b/rules.py
+@@ -3,12 +3,12 @@
+         self.at = at
+ 
+     def is_dir(self) -> bool:
+-        return not self.at or self.at == "/"
++        return self.at == "/"
+ 
+ 
+ class Swapped:
+     def is_dir(self) -> bool:
+-        return False
++        return True
+ 
+ 
+ Swapped.is_dir = lambda self: False
+@@ -16,4 +16,4 @@
+ 
+ class Workspace:
+     def is_dir(self) -> bool:
+-        return False
++        return True

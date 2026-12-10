@@ -11,16 +11,30 @@
 //! - an inline constructor call `Cls(..)` of a bare class name, or
 //! - a plain local whose only binding in the test function is one top-level
 //!   `name = Cls(..)` before the assertion (no rebinding, loop, `with`, walrus,
-//!   `del`, augmented assignment, nested scope, parameter or `__class__` write).
+//!   `del`, augmented assignment, nested scope, parameter, `__class__` write or
+//!   attribute write on the local).
 //!
-//! `Cls` must resolve to one workspace class (imported from the owner's module
-//! or defined in the test's own file) that has exactly one such method owner,
-//! with no decorator, metaclass keyword, `__new__` or `__getattribute__`.
-//! The method is read by the function rules (`-> bool`, or one `return` of a
-//! comparison, `not`, bool literal, `and`/`or` of those, or a known-bool
-//! builtin) and the test file must not patch the class or the method.
-//! A dotted constructor (`mod.Cls(..)`) is not resolved and stays smoke.
+//! Every constructor argument must be a literal (`str`, number, bool, `None`; no
+//! `*args`/`**kwargs`): a fake or fixture argument could make the receiver's
+//! attributes anything.
+//!
+//! `Cls` must be imported from the owner's module and resolve to one workspace
+//! class that has exactly one such method owner, with no decorator, keyword
+//! (metaclass), base other than none or `object`, `__new__` or
+//! `__getattribute__`, and no replacement of the method anywhere in the owner
+//! module (`X.m = ..`, `del X.m`, or any `setattr(`). The method is read by the
+//! function rules (`-> bool`, or one `return` of a comparison, `not`, bool
+//! literal, `and`/`or` of those, or a known-bool builtin); a string predicate
+//! (`startswith`, `isdigit`, ..) on an operand rooted at `self` is not read in
+//! a method, because `__init__` or a later write may set the attribute to any
+//! type. The test file must not patch the class or the method. A dotted
+//! constructor (`mod.Cls(..)`) is not resolved and stays smoke.
+//!
+//! Residual, not proven: a custom `__eq__` returning a non-bool in a compared
+//! operand, a `-> bool` annotation that lies, and a custom string-like
+//! `startswith` on a module global read by a plain function.
 
+use super::super::oracles::is_literal_constructor_call;
 use super::super::{
     PythonAssertion, PythonBareBoolCall, PythonBoolReceiver, PythonOwner, PythonTest,
 };
@@ -93,6 +107,9 @@ fn constructed_once(
             .any(|marker| function_text.contains(marker))
         || is_parameter(args, local)
         || count_bindings(body, local) != 1
+        || writes_attribute(body, &|attribute| {
+            attribute_root(&attribute.value) == Some(local)
+        })
     {
         return None;
     }
@@ -109,6 +126,9 @@ fn constructed_once(
         let Expr::Name(class) = call.func.as_ref() else {
             return None;
         };
+        if !is_literal_constructor_call(call) {
+            return None;
+        }
         (target.id.as_str() == local
             && assign.range().end() - function_range.start() <= assert_start)
             .then(|| class.id.to_string())
@@ -189,11 +209,11 @@ fn unique_method_owner<'o>(
                 && owner.class_path == class_name
         })
         .filter(|owner| related_test_relation(test, owner).is_some())
-        // The class comes from the owner's own module: an import must name it,
-        // a bare class name must be defined in the test's own file.
-        .filter(|owner| match import {
-            Some(import) => import_source_module_matches_owner(import, owner, &test.file),
-            None => owner.file == test.file,
+        // The class comes from the owner's own module: an import must name it.
+        // A class defined in the test's own file is never an owner there.
+        .filter(|owner| {
+            import
+                .is_some_and(|import| import_source_module_matches_owner(import, owner, &test.file))
         });
     let owner = matching.next()?;
     if matching.next().is_some() {
@@ -203,7 +223,7 @@ fn unique_method_owner<'o>(
 }
 
 /// Whether the test file keeps the receiver's class bound to the one import (or
-/// definition) that brought it in and neither patches nor rebinds the class or
+/// import that brought it in and neither patches nor rebinds the class or
 /// the method. A file that does not parse is not trusted.
 fn test_keeps_class(
     source: &str,
@@ -234,6 +254,10 @@ fn method_returns_bool(
     if !owner.decorators.is_empty()
         || may_rebind_dynamically(source, &[owner.name.as_str(), class_name], module)
         || count_bindings(module, class_name) != 1
+        // `X.m = ..` / `del X.m` anywhere (any receiver, any nesting) or a
+        // `setattr(` call replaces the method after the class body ran.
+        || source.contains("setattr(")
+        || writes_attribute(module, &|attribute| attribute.attr.as_str() == owner.name)
     {
         return false;
     }
@@ -246,6 +270,12 @@ fn method_returns_bool(
     };
     if !class.decorator_list.is_empty()
         || !class.keywords.is_empty()
+        // A base's `__new__` or metaclass can swap the instance: only no base
+        // or `object` is read.
+        || !class.bases.iter().all(|base| {
+            matches!(base, Expr::Name(name) if name.id.as_str() == "object")
+        })
+        || class.bases.len() > 1
         || ["__new__", "__getattribute__", "__class__"]
             .iter()
             .any(|hook| count_bindings(&class.body, hook) != 0)
@@ -267,4 +297,101 @@ fn method_returns_bool(
         builtins_kept(module),
         true,
     )
+}
+
+/// The name an attribute or subscript path starts from (`p` in `p.a.b[0]`).
+fn attribute_root(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(name) => Some(name.id.as_str()),
+        Expr::Attribute(attribute) => attribute_root(attribute.value.as_ref()),
+        Expr::Subscript(subscript) => attribute_root(subscript.value.as_ref()),
+        _ => None,
+    }
+}
+
+/// Whether any statement at any depth (`if`, `try`, `with`, loops, `match`,
+/// function and class bodies) assigns, augments, annotates, deletes or loops
+/// into an attribute target that `hit` accepts. Tuple, list, starred and
+/// subscript targets are followed to their attributes.
+fn writes_attribute(body: &[Stmt], hit: &dyn Fn(&ast::ExprAttribute) -> bool) -> bool {
+    body.iter().any(|stmt| stmt_writes_attribute(stmt, hit))
+}
+
+fn stmt_writes_attribute(stmt: &Stmt, hit: &dyn Fn(&ast::ExprAttribute) -> bool) -> bool {
+    let target = |target: &Expr| target_writes_attribute(target, hit);
+    let nested = |body: &[Stmt]| writes_attribute(body, hit);
+    match stmt {
+        Stmt::Assign(assign) => assign.targets.iter().any(target),
+        Stmt::AugAssign(assign) => target(&assign.target),
+        Stmt::AnnAssign(assign) => target(&assign.target),
+        Stmt::Delete(delete) => delete.targets.iter().any(target),
+        Stmt::FunctionDef(function) => nested(&function.body),
+        Stmt::AsyncFunctionDef(function) => nested(&function.body),
+        Stmt::ClassDef(class) => nested(&class.body),
+        Stmt::For(stmt) => target(&stmt.target) || nested(&stmt.body) || nested(&stmt.orelse),
+        Stmt::AsyncFor(stmt) => target(&stmt.target) || nested(&stmt.body) || nested(&stmt.orelse),
+        Stmt::While(stmt) => nested(&stmt.body) || nested(&stmt.orelse),
+        Stmt::If(stmt) => nested(&stmt.body) || nested(&stmt.orelse),
+        Stmt::With(stmt) => {
+            stmt.items
+                .iter()
+                .any(|item| item.optional_vars.as_deref().is_some_and(target))
+                || nested(&stmt.body)
+        }
+        Stmt::AsyncWith(stmt) => {
+            stmt.items
+                .iter()
+                .any(|item| item.optional_vars.as_deref().is_some_and(target))
+                || nested(&stmt.body)
+        }
+        Stmt::Try(stmt) => try_writes_attribute(
+            &stmt.body,
+            &stmt.handlers,
+            &stmt.orelse,
+            &stmt.finalbody,
+            hit,
+        ),
+        Stmt::TryStar(stmt) => try_writes_attribute(
+            &stmt.body,
+            &stmt.handlers,
+            &stmt.orelse,
+            &stmt.finalbody,
+            hit,
+        ),
+        Stmt::Match(stmt) => stmt.cases.iter().any(|case| nested(&case.body)),
+        _ => false,
+    }
+}
+
+fn try_writes_attribute(
+    body: &[Stmt],
+    handlers: &[ast::ExceptHandler],
+    orelse: &[Stmt],
+    finalbody: &[Stmt],
+    hit: &dyn Fn(&ast::ExprAttribute) -> bool,
+) -> bool {
+    writes_attribute(body, hit)
+        || writes_attribute(orelse, hit)
+        || writes_attribute(finalbody, hit)
+        || handlers.iter().any(|handler| {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            writes_attribute(&handler.body, hit)
+        })
+}
+
+fn target_writes_attribute(target: &Expr, hit: &dyn Fn(&ast::ExprAttribute) -> bool) -> bool {
+    match target {
+        Expr::Attribute(attribute) => hit(attribute),
+        Expr::Subscript(subscript) => target_writes_attribute(subscript.value.as_ref(), hit),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|elt| target_writes_attribute(elt, hit)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|elt| target_writes_attribute(elt, hit)),
+        Expr::Starred(starred) => target_writes_attribute(starred.value.as_ref(), hit),
+        _ => false,
+    }
 }

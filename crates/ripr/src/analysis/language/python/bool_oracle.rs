@@ -309,6 +309,17 @@ fn function_returns_bool(
     builtins_kept: bool,
     bound_receiver: bool,
 ) -> bool {
+    let receiver_name = if bound_receiver {
+        function
+            .args
+            .posonlyargs
+            .iter()
+            .chain(function.args.args.iter())
+            .map(|arg| arg.def.arg.as_str())
+            .next()
+    } else {
+        None
+    };
     let args = &function.args;
     if args.vararg.is_some() || args.kwarg.is_some() || !function.decorator_list.is_empty() {
         return false;
@@ -351,7 +362,13 @@ fn function_returns_bool(
     let Some(value) = ret.value.as_deref() else {
         return false;
     };
-    bool_valued(value, &parameters, bool_arguments, builtins_kept)
+    bool_valued(
+        value,
+        &parameters,
+        bool_arguments,
+        builtins_kept,
+        receiver_name,
+    )
 }
 
 /// How many statements, at any depth including function and class bodies,
@@ -518,11 +535,16 @@ const STRING_PREDICATES: [&str; 11] = [
 ];
 
 /// Whether `expr` is a `bool` for the literal arguments the assertion passes.
+///
+/// `receiver_name` is the bound `self` of a method: a string predicate on an
+/// operand rooted at it is not read (an attribute `__init__` or a later write
+/// may set to any type, #18687).
 fn bool_valued(
     expr: &Expr,
     parameters: &[&str],
     bool_arguments: &[Option<bool>],
     builtins_kept: bool,
+    receiver_name: Option<&str>,
 ) -> bool {
     match expr {
         Expr::Compare(_) => true,
@@ -531,10 +553,15 @@ fn bool_valued(
             value: ast::Constant::Bool(_),
             ..
         }) => true,
-        Expr::Call(call) => builtin_bool_call(call, builtins_kept),
+        Expr::Call(call) => builtin_bool_call(call, builtins_kept, receiver_name),
         Expr::BoolOp(bool_op) => bool_op.values.iter().all(|operand| {
-            bool_valued(operand, parameters, bool_arguments, builtins_kept)
-                || bound_bool_parameter(operand, parameters, bool_arguments)
+            bool_valued(
+                operand,
+                parameters,
+                bool_arguments,
+                builtins_kept,
+                receiver_name,
+            ) || bound_bool_parameter(operand, parameters, bool_arguments)
         }),
         _ => false,
     }
@@ -542,16 +569,34 @@ fn bool_valued(
 
 /// A call of a known-bool builtin, or of a string predicate method on a plain
 /// operand (a name, a literal or an attribute path such as `self.at`). A
-/// receiver that is itself a call result is not read. A type with its own
-/// `startswith` returning another value is an accepted residual.
-fn builtin_bool_call(call: &ast::ExprCall, builtins_kept: bool) -> bool {
+/// receiver that is itself a call result is not read. In a method
+/// (`receiver_name`), an operand rooted at the receiver is not read either. A
+/// module global with its own `startswith` returning another value is an
+/// accepted residual.
+fn builtin_bool_call(
+    call: &ast::ExprCall,
+    builtins_kept: bool,
+    receiver_name: Option<&str>,
+) -> bool {
     match call.func.as_ref() {
         Expr::Name(name) => builtins_kept && BOOL_BUILTINS.contains(&name.id.as_str()),
         Expr::Attribute(attribute) => {
             STRING_PREDICATES.contains(&attribute.attr.as_str())
                 && plain_operand(attribute.value.as_ref())
+                && receiver_name.is_none_or(|receiver| {
+                    attribute_root(attribute.value.as_ref()) != Some(receiver)
+                })
         }
         _ => false,
+    }
+}
+
+/// The name an attribute path starts from (`self` in `self.at.parent`).
+fn attribute_root(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(name) => Some(name.id.as_str()),
+        Expr::Attribute(attribute) => attribute_root(attribute.value.as_ref()),
+        _ => None,
     }
 }
 

@@ -3,7 +3,7 @@
 
 use super::*;
 
-const PATH_OWNER: &str = "class P:\n    def __init__(self, at):\n        self.at = at\n\n    def is_dir(self):\n        return not self.at or self.at.endswith(\"/\")\n\n    def name(self):\n        return self.at\n";
+const PATH_OWNER: &str = "class P:\n    def __init__(self, at):\n        self.at = at\n\n    def is_dir(self) -> bool:\n        return not self.at or self.at.endswith(\"/\")\n\n    def name(self):\n        return self.at\n";
 
 fn tests_in(body: &[&str]) -> String {
     let lines: String = body.iter().map(|line| format!("    {line}\n")).collect();
@@ -123,7 +123,8 @@ fn given_a_provable_bool_method_form_then_the_assert_is_an_exact_pin() {
     for method in [
         "    def is_dir(self) -> bool:\n        return self.lookup()\n",
         "    def is_dir(self):\n        return self.at == \"\"\n",
-        "    def is_dir(self):\n        return self.at.startswith(\"/\") and self.at.isalpha()\n",
+        "    def is_dir(self) -> bool:\n        return self.at.startswith(\"/\") and self.at.isalpha()\n",
+        "    def is_dir(self):\n        return \"abc\".startswith(\"a\")\n",
         "    def is_dir(self):\n        return isinstance(self.at, str)\n",
         "    def is_dir(self):\n        \"\"\"Doc.\"\"\"\n        return True\n",
     ] {
@@ -131,6 +132,163 @@ fn given_a_provable_bool_method_form_then_the_assert_is_an_exact_pin() {
         let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
         assert_eq!(strengths, vec![OracleStrength::Strong], "{owner}");
     }
+}
+
+#[test]
+fn given_a_string_predicate_on_self_in_a_method_then_the_assert_stays_smoke() {
+    // `__init__` or a later write may set `self.at` to anything with an
+    // `endswith`/`isdigit` of its own.
+    for method in [
+        "    def is_dir(self):\n        return not self.at or self.at.endswith(\"/\")\n",
+        "    def is_dir(self):\n        return self.at.endswith(\"/\")\n",
+        "    def is_dir(this):\n        return this.at.parent.isdigit()\n",
+        "    def is_dir(self):\n        return self.at.startswith(\"/\") and self.at.isalpha()\n",
+    ] {
+        let owner =
+            format!("class P:\n    def __init__(self, at):\n        self.at = at\n\n{method}");
+        let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
+    }
+}
+
+#[test]
+fn given_a_non_literal_constructor_argument_then_the_assert_stays_smoke() {
+    for body in [
+        vec!["assert P(FakeAt()).is_dir()"],
+        vec!["assert P(make()).is_dir()"],
+        vec!["assert P(at).is_dir()"],
+        vec!["assert P(*args).is_dir()"],
+        vec!["assert P(at=FakeAt()).is_dir()"],
+        vec!["assert P(**kwargs).is_dir()"],
+        vec!["assert P(\"\", [1]).is_dir()"],
+        vec!["assert not P(FakeAt()).is_dir()"],
+        vec!["p = P(FakeAt())", "assert p.is_dir()"],
+        vec!["p = P(at=FakeAt())", "assert not p.is_dir()"],
+        vec!["p = P(*args)", "assert p.is_dir()"],
+    ] {
+        let strengths = credited_strengths(PATH_OWNER, &tests_in(&body));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{body:?}");
+    }
+    for body in [
+        vec!["assert P(at=\"\").is_dir()"],
+        vec!["assert P(-1, None, True, \"a\", 2.5).is_dir()"],
+        vec!["p = P(at=\"\")", "assert p.is_dir()"],
+    ] {
+        let strengths = credited_strengths(PATH_OWNER, &tests_in(&body));
+        assert_eq!(strengths, vec![OracleStrength::Strong], "{body:?}");
+    }
+}
+
+#[test]
+fn given_an_attribute_write_on_the_local_then_the_assert_stays_smoke() {
+    for write in [
+        "p.at = FakeAt()",
+        "p.at += \"x\"",
+        "p.at: str = \"x\"",
+        "p.is_dir = lambda: False",
+        "p.at.parent = 1",
+        "p.items[0] = 1",
+        "p.a, other = 1, 2",
+        "[p.a, other] = 1, 2",
+        "del p.at",
+        "for p.at in [1]:\n        pass",
+        "with ctx() as p.at:\n        pass",
+        "if cond:\n        p.at = 1",
+        "try:\n        p.at = 1\n    except Exception:\n        pass",
+    ] {
+        for order in [true, false] {
+            let (first, second) = if order {
+                ("p = P(\"\")", write)
+            } else {
+                (write, "p = P(\"\")")
+            };
+            // The write after construction (and before it, which would not
+            // even bind) both refuse.
+            let source = format!(
+                "from src.rules import P\n\n\ndef test_dir():\n    {first}\n    {second}\n    assert p.is_dir()\n"
+            );
+            let strengths = credited_strengths(PATH_OWNER, &source);
+            assert_eq!(strengths, vec![OracleStrength::Smoke], "{source}");
+        }
+    }
+    // A write to another local's attribute is not the receiver's.
+    let source = tests_in(&["p = P(\"\")", "other.at = 1", "assert p.is_dir()"]);
+    assert_eq!(
+        credited_strengths(PATH_OWNER, &source),
+        vec![OracleStrength::Strong]
+    );
+}
+
+#[test]
+fn given_a_replaced_method_in_the_owner_module_then_the_assert_stays_smoke() {
+    for tail in [
+        "\n\nP.is_dir = lambda self: False\n",
+        "\n\nAlias = P\nAlias.is_dir = lambda self: False\n",
+        "\n\nsetattr(P, \"is_dir\", lambda self: False)\n",
+        "\n\ndel P.is_dir\n",
+        "\n\nimport sys\nif sys.version_info < (4,):\n    P.is_dir = lambda self: False\n",
+        "\n\ntry:\n    pass\nexcept ImportError:\n    P.is_dir = lambda self: False\n",
+        "\n\ndef patch():\n    P.is_dir = lambda self: False\n",
+        "\n\nfor _ in range(1):\n    other.is_dir = None\n",
+        "\n\nwith ctx():\n    P.is_dir += 1\n",
+    ] {
+        let owner = format!("{PATH_OWNER}{tail}");
+        let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
+    }
+    // An instance attribute named like the method shadows it too.
+    let owner = PATH_OWNER.replace("self.at = at", "self.is_dir = at");
+    assert_eq!(
+        credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
+        vec![OracleStrength::Smoke],
+        "{owner}"
+    );
+    // A write to another attribute name leaves the credit.
+    let owner = format!("{PATH_OWNER}\n\nP.other = 1\n");
+    assert_eq!(
+        credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
+        vec![OracleStrength::Strong]
+    );
+}
+
+#[test]
+fn given_a_base_class_then_the_assert_stays_smoke() {
+    for header in [
+        "class P(Base):",
+        "class P(Base, object):",
+        "class P(object, Base):",
+        "class P(pkg.Base):",
+        "class P(make_base()):",
+        "class P(*bases):",
+    ] {
+        let owner = PATH_OWNER.replacen("class P:", header, 1);
+        let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
+    }
+    let owner = PATH_OWNER.replacen("class P:", "class P(object):", 1);
+    assert_eq!(
+        credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
+        vec![OracleStrength::Strong]
+    );
+    let owner = PATH_OWNER.replacen("class P:", "class P(metaclass=Meta):", 1);
+    assert_eq!(
+        credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
+        vec![OracleStrength::Smoke]
+    );
+}
+
+#[test]
+fn given_a_class_defined_in_the_test_file_then_the_assert_stays_smoke() {
+    // Repo mode never takes an owner from a test file, and the class's own
+    // `def` binds the method name there: the credit route does not exist.
+    let source = format!("{PATH_OWNER}\n\ndef test_dir():\n    assert P(\"\").is_dir()\n");
+    let owners = extract_owners(Path::new(TESTS_PATH), &source);
+    let mut tests = extract_tests(Path::new(TESTS_PATH), &source);
+    credit(&mut tests, &owners, &source, &source);
+    assert_eq!(
+        tests[0].assertions[0].oracle_strength,
+        OracleStrength::Smoke
+    );
 }
 
 #[test]

@@ -5,10 +5,11 @@ Spec: RIPR-SPEC-0238
 
 ## Given
 
-A class method whose body is one `return` of a string predicate, changed from
+A class method annotated `-> bool` (a string predicate on `self.at` is not read as `bool`
+inside a method, so the annotation is the proof), changed from
 `not self.at or self.at.endswith("/")` to `self.at.endswith("/")`. The only test is
-`assert P("").is_dir()`: the receiver is an inline constructor of the owning class, so the
-bare assert reads as `P("").is_dir() == True`.
+`assert P("").is_dir()`: the receiver is an inline constructor of the owning class with a
+literal argument, so the bare assert reads as `P("").is_dir() == True`.
 
 ## When
 
@@ -21,6 +22,8 @@ provably-`bool` method is an exact pin (#18687).
 
 ## Must Not
 
-Credit a bare method assert whose receiver is a fixture, parameter or rebound local, or whose
-method is not provably `bool`; see the neighbor `python_bool_method_non_bool_weak` and the
-unit tests in `bool_oracle_tests/method_receivers.rs`.
+Credit a bare method assert whose receiver is a fixture, parameter, rebound local or has a
+non-literal constructor argument, whose class has a base or a replaced method, or whose method
+is not provably `bool`; see the neighbors `python_bool_method_non_bool_weak` and
+`python_bool_method_unproven_receiver_weak` and the unit tests in
+`bool_oracle_tests/method_receivers.rs`. Residual: a lying `-> bool` annotation.
