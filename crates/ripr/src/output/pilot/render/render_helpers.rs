@@ -14,17 +14,39 @@ use std::path::Path;
 /// reaches the seam from another crate is not a target.
 pub(super) const NO_REPAIR_TARGET_FOCUSED_TEST: &str = "none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here";
 
-/// #17340: the first piece of evidence the seam's repair route still lacks, in
-/// plain words, when that, not test placement, is why no test can be shaped.
-/// Pilot used to print only the generic placement example ("the only tests
-/// are inline `#[cfg(test)]` ...") even on a crate whose `tests/` directory
-/// holds a direct caller. `None` leaves that generic placement text.
+/// #17340: what the seam's repair route still lacks, in plain words, when that
+/// and not only test placement is why no test can be shaped. Pilot used to
+/// print only the generic placement example ("the only tests are inline
+/// `#[cfg(test)]` ...") even on a crate whose `tests/` directory holds a
+/// direct caller. `None` keeps that generic placement text.
 pub(super) fn missing_route_evidence(entry: &ClassifiedSeam) -> Option<String> {
-    crate::analysis::repair_route::repair_packet_eligibility(entry)
-        .readiness
-        .missing_evidence
-        .first()
-        .map(|evidence| crate::analysis::repair_route::humanize_evidence(evidence))
+    plain_route_needs(
+        &crate::analysis::repair_route::repair_packet_eligibility(entry)
+            .readiness
+            .missing_evidence,
+    )
+}
+
+/// The first missing-evidence string the shared humanizer actually puts in
+/// plain words, plus a note when a test location is missing as well. An
+/// internal code it passes through unchanged (`safe test target`,
+/// `producer-owned test symbol`, `new test proposal blocked: ...`) is never
+/// printed: with nothing plain to name, the generic placement text stays. Pilot
+/// ranks the whole repository, so "the changed ..." reads "the ...".
+pub(super) fn plain_route_needs(missing: &[String]) -> Option<String> {
+    let needed = missing.iter().find_map(|evidence| {
+        let plain = crate::analysis::repair_route::humanize_evidence(evidence);
+        (plain != *evidence).then(|| plain.replace("the changed ", "the "))
+    })?;
+    let placement_missing = missing.iter().any(|evidence| {
+        evidence == crate::analysis::repair_route::SAFE_TEST_TARGET_EVIDENCE
+            || evidence.starts_with("new test proposal blocked")
+    });
+    Some(if placement_missing {
+        format!("{needed}, and a test location it can use")
+    } else {
+        needed
+    })
 }
 
 /// The hand step that replaces a repair start when the top seam has no

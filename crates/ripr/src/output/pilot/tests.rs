@@ -1274,7 +1274,7 @@ fn pilot_summary_md_spells_out_first_screen_recommendation() {
         "- weak, weakly_gripped\n",
         "- Why it matters: missing discriminator: input that hits the boundary: amount >= discount_threshold",
         // #17340: the route's own missing evidence, not a generic placement example.
-        "- Focused test: none that `ripr agent repair` can shape yet: it still needs a test assertion that pins the changed boundary value exactly; add one by hand",
+        "- Focused test: none that `ripr agent repair` can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "Target seam:",
         "Target placement blocked:",
         "## Ranked Seams\n\nOrder: change-touched seams first, then seams ripr can start a repair for, then grip class, then one pick per owning function per round, then missing-discriminator evidence, related tests, and assertion readiness.\n\nNone of these seams can start a repair attempt (`ripr agent repair`); they are ranked for inspection by hand. Repair scope: `ripr agent repair --help`.",
@@ -1664,7 +1664,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "Top recommendation:",
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
-        "test to add: none that ripr can shape yet: it still needs a test assertion that pins the changed boundary value exactly; add one by hand",
+        "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
@@ -6826,5 +6826,42 @@ fn pilot_empty_ranking_follows_the_check_reading_of_a_gripped_change() {
             reading == Some(0),
             "{reading:?}:\n{terminal}"
         );
+    }
+}
+
+/// #17340 review: pilot names only route evidence the shared humanizer puts in
+/// plain words, notes a missing test location beside it, and otherwise keeps
+/// the generic placement text instead of printing an internal code.
+#[test]
+fn pilot_route_needs_names_only_plain_evidence() {
+    let needs = |items: &[&str]| {
+        super::render::plain_route_needs(
+            &items
+                .iter()
+                .map(|item| (*item).to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        needs(&["producer-owned missing discriminator fact: field_value"]).as_deref(),
+        Some("a test assertion that checks the field value")
+    );
+    assert_eq!(
+        needs(&[
+            "producer-owned missing discriminator fact: field_value",
+            "safe test target",
+            "new test proposal blocked: no_test_module",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the field value, and a test location it can use")
+    );
+    // Internal codes alone keep the generic placement text.
+    for raw in [
+        &["safe test target"][..],
+        &["producer-owned test symbol"][..],
+        &["new test proposal blocked: no_test_module"][..],
+        &[][..],
+    ] {
+        assert_eq!(needs(raw), None, "{raw:?}");
     }
 }
