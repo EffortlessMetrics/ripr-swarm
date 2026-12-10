@@ -646,7 +646,15 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             root: options.root.clone(),
             root_explicit: true,
             seam_id: seam_id.clone(),
-            base: options.base.clone(),
+            // The card's witness reads the same diff the selection read. When
+            // the selection fell back to the unscoped list because `--base`
+            // did not resolve, the card falls back too instead of failing on
+            // that base after the attempt started (#17670).
+            base: if unscoped.is_some() {
+                None
+            } else {
+                options.base.clone()
+            },
             json: false,
         },
         &before_stdout,
