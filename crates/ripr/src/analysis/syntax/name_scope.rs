@@ -1368,7 +1368,9 @@ impl MacroBinds {
                     // initializer; an `Item = u8` binding or a `[u8; 3]`
                     // length inside the signature does not end it.
                     ";" | "=" if pending == Some(level) && angle == 0 => pending = None,
-                    "fn" => {
+                    // `$fn` is a metavariable, not the keyword. (An `r#fn`
+                    // identifier reads as `fn` here and only over-records.)
+                    "fn" if previous != Some("$") => {
                         pending = Some(level);
                         angle = 0;
                     }

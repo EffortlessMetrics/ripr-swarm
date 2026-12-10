@@ -468,6 +468,8 @@ mod tests {
     grouped!(fn y);
     macro_rules! pointer { () => { type G = fn() -> u8; use crate::b::{pa, pb}; extern \"C\" { fn ffi(); } } }
     pointer!();
+    macro_rules! meta { ($fn:item) => { $fn extern \"C\" { fn mffi(); } } }
+    meta!(struct Z;);
     matched!(fn ignored);
     def!();
     quiet!();
@@ -480,11 +482,11 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 17, "probe");
+    let found = scopes(source, 19, "probe");
     let module = &found.scopes[1];
     for name in [
         "render", "fast", "other", "slow", "made", "lifted", "kept", "after", "ga", "gb", "pa",
-        "pb", "ffi",
+        "pb", "ffi", "mffi",
     ] {
         assert!(module.macro_binds.contains(name), "{name}");
     }

@@ -199,7 +199,8 @@ share one rule in `analysis/classify/call_identity.rs`:
   the invocation's input declare or import: a name after `fn`, `const`,
   `static`, `struct`, `enum`, `union`, `trait`, `type`, `mod` or `as`, any
   name in a `use` item, and a name handed over as a sole argument
-  (`def!(render)`). A `*` in a macro's `use` item, an `include!`, and a macro
+  (`def!(render)`). Items inside a definition's generated `fn` body are
+  local to that body and bind nothing at the invocation. A `*` in a macro's `use` item, an `include!`, and a macro
   that is not defined in the file and has no input (its fixed expansion is
   unseen) may bind any name, except in a scope that itself declares the
   name: a macro cannot also emit it there (a duplicate definition does not
