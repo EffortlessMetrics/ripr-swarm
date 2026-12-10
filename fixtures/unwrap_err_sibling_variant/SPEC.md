@@ -30,8 +30,9 @@ ripr check --root fixtures/unwrap_err_sibling_variant/input \
 
 `ripr` MUST NOT report the `TooLarge` change as `exposed`. Both rows read
 `reachable_unrevealed`: the pin shares only the enum qualifier `CalcError`
-with the changed line, which observes nothing for any family (#18691). The `Negative`-pinning test does NOT discriminate whether the
-`TooLarge` behavior changed. This is the over-credit guard: a sibling
+with the changed line, which observes nothing for any family (#18691).
+The `Negative`-pinning test does NOT discriminate whether the `TooLarge`
+behavior changed. This is the over-credit guard: a sibling
 variant assertion must not credit an unrelated variant seam.
 
 ## Must Not
