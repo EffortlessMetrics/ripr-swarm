@@ -59,6 +59,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod tuple_receiver;
 mod unseen_member;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -980,7 +981,28 @@ impl OwnerPinSyntax {
         if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
             return known.clone();
         }
-        let nesting = indexed_item_nesting(index, file, name, line, false);
+        let mut nesting = indexed_item_nesting(index, file, name, line, false);
+        // #17464: a gate every default `cargo test` build satisfies (the
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // compiles the function in, so no complementary item replaces it.
+        if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
+            && index.files().get(file).is_some_and(|facts| {
+                index
+                    .member_crates
+                    .features_possibly_enabled(file)
+                    .is_some_and(|enabled| {
+                        crate::analysis::diff::function_gates_provably(
+                            &facts.source,
+                            name,
+                            line,
+                            &enabled,
+                            true,
+                        )
+                    })
+            })
+        {
+            found.cfg_gated = false;
+        }
         self.path_memo
             .borrow_mut()
             .nesting
@@ -5937,6 +5959,7 @@ impl OwnerReturnPin {
                                 changed_line,
                                 &probe.expression,
                                 probe.before.as_deref(),
+                                (probe.location.column > 1).then_some(probe.location.column),
                             )
                         })?
                 }
@@ -9996,6 +10019,7 @@ fn closed_guard_return(
     changed_line: usize,
     expression: &str,
     before: Option<&str>,
+    column: Option<usize>,
 ) -> Option<ReturnPathGate> {
     let (expression, before) = (expression.trim(), before?.trim());
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
@@ -10018,13 +10042,31 @@ fn closed_guard_return(
     // #15274: a value arm of a one-line tail `if` (`if c { None } else
     // { Some(0) }`) is read like the same arm on a line of its own, when the
     // line spells the value exactly once, so the old line is unambiguous.
-    let inline_arm = !returned(expression)
-        && super::flow::inline_tail_if_has_arm(after, &statement)
-        && after.matches(statement.as_str()).count() == 1;
-    if after.trim() != statement && !inline_arm {
+    // #17463: when the value repeats on the line (`if v > top { v } else { v
+    // }`), the producer's arm column places the changed one instead.
+    let inline_arm =
+        !returned(expression) && super::flow::inline_tail_if_has_arm(after, &statement);
+    let arm_at = if !inline_arm {
+        None
+    } else if after.matches(statement.as_str()).count() == 1 {
+        after.find(statement.as_str())
+    } else {
+        column.and_then(|column| {
+            let at = after.char_indices().nth(column.checked_sub(1)?)?.0;
+            after[at..].starts_with(statement.as_str()).then_some(at)
+        })
+    };
+    if after.trim() != statement && arm_at.is_none() {
         return None;
     }
-    let old_line = after.replacen(&statement, &old_statement, 1);
+    let old_line = match arm_at {
+        Some(at) => format!(
+            "{}{old_statement}{}",
+            &after[..at],
+            &after[at + statement.len()..]
+        ),
+        None => after.replacen(&statement, &old_statement, 1),
+    };
     let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
@@ -10041,7 +10083,7 @@ pub(in crate::analysis) fn closed_guard_return_reads(
     before: Option<&str>,
 ) -> bool {
     expression.trim_start().starts_with("return ")
-        && closed_guard_return(body, name, changed_line, expression, before).is_some()
+        && closed_guard_return(body, name, changed_line, expression, before, None).is_some()
 }
 
 /// Whether the owner's return value can only have come through the changed
@@ -14372,6 +14414,7 @@ fn other_definition_competes(
                 !method
                     && !associated
                     && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
+                    && !compiled_out_by_features(index, function)
             }
             _ if associated => true,
             _ => {
@@ -14421,6 +14464,28 @@ fn other_definition_competes(
                     None => false,
                     Some(body) => definition.has_self == method && !is_self_forward(body, name),
                 }
+            })
+    })
+}
+
+/// #17464: whether a `cfg` on `function` (or an item enclosing it) is
+/// provably off in a default `cargo test`, because no manifest in the tree
+/// may enable the feature it requires: the `cfg(feature = "x")` twin of a
+/// `cfg(not(feature = "x"))` owner. It is then no definition a call could
+/// reach. Unread features or source answer false (it still competes).
+fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+    index.files().get(&function.file).is_some_and(|facts| {
+        index
+            .member_crates
+            .features_possibly_enabled(&function.file)
+            .is_some_and(|enabled| {
+                crate::analysis::diff::function_gates_provably(
+                    &facts.source,
+                    &function.name,
+                    function.start_line,
+                    &enabled,
+                    false,
+                )
             })
     })
 }
@@ -14883,6 +14948,17 @@ fn test_receiver_type(
     syntax: &OwnerPinSyntax,
 ) -> Option<ReceiverType> {
     let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        // #17397: `let (s, _r) = bounded(1);` binds `s` by a tuple pattern.
+        if let Some(typed) = tuple_receiver::tuple_receiver_type(
+            test,
+            receiver,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        ) {
+            return Some(typed);
+        }
         let annotation = parameter_annotation(test, receiver)?;
         return named_or_slice(
             &annotation,
@@ -18227,6 +18303,13 @@ pub(super) fn unit_struct_value(
                             .strip_suffix('(')
                             .is_some_and(|call| call.trim_end().ends_with("Box::new"))
                             && after.starts_with(')'))
+                        // #17538: a test module's `use super::name;` in the
+                        // declaring file. With the one workspace declaration
+                        // and every other spelling inert, `super::name` can
+                        // only be that struct; it names no new item.
+                        || (file.as_path() == test_file
+                            && after.starts_with(';')
+                            && is_plain_super_import(before))
                 }
                 _ => false,
             };
@@ -18236,6 +18319,29 @@ pub(super) fn unit_struct_value(
         }
     }
     declared_in_test_file == 1
+}
+
+/// Whether the masked text `before` a name ends in exactly `use super::` (no
+/// `pub`, braces, rename or longer path): the import statement
+/// `use super::name;` once the caller has seen the `;` after the name.
+fn is_plain_super_import(before: &str) -> bool {
+    let Some(head) = before.strip_suffix("::") else {
+        return false;
+    };
+    let Some(head) = head.trim_end().strip_suffix("super") else {
+        return false;
+    };
+    let Some(head) = head.trim_end().strip_suffix("use") else {
+        return false;
+    };
+    // `use` is a whole word that starts a statement or item.
+    head.is_empty()
+        || head
+            .trim_end()
+            .chars()
+            .next_back()
+            .is_none_or(|ch| matches!(ch, ';' | '{' | '}' | ']'))
+            && head.chars().next_back().is_some_and(char::is_whitespace)
 }
 
 /// Whether bare `name` in the test's module is a variant of the one workspace enum
