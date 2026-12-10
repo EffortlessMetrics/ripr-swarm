@@ -422,7 +422,15 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
 /// #17837: a read or a message is not a settings write, plain unittest also
 /// needs `django.setup()`, and pytest reads only the one configuration file
 /// it selects. Each capped case has a control beside it that stays `high`.
-const DJANGO_17837_CASES: &[(&str, &str, &[(&str, &str)], bool)] = {
+/// One Django route case: tag, printed command, files written, capped.
+type DjangoCase = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    bool,
+);
+
+const DJANGO_17837_CASES: &[DjangoCase] = {
     const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
     const PYTEST: &str = "suggested_verify_command: python -m pytest tests/test_w.py::T::test_x";
     const SETUP: &str = "import django\ndjango.setup()\nfrom django.test import TestCase\n";
