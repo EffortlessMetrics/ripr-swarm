@@ -193,11 +193,13 @@ a call reads each readable case row once, and a case row with an unreadable
 cell is dropped whole rather than zipped with another row's cells (#7127). A
 case row and a constant-row table inside the test are independent dimensions,
 because each case runs every table row, so the call contributes their product.
-That product is bounded at 4096 rows per call (`CASE_TABLE_ROW_BUDGET`,
-#18002). Past the budget the call contributes no input rows, never a
-truncated or invented subset, so its inputs stay unresolved and the boundary
-reads `infection_unknown` unless another call settles it. The finding's
-reason does not yet name the exhausted budget.
+That product is bounded at 4096 rows for each argument row of a call
+(`CASE_TABLE_ROW_BUDGET`, #18002). Past the budget the call contributes no
+input rows, never a truncated or invented subset. Because the dropped rows may
+hold the boundary input, the remaining calls' rows cannot name a missing
+boundary test: whenever any related call to the owner (or to its helper
+chain's entry) passes the budget, the boundary is unresolved, reads
+`infection_unknown`, and its infection reason names the exhausted budget.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`

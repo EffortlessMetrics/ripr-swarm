@@ -2883,6 +2883,14 @@ fn missing_boundary_discriminator(
     unresolved: &mut Option<String>,
 ) -> Option<MissingDiscriminatorFact> {
     let owner = owner_fn?;
+    // #18002: a call whose case-by-table expansion passed the budget fed the
+    // owner inputs ripr did not read. Reading the remaining rows alone could
+    // name a boundary test as missing when the dropped rows held it, so the
+    // boundary is unresolved and the reason names the budget.
+    if case_table_budget_exhausted(owner, related_tests, helper_chain, index) {
+        *unresolved = Some(case_table_budget_reason());
+        return None;
+    }
     let legacy = |unresolved: &mut Option<String>| {
         missing_boundary_discriminator_in(
             probe,
@@ -8587,6 +8595,46 @@ fn case_table_product_within_budget(case_rows: usize, table_rows: usize) -> bool
         .is_some_and(|rows| rows <= CASE_TABLE_ROW_BUDGET)
 }
 
+/// Whether any related-test call to the owner, or to its helper chain's entry
+/// function, crossed rstest `#[case]` rows with a constant-row table past
+/// [`CASE_TABLE_ROW_BUDGET`] (#18002). Every same-named call counts: a call
+/// this over-counts only turns a reading into an unresolved one.
+fn case_table_budget_exhausted(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    if !related_tests
+        .iter()
+        .any(|test| crate::analysis::value_resolution::rstest_case_row_count(test) > 0)
+    {
+        return false;
+    }
+    let entry = helper_chain
+        .and_then(|chain| chain.hops.last())
+        .map(|hop| &hop.caller);
+    std::iter::once(owner).chain(entry).any(|function| {
+        let mut exhausted = false;
+        owner_call_parameter_values_reporting(
+            related_tests,
+            &function.name,
+            is_free(function),
+            &function_parameters(function),
+            |_, _| true,
+            &ReceiverParameters::reading_text_cells(true).reading_files_of(index),
+            &mut exhausted,
+        );
+        exhausted
+    })
+}
+
+fn case_table_budget_reason() -> String {
+    format!(
+        "a related rstest test runs its `#[case]` rows across a constant-row `for` table, giving one call more than {CASE_TABLE_ROW_BUDGET} input rows; ripr stops reading that call's inputs past this limit, so it cannot tell which side of the boundary they reach"
+    )
+}
+
 /// `owner_call_parameter_values` over only the calls `keep` admits.
 fn owner_call_parameter_values_where(
     related_tests: &[&TestSummary],
@@ -8595,6 +8643,30 @@ fn owner_call_parameter_values_where(
     parameters: &[String],
     keep: impl Fn(&TestSummary, &crate::analysis::facts::CallFact) -> bool,
     receivers: &ReceiverParameters<'_>,
+) -> Vec<Vec<ParameterValue>> {
+    let mut budget_exhausted = false;
+    owner_call_parameter_values_reporting(
+        related_tests,
+        owner_name,
+        free_owner,
+        parameters,
+        keep,
+        receivers,
+        &mut budget_exhausted,
+    )
+}
+
+/// [`owner_call_parameter_values_where`], also setting `budget_exhausted`
+/// when a call's case-by-table expansion passed [`CASE_TABLE_ROW_BUDGET`]
+/// and so contributed no rows (#18002).
+fn owner_call_parameter_values_reporting(
+    related_tests: &[&TestSummary],
+    owner_name: &str,
+    free_owner: bool,
+    parameters: &[String],
+    keep: impl Fn(&TestSummary, &crate::analysis::facts::CallFact) -> bool,
+    receivers: &ReceiverParameters<'_>,
+    budget_exhausted: &mut bool,
 ) -> Vec<Vec<ParameterValue>> {
     let mut rows = Vec::new();
     if owner_name.is_empty() || parameters.is_empty() {
@@ -8697,10 +8769,11 @@ fn owner_call_parameter_values_where(
             if let Some(table_height) = table_height.filter(|_| !readable_case_rows.is_empty()) {
                 // Each rstest case runs the inner constant-row loop, so case
                 // rows and table rows are independent dimensions (#7127).
-                // Past the expansion budget the call's inputs stay
-                // unresolved (#18002): it contributes no rows, never a
-                // truncated or invented subset.
+                // Past the expansion budget the call contributes no rows,
+                // never a truncated or invented subset, and the caller is
+                // told so it can keep the boundary unresolved (#18002).
                 if !case_table_product_within_budget(readable_case_rows.len(), table_height) {
+                    *budget_exhausted = true;
                     continue;
                 }
                 for &case_index in &readable_case_rows {

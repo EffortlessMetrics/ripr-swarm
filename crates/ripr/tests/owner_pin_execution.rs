@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "owner_pin_execution/case_table_budget.rs"]
+mod case_table_budget;
 #[path = "owner_pin_execution/cfg_if_macro_use.rs"]
 mod cfg_if_macro_use;
 

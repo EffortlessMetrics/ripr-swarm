@@ -4296,10 +4296,13 @@ fn case_by_table_rows(cases: usize, table: usize) -> Vec<Vec<ParameterValue>> {
 }
 
 #[test]
-fn rstest_case_by_table_expansion_past_its_budget_leaves_the_call_unresolved() {
+fn rstest_case_by_table_expansion_past_its_budget_contributes_no_rows() {
     // #18002: 64 x 64 = 4096 rows is the whole budget and expands in full;
     // 65 x 64 = 4160 is past it, so the call contributes no rows at all
     // rather than a truncated subset that could misstate which inputs ran.
+    // 65 x 63 = 4095 still expands, so 65 cases alone are readable and the
+    // empty result comes from the budget. The classifier then keeps the
+    // boundary unresolved (owner_pin_execution case_table_budget).
     let at_budget = case_by_table_rows(64, 64);
     assert_eq!(at_budget.len(), 4096);
     assert!(at_budget.iter().any(|row| {
@@ -4309,6 +4312,7 @@ fn rstest_case_by_table_expansion_past_its_budget_leaves_the_call_unresolved() {
                 .iter()
                 .any(|cell| cell.parameter == "right" && cell.value == "63")
     }));
+    assert_eq!(case_by_table_rows(65, 63).len(), 4095);
     assert!(case_by_table_rows(65, 64).is_empty());
     assert!(!case_table_product_within_budget(usize::MAX, 2));
 }

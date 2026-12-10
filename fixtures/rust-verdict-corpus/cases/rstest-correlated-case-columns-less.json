@@ -44,6 +44,7 @@
     "ripr_commit": "14219898",
     "full_checkout_verdict": "gap",
     "full_checkout_classifications": [
+      "propagation_unknown",
       "weakly_exposed"
     ],
     "excerpt_parity": "matched"

@@ -45,7 +45,8 @@
     "ripr_commit": "14219898",
     "full_checkout_verdict": "credited",
     "full_checkout_classifications": [
-      "exposed"
+      "exposed",
+      "propagation_unknown"
     ],
     "excerpt_parity": "matched"
   },
