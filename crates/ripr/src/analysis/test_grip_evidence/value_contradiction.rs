@@ -2323,7 +2323,11 @@ impl FoldPlan {
                     .zip(&self.widths)
                     .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
                     .collect();
-                let operand_width = comparison_operand_width(range, uniform, &self.widths);
+                let has_cast = tokens
+                    .iter()
+                    .any(|token| matches!(token, Token::Ident(name) if name == "as"));
+                let operand_width =
+                    comparison_operand_width(range, uniform, &self.widths, has_cast);
                 fold_block(tokens, &environment, range, uniform, &widths, operand_width)
             }
         }
@@ -2350,9 +2354,10 @@ thread_local! {
 }
 
 /// Run `fold` and report whether it refused at a comparison whose operand
-/// arithmetic overflowed every integer type the operand can have. Such a
-/// refusal is a real overflow of the owner at that input, not a shape the
-/// fold cannot read.
+/// arithmetic overflowed every integer type the operand can have
+/// ([`Parser::operands_certainly_overflow`]). Such a refusal is a real
+/// overflow of the owner at that input, not a shape the fold cannot read or
+/// a value that only the conservative operand bound refuses.
 fn observe_operand_overflow<T>(fold: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
     OPERAND_OVERFLOW.with(|flag| flag.set(false));
     let value = fold();
@@ -3005,10 +3010,18 @@ enum OperandWidth {
     /// parameters and return type are one integer type, or the fold reads
     /// no owner parameters.
     Result,
-    /// Every operand type the owner can name fits inside this range: the
+    /// Every operand type the owner can name fits inside `low..=high`: the
     /// intersection of the result range, each parameter's declared width
-    /// and `i32` (an unconstrained literal's type).
-    Within(i128, i128),
+    /// and `i32` (an unconstrained literal's type). `certain` is the hull of
+    /// the parameters' declared widths when the body has no `as` cast: a
+    /// runtime comparison operand then has one parameter's type (literal-only
+    /// arithmetic that overflows does not compile), so a result outside the
+    /// hull overflows whichever type the operand has.
+    Within {
+        low: i128,
+        high: i128,
+        certain: Option<(i128, i128)>,
+    },
     /// A parameter has no recognized integer width (an alias, a generic or
     /// a receiver field), so an operand's type is not known and any
     /// arithmetic inside a comparison leaves the fold unevaluated.
@@ -3022,6 +3035,7 @@ fn comparison_operand_width(
     range: Option<(i128, i128)>,
     uniform: Option<(i128, i128)>,
     widths: &[Option<(i128, i128)>],
+    has_cast: bool,
 ) -> OperandWidth {
     if uniform.is_some() {
         return OperandWidth::Result;
@@ -3042,7 +3056,18 @@ fn comparison_operand_width(
         low = low.max(width_low);
         high = high.min(width_high);
     }
-    OperandWidth::Within(low, high)
+    let certain = (!has_cast)
+        .then(|| {
+            widths
+                .iter()
+                .copied()
+                .flatten()
+                .reduce(|(low, high), (other_low, other_high)| {
+                    (low.min(other_low), high.max(other_high))
+                })
+        })
+        .flatten();
+    OperandWidth::Within { low, high, certain }
 }
 
 impl<'a> Parser<'a> {
@@ -3066,6 +3091,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether an arithmetic result read for the current comparison's
+    /// operands lies outside every type the operand can have
+    /// ([`OperandWidth::Within`]'s `certain` hull), so the owner really
+    /// overflows there.
+    fn operands_certainly_overflow(&self) -> bool {
+        let (
+            Some((low, high)),
+            OperandWidth::Within {
+                certain: Some((certain_low, certain_high)),
+                ..
+            },
+        ) = (self.operand_span, self.operand_width)
+        else {
+            return false;
+        };
+        low < certain_low || certain_high < high
+    }
+
     /// Whether every arithmetic result read for the current comparison's
     /// operands fits [`Self::operand_width`] (#17022).
     fn operands_fit_their_width(&self) -> bool {
@@ -3074,7 +3117,11 @@ impl<'a> Parser<'a> {
         };
         match self.operand_width {
             OperandWidth::Result => true,
-            OperandWidth::Within(width_low, width_high) => width_low <= low && high <= width_high,
+            OperandWidth::Within {
+                low: width_low,
+                high: width_high,
+                ..
+            } => width_low <= low && high <= width_high,
             OperandWidth::Unknown => false,
         }
     }
@@ -3330,7 +3377,7 @@ impl<'a> Parser<'a> {
         self.position += 1;
         let right = self.parse_bit_or()?;
         if !self.operands_fit_their_width() {
-            if matches!(self.operand_width, OperandWidth::Within(..)) {
+            if self.operands_certainly_overflow() {
                 OPERAND_OVERFLOW.with(|flag| flag.set(true));
             }
             return None;

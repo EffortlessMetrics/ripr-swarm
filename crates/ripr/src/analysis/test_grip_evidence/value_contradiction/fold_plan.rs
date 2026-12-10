@@ -89,7 +89,10 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         return None;
     }
     let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
-    let operand_width = comparison_operand_width(fold_range, uniform, &widths);
+    let has_cast = tokens
+        .iter()
+        .any(|token| matches!(token, super::Token::Ident(name) if name == "as"));
+    let operand_width = comparison_operand_width(fold_range, uniform, &widths, has_cast);
     fold_block(
         &tokens,
         &environment,

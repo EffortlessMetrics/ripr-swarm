@@ -1554,19 +1554,49 @@ fn comparison_operand_width_intersects_the_declared_widths() {
     let u8_range = Some((0, 255));
     let i32_range = Some((i128::from(i32::MIN), i128::from(i32::MAX)));
     assert_eq!(
-        comparison_operand_width(i32_range, None, &[u8_range]),
-        OperandWidth::Within(0, 255)
+        comparison_operand_width(i32_range, None, &[u8_range], false),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: Some((0, 255))
+        }
     );
     assert_eq!(
-        comparison_operand_width(i32_range, i32_range, &[i32_range]),
+        comparison_operand_width(i32_range, i32_range, &[i32_range], false),
         OperandWidth::Result
     );
     assert_eq!(
-        comparison_operand_width(None, None, &[Some((0, u32::MAX.into()))]),
-        OperandWidth::Within(0, i32::MAX.into())
+        comparison_operand_width(None, None, &[Some((0, u32::MAX.into()))], false),
+        OperandWidth::Within {
+            low: 0,
+            high: i32::MAX.into(),
+            certain: Some((0, u32::MAX.into()))
+        }
+    );
+    // Two parameter widths: the hull is the wider; a cast leaves no hull.
+    assert_eq!(
+        comparison_operand_width(
+            i32_range,
+            None,
+            &[u8_range, Some((0, u32::MAX.into()))],
+            false
+        ),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: Some((0, u32::MAX.into()))
+        }
     );
     assert_eq!(
-        comparison_operand_width(i32_range, None, &[u8_range, None]),
+        comparison_operand_width(i32_range, None, &[u8_range], true),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: None
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range, None], false),
         OperandWidth::Unknown
     );
 }
@@ -1588,6 +1618,27 @@ fn operand_overflow_is_observed_apart_from_other_refusals() {
     assert_eq!((value, overflowed), (None, false));
     let (value, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
     assert_eq!((value, overflowed), (None, false));
+    // Refused only by the conservative bound, not an overflow of the
+    // operand's own type: `b` is `u32`, so `b + 300` fits; and a `u32`
+    // product past `i32::MAX` but inside `u32`.
+    let (value, overflowed) = observe_operand_overflow(|| {
+        fold_function_value(
+            "fn f(a: u8, b: u32) -> u32 { if b + 300 > 5 { 1 } else { 0 } }",
+            &[0, 0],
+        )
+    });
+    assert_eq!((value, overflowed), (None, false));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n * 40000 > 5 }", 65_536);
+    assert_eq!((value, overflowed), (None, false));
+    // Past every parameter's width: a real overflow.
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n * 70000 > 5 }", 65_536);
+    assert_eq!((value, overflowed), (None, true));
+    // A cast leaves the operand's type open.
+    let (value, overflowed) = observe("fn f(n: u8) -> bool { n as i32 - 300 > 5 }", 0);
+    assert!(!overflowed, "{value:?}");
+    // A short-circuited operand is not evaluated, so it cannot overflow.
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n > 1 && n - 1 > 0 }", 0);
+    assert_eq!((value, overflowed), (Some(Value::Bool(false)), false));
     // The observation does not leak into the next fold.
     let (_, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
     assert!(overflowed);
