@@ -560,7 +560,7 @@ fn next_default_evidence(
                 && row
                     .elements
                     .get(param)
-                    .and_then(|elements| distinct_len(elements))
+                    .map(|elements| written_len(elements))
                     .is_some_and(|len| len <= *count)
         })
     });
@@ -711,10 +711,18 @@ fn tee_binding(tokens: &[Token], iterator: &str, owner: &PythonOwner) -> Option<
     else {
         return None;
     };
-    let tail_ok = matches!(
-        rest,
-        [(Tok::Rpar, _)] | [(Tok::Comma, _), (Tok::Int { .. }, _), (Tok::Rpar, _)]
-    );
+    // The unpacking must take exactly the copies `tee` makes (2 when `n` is
+    // omitted), or it raises before the edited `next` runs.
+    let copies = match rest {
+        [(Tok::Rpar, _)] => Some(2),
+        [(Tok::Comma, _), (Tok::Int { .. }, count), (Tok::Rpar, _)]
+            if count.chars().all(|ch| ch.is_ascii_digit()) =>
+        {
+            count.parse::<usize>().ok()
+        }
+        _ => None,
+    };
+    let tail_ok = copies == Some(targets.len().div_ceil(2));
     let from_itertools = func == "tee"
         && owner.imports.iter().any(|import| {
             import.imported == "tee" && import.alias == "tee" && import.source_module == "itertools"
@@ -726,18 +734,12 @@ fn tee_binding(tokens: &[Token], iterator: &str, owner: &PythonOwner) -> Option<
         .then(|| sequence.clone())
 }
 
-/// The element count of a literal display whose elements are all different,
-/// so a set display's size equals the count; None when two elements are equal
-/// or an equality cannot be read.
-fn distinct_len(elements: &[String]) -> Option<usize> {
-    for (index, element) in elements.iter().enumerate() {
-        for other in &elements[index + 1..] {
-            if literals_equal(element, other) != Some(false) {
-                return None;
-            }
-        }
-    }
-    Some(elements.len())
+/// The written element count of a literal display, an upper bound on the
+/// length of an iterator drawn from it: a list or tuple yields every element
+/// (duplicates included) and a set at most that many. Elements are scalar
+/// literals, so a starred element never reaches here.
+fn written_len(elements: &[String]) -> usize {
+    elements.len()
 }
 
 /// Whether sorting the elements either way gives the same list: every

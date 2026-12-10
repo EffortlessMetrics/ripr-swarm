@@ -26200,6 +26200,51 @@
           "class": "exposed"
         }
       ]
+    },
+    {
+      "id": "python_dropped_next_default_tee_mismatch",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_dropped_next_default_tee_mismatch",
+      "vector": "dropped_next_default_stays_weak_when_tee_unpacking_raises_first",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "python_dropped_next_default_duplicates",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_dropped_next_default_duplicates",
+      "vector": "dropped_next_default_stays_exposed_when_duplicate_elements_exhaust_the_iterator",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
     }
   ]
 }

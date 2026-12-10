@@ -2522,18 +2522,21 @@ exhausted, so reach plus an exact oracle is not evidence the edit is noticed.
 Unlike the sibling variants, the finding is withheld (`weakly_exposed`, missing
 check naming an input that exhausts the iterator) unless a strong related call
 provably exhausts it: the owner must be straight-line code binding the
-iterator by `a, b, c = tee(<param>[, n])` (`itertools.tee`) or
-`it = iter(<param>)`, followed only by `next(<iterator>, <scalar>)`
+iterator by `a, b, c = tee(<param>[, n])` (`itertools.tee`, with as many
+targets as `n`, or two when `n` is omitted) or `it = iter(<param>)`, followed only by `next(<iterator>, <scalar>)`
 statements before the changed one, with `<param>` a stable parameter named
 once at the binding, and a strong call must bind `<param>` to a list, tuple or
-set display of pairwise-different literals no longer than the count of
-earlier `next` calls on that iterator. An unread owner shape, a parametrized
+set display of scalar literals whose written count (duplicates included, an
+upper bound on the iterator's length) is no more than the count of earlier
+`next` calls on that iterator. An unread owner shape, a parametrized
 or non-display input, or no strong row leaves the edit withheld. `next` and
 `iter` must be the builtins.
 
 Tests: `call_variant_tests.rs::a_dropped_next_default_is_one_call_variant`;
-fixtures `python_dropped_next_default` (`weakly_exposed`) and
-`python_dropped_next_default_exhausting` (`exposed`).
+fixtures `python_dropped_next_default` (`weakly_exposed`),
+`python_dropped_next_default_exhausting` (`exposed`),
+`python_dropped_next_default_tee_mismatch` (`weakly_exposed`) and
+`python_dropped_next_default_duplicates` (`exposed`).
 
 ## Changed Range Header Amendment (#12948)
 

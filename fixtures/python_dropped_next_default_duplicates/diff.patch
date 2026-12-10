@@ -1,0 +1,12 @@
+diff --git a/src/triple.py b/src/triple.py
+index 0000000..1111111 100644
+--- a/src/triple.py
++++ b/src/triple.py
+@@ -1,6 +1,6 @@
+ def drain(iterable):
+     it = iter(iterable)
+     next(it, None)
+     next(it, None)
+-    next(it, None)
++    next(it, )
+     return "drained"

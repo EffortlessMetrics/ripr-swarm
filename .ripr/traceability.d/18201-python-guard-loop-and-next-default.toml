@@ -20,4 +20,6 @@ tests = [
 fixtures = [
   "fixtures/python_dropped_next_default",
   "fixtures/python_dropped_next_default_exhausting",
+  "fixtures/python_dropped_next_default_tee_mismatch",
+  "fixtures/python_dropped_next_default_duplicates",
 ]
