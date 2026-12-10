@@ -190,6 +190,11 @@ Test discovery:
   only when the base name and the mixin class are each their module's only
   binding of the name, the import names exactly one module file in the
   consumer's own directory, and no other opaque base precedes the mixin.
+  A member the consumer or an earlier local base binds (a method, a nested
+  class, or an assignment target, tuple, list and starred unpacking
+  included) is not inherited; a class body with any statement whose
+  bindings this read does not model (a loop, `with`, `if`, `try`, import,
+  `del`, `match`) inherits nothing from another module.
   Such a test never supplies a repair placement: it is edited in one module
   and run through another, and a placement names one file for both. When it
   is the first runnable related test, the placement is withheld rather than

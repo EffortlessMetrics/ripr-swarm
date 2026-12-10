@@ -174,6 +174,40 @@ fn a_member_the_consumer_defines_is_not_inherited() -> Result<(), String> {
     expect_no_inherited_test("consumer override", &finding)
 }
 
+/// `test_x, flag = None, False` in the consumer binds the member as surely
+/// as a bare assignment: unittest's loader then finds no `test_x` method.
+/// A body statement whose bindings this read does not model (here a `for`)
+/// leaves the member unknown, so nothing is inherited either.
+#[test]
+fn a_member_the_consumer_binds_by_unpacking_or_in_an_unread_statement_is_not_inherited()
+-> Result<(), String> {
+    for (label, body) in [
+        (
+            "tuple target",
+            "\n    test_expire_at_deadline, flag = None, False\n",
+        ),
+        (
+            "starred list target",
+            "\n    [*test_expire_at_deadline] = []\n",
+        ),
+        (
+            "unread loop binding",
+            "\n    for test_expire_at_deadline in ():\n        pass\n",
+        ),
+    ] {
+        let consumer = format!("{CONSUMER}{body}");
+        let finding = analyze(
+            &format!("imported-mixin-{}", label.replace(' ', "-")),
+            &[
+                ("tests/__init__.py", MIXIN),
+                ("tests/test_cache.py", &consumer),
+            ],
+        )?;
+        expect_no_inherited_test(label, &finding)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn unresolvable_or_rebound_mixin_bases_are_not_read() -> Result<(), String> {
     let cases: Vec<(&str, Vec<(&str, String)>)> = vec![

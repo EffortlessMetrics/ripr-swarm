@@ -2191,9 +2191,13 @@ pub(super) fn imported_mixin_uses(
         for entry in &mro {
             match entry {
                 MroEntry::Local(key) => {
-                    if let Some((_, local)) = scope.defs.get(key) {
-                        claimed.extend(test_member_names(local));
+                    let Some((_, local)) = scope.defs.get(key) else {
+                        break;
+                    };
+                    if !class_body_bindings_are_read(local) {
+                        break;
                     }
+                    claimed.extend(test_member_names(local));
                 }
                 MroEntry::External(base) => {
                     // Only the first base this module cannot see into is
@@ -2476,23 +2480,65 @@ fn test_member_names(class: &ast::StmtClassDef) -> BTreeSet<&str> {
             Stmt::AsyncFunctionDef(function) => {
                 names.insert(function.name.as_str());
             }
+            Stmt::ClassDef(nested) => {
+                names.insert(nested.name.as_str());
+            }
+            // `test_case, flag = None, False` binds `test_case` as surely as
+            // `test_case = None` does: the loader then finds no method.
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    if let Expr::Name(name) = target {
-                        names.insert(name.id.as_str());
-                    }
+                    bound_target_names(target, &mut names);
                 }
             }
-            Stmt::AnnAssign(assign) => {
-                if let Expr::Name(name) = assign.target.as_ref() {
-                    names.insert(name.id.as_str());
-                }
-            }
+            Stmt::AnnAssign(assign) => bound_target_names(&assign.target, &mut names),
+            Stmt::AugAssign(assign) => bound_target_names(&assign.target, &mut names),
             _ => {}
         }
     }
     names.retain(|name| name.starts_with("test"));
     names
+}
+
+/// The names an assignment target binds, through tuple, list and starred
+/// unpacking. Attribute and subscript targets bind no class-body name.
+fn bound_target_names<'a>(target: &'a Expr, names: &mut BTreeSet<&'a str>) {
+    match target {
+        Expr::Name(name) => {
+            names.insert(name.id.as_str());
+        }
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                bound_target_names(element, names);
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                bound_target_names(element, names);
+            }
+        }
+        Expr::Starred(starred) => bound_target_names(&starred.value, names),
+        _ => {}
+    }
+}
+
+/// Whether a class body binds a name only through statements
+/// [`test_member_names`] reads, so a member it does not list is one the class
+/// does not define. A loop, `with`, `if`, `try`, import, `del` or `match`
+/// in the body can bind or unbind a `test*` name another way; an inherited
+/// member behind such a class is not collected from another module.
+fn class_body_bindings_are_read(class: &ast::StmtClassDef) -> bool {
+    class.body.iter().all(|stmt| {
+        matches!(
+            stmt,
+            Stmt::FunctionDef(_)
+                | Stmt::AsyncFunctionDef(_)
+                | Stmt::ClassDef(_)
+                | Stmt::Assign(_)
+                | Stmt::AnnAssign(_)
+                | Stmt::AugAssign(_)
+                | Stmt::Pass(_)
+        ) || matches!(stmt, Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)))
+    })
 }
 
 /// Names of decorators written as a call, whose result (not the named
