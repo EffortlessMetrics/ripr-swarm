@@ -7081,9 +7081,19 @@ Field contract:
 - `inputs.mutation_calibration` - optional imported calibration report path;
   `null` when not provided. The file must be `ripr calibrate cargo-mutants`
   JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
-  (or legacy `summary`) object. Any other file is refused with the
+  (or legacy `summary`) object that carries at least one calibration total
+  (`mutants_total`, `matched_total`, `static_seams_total`,
+  `static_without_runtime_total`, `ambiguous_file_line_total` or
+  `unmatched_mutants_total`), so a gate decision's `summary` or an
+  evidence-health report's `metrics` does not pass.
+  Any other file is refused with the
   regenerate command instead of reporting `calibration.status: "loaded"`
-  (#16527).
+  (#16527). Gate evaluation warns and ignores a calibration with an incompatible
+  shape, leaving its input content hash unset. Policy readiness reports
+  `config_error`. Policy operations records a malformed input and blocks
+  calibrated-gate promotion. The PR review front panel records a
+  `malformed_input` warning and reports `calibration.mutation` as
+  `not_available` (#16890).
 - `inputs.generation` - present on bounded xtask fallback artifacts. It records
   `phase` (`evidence_health_build` or `evidence_health_generation`), bounded
   command, `status` (`fail`, `timeout`, `pass_incomplete`, or `runner_error`),

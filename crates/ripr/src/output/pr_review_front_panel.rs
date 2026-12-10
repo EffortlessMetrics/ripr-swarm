@@ -878,7 +878,23 @@ fn parse_panel_sources(input: &PrReviewFrontPanelInput) -> ParsedPanelSources {
         input.mutation_calibration_path.as_deref(),
         &input.mutation_calibration_json,
         &mut parsed,
-    );
+    )
+    .and_then(|value| {
+        // The calibration row reads "available" for any loaded file, so a
+        // file `ripr calibrate` did not write is refused by the producer's
+        // shape check rather than shown as calibration (#16890).
+        match super::mutation_calibration::check_calibration_context_shape(&value) {
+            Ok(()) => Some(value),
+            Err(reason) => {
+                parsed.warnings.push(PanelWarning {
+                    kind: "malformed_input".to_string(),
+                    message: format!("Optional mutation calibration input {reason}"),
+                    source_artifact: input.mutation_calibration_path.clone(),
+                });
+                None
+            }
+        }
+    });
     parsed.coverage_frontier = parse_optional_json(
         "coverage/grip frontier",
         input.coverage_frontier_path.as_deref(),
