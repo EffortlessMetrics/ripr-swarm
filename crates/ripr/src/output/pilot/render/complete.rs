@@ -2043,9 +2043,14 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
 }
 
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
+    let base = context
+        .requested_base
+        .map(|base| format!(" --base {}", crate::agent::loop_commands::shell_arg(base)))
+        .unwrap_or_default();
     format!(
-        "ripr check --root {}{}",
+        "ripr check --root {}{}{}",
         shell_path(&crate::agent::loop_commands::bound_root_path(context.root)),
+        base,
         change.check_selector()
     )
 }
