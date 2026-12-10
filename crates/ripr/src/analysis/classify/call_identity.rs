@@ -154,6 +154,12 @@ pub(crate) struct CallIdentityMemos {
             crate::analysis::syntax::MacroBindingSite,
         )>,
     >,
+    /// #6900: every binding site in the workspace that may rebind a trusted
+    /// non-returning macro name, for the owner-side return-path gate. Parsed
+    /// once per index; files whose stored candidates rule every name out
+    /// are skipped.
+    pub(super) owner_macro_binding_sites:
+        std::sync::OnceLock<Vec<super::owner_pin::OwnerMacroBindingSite>>,
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
