@@ -35,6 +35,7 @@ use super::{PythonImport, PythonOwner};
 use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -49,6 +50,9 @@ struct PackageExporter<'a> {
     /// The initializer's parsed statements; `None` when its source is
     /// unreadable or unparsable, which fails every re-export closed.
     body: Option<Vec<Stmt>>,
+    /// The nested project holding the initializer, when project-relative
+    /// names are known (#13737).
+    project_root: Option<&'a Path>,
 }
 
 impl PackageExporter<'_> {
@@ -68,6 +72,7 @@ impl PackageExporter<'_> {
 fn package_exporters<'o, 's>(
     owners: &'o [PythonOwner],
     source_of: &impl Fn(&Path) -> Option<&'s str>,
+    project: Option<&'o ProjectNameIndex>,
 ) -> Vec<PackageExporter<'o>> {
     owners
         .iter()
@@ -76,6 +81,7 @@ fn package_exporters<'o, 's>(
             file: &owner.file,
             module_paths: owner_module_paths(&owner.file),
             imports: &owner.imports,
+            project_root: project.and_then(|project| project.project_root_of(&owner.file)),
             body: source_of(&owner.file).and_then(|source| {
                 match parse_module_result(&owner.file, source) {
                     Ok(Mod::Module(module)) => Some(module.body),
@@ -149,7 +155,7 @@ fn apply_with<'s>(
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
     project: Option<&ProjectNameIndex>,
 ) {
-    let exporters = package_exporters(init_owners, &source_of);
+    let exporters = package_exporters(init_owners, &source_of, project);
     let mut star_exports = StarExports {
         source_of,
         declared: HashMap::new(),
@@ -352,7 +358,7 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
             if visited.contains(&exporter.file) || exporter.file == owner.file.as_path() {
                 continue;
             }
-            let spelled = frontier_for(&frontier, exporter.file, project);
+            let spelled = frontier_for(&frontier, exporter, project);
             let reexports = spelled.iter().any(|(paths, source_file)| {
                 exporter.imports.iter().any(|import| {
                     paths.contains(&import.source_module)
@@ -382,26 +388,30 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
 /// [`ProjectNameIndex::absolute_import_names`] admits (`from pkg.core import
 /// limit` in `svc/b/pkg/__init__.py`, #13737). The package's own paths stay
 /// repository-relative; the project pass gives it its project-relative name
-/// under the same root gate.
-fn frontier_for(
-    frontier: &[(Vec<String>, PathBuf)],
-    exporter: &Path,
+/// under the same root gate. An initializer outside every nested project
+/// borrows the frontier unchanged.
+fn frontier_for<'f>(
+    frontier: &'f [(Vec<String>, PathBuf)],
+    exporter: &PackageExporter<'_>,
     project: Option<&ProjectNameIndex>,
-) -> Vec<(Vec<String>, PathBuf)> {
-    frontier
-        .iter()
-        .map(|(paths, file)| {
-            let mut paths = paths.clone();
-            if let Some(project) = project {
-                for name in project.absolute_import_names(file, exporter) {
+) -> Cow<'f, [(Vec<String>, PathBuf)]> {
+    let (Some(project), Some(root)) = (project, exporter.project_root) else {
+        return Cow::Borrowed(frontier);
+    };
+    Cow::Owned(
+        frontier
+            .iter()
+            .map(|(paths, file)| {
+                let mut paths = paths.clone();
+                for name in project.absolute_import_names(file, root) {
                     if !paths.contains(&name) {
                         paths.push(name);
                     }
                 }
-            }
-            (paths, file.clone())
-        })
-        .collect()
+                (paths, file.clone())
+            })
+            .collect(),
+    )
 }
 
 /// Whether the initializer may bind `name` to something other than the

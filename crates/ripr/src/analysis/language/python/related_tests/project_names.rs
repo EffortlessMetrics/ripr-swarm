@@ -168,23 +168,30 @@ impl ProjectNameIndex {
             .map_or(&[], |(_, names)| names.as_slice())
     }
 
-    /// The project-relative names under which the package initializer
-    /// `exporter` may import `file` with an absolute import (`from pkg.core
-    /// import limit` in `svc/b/pkg/__init__.py`, #13737). Both files must sit
-    /// in the same nested project, and no other source file may yield the name
-    /// under any repository- or project-relative path (a repo-root `pkg/core.py`
-    /// or another project's `pkg/core.py`): which one an import loads then
-    /// depends on `sys.path`, so the name identifies neither.
+    /// The nested project root of `file`, when it has one.
+    pub(in crate::analysis::language::python) fn project_root_of(
+        &self,
+        file: &Path,
+    ) -> Option<&Path> {
+        self.names_by_file
+            .get(&normalized_path(file))
+            .map(|(root, _)| root.as_path())
+    }
+
+    /// The project-relative names under which a package initializer of the
+    /// nested project `exporter_root` may import `file` with an absolute import
+    /// (`from pkg.core import limit` in `svc/b/pkg/__init__.py`, #13737).
+    /// `file` must sit in the same project, and no other source file may yield
+    /// the name under any repository- or project-relative path (a repo-root
+    /// `pkg/core.py` or another project's `pkg/core.py`): which one an import
+    /// loads then depends on `sys.path`, so the name identifies neither.
     pub(in crate::analysis::language::python) fn absolute_import_names(
         &self,
         file: &Path,
-        exporter: &Path,
+        exporter_root: &Path,
     ) -> Vec<String> {
         let file_key = normalized_path(file);
-        let (Some((file_root, names)), Some((exporter_root, _))) = (
-            self.names_by_file.get(&file_key),
-            self.names_by_file.get(&normalized_path(exporter)),
-        ) else {
+        let Some((file_root, names)) = self.names_by_file.get(&file_key) else {
             return Vec::new();
         };
         if file_root != exporter_root {
