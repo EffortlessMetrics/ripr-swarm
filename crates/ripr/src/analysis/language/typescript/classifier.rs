@@ -260,8 +260,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         unchanged_shorthand,
     } = credits;
     let owner_name = owner.name.as_str();
-    let length_may_be_kept =
-        super::exact_actual_guard::length_may_be_kept(line_text, changed_fields);
+    let change_facts = super::exact_actual_guard::change_facts(line_text, changed_fields);
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
     // families (ReturnValue / FieldConstruction). All other families keep the
     // pre-guard (always-confirmed) behaviour.
@@ -511,7 +510,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
                     observed,
                     &owner_names,
-                    length_may_be_kept,
+                    change_facts,
                 )
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);

@@ -26,22 +26,95 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
 }
 
+/// What the changed line says about the values the owner moves between.
+/// `ChangeFacts::default()` (both `false`) means unknown, which keeps the
+/// prior reading for the two projections that depend on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ChangeFacts {
+    /// The edit may keep the value's length, so `.length` / `.size` of it is
+    /// no witness. A stringified value's length is always judged collapsing.
+    pub(super) length_may_be_kept: bool,
+    /// The values may be other than booleans, so a boolean coercion (`!`, a
+    /// ternary condition, the left side of `&&`, `Boolean(...)`) can map
+    /// both to the same answer. On a boolean it is lossless.
+    pub(super) coercion_may_collapse: bool,
+}
+
+/// [`ChangeFacts`] for the changed line.
+pub(super) fn change_facts(
+    line_text: &str,
+    changed_fields: &[super::probe_shape::TypeScriptChangedField],
+) -> ChangeFacts {
+    ChangeFacts {
+        length_may_be_kept: length_may_be_kept(line_text, changed_fields),
+        coercion_may_collapse: !values_are_boolean(line_text, changed_fields),
+    }
+}
+
+/// Some changed field's old and new values are boolean literals (the
+/// coercion may read that field, `!f().verbose`), or the returned expression is a boolean literal, a negation or a plain
+/// comparison (no `?`, `&&`, `||`, `??` that could return an operand).
+fn values_are_boolean(
+    line_text: &str,
+    changed_fields: &[super::probe_shape::TypeScriptChangedField],
+) -> bool {
+    let is_bool = |text: &str| matches!(text.trim(), "true" | "false");
+    if !changed_fields.is_empty() {
+        return changed_fields
+            .iter()
+            .any(|field| is_bool(&field.value) && is_bool(&field.old_value));
+    }
+    let masked = ts_mask_literals_and_comments(returned_expression(line_text));
+    let expression = masked.trim();
+    if is_bool(expression) || expression.starts_with('!') {
+        return true;
+    }
+    if ["?", "&&", "||"].iter().any(|op| expression.contains(op)) {
+        return false;
+    }
+    [
+        "===",
+        "!==",
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        " < ",
+        " > ",
+        " instanceof ",
+    ]
+    .iter()
+    .any(|op| expression.contains(op))
+}
+
+/// The expression after `return` (or the whole line), without a trailing
+/// `;` or `,`.
+fn returned_expression(line_text: &str) -> &str {
+    let expression = line_text.trim();
+    expression
+        .strip_prefix("return")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .unwrap_or(expression)
+        .trim()
+        .trim_end_matches([';', ','])
+        .trim_end()
+}
+
 /// `true` when the exact assertion's `actual` expression names the owner and
-/// every occurrence sits in a collapsing projection (module docs).
-/// `length_may_be_kept` says whether the edit can keep the value's length
-/// (see [`length_may_be_kept`]); a stringified value's length always can. An
-/// expression that does not name the owner is left to the other guards.
+/// every occurrence sits in a collapsing projection (module docs), judged
+/// with the changed line's [`ChangeFacts`]. An expression that does not name
+/// the owner is left to the other guards.
 pub(super) fn exact_actual_is_lossy_around_owner(
     actual: &str,
     owner_names: &[&str],
-    length_may_be_kept: bool,
+    facts: ChangeFacts,
 ) -> bool {
     let masked = ts_mask_literals_and_comments(actual);
     let mut names_owner = false;
     for name in owner_names {
         for at in occurrences(&masked, name) {
             names_owner = true;
-            if !occurrence_collapses(masked.as_bytes(), at, at + name.len(), length_may_be_kept) {
+            if !occurrence_collapses(masked.as_bytes(), at, at + name.len(), facts) {
                 return false;
             }
         }
@@ -54,7 +127,7 @@ pub(super) fn exact_actual_is_lossy_around_owner(
 /// returns a string or array literal (`"ab"` to `"cd"`) or pads to a width.
 /// A line that computes a length (`id.slice(1)`), a changed field named
 /// `length` or `size`, and any other expression keep the prior reading.
-pub(super) fn length_may_be_kept(
+fn length_may_be_kept(
     line_text: &str,
     changed_fields: &[super::probe_shape::TypeScriptChangedField],
 ) -> bool {
@@ -69,14 +142,7 @@ pub(super) fn length_may_be_kept(
     if masked.contains(".padStart(") || masked.contains(".padEnd(") {
         return true;
     }
-    let expression = line_text.trim();
-    let expression = expression
-        .strip_prefix("return")
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-        .unwrap_or(expression)
-        .trim()
-        .trim_end_matches([';', ','])
-        .trim_end();
+    let expression = returned_expression(line_text);
     let literal =
         |open: char, close: char| expression.starts_with(open) && expression.ends_with(close);
     literal('"', '"') || literal('\'', '\'') || literal('`', '`') || literal('[', ']')
@@ -141,18 +207,19 @@ enum Sep {
 /// Whether the owner reference at `start..end` of `code` (masked) collapses:
 /// widen it over its receiver chain, postfix reads and value-preserving
 /// wrappers, then read the operator or call around it.
-fn occurrence_collapses(code: &[u8], start: usize, end: usize, length_kept: bool) -> bool {
+fn occurrence_collapses(code: &[u8], start: usize, end: usize, facts: ChangeFacts) -> bool {
+    let coercion = facts.coercion_may_collapse;
     let mut s = extend_receiver_left(code, start);
     let mut e = end;
     let mut stringified = false;
     loop {
-        match extend_postfix(code, e, &mut stringified, length_kept) {
+        match extend_postfix(code, e, &mut stringified, facts.length_may_be_kept) {
             Ok(next) => e = next,
             Err(Collapsed) => return true,
         }
         // Prefix operators.
         if let Some(p) = prev_non_ws(code, s) {
-            if matches!(code[p], b'!' | b'%') {
+            if code[p] == b'%' || (code[p] == b'!' && coercion) {
                 return true;
             }
             if is_ident_byte(code[p]) {
@@ -180,8 +247,9 @@ fn occurrence_collapses(code: &[u8], start: usize, end: usize, length_kept: bool
         };
         let left = last_sep(code, lo, s);
         let right = first_sep(code, e, hi);
-        if matches!(right, Some(Sep::Ordering | Sep::Ternary | Sep::And))
+        if right == Some(Sep::Ordering)
             || left == Some(Sep::Ordering)
+            || (coercion && matches!(right, Some(Sep::Ternary | Sep::And)))
         {
             return true;
         }
@@ -202,7 +270,8 @@ fn occurrence_collapses(code: &[u8], start: usize, end: usize, length_kept: bool
             .unwrap_or_default()
             .trim_start_matches('?');
         if argument
-            && (COLLAPSING_CALLEES.contains(&callee_compact.as_str())
+            && ((COLLAPSING_CALLEES.contains(&callee_compact.as_str())
+                && (coercion || callee_compact != "Boolean"))
                 || (callee_compact.contains('.') && PREDICATE_METHODS.contains(&method)))
         {
             return true;
@@ -610,13 +679,14 @@ fn continues_across_newline(bytes: &[u8], at: usize) -> bool {
 /// (`const ok = f(1) > 0`). An initializer the reader could not close keeps
 /// the prior reading (the alias still holds the owner), since judging a
 /// misread extent could demote a discriminating test. An alias carries no
-/// changed-line context, so its `.length` is judged as a length the edit moves.
+/// changed-line context, so the context-dependent projections (`.length`, a
+/// boolean coercion) keep the prior reading there.
 pub(super) fn initializer_is_lossy_around_owner(
     rhs: &str,
     complete: bool,
     owner_names: &[&str],
 ) -> bool {
-    complete && exact_actual_is_lossy_around_owner(rhs, owner_names, false)
+    complete && exact_actual_is_lossy_around_owner(rhs, owner_names, ChangeFacts::default())
 }
 
 /// Byte offsets of whole-identifier occurrences of `name` in `text`.
@@ -636,8 +706,17 @@ fn occurrences(text: &str, name: &str) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::ChangeFacts;
+
+    /// A numeric edit (`n + 1` to `n + 2`): coercions may collapse, the
+    /// length moves.
+    const NUMERIC: ChangeFacts = ChangeFacts {
+        length_may_be_kept: false,
+        coercion_may_collapse: true,
+    };
+
     fn lossy(actual: &str, owners: &[&str]) -> bool {
-        super::exact_actual_is_lossy_around_owner(actual, owners, false)
+        super::exact_actual_is_lossy_around_owner(actual, owners, NUMERIC)
     }
 
     /// Review of #18386: each of these distinguishes `n + 1` from `n + 2` (or
@@ -723,8 +802,12 @@ mod tests {
 
     #[test]
     fn length_collapses_only_when_the_edit_may_keep_it() {
+        let kept = ChangeFacts {
+            length_may_be_kept: true,
+            ..NUMERIC
+        };
         let lossy_kept =
-            |actual: &str| super::exact_actual_is_lossy_around_owner(actual, &["score"], true);
+            |actual: &str| super::exact_actual_is_lossy_around_owner(actual, &["score"], kept);
         assert!(lossy_kept("score(1).length"));
         assert!(lossy_kept("score(1)?.length"));
         assert!(lossy_kept("score(1)!.length"));
@@ -752,6 +835,36 @@ mod tests {
         assert!(!lossy_init(" await score(1)\n expect(ok)"));
         assert!(!lossy_init(" score(1);"));
         assert_eq!(extent(" 1\n expect(a)").0, " 1");
+    }
+
+    #[test]
+    fn a_boolean_coercion_of_a_boolean_value_is_lossless() {
+        let boolean = ChangeFacts {
+            coercion_may_collapse: false,
+            ..NUMERIC
+        };
+        for actual in [
+            "!score(1)",
+            "!f().verbose",
+            "score(1) ? 1 : 0",
+            "Boolean(score(1))",
+        ] {
+            assert!(
+                !super::exact_actual_is_lossy_around_owner(actual, &["score", "f"], boolean),
+                "{actual}"
+            );
+        }
+        assert!(super::exact_actual_is_lossy_around_owner(
+            "typeof score(1)",
+            &["score"],
+            boolean
+        ));
+        let facts = |line: &str| super::change_facts(line, &[]).coercion_may_collapse;
+        assert!(!facts("  return true;"));
+        assert!(!facts("  return n > 1;"));
+        assert!(!facts("  return !ready;"));
+        assert!(facts("  return n > 1 ? a : b;"));
+        assert!(facts("  return n + 2;"));
     }
 
     #[test]
