@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classify/flow/tests.rs::flow_effect_kind_parses_each_effect_and_preserves_precedence",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::side_effect_flow_names_event_state_persistence_log_and_config_sinks",
+]
+fixtures = ["fixtures/flow_effect_sink_kinds"]
