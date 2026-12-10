@@ -37,7 +37,7 @@ use super::related_tests::{
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
-use super::table_reads::unsafe_table_uses;
+use super::table_reads::unsafe_table_uses_iterated;
 use super::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 
@@ -57,7 +57,7 @@ pub(super) fn table_readers<'o>(
         return Vec::new();
     };
     let text = SourceText::new(source);
-    let Some(table) = module
+    let Some((table, first_line)) = module
         .body
         .iter()
         .find_map(|stmt| table_name_at(&text, stmt, line))
@@ -67,16 +67,14 @@ pub(super) fn table_readers<'o>(
     if !ModuleBindingFacts::of(source, &module.body).bound_once(&table) {
         return Vec::new();
     }
-    // The same hostile-write guards the exact-value evaluator applies: another
-    // file or test that may rebind, mutate or reflectively reach the table
-    // makes any reader's view of it unknown.
-    if owner.foreign_writes.may_rebind(&table, &owner.file)
-        || owner.foreign_writes.may_mutate_table(&table, &owner.file)
-        || owner.foreign_writes.reflection_elsewhere()
+    // A file or test that rebinds, writes or names the table can change what
+    // any reader sees. A reflective file elsewhere that never names it does
+    // not: reach is still real, and the finding stays weak.
+    if owner.foreign_writes.may_rewrite_named(&table, &owner.file)
         || REFLECTIVE_SPELLINGS
             .iter()
             .any(|spelling| mentions_identifier(source, spelling))
-        || !unsafe_table_uses(source, &|word| word == table, Some(line)).is_empty()
+        || !unsafe_table_uses_iterated(source, &|word| word == table, Some(first_line)).is_empty()
         || all_tests
             .iter()
             .any(|test| test.constant_rebinding.attributes.contains(&table))
@@ -105,7 +103,7 @@ pub(super) fn table_readers<'o>(
 }
 
 /// The name a literal table statement binds when `line` falls inside it.
-fn table_name_at(text: &SourceText<'_>, stmt: &Stmt, line: usize) -> Option<String> {
+fn table_name_at(text: &SourceText<'_>, stmt: &Stmt, line: usize) -> Option<(String, usize)> {
     let (target, value) = match stmt {
         Stmt::Assign(assign) => match assign.targets.as_slice() {
             [target] => (target, assign.value.as_ref()),
@@ -127,7 +125,7 @@ fn table_name_at(text: &SourceText<'_>, stmt: &Stmt, line: usize) -> Option<Stri
     }
     let first = line_for_range_start(text, stmt.range());
     let last = line_for_range_end(text, stmt.range());
-    (first <= line && line <= last).then(|| name.id.to_string())
+    (first <= line && line <= last).then(|| (name.id.to_string(), first))
 }
 
 /// Whether a function's own scope loads the bare name `table` without binding

@@ -89,6 +89,36 @@ pub(super) fn unsafe_table_uses_lexed(
     watched: &dyn Fn(&str) -> bool,
     defining_line: Option<usize>,
 ) -> BTreeSet<String> {
+    unsafe_table_uses_with(source, lexed, watched, defining_line, false)
+}
+
+/// [`unsafe_table_uses`] for a table that functions may also iterate or test
+/// membership in (`for row in NAME`, `x in NAME`, #16975): `in NAME` followed
+/// by no attribute access is a read that cannot mutate or alias the table, and
+/// `insert`, `append` and `extend` only add rows, so an existing row is still
+/// the value a reader sees (an added row may shadow it, which keeps a reached
+/// edit weak, never exposed).
+pub(super) fn unsafe_table_uses_iterated(
+    source: &str,
+    watched: &dyn Fn(&str) -> bool,
+    defining_line: Option<usize>,
+) -> BTreeSet<String> {
+    unsafe_table_uses_with(
+        source,
+        &LexedSource::new(source),
+        watched,
+        defining_line,
+        true,
+    )
+}
+
+fn unsafe_table_uses_with(
+    source: &str,
+    lexed: &LexedSource,
+    watched: &dyn Fn(&str) -> bool,
+    defining_line: Option<usize>,
+    iteration_is_read: bool,
+) -> BTreeSet<String> {
     if !lexed.complete {
         return all_mentioned(source, watched);
     }
@@ -105,6 +135,7 @@ pub(super) fn unsafe_table_uses_lexed(
             &tokens[start..end],
             watched,
             defining_line,
+            iteration_is_read,
             &mut unsafe_names,
         );
         start = end + 1;
@@ -125,6 +156,7 @@ fn scan_line(
     line: &[(Tok, usize, usize)],
     watched: &dyn Fn(&str) -> bool,
     defining_line: Option<usize>,
+    iteration_is_read: bool,
     unsafe_names: &mut BTreeSet<String>,
 ) {
     let imports = matches!(line.first(), Some((Tok::From | Tok::Import, _, _)));
@@ -161,10 +193,19 @@ fn scan_line(
             && matches!(next, Some(Tok::Equal | Tok::Colon))
         {
             true
+        } else if iteration_is_read
+            && index > 0
+            && matches!(line.get(index - 1), Some((Tok::In, _, _)))
+            && !matches!(next, Some(Tok::Dot | Tok::Lsqb | Tok::Lpar | Tok::Equal))
+        {
+            true
         } else if matches!(next, Some(Tok::Dot)) {
             matches!(
                 (line.get(index + 2), line.get(index + 3)),
-                (Some((Tok::Name { name: method }, _, _)), Some((Tok::Lpar, _, _))) if method.as_str() == "get"
+                (Some((Tok::Name { name: method }, _, _)), Some((Tok::Lpar, _, _)))
+                    if method.as_str() == "get"
+                        || (iteration_is_read
+                            && matches!(method.as_str(), "insert" | "append" | "extend"))
             )
         } else if matches!(next, Some(Tok::Lsqb)) {
             // A method call on the subscripted value (`NAME[k].append(x)`)

@@ -1576,6 +1576,17 @@ impl ForeignWrites {
         CODE_SLOTS.iter().any(|slot| self.attributes.contains(slot))
     }
 
+    /// The table-specific part of [`Self::may_mutate_table`]: another file
+    /// rebinds, writes or names `name` reflectively. Unlike it, a reflective
+    /// file elsewhere in the workspace does not count, so a reach-only
+    /// consumer (#16975) is not disabled by an unrelated reflective file.
+    pub(super) fn may_rewrite_named(&self, name: &str, module_file: &Path) -> bool {
+        self.may_rebind(name, module_file)
+            || self.reflective_opaque
+            || self.table_unsafe.contains(name)
+            || self.reflective_words.contains(name)
+    }
+
     /// Whether another file may change the contents of the dict-literal
     /// constant `name` of the module at `module_file` in place, or alias it.
     pub(super) fn may_mutate_table(&self, name: &str, module_file: &Path) -> bool {
