@@ -110,7 +110,7 @@ fn fixture_parses_the_intended_owners() {
         (VALIDATE_LINE, "zero interval"),
         (LABEL_LINE, "toUpperCase"),
         (DRAIN_LINE, "size > 10"),
-        (CHECK_LINE, "negative"),
+        (CHECK_LINE, "size < 0"),
         (CLAMP_LINE, "value < 1"),
     ] {
         assert!(
