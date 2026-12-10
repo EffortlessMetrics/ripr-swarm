@@ -471,11 +471,38 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     after: &str,
     tests: &[&TestSummary],
 ) -> Option<InvisibilityReason> {
+    change_is_invisible_at_receiver_discriminants(owner, before, after, tests, None)
+}
+
+/// [`change_is_invisible_to_every_assertion`], also reading a method that
+/// uses its receiver only as `*self as <int>` when `discriminants` carries
+/// its self enum's declared discriminants (#17347): each `Type::Variant.name()`
+/// call is folded at that variant's discriminant. See [`enum_cast_receiver`].
+pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    discriminants: Option<&ReceiverDiscriminants>,
+) -> Option<InvisibilityReason> {
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
         return None;
     }
     let baseline = current.replacen(after, before, 1);
+    // #17347: a receiver used only as its discriminant is one integer
+    // parameter; both versions must read that way or neither does.
+    let discriminant_forms = discriminants.and_then(|discriminants| {
+        let current = enum_cast_receiver::discriminant_function(current, discriminants)?;
+        let baseline = enum_cast_receiver::discriminant_function(&baseline, discriminants)?;
+        Some((discriminants, current, baseline))
+    });
+    let (discriminants, current, baseline) = match &discriminant_forms {
+        Some((discriminants, current, baseline)) => {
+            (Some(*discriminants), current.as_str(), baseline.clone())
+        }
+        None => (None, current, baseline),
+    };
     // An owner whose whole body is one shared constructor around the changed
     // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
     // the payloads are equal, so the equality reading folds the payloads
@@ -508,7 +535,18 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         current_fold.with_operand_range(bool_operand_range),
         baseline_fold.with_operand_range(bool_operand_range),
     );
-    if !versions_differ_on_small_inputs(&current_fold, &baseline_fold) {
+    let versions_differ = match discriminants {
+        // #17347: a receiver's inputs are its variants, so the change must
+        // differ at a declared discriminant, not merely at some integer.
+        Some(discriminants) => discriminants.values().any(|value| {
+            matches!(
+                (current_fold.at(None, &[value]), baseline_fold.at(None, &[value])),
+                (Some(changed), Some(unchanged)) if changed != unchanged
+            )
+        }),
+        None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
+    };
+    if !versions_differ {
         return None;
     }
     // A related test that never names the owner exercises it through no call
@@ -551,6 +589,8 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         let mut equality_assertions = Vec::new();
         for oracle in &test.assertions {
             match relational_assertion(&oracle.text, &owner.name) {
+                // #17347: a relational assertion is not read at a variant.
+                Some(_) if discriminants.is_some() => return None,
                 Some(relational) => {
                     if !relational.truth_unchanged(current, &baseline) {
                         return None;
@@ -598,6 +638,11 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
             // (`block_on(owner(..))`), so reading through it can only
             // withhold credit, never grant it.
             let read = match self_type.filter(|_| current_fold.has_receiver()) {
+                _ if discriminants.is_some() => discriminants
+                    .and_then(|discriminants| {
+                        discriminants.variant_call_argument(actual, &owner.name)
+                    })
+                    .map(|value| (None, vec![value.to_string()])),
                 Some(self_type) => literal_receiver_call(actual, self_type, &owner.name)
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
@@ -2326,6 +2371,8 @@ impl FoldPlan {
 mod branch_index;
 mod branch_line;
 mod call_wrapper_peel;
+mod enum_cast_receiver;
+pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
