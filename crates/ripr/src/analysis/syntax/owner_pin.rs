@@ -8099,7 +8099,9 @@ fn for_each_table(
         return None;
     }
     // Macro arguments are token trees, not parsed expressions, so an early
-    // exit inside `assert_eq!(..)` is only visible as a token.
+    // exit inside `assert_eq!(..)` is only visible as a token. A process
+    // exit (`exit`, `abort`, any `process` path) after the first row's
+    // assertion would end the test before the other rows run.
     if body.syntax().descendants_with_tokens().any(|element| {
         matches!(
             element.kind(),
@@ -8110,7 +8112,10 @@ fn for_each_table(
                 | ra_ap_syntax::SyntaxKind::YIELD_KW
                 | ra_ap_syntax::SyntaxKind::PIPE
                 | ra_ap_syntax::SyntaxKind::PIPE2
-        )
+        ) || element.as_token().is_some_and(|token| {
+            token.kind() == ra_ap_syntax::SyntaxKind::IDENT
+                && matches!(token.text(), "exit" | "abort" | "process")
+        })
     }) {
         return None;
     }
@@ -9566,6 +9571,9 @@ mod binding_free_index_tests;
 
 #[cfg(test)]
 mod closure_invocation_tests;
+
+#[cfg(test)]
+mod for_each_table_tests;
 
 #[cfg(test)]
 mod skipping_table_tests;
