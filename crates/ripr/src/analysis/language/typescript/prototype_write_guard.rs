@@ -44,7 +44,12 @@ const READ_ONLY_CALLEES: [&str; 13] = [
 ];
 
 /// Module specifiers that bind `assert` to Node's assertion module.
-const ASSERT_MODULES: [&str; 4] = ["assert", "node:assert", "assert/strict", "node:assert/strict"];
+const ASSERT_MODULES: [&str; 4] = [
+    "assert",
+    "node:assert",
+    "assert/strict",
+    "node:assert/strict",
+];
 
 /// `true` when `source` writes members through a prototype-shaped target in a
 /// form that names no member.
