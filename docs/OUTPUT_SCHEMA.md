@@ -11501,13 +11501,13 @@ Field contract:
   only then) counts the seams that stage did not evaluate, a warning and the
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
-  reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. `run_receipt.reusable_cache_identity` is a string only when the
+  reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
+  scoped review as full-repo evidence. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
   limitation and a non-claim, and a `warnings` entry says the guidance is not
-  bound to that commit (#19023). This makes the report useful on large repos without representing the
-  scoped review as full-repo evidence. Gap-ledger rendering emits `scope =
+  bound to that commit (#19023). Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord
   count in `classified_seams_considered`, and the
