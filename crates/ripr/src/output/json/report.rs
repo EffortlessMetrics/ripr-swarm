@@ -432,7 +432,9 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"analysis_scope\": {\n");
         field(&mut out, 2, "scope", "diff", true);
         field(&mut out, 2, "run_status", &scope.run_status, true);
-        field(&mut out, 2, "basis", "rust_partial_diff_budget", true);
+        // #17796: the partial-selection budget is language-neutral, so the basis
+        // names no language (it once said `rust_` on Python and TypeScript runs).
+        field(&mut out, 2, "basis", "partial_diff_budget", true);
         out.push_str("    \"downstream_consumable\": false,\n");
         field(
             &mut out,
@@ -700,7 +702,7 @@ pub(crate) fn render_with_config(
     } else {
         &output.findings
     };
-    let finding_alignment = finding_alignment::report_for_findings(aligned_findings);
+    let finding_alignment = finding_alignment::report_for_findings(&output.root, aligned_findings);
     if let Some(report) = finding_alignment.as_ref() {
         out.push_str(",\n");
         out.push_str("  \"finding_alignment\": ");
@@ -952,12 +954,15 @@ fn finding_json_with_config_and_counts(
             true,
         );
         canonical_gap_json(out, gap, indent + 1, true);
-    } else if finding.language == Some(LanguageId::TypeScript)
-        && finding.id.starts_with("probe:")
+    } else if matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.id.starts_with("probe:")
         && finding.id.contains(":typescript_preview:")
         && typescript_preview_card(finding).is_some()
     {
-        // TypeScript preview findings carry no `FindingCanonicalGap`, but
+        // TypeScript-family preview findings (TypeScript and JavaScript,
+        // #17343) carry no `FindingCanonicalGap`, but
         // `ripr agent repair --gap-id` and the human output already name the
         // gap; state the same content-addressed id (the shared derivation
         // `ripr agent` consumers re-derive) so machine consumers need not

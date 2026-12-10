@@ -1465,7 +1465,7 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         )
     };
     page.line(format!(
-        "- **Real mutants disagree with \"no test would notice\".** Of {} mutants on seams ripr called ungripped, real mutation testing caught {} that ripr said nothing would catch; ripr agreed on {}. {example_note}",
+        "- **How real mutants compare.** Of {} mutants on seams ripr called ungripped, real mutation testing caught {} that ripr said nothing would catch; ripr agreed on {}. {example_note}",
         agree + false_gap,
         false_gap,
         agree,
