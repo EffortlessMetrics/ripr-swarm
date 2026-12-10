@@ -252,6 +252,11 @@ impl ByteSize {
         self.0
     }
 
+    /// Returns true when the size is at least one kibibyte.
+    pub const fn is_at_least_kib(&self) -> bool {
+        self.0 >= KIB
+    }
+
     /// Returns byte count as kilobytes.
     #[inline(always)]
     pub fn as_kb(&self) -> f64 {
@@ -578,6 +583,12 @@ mod core_tests {
             core::iter::empty::<ByteSize>().sum::<ByteSize>(),
             ByteSize::b(0)
         );
+    }
+
+    #[test]
+    fn is_at_least_kib_boundary() {
+        assert!(!ByteSize::b(1023).is_at_least_kib());
+        assert!(ByteSize::b(1024).is_at_least_kib());
     }
 
     #[test]
