@@ -1349,7 +1349,21 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`)
+  `functools`; Django template-library registrations `register.filter`,
+  `register.simple_tag`, `register.simple_block_tag`, `register.inclusion_tag`
+  and `register.tag`, bare or called, are not this limit on a module-level
+  function when `register` is bound once to `template.Library()` from
+  `from django import template` or to `Library()` from
+  `from django.template import Library`, because they return the function
+  unchanged (#18099). A pydantic validator (`field_validator`,
+  `model_validator`, `validator`, `root_validator` on a class method) keeps the
+  limit, is reached by a test that builds its model (`Model(...)` or a
+  validating class method such as `Model.model_validate(...)`) as
+  `constructor_call` reach evidence, and names the model-construction next
+  step; a view or permission decorator (`login_required`, `*_required`,
+  `require_*`, `csrf_exempt`, `authorize`, `admins_only` and similar) keeps the
+  limit and names a request-client next step instead of calling the
+  undecorated function)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site)
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed

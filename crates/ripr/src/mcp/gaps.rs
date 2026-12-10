@@ -563,6 +563,10 @@ pub(crate) struct GapItem {
     /// finding's probe family (`describe_for_family`), so the MCP reason cannot
     /// drift from them (#11821).
     static_limit_reason: Option<String>,
+    /// The producer limit's next step, specific to the finding when its
+    /// missing lines record a Python cause the human section also reads
+    /// (`python_static_limit_guidance`, #18099).
+    static_limit_recovery: Option<&'static str>,
     /// Whether the finding's probe family is `predicate`, captured for the
     /// terminal-static-limit marker (#11622).
     predicate_family: bool,
@@ -699,9 +703,16 @@ impl GapItem {
             predicate_family: finding.probe.family == crate::domain::ProbeFamily::Predicate,
             static_limit: finding.static_limit_kind,
             proof_harness_only: finding.is_proof_harness_only(),
-            static_limit_reason: finding
-                .static_limit_kind
-                .map(|kind| kind.describe_for_family(&finding.probe.family).into_owned()),
+            static_limit_reason: finding.static_limit_kind.map(|kind| {
+                crate::domain::python_static_limit_guidance(&finding.missing).map_or_else(
+                    || kind.describe_for_family(&finding.probe.family).into_owned(),
+                    |(cause, _)| cause.to_string(),
+                )
+            }),
+            static_limit_recovery: finding.static_limit_kind.map(|kind| {
+                crate::domain::python_static_limit_guidance(&finding.missing)
+                    .map_or_else(|| kind.next_step(), |(_, next)| next)
+            }),
         })
     }
 
@@ -740,7 +751,7 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": kind.next_step(),
+            "recovery": self.static_limit_recovery.unwrap_or_else(|| kind.next_step()),
         }))
     }
 
@@ -782,7 +793,7 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": kind.next_step(),
+                "recovery": self.static_limit_recovery.unwrap_or_else(|| kind.next_step()),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,
