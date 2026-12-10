@@ -422,7 +422,7 @@ fn ripr_repair_start_does_not_repeat_the_summary_in_the_card() -> TestResult {
         "Repair brief for this gap",
         "  Ready to repair. The repair has started and is waiting for your test.",
         "  Files you may change: ",
-        "  Done when: ",
+        "  Done when: the new test passes and `ripr check` reports no test gap for it.",
     ] {
         assert!(stdout.contains(kept), "stdout lost `{kept}`:\n{stdout}");
     }
