@@ -58,13 +58,20 @@ fn blueprint_prefixes(
             let Expr::Call(call) = assign.value.as_ref() else {
                 return None;
             };
+            // The callee's name must hold its flask import when the call
+            // runs: a second binding (`from mylib import Blueprint`, or
+            // `flask = ...`) may win at runtime.
+            let unrebound = |name: &str| !module_rebound_names.iter().any(|rebound| rebound == name);
             let is_blueprint = match call.func.as_ref() {
                 Expr::Name(name) => {
-                    name.id.as_str() == "Blueprint" && imports_flask(statements, true)
+                    name.id.as_str() == "Blueprint"
+                        && unrebound("Blueprint")
+                        && imports_flask(statements, true)
                 }
                 Expr::Attribute(attribute) => {
                     attribute.attr.as_str() == "Blueprint"
                         && matches!(attribute.value.as_ref(), Expr::Name(module) if module.id.as_str() == "flask")
+                        && unrebound("flask")
                         && imports_flask(statements, false)
                 }
                 _ => false,
@@ -103,13 +110,17 @@ fn joined(prefix: &str, path: &str) -> String {
 
 /// Whether the module binds `Blueprint` from `flask` (`from flask import
 /// Blueprint`, unaliased) or imports `flask` itself, as the call spells it.
+/// Only an absolute import names the Flask package: `from .flask import
+/// Blueprint` stores the same module name with a nonzero level and reads a
+/// project-local module.
 fn imports_flask(statements: &[Stmt], bare: bool) -> bool {
     statements.iter().any(|statement| match statement {
         Stmt::ImportFrom(import) if bare => {
-            import
-                .module
-                .as_ref()
-                .is_some_and(|module| module.as_str() == "flask")
+            import.level.is_none_or(|level| level.to_u32() == 0)
+                && import
+                    .module
+                    .as_ref()
+                    .is_some_and(|module| module.as_str() == "flask")
                 && import.names.iter().any(|alias| {
                     alias.name.as_str() == "Blueprint"
                         && alias

@@ -55,6 +55,27 @@ fn an_unreadable_blueprint_keeps_the_decorator_path() {
         ),
         // Keyword forwarding.
         AUTH.replace("url_prefix=\"/auth\"", "url_prefix=\"/auth\", **opts"),
+        // A relative import names a project-local `flask` module.
+        AUTH.replace(
+            "from flask import Blueprint\n",
+            "from .flask import Blueprint\n",
+        ),
+        AUTH.replace(
+            "from flask import Blueprint\n",
+            "from ..flask import Blueprint\n",
+        ),
+        // `Blueprint` bound again after the flask import: the later binding
+        // is what the call reads.
+        AUTH.replace(
+            "from flask import request\n",
+            "from flask import request\nfrom mylib import Blueprint\n",
+        ),
+        // The `flask` module name rebound before `flask.Blueprint(...)` runs.
+        AUTH.replace(
+            "from flask import Blueprint\n",
+            "import flask\nflask = other\n",
+        )
+        .replace("bp = Blueprint(", "bp = flask.Blueprint("),
     ] {
         assert_eq!(
             route_paths(&source),

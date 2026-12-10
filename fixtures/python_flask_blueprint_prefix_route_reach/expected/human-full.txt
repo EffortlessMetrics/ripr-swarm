@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `register`; relation is uncertain
-  - infection unknown: Static limit `missing_import_graph` prevents a safe Python infection claim
-  - propagation unknown: Static limit `missing_import_graph` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (imports not followed) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Static limit `missing_import_graph` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (imports not followed) prevents a safe Python discriminator claim
   - related test tests/test_auth.py:11 test_register_requires_username uses no oracle
 
 Weakness
-  - Static limit `missing_import_graph`: related test `test_register_requires_username` calls the route of `register` through a request client whose application the Python preview adapter does not resolve (a fixture it cannot read, a factory-built app, an app defined in the test or a router included elsewhere); it does not build an import graph through them. Build the client over the application the route is registered on, or inspect which application the test exercises
+  - Analysis limit (imports not followed): related test `test_register_requires_username` calls the route of `register` through a request client whose application the Python preview adapter does not resolve (a fixture it cannot read, a factory-built app, an app defined in the test or a router included elsewhere); it does not build an import graph through them. Build the client over the application the route is registered on, or inspect which application the test exercises
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

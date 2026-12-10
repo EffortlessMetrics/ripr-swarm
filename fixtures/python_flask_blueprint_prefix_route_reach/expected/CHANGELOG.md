@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_flask_blueprint_prefix_route_reach (2)
+
+Reason:
+RIPR-SPEC-0238: re-bless after main reworded the analysis-limit line (#17477)
+
+Command:
+`cargo xtask goldens bless python_flask_blueprint_prefix_route_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
