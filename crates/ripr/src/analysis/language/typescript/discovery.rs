@@ -248,23 +248,24 @@ pub(crate) fn visit_workspace_with_changed_paths(
     let mut truncated = false;
     let mut skipped_links = 0usize;
     let mut alias_links: Vec<PathBuf> = Vec::new();
-    // Descending path components reproduce sorted-name LIFO DFS within each
-    // priority. An unrelated sibling under a changed ancestor therefore keeps
-    // its old position relative to unrelated subtrees elsewhere in the tree.
-    #[derive(Eq, Ord, PartialEq, PartialOrd)]
-    enum DirectoryPriority {
-        Ordinary,
-        Adjacent,
-        ChangedAncestor,
-    }
-    let mut pending =
-        std::collections::BinaryHeap::from([(DirectoryPriority::Ordinary, root.to_path_buf())]);
-    while let Some((_, dir)) = pending.pop() {
+    let mut preferred = std::collections::BinaryHeap::from([(true, root.to_path_buf())]);
+    let mut ordinary = Vec::new();
+    let mut ordinary_order_restored = changed_parents.is_empty();
+    while let Some(dir) = preferred.pop().map(|(_, dir)| dir).or_else(|| {
+        // Preferred ancestors can each leave unrelated siblings waiting.
+        // Restore normal descending-path DFS once, then keep its LIFO stack.
+        if !ordinary_order_restored {
+            ordinary.sort_unstable();
+            ordinary_order_restored = true;
+        }
+        ordinary.pop()
+    }) {
         // A direct child of the containing directory can hold adjacent tests or
         // modules. Visit those children after all changed paths, one level only.
-        let is_changed_parent = dir
-            .strip_prefix(root)
-            .is_ok_and(|p| changed_parents.contains(p));
+        let is_changed_parent = !ordinary_order_restored
+            && dir
+                .strip_prefix(root)
+                .is_ok_and(|p| changed_parents.contains(p));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -337,14 +338,12 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 {
                     continue;
                 }
-                let priority = if ancestors.contains(relative) {
-                    DirectoryPriority::ChangedAncestor
-                } else if is_changed_parent {
-                    DirectoryPriority::Adjacent
+                let is_changed_ancestor = !ordinary_order_restored && ancestors.contains(relative);
+                if is_changed_ancestor || is_changed_parent {
+                    preferred.push((is_changed_ancestor, path));
                 } else {
-                    DirectoryPriority::Ordinary
-                };
-                pending.push((priority, path));
+                    ordinary.push(path);
+                }
             } else if file_type.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
