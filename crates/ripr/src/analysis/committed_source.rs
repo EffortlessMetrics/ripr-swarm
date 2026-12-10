@@ -655,9 +655,10 @@ pub(crate) const SNAPSHOT_PARENT_LIMIT: usize = 16;
 
 fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, CoreError> {
     let bytes = git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?;
-    let prefix = String::from_utf8(bytes).map_err(|_| {
-        "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix"
-            .to_string()
+    let prefix = String::from_utf8(bytes).map_err(|error| {
+        format!(
+            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix: {error}"
+        )
     })?;
     Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
 }
