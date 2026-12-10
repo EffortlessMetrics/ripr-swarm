@@ -293,7 +293,10 @@ existing rules and limits.
   computed root key built at run time (`["pro" + "jects"]`) refuses: its
   final key cannot be established without evaluating the expression. A config above the
   repository boundary is not read.
-- A `preset:` option that is not a plain `ts-jest` preset refuses (#10139).
+- An unread `preset` in the exported Jest config or the `jest` object in
+  `package.json` withholds strong snapshot credit. The known `ts-jest`
+  presets retain credit. Unrelated objects and transform options do not
+  choose the Jest preset (#9940, #10139).
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a

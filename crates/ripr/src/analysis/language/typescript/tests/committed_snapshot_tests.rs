@@ -2718,3 +2718,91 @@ fn wrapped_commonjs_exports_track_destructured_config_writes() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn snapshot_preset_must_be_known_on_the_exported_jest_config() -> Result<(), String> {
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (file, text, expected) in [
+        (
+            "jest.config.cjs",
+            "module.exports = {preset:'custom-project'};",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.js",
+            "module.exports = {['preset']:'./private-preset.js'};",
+            OracleStrength::Medium,
+        ),
+        (
+            "unit-jest.config.ts",
+            "const c = {preset: selectPreset()}; export default c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; c.preset = './custom'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; c.preset += 'ts-jest'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.json",
+            r#"{"preset":"custom-project"}"#,
+            OracleStrength::Medium,
+        ),
+        (
+            "package.json",
+            r#"{"jest":{"preset":"custom-project"}}"#,
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {preset:'ts-jest'};",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; c.preset = 'ts-jest'; module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {transform: {preset:'custom-project'}};",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const unrelated = {preset:'custom-project'}; module.exports = {};",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.json",
+            r#"{"preset":"ts-jest"}"#,
+            OracleStrength::Strong,
+        ),
+        (
+            "package.json",
+            r#"{"jest":{"preset":"ts-jest"},"scripts":{"preset":"custom-project"}}"#,
+            OracleStrength::Strong,
+        ),
+        (
+            "vitest.config.ts",
+            "export default {preset:'custom-project'};",
+            OracleStrength::Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-root-preset",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    Ok(())
+}

@@ -3,7 +3,7 @@ use super::*;
 /// Admit the exported config's construction, rather than assuming the first
 /// object literal in a merged call is the complete config (#9940). This is a
 /// bounded source reader, not execution of arbitrary JavaScript.
-pub(super) fn exported_config_is_unread(text: &str) -> bool {
+pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
     use oxc_ast_visit::{Visit, walk};
 
     fn export_member(object: &Expression<'_>, key: &str) -> bool {
@@ -61,6 +61,11 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
         )
     }
 
+    fn literal_preset_is_known(value: &Expression<'_>) -> bool {
+        matches!(value.get_inner_expression(), Expression::StringLiteral(literal)
+            if is_known_non_relocating_preset(literal.value.as_str()))
+    }
+
     fn known_wrapper(program: &oxc_ast::ast::Program<'_>, name: &str) -> bool {
         program.body.iter().any(|statement| {
             let Statement::ImportDeclaration(import) = statement else { return false; };
@@ -78,6 +83,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
         expression: &Expression<'_>,
         program: &oxc_ast::ast::Program<'_>,
         bindings: &mut Vec<String>,
+        jest: bool,
     ) -> bool {
         match expression.get_inner_expression() {
             Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
@@ -88,16 +94,19 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
                 // Only the runner's `test` subsection is another config.
                 // Transform maps and other nested data remain opaque values.
                 (!property.computed || key.is_some())
+                    && (!jest
+                        || key.as_deref() != Some("preset")
+                        || literal_preset_is_known(&property.value))
                     && (key.as_deref() != Some("test")
-                        || plain_config(&property.value, program, bindings))
+                        || plain_config(&property.value, program, bindings, false))
             }),
-            Expression::Identifier(id) => plain_binding(id.name.as_str(), program, bindings),
+            Expression::Identifier(id) => plain_binding(id.name.as_str(), program, bindings, jest),
             Expression::CallExpression(call) => {
                 matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if known_wrapper(program, id.name.as_str()))
                     && call.arguments.len() == 1
                     && call.arguments[0]
                         .as_expression()
-                        .is_some_and(|argument| plain_config(argument, program, bindings))
+                        .is_some_and(|argument| plain_config(argument, program, bindings, jest))
             }
             _ => false,
         }
@@ -107,6 +116,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
         name: &str,
         program: &oxc_ast::ast::Program<'_>,
         bindings: &mut Vec<String>,
+        jest: bool,
     ) -> bool {
         if bindings.iter().any(|seen| seen == name) || bindings.len() >= 32 {
             return false;
@@ -129,7 +139,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
             && declaration
                 .init
                 .as_ref()
-                .is_some_and(|initializer| plain_config(initializer, program, bindings))
+                .is_some_and(|initializer| plain_config(initializer, program, bindings, jest))
     }
 
     fn config_receiver(expression: &Expression<'_>, bindings: &[String]) -> bool {
@@ -156,12 +166,13 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
         bindings: &[String],
     ) -> bool {
         let mut resolved = bindings.to_vec();
-        plain_config(expression, program, &mut resolved) && resolved.len() == bindings.len()
+        plain_config(expression, program, &mut resolved, false) && resolved.len() == bindings.len()
     }
 
     struct Writes<'p, 'a> {
         program: &'p oxc_ast::ast::Program<'a>,
         bindings: Vec<String>,
+        jest: bool,
         unread: bool,
     }
     impl Writes<'_, '_> {
@@ -205,6 +216,9 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
             config_receiver(object, &self.bindings)
                 && key.map_or(!harmless_key, |key| {
                     override_key(key)
+                        || (self.jest
+                            && key == "preset"
+                            && !value.is_some_and(literal_preset_is_known))
                         || (key == "test"
                             && !value.is_some_and(|value| {
                                 plain_write(value, self.program, &self.bindings)
@@ -277,7 +291,11 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
             &mut self,
             assignment: &oxc_ast::ast::AssignmentExpression<'a>,
         ) {
-            self.unread |= self.target_is_unread(&assignment.left, Some(&assignment.right));
+            self.unread |= self.target_is_unread(
+                &assignment.left,
+                (assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign)
+                    .then_some(&assignment.right),
+            );
             walk::walk_assignment_expression(self, assignment);
         }
         fn visit_for_statement_left(&mut self, left: &oxc_ast::ast::ForStatementLeft<'a>) {
@@ -301,8 +319,8 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
         }
     }
     // Runner JSON configs have no exported expression to follow.
-    if serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| value.is_object()) {
-        return false;
+    if let Ok(serde_json::Value::Object(config)) = serde_json::from_str(text) {
+        return jest && json_preset_is_unread(config.get("preset"));
     }
     super::super::parse::parse_on_worker(
         Path::new("runner.config.ts"),
@@ -315,6 +333,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
             struct Exports<'p, 'a> {
                 program: &'p oxc_ast::ast::Program<'a>,
                 bindings: Vec<String>,
+                jest: bool,
                 unread: bool,
             }
             impl<'a> Visit<'a> for Exports<'_, 'a> {
@@ -323,8 +342,12 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
                     assignment: &oxc_ast::ast::AssignmentExpression<'a>,
                 ) {
                     if commonjs(&assignment.left) {
-                        self.unread |=
-                            !plain_config(&assignment.right, self.program, &mut self.bindings);
+                        self.unread |= !plain_config(
+                            &assignment.right,
+                            self.program,
+                            &mut self.bindings,
+                            self.jest,
+                        );
                     }
                     walk::walk_assignment_expression(self, assignment);
                 }
@@ -333,7 +356,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
                     export: &oxc_ast::ast::ExportDefaultDeclaration<'a>,
                 ) {
                     self.unread |= export.declaration.as_expression().is_none_or(|expression| {
-                        !plain_config(expression, self.program, &mut self.bindings)
+                        !plain_config(expression, self.program, &mut self.bindings, self.jest)
                     });
                     walk::walk_export_default_declaration(self, export);
                 }
@@ -341,8 +364,12 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
                     &mut self,
                     export: &oxc_ast::ast::TSExportAssignment<'a>,
                 ) {
-                    self.unread |=
-                        !plain_config(&export.expression, self.program, &mut self.bindings);
+                    self.unread |= !plain_config(
+                        &export.expression,
+                        self.program,
+                        &mut self.bindings,
+                        self.jest,
+                    );
                     walk::walk_ts_export_assignment(self, export);
                 }
                 fn visit_export_named_declaration(
@@ -356,6 +383,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
                                     specifier.local.name().as_str(),
                                     self.program,
                                     &mut self.bindings,
+                                    self.jest,
                                 );
                         }
                     }
@@ -364,6 +392,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
             }
             let mut exports = Exports {
                 program: &parsed.program,
+                jest,
                 bindings: Vec::new(),
                 unread: false,
             };
@@ -373,6 +402,7 @@ pub(super) fn exported_config_is_unread(text: &str) -> bool {
             }
             let mut writes = Writes {
                 program: &parsed.program,
+                jest,
                 bindings: exports.bindings,
                 unread: false,
             };
