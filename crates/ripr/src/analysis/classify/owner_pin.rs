@@ -59,6 +59,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod tuple_receiver;
 mod unseen_member;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -14988,6 +14989,17 @@ fn test_receiver_type(
     syntax: &OwnerPinSyntax,
 ) -> Option<ReceiverType> {
     let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        // #17397: `let (s, _r) = bounded(1);` binds `s` by a tuple pattern.
+        if let Some(typed) = tuple_receiver::tuple_receiver_type(
+            test,
+            receiver,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        ) {
+            return Some(typed);
+        }
         let annotation = parameter_annotation(test, receiver)?;
         return named_or_slice(
             &annotation,
