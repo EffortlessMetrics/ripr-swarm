@@ -789,8 +789,8 @@ fn resolve_default_perl_exporter(name: &Path, root: &Path) -> Result<PathBuf, St
     match resolve_program_outside_root(&name_text, root, crate::config::perl_executable_opt_in()) {
         Ok(resolved) => Ok(resolved),
         Err(ProgramResolution::NotFound) => Err(format!(
-            "Perl facts exporter `{name_text}` was not found on PATH. Configure \
-             [perl].executable or put `perl-ripr-facts` on PATH."
+            "Perl facts exporter `{name_text}` was not found on PATH; install \
+             `perl-ripr-facts` on PATH, or set [perl].executable to its path"
         )),
         Err(ProgramResolution::InsideRoot(judged)) => Err(format!(
             "refusing to run Perl facts exporter `{}`: PATH resolves `{name_text}` to a file \
