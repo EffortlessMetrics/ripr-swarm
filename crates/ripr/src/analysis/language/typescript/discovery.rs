@@ -402,7 +402,12 @@ fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> boo
         let Ok(text) = std::fs::read_to_string(&full) else {
             return true;
         };
-        literal_reaches_alias(&text, file, &needle, &alias_parts)
+        literal_reaches_alias(
+            &super::bounded_read::normalize_crlf(text),
+            file,
+            &needle,
+            &alias_parts,
+        )
     })
 }
 
