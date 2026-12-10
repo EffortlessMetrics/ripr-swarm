@@ -3785,8 +3785,6 @@ Planned CI work:
 - add README state and Markdown link checks
 - ratchet Codecov project and patch status requirements after the first stable
   coverage baseline
-- decide when duplicate dependency findings should become blocking after the
-  cargo-deny baseline is stable
 - add SARIF schema validation for generated artifacts
 - decide when to promote the opt-in SARIF baseline policy into repository
   workflows

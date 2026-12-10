@@ -1,8 +1,8 @@
 # cargo-deny policy for ripr.
 #
 # This is intentionally narrow: advisories, licenses, bans, and sources are
-# enforced; duplicate dependency findings start as warnings until the graph has
-# a stable baseline.
+# enforced; a duplicate crate version fails unless it is in the `[bans] skip`
+# baseline (#17933).
 
 [graph]
 all-features = true
