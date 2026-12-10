@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub(super) struct DefaultSpy {
-    module: String,
+    owner_module: String,
     /// Unique local spy handles used solely to install a literal result.
     handles: Vec<String>,
 }
@@ -59,6 +59,11 @@ impl ReExportIndex {
             let Some(mut reads) = isolated_spies(file, source) else {
                 continue;
             };
+            // An imported helper invoked by the test can replace the owner
+            // from its own scope, even if declaring that helper is inert.
+            if reads.project_imports.len() != 2 {
+                continue;
+            }
             let directory = file.parent().unwrap_or_else(|| Path::new(""));
             if directory.ancestors().any(|ancestor| {
                 crate::analysis::committed_source::snapshot_inputs_differ_in(root, ancestor)
@@ -104,6 +109,11 @@ impl ReExportIndex {
                 let Some((module, kind)) = defaults.get(specifier.as_str()) else {
                     continue;
                 };
+                let Some((owner_module, DefaultValue::Function)) =
+                    defaults.values().find(|(other, _)| other != module)
+                else {
+                    continue;
+                };
                 if matches!(
                     (kind, namespace),
                     (DefaultValue::Function, true) | (DefaultValue::ObjectWithDefaultMethod, false)
@@ -114,7 +124,7 @@ impl ReExportIndex {
                         .insert(
                             receiver.clone(),
                             DefaultSpy {
-                                module: module.clone(),
+                                owner_module: owner_module.clone(),
                                 handles: reads.handles.remove(&receiver).unwrap_or_default(),
                             },
                         );
@@ -134,7 +144,7 @@ impl ReExportIndex {
                 .default_spy_modules
                 .get(&test.file)
                 .and_then(|modules| modules.get(receiver))
-                .is_some_and(|spy| spy.module != normalized_module_path(&owner.file))
+                .is_some_and(|spy| spy.owner_module == normalized_module_path(&owner.file))
     }
     pub(in super::super) fn other_default_spy_handles(
         &self,
@@ -149,7 +159,7 @@ impl ReExportIndex {
             .into_iter()
             .flat_map(|spies| spies.values())
             .filter(|spy| {
-                !spy.handles.is_empty() && spy.module != normalized_module_path(&owner.file)
+                !spy.handles.is_empty() && spy.owner_module == normalized_module_path(&owner.file)
             })
             .flat_map(|spy| spy.handles.iter().cloned())
             .collect()

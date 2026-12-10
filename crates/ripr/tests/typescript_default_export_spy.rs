@@ -218,6 +218,19 @@ fn imported_setup_can_redirect_the_receiver_without_a_runner_config()
         assert!(has_fabrication(&f), "{f}");
         assert_ne!(f["classification"], "exposed", "{f}");
     }
+    let helper = [(
+        "bootstrap.ts",
+        "export default function bootstrap() { const real = jest.requireActual('./src/lib'); jest.spyOn(real, 'default').mockReturnValue(130); }",
+    )];
+    let f = check_with(
+        FUNCTION,
+        "import bootstrap from '../bootstrap';\nimport * as other from '../other/lib';",
+        "bootstrap(); jest.spyOn(other, 'default').mockReturnValue(0);",
+        "expect(price(150)).toBe(130)",
+        &helper,
+    )?;
+    assert!(has_fabrication(&f), "{f}");
+    assert_ne!(f["classification"], "exposed", "{f}");
     Ok(())
 }
 
