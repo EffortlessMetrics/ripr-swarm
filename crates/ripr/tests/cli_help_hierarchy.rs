@@ -2067,6 +2067,14 @@ fn check_help_is_one_screen_and_all_is_the_full_reference() -> Result<(), String
         return Err("`--help --all` must be the exhaustive reference (> 150 lines)".to_string());
     }
     let full = normalized(&full_text);
+    for (name, help) in [("short check help", &short), ("full check help", &full)] {
+        assert_contains(
+            name,
+            help,
+            "Rust, with Python, TypeScript and JavaScript in preview",
+        )?;
+        assert_contains(name, help, "ripr capabilities")?;
+    }
     // Options and environment variables must be DEFINED (an entry at the start
     // of a line), not merely mentioned in another entry's prose.
     for name in CHECK_REFERENCE_OPTIONS
