@@ -933,18 +933,23 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
         "- probe family: {}",
         code_span(&witness.probe_family)
     ));
-    lines.push(format!(
-        "- changed expression: {}",
-        code_span(&witness.changed_expression)
-    ));
+    // #17414: producers can carry source indentation (a leading tab) into
+    // these fields; an inline code span shows it as stray whitespace.
+    let changed = witness.changed_expression.trim();
+    lines.push(format!("- changed expression: {}", code_span(changed)));
     if let Some(before) = &witness.before {
-        lines.push(format!("- before: {}", code_span(before)));
+        lines.push(format!("- before: {}", code_span(before.trim())));
     }
     if let Some(condition) = &witness.before_condition {
-        lines.push(format!("- old condition: {}", code_span(condition)));
+        lines.push(format!("- old condition: {}", code_span(condition.trim())));
     }
     if let Some(after) = &witness.after {
-        lines.push(format!("- after: {}", code_span(after)));
+        // #17414: with no old side to compare against, an `after` that only
+        // repeats the changed expression reads as a second, different fact.
+        let has_old_side = witness.before.is_some() || witness.before_condition.is_some();
+        if has_old_side || after.trim() != changed {
+            lines.push(format!("- after: {}", code_span(after.trim())));
+        }
     }
     if let Some(expected_sink) = &witness.expected_sink {
         lines.push(format!("- expected sink: {}", code_span(expected_sink)));
@@ -1888,3 +1893,6 @@ mod top_limitation_parity_tests;
 
 #[cfg(test)]
 mod plain_hover_summary_tests;
+
+#[cfg(test)]
+mod witness_change_lines_tests;
