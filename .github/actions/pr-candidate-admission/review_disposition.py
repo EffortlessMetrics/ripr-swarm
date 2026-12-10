@@ -1205,8 +1205,10 @@ class CommitFacts:
     """Commit parents and compare results, read offline from a facts file.
 
     File shape: ``{"base": <ref or sha>, "parents": {sha: [sha, ...]},
-    "compare": {"<a>...<b>": <GitHub compare object>}}``. A missing entry raises,
-    so the carry refuses.
+    "compare": {"<a>...<b>": <GitHub compare object>},
+    "entries": {commit: {path: [mode, blob sha]}}}``. A missing parents, compare
+    or commit entry raises, so the carry refuses; a path absent under a listed
+    commit is a file absent at that commit.
     """
 
     def __init__(self, data: dict[str, Any]) -> None:
@@ -1216,8 +1218,9 @@ class CommitFacts:
         self.base = base
         self._parents = data.get("parents") or {}
         self._compare = data.get("compare") or {}
-        if not isinstance(self._parents, dict) or not isinstance(self._compare, dict):
-            raise ValueError("commit facts parents/compare must be objects")
+        self._entries = data.get("entries") or {}
+        if not all(isinstance(m, dict) for m in (self._parents, self._compare, self._entries)):
+            raise ValueError("commit facts parents/compare/entries must be objects")
 
     def parents(self, sha: str) -> list[str]:
         parents = self._parents[sha]
@@ -1231,6 +1234,15 @@ class CommitFacts:
             raise ValueError(f"compare {base}...{head} is not an object")
         return result
 
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        """``(mode, blob sha)`` of ``path`` at ``commit``, or None when absent."""
+        found = self._entries[commit].get(path)
+        if found is None:
+            return None
+        if not isinstance(found, list) or len(found) != 2 or not all(isinstance(v, str) for v in found):
+            raise ValueError(f"entry {path} at {commit} is not [mode, sha]")
+        return found[0], found[1]
+
 
 class LiveCommitFacts(CommitFacts):
     """The same facts read with ``gh api``; the base is the live base branch tip."""
@@ -1238,6 +1250,7 @@ class LiveCommitFacts(CommitFacts):
     def __init__(self, repository: str, base_ref: str) -> None:
         super().__init__({"base": base_ref})
         self.repository = repository
+        self._trees: dict[str, dict[str, tuple[str, str, str]]] = {}
 
     def _get(self, path: str) -> Any:
         out = subprocess.run(
@@ -1262,6 +1275,34 @@ class LiveCommitFacts(CommitFacts):
         if not isinstance(result, dict):
             raise ValueError(f"compare {base}...{head} is not an object")
         return result
+
+    def _tree(self, sha: str) -> dict[str, tuple[str, str, str]]:
+        """One tree level as name -> (mode, type, sha); cached, since unchanged
+        directories share a tree sha across the commits a hop reads."""
+        if sha not in self._trees:
+            tree = self._get(f"git/trees/{sha}")
+            if not isinstance(tree, dict) or tree.get("truncated") or not isinstance(tree.get("tree"), list):
+                raise ValueError(f"tree {sha} is truncated or unreadable")
+            self._trees[sha] = {
+                str(e.get("path")): (str(e.get("mode")), str(e.get("type")), str(e.get("sha")))
+                for e in tree["tree"]
+                if isinstance(e, dict)
+            }
+        return self._trees[sha]
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        # The trees API resolves a commit sha to its root tree.
+        current = commit
+        *dirs, name = path.split("/")
+        for part in dirs:
+            found = self._tree(current).get(part)
+            if found is None or found[1] != "tree":
+                return None
+            current = found[2]
+        found = self._tree(current).get(name)
+        if found is None or found[1] == "tree":
+            return None
+        return found[0], found[2]
 
 
 def _patch_counts(patch: str) -> tuple[int, int]:
@@ -1306,6 +1347,107 @@ def normalized_change(compare: dict[str, Any]) -> dict[str, tuple[str, str, tupl
     return change
 
 
+HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def hunk_ranges(patch: str) -> list[tuple[int, int, int, int]] | None:
+    """``(old_start, old_len, new_start, new_len)`` per hunk, or None if unparsable."""
+    ranges = []
+    for line in patch.split("\n"):
+        if not line.startswith("@@"):
+            continue
+        match = HUNK_HEADER.match(line)
+        if match is None:
+            return None
+        old_start, old_len, new_start, new_len = match.groups()
+        ranges.append((
+            int(old_start), 1 if old_len is None else int(old_len),
+            int(new_start), 1 if new_len is None else int(new_len),
+        ))
+    return ranges
+
+
+def map_line(line: int, main_hunks: list[tuple[int, int, int, int]]) -> int | None:
+    """Where an unchanged line of the merge base sits after the base's own change,
+    or None when the line falls inside one of the base's hunks (context included)."""
+    shift = 0
+    for old_start, old_len, _, new_len in main_hunks:
+        if old_len == 0:
+            if line > old_start:
+                shift += new_len
+            continue
+        if line < old_start:
+            continue
+        if line < old_start + old_len:
+            return None
+        shift += new_len - old_len
+    return line + shift
+
+
+def _hunks_follow_base(before_patch: str, after_patch: str, main_patch: str) -> bool:
+    """Whether each PR hunk at H2 sits exactly where the base's change moved the
+    lines the same hunk covered at H1, so an identical hunk elsewhere refuses."""
+    before, after, main = hunk_ranges(before_patch), hunk_ranges(after_patch), hunk_ranges(main_patch)
+    if before is None or after is None or main is None or len(before) != len(after):
+        return False
+    for (b_old, b_len, b_new, _), (a_old, a_len, a_new, _) in zip(before, after):
+        if b_len != a_len or a_new - a_old != b_new - b_old:
+            return False
+        last = b_old + max(b_len, 1) - 1
+        start, end = map_line(b_old, main), map_line(last, main)
+        if start is None or end is None or start != a_old or end - start != last - b_old:
+            return False
+    return True
+
+
+def _files_follow_base(
+    facts: CommitFacts, *, base: str, merged: str, earlier: str, head: str,
+    before: dict[str, Any], after: dict[str, Any],
+) -> str:
+    """Tree-level checks the compare diff cannot see: file modes, and where each
+    PR file sits. Returns the refusal reason, or "" when every file holds.
+
+    A file the base did not touch must be identical (blob and mode) at both
+    heads. A file the base did touch keeps its mode on both sides and each PR
+    hunk must follow the base's line shift.
+    """
+    main_patches: dict[str, Any] | None = None
+    for entry in before.get("files") or []:
+        name = str(entry.get("filename"))
+        old = str(entry.get("previous_filename") or name)
+        at_base, at_merged = facts.entry(base, old), facts.entry(merged, old)
+        at_earlier, at_head = facts.entry(earlier, name), facts.entry(head, name)
+        if (at_earlier or ("",))[0] != (at_head or ("",))[0]:
+            return f"{name} has a different file mode at {head} than at {earlier}"
+        if at_base == at_merged:
+            if at_earlier != at_head:
+                return f"{name} differs at {head} from {earlier} although the base did not touch it"
+            continue
+        if (at_base or ("",))[0] != (at_merged or ("",))[0]:
+            return f"the base changed the file mode of {old}"
+        if main_patches is None:
+            main = facts.compare(base, merged)
+            files = main.get("files")
+            if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+                return "the base's own diff is truncated"
+            main_patches = {str(f.get("filename")): f for f in files if isinstance(f, dict)}
+        main_file = main_patches.get(old)
+        main_patch = (main_file or {}).get("patch")
+        if (
+            not isinstance(main_patch, str)
+            or str((main_file or {}).get("status")) != "modified"
+            or _patch_counts(main_patch) != (main_file.get("additions"), main_file.get("deletions"))
+        ):
+            return f"the base's change to {old} cannot be read in full"
+        after_patch = next(
+            (str(f.get("patch")) for f in after.get("files") or [] if f.get("filename") == name),
+            "",
+        )
+        if not _hunks_follow_base(str(entry.get("patch")), after_patch, main_patch):
+            return f"a hunk in {name} at {head} is not where the base's change moved it"
+    return ""
+
+
 def _head_has_statement(reviews: list[dict[str, Any]], head: str) -> bool:
     """Whether anyone trusted said anything substantive at ``head`` itself."""
     return bool(_effective_statements(reviews, head) or _negative_statements(reviews, head))
@@ -1338,6 +1480,14 @@ def carry_step(facts: CommitFacts, head: str) -> tuple[str | None, str]:
             f"the change at {head} differs from the change at {earlier} in "
             f"{', '.join(differing[:5])}"
         )
+    base = str((before.get("merge_base_commit") or {}).get("sha") or "")
+    if not SHA40.match(base):
+        return None, f"compare {merged}...{earlier} names no merge base"
+    why = _files_follow_base(
+        facts, base=base, merged=merged, earlier=earlier, head=head, before=before, after=after
+    )
+    if why:
+        return None, why
     return earlier, ""
 
 

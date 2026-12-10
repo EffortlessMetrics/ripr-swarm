@@ -439,9 +439,14 @@ parents, H1 first and an ancestor of the live base branch second; no trusted
 review says anything at H2; H1's attestation is effective under the rules
 above, supersession included; and the per-file diff from the second parent to
 H2 equals H1's diff from its merge base with that parent, context lines
-included and only `@@` hunk headers ignored. A conflict resolution, an extra
-edit in the merge, or a base edit next to one of the PR's hunks therefore needs
-a fresh marker. A diff the compare API cannot give in full (300 or more files,
+included and `@@` hunk headers compared separately. Because the compare diff
+shows neither file modes nor where a hunk sits, the tree is checked too: every
+PR file has the same mode at H1 and H2; a file the base did not touch must be
+the same blob at both heads; and in a file the base did touch, the base must
+not change its mode and each PR hunk must sit exactly where the base's own
+change moved those lines, clear of the base's hunks. A conflict resolution, an
+extra edit in the merge, a mode flip, a hunk moved elsewhere, or a base edit
+next to one of the PR's hunks therefore needs a fresh marker. A diff the compare API cannot give in full (300 or more files,
 a file without a patch, or a patch whose `+`/`-` lines disagree with its
 counts) refuses. The log names the carried head, or the hop that refused. The
 merge group still judges the composition with the base on its own `base_sha`.

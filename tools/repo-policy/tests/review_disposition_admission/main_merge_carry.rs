@@ -1,5 +1,6 @@
 //! #18997: a source-review attestation carries across a base merge only when the
-//! merge leaves the PR's own change identical apart from hunk line numbers.
+//! merge leaves the PR's own change identical: same patch lines, the same file
+//! modes, and each hunk exactly where the base's own change moved it.
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -13,6 +14,10 @@ const P1: &str = "3000000000000000000000000000000000000000";
 const BASE: &str = "main";
 const BEFORE: &str = "@@ -10,3 +10,4 @@ fn a()\n ctx one\n+added line\n ctx two\n ctx three";
 const AFTER: &str = "@@ -14,3 +14,4 @@ fn moved()\n ctx one\n+added line\n ctx two\n ctx three";
+/// The base's own change to src/a.rs: four lines above the PR hunk, so the
+/// hunk moves from line 10 to line 14.
+const MAIN: &str = "@@ -1,3 +1,7 @@\n a\n+m1\n+m2\n+m3\n+m4\n b\n c";
+const FILE_MODE: &str = "100644";
 const ADMIT: Option<&str> = None;
 const SHAPE: Option<&str> = Some("is not a two-parent merge commit");
 const OFF_BASE: Option<&str> = Some("is not an ancestor of the live base");
@@ -20,6 +25,8 @@ const DIFFERS: Option<&str> = Some("differs from the change at");
 const TRUNCATED: Option<&str> = Some("truncated or has a file without a readable patch");
 const UNREAD: Option<&str> = Some("could not be read");
 const SPOKEN: Option<&str> = Some("has its own trusted review statement");
+const MODE: Option<&str> = Some("different file mode");
+const MOVED: Option<&str> = Some("is not where the base's change moved it");
 
 fn sha(n: u32) -> String {
     format!("{n:040x}")
@@ -51,8 +58,19 @@ fn statement_at(head: &str, body: &str) -> Value {
     review("other", "COMMENTED", head, "2026-12-10T12:00:00Z", body)
 }
 
-/// One merge hop: `merge` = merge(`earlier`, `merged`), repeating the change.
+/// src/a.rs at `commit`: the given mode and a blob unique to the commit.
+fn blob_at(facts: &mut Value, commit: &str, mode: &str) {
+    facts["entries"][commit]["src/a.rs"] = json!([mode, format!("b{}", &commit[..39])]);
+}
+
+/// One merge hop: `merge` = merge(`earlier`, `merged`), repeating the change
+/// after the base inserted four lines above it.
 fn hop(facts: &mut Value, merge: &str, earlier: &str, merged: &str) {
+    for commit in [MB, merged, earlier, merge] {
+        blob_at(facts, commit, FILE_MODE);
+    }
+    facts["compare"][format!("{MB}...{merged}")] =
+        json!({"merge_base_commit": {"sha": MB}, "files": [file("src/a.rs", MAIN)]});
     facts["parents"][merge] = json!([earlier, merged]);
     facts["compare"][format!("{merged}...{BASE}")] = json!({"status": "ahead"});
     facts["compare"][format!("{merged}...{merge}")] =
@@ -63,7 +81,7 @@ fn hop(facts: &mut Value, merge: &str, earlier: &str, merged: &str) {
 
 /// A chain of `hops` clean merges from the attested H0; returns the last head.
 fn chain(hops: u32) -> (Value, String) {
-    let mut facts = json!({"base": BASE, "parents": {}, "compare": {}});
+    let mut facts = json!({"base": BASE, "parents": {}, "compare": {}, "entries": {}});
     let mut earlier = H0.to_owned();
     for i in 0..hops {
         let merge = sha(0x200 + i);
@@ -352,5 +370,101 @@ fn carry_follows_at_most_five_merges() -> Result<(), String> {
         &head,
         SPOKEN,
         "statement mid-chain",
+    )
+}
+
+/// The base did not touch src/a.rs: the patch keeps its line numbers and the
+/// file is the same blob at both heads.
+fn untouched() -> (Value, String) {
+    let (mut facts, h1) = chain(1);
+    facts["compare"][format!("{P1}...{h1}")]["files"] = json!([file("src/a.rs", BEFORE)]);
+    facts["entries"][P1] = facts["entries"][MB].clone();
+    facts["entries"][&h1] = facts["entries"][H0].clone();
+    (facts, h1)
+}
+
+#[test]
+fn file_modes_must_match_on_both_sides() -> Result<(), String> {
+    let reviews = json!([marker_at(H0)]);
+    let (facts, h1) = untouched();
+    check_carry(&reviews, &facts, &h1, ADMIT, "untouched file, same blob")?;
+    // The compare diff carries no mode, so +x on the merge head is invisible there.
+    let mut flipped = facts.clone();
+    flipped["entries"][&h1]["src/a.rs"][0] = json!("100755");
+    check_carry(&reviews, &flipped, &h1, MODE, "untouched file gains +x")?;
+    let (base, h1) = chain(1);
+    let mut flipped = base.clone();
+    flipped["entries"][&h1]["src/a.rs"][0] = json!("100755");
+    check_carry(&reviews, &flipped, &h1, MODE, "base-touched file gains +x")?;
+    let mut flipped = base.clone();
+    flipped["entries"][P1]["src/a.rs"][0] = json!("100755");
+    check_carry(
+        &reviews,
+        &flipped,
+        &h1,
+        Some("the base changed the file mode"),
+        "base flips the mode",
+    )?;
+    let mut unread = base.clone();
+    unread["entries"]
+        .as_object_mut()
+        .ok_or("entries map")?
+        .remove(&h1);
+    check_carry(
+        &reviews,
+        &unread,
+        &h1,
+        UNREAD,
+        "no tree facts for the merge head",
+    )
+}
+
+#[test]
+fn hunk_must_sit_where_the_base_moved_it() -> Result<(), String> {
+    let reviews = json!([marker_at(H0)]);
+    // Untouched file: the same hunk text in another function shows up only as a
+    // different blob at the merge head.
+    let (facts, h1) = untouched();
+    let mut relocated = facts.clone();
+    relocated["entries"][&h1]["src/a.rs"][1] = json!("b-relocated");
+    check_carry(
+        &reviews,
+        &relocated,
+        &h1,
+        Some("although the base did not touch it"),
+        "untouched file, hunk relocated",
+    )?;
+    // Base-touched file: the base moved line 10 to 14, so a hunk at 30 is elsewhere.
+    let (base, h1) = chain(1);
+    let key = format!("{P1}...{h1}");
+    let elsewhere = AFTER.replace("@@ -14,3 +14,4 @@", "@@ -30,3 +30,4 @@");
+    let mut facts = base.clone();
+    facts["compare"][&key]["files"] = json!([file("src/a.rs", &elsewhere)]);
+    check_carry(
+        &reviews,
+        &facts,
+        &h1,
+        MOVED,
+        "base-touched file, hunk relocated",
+    )?;
+    // The base's own hunk covers the PR hunk's lines, so their position is
+    // undefined even though a plain shift of four would land them at 14.
+    let mut facts = base.clone();
+    facts["compare"][format!("{MB}...{P1}")]["files"] = json!([file(
+        "src/a.rs",
+        "@@ -9,3 +9,7 @@\n a\n+m1\n+m2\n+m3\n+m4\n b\n c"
+    )]);
+    check_carry(&reviews, &facts, &h1, MOVED, "base hunk overlaps PR hunk")?;
+    let mut facts = base.clone();
+    facts["compare"][format!("{MB}...{P1}")]["files"][0]
+        .as_object_mut()
+        .ok_or("main file")?
+        .remove("patch");
+    check_carry(
+        &reviews,
+        &facts,
+        &h1,
+        Some("cannot be read in full"),
+        "base patch omitted",
     )
 }
