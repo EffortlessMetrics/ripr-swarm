@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+        {"code": "boundary_input_not_established", "summary": "static evidence cannot tell whether a related test input reaches the changed boundary"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; static evidence cannot tell whether a related test input reaches the changed boundary. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_fx_core.py:python_preview:c1582ce6",
         "family": "predicate",
@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if age >= max_age:","line":7}
       ],
       "evidence": ["owner: expired", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_t.py", "suggested_test_name: test_expired", "suggested_test_node_id: tests/test_t.py::test_expired", "suggested_verify_command: python -m pytest tests/test_t.py::test_expired", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_expired)", "test_verify_command: python -m pytest tests/test_t.py::test_expired (test_expired)", "related_test_relation: syntactic_call (test_expired)", "test_oracle: exact_value strong (test_expired)"],
-      "missing": ["A strong Python oracle reaches `expired`, but static evidence does not place a related test input at the changed predicate boundary. No strong related test call places age equal to max_age; observed age values: unresolved; observed max_age values: 10."],
+      "missing": ["static evidence cannot bind `age` to a test input, so the boundary equality cannot become a repair target"],
       "assertion_texts": {
         "5": "assert expired(105, max_age=10) == 0",
         "6": "assert expired(111, max_age=10) == 1"
@@ -137,8 +137,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "",
-      "suggested_next_action": "",
+      "recommended_next_step": "Inspect the related test inputs to `expired` and run the focused test to check whether it distinguishes this boundary change.",
+      "suggested_next_action": "Inspect the related test inputs to `expired` and run the focused test to check whether it distinguishes this boundary change.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

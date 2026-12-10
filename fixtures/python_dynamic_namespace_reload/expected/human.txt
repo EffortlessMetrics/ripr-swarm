@@ -12,24 +12,22 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence cannot place every strong related test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`
   File: shop/pricing.py:5
   Language: python
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; static evidence cannot tell whether a related test input reaches the changed boundary. Preview score, not on the same scale as Rust confidence.
+  Why weak: static evidence cannot tell whether a related test input reaches the changed boundary
   Gap ID (for scripts): gap:python:shop/pricing.py:discounted_total:predicate_boundary:predicate:amount>=discount_threshold
   Changed behavior: if amount >= DISCOUNT_THRESHOLD:
-  Missing check: A strong Python oracle reaches `discounted_total`, but static evidence does not
-    place a related test input at the changed predicate boundary. Some strong related calls have
-    unresolved inputs, so static evidence cannot determine whether they reach the changed boundary
-    of `amount >= DISCOUNT_THRESHOLD`
+  Analyzer limit: static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target
   Related test: tests/test_pricing.py:6 test_discount
   Suggested test file: tests/test_pricing.py
   Suggested test: test_discount
   Test node: tests/test_pricing.py::test_discount
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dynamic_namespace_reload/input && python -m pytest tests/test_pricing.py::test_discount) (high)
+  Next step: Inspect the related test inputs to `discounted_total` and run the focused test to check whether it distinguishes this boundary change
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `discounted_total`
@@ -40,7 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dynamic_namespace_reload/input --diff <cwd>/fixtures/python_dynamic_namespace_reload/diff.patch --mode fast probe:shop_pricing.py:python_preview:b9038d35
   ripr context --root <cwd>/fixtures/python_dynamic_namespace_reload/input --diff <cwd>/fixtures/python_dynamic_namespace_reload/diff.patch --mode fast --at probe:shop_pricing.py:python_preview:b9038d35
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `shop/pricing.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  no repair start offered: ripr has no complete repair packet for this Python finding (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target); follow the Safe next action above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
