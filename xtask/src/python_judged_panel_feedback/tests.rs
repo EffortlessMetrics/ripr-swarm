@@ -642,6 +642,7 @@ fn feedback_distinguishes_a_promoted_limitation_from_imprecise_language_or_incom
 -> Result<(), String> {
     let base = json!({
         "case_id": "limit",
+        "anchor": {"file": "routes.py", "line": 3},
         "expected_direction": "should_limit",
         "replay": {"identity_current": true, "outcome": "complete"},
         "adjudication": {"state": "adjudicated", "verdict": "static_unknown",
@@ -661,6 +662,8 @@ fn feedback_distinguishes_a_promoted_limitation_from_imprecise_language_or_incom
         ]
     );
     for (where_, field, value) in [
+        ("anchor", "file", Value::Null),
+        ("anchor", "line", json!(0)),
         ("replay", "identity_current", json!(false)),
         ("replay", "outcome", json!("partial")),
         ("adjudication", "state", json!("disputed")),

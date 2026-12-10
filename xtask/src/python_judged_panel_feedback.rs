@@ -247,6 +247,10 @@ fn derive_staging(report: &Value) -> Result<StagedFeedback, String> {
         // The report anchors currentness and requires two independently agreed
         // roles. A partial reconstruction cannot confirm an operational failure.
         if case["adjudication"]["state"] != "adjudicated"
+            || !case["anchor"]["file"]
+                .as_str()
+                .is_some_and(|file| !file.trim().is_empty())
+            || !case["anchor"]["line"].as_u64().is_some_and(|line| line > 0)
             || case["replay"]["identity_current"] != true
             || case["replay"]["outcome"] != "complete"
         {
