@@ -733,6 +733,9 @@ fn dropped_term_credit_needs_the_sum_to_reach_the_returned_value() -> Result<(),
             );
         }
     }
+    Ok(())
+}
+
 /// #17784: the finding for `return ch + str;` becoming `return ch + str + ch;`
 /// in a CommonJS `wrap(str, ch)`, under a Jest test that calls `call`.
 fn wrap_finding(label: &str, body: &str, call: &str, expected: &str) -> Result<Finding, String> {
