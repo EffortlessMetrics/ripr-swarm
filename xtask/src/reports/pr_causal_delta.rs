@@ -23,10 +23,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub(crate) const CANONICAL_DELTA_JSON: &str = "target/ripr/pr/canonical-delta.json";
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(2);
 
+/// One side of the comparison: the revision as the caller spelled it, and the
+/// commit it was pinned to before any stage ran.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CanonicalDeltaSide<'a> {
+    spelled: &'a str,
+    commit: &'a str,
+}
+
+impl<'a> CanonicalDeltaSide<'a> {
+    pub(crate) fn new(spelled: &'a str, commit: &'a str) -> Self {
+        Self { spelled, commit }
+    }
+}
+
 pub(crate) fn write_canonical_delta(
     repo: &Path,
-    base: &str,
-    head: &str,
+    base: CanonicalDeltaSide<'_>,
+    head: CanonicalDeltaSide<'_>,
     changed_files: &[String],
     root: &str,
     binary: Result<&str, &str>,
@@ -34,10 +48,12 @@ pub(crate) fn write_canonical_delta(
 ) -> Result<(), String> {
     let mut artifact =
         build_canonical_delta(repo, base, head, changed_files, root, binary, child_env);
+    // Record the pinned commits the snapshots compared, never a fresh
+    // resolution: a spelling can move while the snapshots run (#18061).
     record_resolved_commits(
         &mut artifact,
-        resolve_commit(repo, base),
-        resolve_commit(repo, head),
+        Some(base.commit.to_string()),
+        Some(head.commit.to_string()),
     );
     let rendered = serde_json::to_string_pretty(&artifact)
         .map_err(|err| format!("serialize canonical delta: {err}"))?;
@@ -52,26 +68,10 @@ pub(crate) fn write_canonical_delta(
     Ok(())
 }
 
-/// `<rev>^{commit}` resolved the way the consuming run receipt resolves it.
-fn resolve_commit(repo: &Path, revision: &str) -> Option<String> {
-    let args = vec![
-        "-C".to_string(),
-        repo.display().to_string(),
-        "rev-parse".to_string(),
-        "--verify".to_string(),
-        "--quiet".to_string(),
-        format!("{revision}^{{commit}}"),
-    ];
-    run_output_owned("git", &args)
-        .ok()
-        .map(|stdout| stdout.trim().to_string())
-        .filter(|commit| commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
 fn build_canonical_delta(
     repo: &Path,
-    base: &str,
-    head: &str,
+    base: CanonicalDeltaSide<'_>,
+    head: CanonicalDeltaSide<'_>,
     changed_files: &[String],
     root: &str,
     binary: Result<&str, &str>,
@@ -84,8 +84,8 @@ fn build_canonical_delta(
 
     let (base_snapshot, head_snapshot) = match binary {
         Ok(binary) => (
-            observed_snapshot(repo, base, "base", binary, root, child_env),
-            observed_snapshot(repo, head, "head", binary, root, child_env),
+            observed_snapshot(repo, base.commit, "base", binary, root, child_env),
+            observed_snapshot(repo, head.commit, "head", binary, root, child_env),
         ),
         Err(err) => (
             Snapshot::unavailable(format!("RIPR binary unavailable: {err}")),
@@ -94,7 +94,13 @@ fn build_canonical_delta(
     };
 
     let start = std::time::Instant::now();
-    let comparison = compare_snapshots(base, head, &base_snapshot, &head_snapshot, &changed_files);
+    let comparison = compare_snapshots(
+        base.spelled,
+        head.spelled,
+        &base_snapshot,
+        &head_snapshot,
+        &changed_files,
+    );
     eprintln!(
         "{}",
         phase_observation("canonical_compare", start.elapsed(), true)
@@ -236,15 +242,6 @@ fn snapshot_root(worktree: &Path, root: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolve_commit_refuses_a_revision_that_does_not_name_a_commit() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert_eq!(
-            resolve_commit(repo, "refs/heads/ripr-18061-no-such-branch"),
-            None
-        );
-    }
 
     #[test]
     fn snapshot_root_preserves_relative_and_absolute_scope() {

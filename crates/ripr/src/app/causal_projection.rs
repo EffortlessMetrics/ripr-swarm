@@ -140,6 +140,16 @@ pub(crate) fn canonical_delta_subject_mismatch(
     if head_matches && base_matches {
         return None;
     }
+    // A run with its own base needs a delta for that base: the bare command
+    // compares against the default base and would be ignored again. The
+    // editor binds head only, so its message keeps the short form.
+    let repair = match &subject.base_commit {
+        Some(base) => format!(
+            "regenerate it with `ripr pr-evidence --canonical-delta --base {base} --head {}`, or delete it",
+            subject.head_commit
+        ),
+        None => repair.to_string(),
+    };
     Some(format!(
         "{ignored}: it records {recorded}; this run analyzes {}; {repair}",
         subject.describe()

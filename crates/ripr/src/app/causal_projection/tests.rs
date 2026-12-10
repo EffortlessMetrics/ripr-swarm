@@ -212,8 +212,23 @@ fn artifact_for_another_head_is_not_applicable() -> Result<(), String> {
     let other_head = "3333333333333333333333333333333333333333";
     let root = plant_identified_delta("stale-head", Some(BASE), Some(other_head))?;
     let load = CausalDeltaArtifact::load(&root, Some(&current_subject()));
+    let head_only = CausalDeltaArtifact::load(&root, Some(&CausalDeltaSubject::new(HEAD, None)));
     fs::remove_dir_all(&root).map_err(|error| format!("remove fixture: {error}"))?;
-    expect_not_applicable(load?, &[other_head, HEAD, "ignored:"])
+    // The repair names this run's base: the bare command compares against
+    // the default base and its output would be ignored again.
+    let repair = format!("`ripr pr-evidence --canonical-delta --base {BASE} --head {HEAD}`");
+    expect_not_applicable(load?, &[other_head, HEAD, "ignored:", &repair])?;
+    match head_only? {
+        CanonicalDeltaLoad::NotApplicable(reason)
+            if reason.contains("`ripr pr-evidence --canonical-delta`")
+                && !reason.contains("--base") =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "a head-only run keeps the short repair command: {other:?}"
+        )),
+    }
 }
 
 /// Same head, older base: attribution against another base is not this
