@@ -2947,7 +2947,7 @@ fn check_output_python_no_repair_card_repo_scope_names_scope_not_placement() -> 
         assert_eq!(
             records[0].static_limit_detail.as_deref(),
             Some(
-                "this Python preview finding has no repair card (repo-mode findings have no repair routing (python/any/repo/repair_routing is not_proven)), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+                "this Python preview finding has no repair card (repo-mode findings have no repair routing (python/any/repo/repair_routing is not_proven)), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
             )
         );
         assert!(records[0].repair_route.is_none());

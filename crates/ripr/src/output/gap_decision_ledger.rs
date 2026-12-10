@@ -2874,7 +2874,7 @@ fn gap_record_from_python_no_repair_card_finding(
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
-    let manual_step = if unplaced_operand && repo_reason.is_none() {
+    let manual_step = if unplaced_operand {
         crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
     } else {
         "add or strengthen a test by hand"
