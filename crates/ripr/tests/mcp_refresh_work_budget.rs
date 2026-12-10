@@ -13,8 +13,10 @@
 //! edited in the worktree. `ripr mcp --stdio` serves one `ripr_refresh` with
 //! `source: worktree`, then exits; the process's `ripr_work_counts` stderr line
 //! reports `evidence_seams_evaluated`, the seams handed to test-grip evidence
-//! passes. A diff-scoped refresh evaluates a handful; a repo-wide pass would
-//! evaluate about the repository's whole seam total. A counter that stopped
+//! passes, and `compact_evidence_seams_evaluated`, the seams the compact
+//! (badge/count) path classifies without a pass; the ceiling bounds both. A
+//! diff-scoped refresh evaluates a handful; a repo-wide pass through either
+//! path would evaluate about the repository's whole seam total. A counter that stopped
 //! counting falls under the floor. The same line's `repo_seam_cuts_lifted` and
 //! `repo_seam_total_max`, set by the producer's seam-limit fact, must show the
 //! default cut lifted for a total over the default limit, so the subject is
@@ -22,7 +24,8 @@
 //!
 //! Measured 2026-12-08 on Linux x86_64 (dev profile, cold cache, one rayon
 //! thread), identical in every run: `evidence_seams_evaluated` is 6 (the
-//! three `pricing` functions' two seams each) for a repository of 10,406 seams;
+//! three `pricing` functions' two seams each) and
+//! `compact_evidence_seams_evaluated` is 0, for a repository of 10,406 seams;
 //! the process makes 82 Rust file parses. Floor 3, ceiling 100.
 //!
 //! With the lifted-cut widening in `repo_seam_limit_from_index` disabled, so
@@ -57,6 +60,7 @@ const SEAM_LIMIT_ENV: &str = "RIPR_REPO_EXPOSURE_SEAM_LIMIT";
 const TOKEN_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN";
 const LINE_PREFIX: &str = "ripr_work_counts ";
 const FIELD: &str = "evidence_seams_evaluated";
+const COMPACT_FIELD: &str = "compact_evidence_seams_evaluated";
 const REPLY_TIMEOUT: Duration = Duration::from_mins(3);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -148,7 +152,15 @@ fn send(stdin: &mut std::process::ChildStdin, request: &Value) -> TestResult {
 /// Serve one `ripr_refresh` over `mcp --stdio`, then close stdin and reap.
 fn serve_refresh(root: &Path) -> TestResult<Served> {
     let cache_dir = root.join("ripr-cache");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ripr"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    // No inherited RIPR_* knob (seam limits, fast paths, cache caps, receipt
+    // token) may change the counted work; the test sets the ones it needs.
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RIPR_") {
+            command.env_remove(&key);
+        }
+    }
+    let mut child = command
         .args(["mcp", "--stdio", "--root"])
         .arg(root)
         .env(TRACE_ENV, "1")
@@ -273,6 +285,7 @@ fn await_reply(inbox: &mpsc::Receiver<String>, id: &str) -> TestResult<Value> {
 #[derive(Debug, PartialEq, Eq)]
 struct Counts {
     evaluated: u64,
+    compact_evaluated: u64,
     cuts_lifted: u64,
     seam_total: u64,
 }
@@ -299,6 +312,7 @@ fn counts_from_stderr(stderr: &str) -> Result<Counts, String> {
     };
     Ok(Counts {
         evaluated: read(FIELD)?,
+        compact_evaluated: read(COMPACT_FIELD)?,
         cuts_lifted: read("repo_seam_cuts_lifted")?,
         seam_total: read("repo_seam_total_max")?,
     })
@@ -317,18 +331,24 @@ fn subject_in_band(counts: &Counts) -> Result<(), String> {
     Ok(())
 }
 
-/// The verdict for one run. The only place the bounds are applied.
-fn judge(evaluated: u64, (floor, ceiling): (u64, u64)) -> Result<(), String> {
+/// The verdict for one run. The only place the bounds are applied. The floor
+/// reads the full evidence pass, which a diff-scoped refresh runs for the
+/// edit; the ceiling reads both evidence paths, so a repo-wide pass through
+/// the compact (badge/count) path breaks the budget as well.
+fn judge(counts: &Counts, (floor, ceiling): (u64, u64)) -> Result<(), String> {
+    let evaluated = counts.evaluated;
+    let total = evaluated.saturating_add(counts.compact_evaluated);
     if evaluated < floor {
         return Err(format!(
             "{FIELD} is {evaluated}, below its {floor} floor; the counter is not counting this \
              run or the refresh stopped analyzing the edit"
         ));
     }
-    if evaluated > ceiling {
+    if total > ceiling {
         return Err(format!(
-            "{FIELD} grew to {evaluated}, over its {ceiling} budget; a refresh after one edit \
-             must not classify the repository's seams again"
+            "{FIELD} + {COMPACT_FIELD} grew to {total} ({evaluated} + {}), over its {ceiling} \
+             budget; a refresh after one edit must not classify the repository's seams again",
+            counts.compact_evaluated
         ));
     }
     Ok(())
@@ -348,7 +368,7 @@ fn refresh_after_one_edit_stays_inside_its_evidence_budget() -> TestResult {
     let counts = counts_from_stderr(&served.stderr)?;
     eprintln!("mcp-refresh-work-budget: {counts:?}");
     // The budget first: a repo-wide pass is the regression this names.
-    judge(counts.evaluated, BOUNDS)?;
+    judge(&counts, BOUNDS)?;
     subject_in_band(&counts)?;
     Ok(())
 }
@@ -357,6 +377,7 @@ fn refresh_after_one_edit_stays_inside_its_evidence_budget() -> TestResult {
 fn band_premise_refuses_an_unlifted_or_small_subject() {
     let counts = |cuts_lifted, seam_total| Counts {
         evaluated: 6,
+        compact_evaluated: 0,
         cuts_lifted,
         seam_total,
     };
@@ -373,7 +394,7 @@ fn band_premise_refuses_an_unlifted_or_small_subject() {
 fn work_count_reader_refuses_a_missing_repeated_or_malformed_line() -> TestResult {
     let line = |body: &str| format!("{LINE_PREFIX}{body}\n");
     let full = "{\"schema_version\":\"0.2\",\"rust_file_parses\":2,\"evidence_seams_evaluated\":7,\
-\"repo_seam_cuts_lifted\":1,\"repo_seam_total_max\":10406}";
+\"compact_evidence_seams_evaluated\":2,\"repo_seam_cuts_lifted\":1,\"repo_seam_total_max\":10406}";
     let stderr = format!(
         "ripr progress\n{}ripr_resource_cost_receipt {{}}\n",
         line(full)
@@ -382,6 +403,7 @@ fn work_count_reader_refuses_a_missing_repeated_or_malformed_line() -> TestResul
         counts_from_stderr(&stderr)?,
         Counts {
             evaluated: 7,
+            compact_evaluated: 2,
             cuts_lifted: 1,
             seam_total: 10_406
         }
@@ -393,7 +415,14 @@ fn work_count_reader_refuses_a_missing_repeated_or_malformed_line() -> TestResul
         (line("{\"rust_file_parses\":1}"), "no unsigned"),
         (line("{\"evidence_seams_evaluated\":-1}"), "no unsigned"),
         (
-            line("{\"evidence_seams_evaluated\":6,\"repo_seam_total_max\":9}"),
+            line("{\"evidence_seams_evaluated\":6,\"repo_seam_cuts_lifted\":1}"),
+            "no unsigned `compact_evidence_seams_evaluated`",
+        ),
+        (
+            line(
+                "{\"evidence_seams_evaluated\":6,\"compact_evidence_seams_evaluated\":0,\
+\"repo_seam_total_max\":9}",
+            ),
             "no unsigned `repo_seam_cuts_lifted`",
         ),
     ];
@@ -409,17 +438,32 @@ fn work_count_reader_refuses_a_missing_repeated_or_malformed_line() -> TestResul
 #[test]
 fn work_judge_fails_below_the_floor_and_over_the_ceiling() -> TestResult {
     let (floor, ceiling) = BOUNDS;
-    assert_eq!(judge(floor, BOUNDS), Ok(()));
-    assert_eq!(judge(ceiling, BOUNDS), Ok(()));
+    let counts = |evaluated, compact_evaluated| Counts {
+        evaluated,
+        compact_evaluated,
+        cuts_lifted: 1,
+        seam_total: 10_406,
+    };
+    assert_eq!(judge(&counts(floor, 0), BOUNDS), Ok(()));
+    assert_eq!(judge(&counts(ceiling, 0), BOUNDS), Ok(()));
+    assert_eq!(judge(&counts(floor, ceiling - floor), BOUNDS), Ok(()));
     let failures = [
-        (0, "below its"),
-        (floor - 1, "below its"),
-        (ceiling + 1, "over its"),
-        (DEFAULT_SEAM_LIMIT.max(ceiling + 1), "over its"),
+        (0, 0, "below its"),
+        (floor - 1, 0, "below its"),
+        (floor - 1, ceiling, "below its"),
+        (ceiling + 1, 0, "over its"),
+        (DEFAULT_SEAM_LIMIT.max(ceiling + 1), 0, "over its"),
+        // A repo-wide pass through the compact path alone.
+        (floor, DEFAULT_SEAM_LIMIT, "over its"),
+        (floor, ceiling - floor + 1, "over its"),
     ];
-    for (evaluated, expected) in failures {
-        match judge(evaluated, BOUNDS) {
-            Ok(()) => return Err(format!("{evaluated} passed, expected `{expected}`").into()),
+    for (evaluated, compact, expected) in failures {
+        match judge(&counts(evaluated, compact), BOUNDS) {
+            Ok(()) => {
+                return Err(
+                    format!("{evaluated} + {compact} passed, expected `{expected}`").into(),
+                );
+            }
             Err(reason) => assert!(reason.contains(expected), "{evaluated}: {reason}"),
         }
     }

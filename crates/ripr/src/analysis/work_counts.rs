@@ -56,6 +56,7 @@ static TYPESCRIPT_PARSE_JOBS: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_WORKERS_STARTED: AtomicU64 = AtomicU64::new(0);
 static PYTHON_MODULE_PARSES: AtomicU64 = AtomicU64::new(0);
 static EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
+static COMPACT_EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
 static REPO_SEAM_CUTS_LIFTED: AtomicU64 = AtomicU64::new(0);
 static REPO_SEAM_TOTAL_MAX: AtomicU64 = AtomicU64::new(0);
 static EMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -97,6 +98,13 @@ pub(crate) fn record_evidence_seams_evaluated(n: usize) {
     EVIDENCE_SEAMS_EVALUATED.fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
+/// One seam was classified by the compact (badge/count) evidence path,
+/// which runs without an `EvidencePass` and so is not in
+/// `evidence_seams_evaluated`.
+pub(crate) fn record_compact_evidence_seam_evaluated() {
+    bump(&COMPACT_EVIDENCE_SEAMS_EVALUATED);
+}
+
 /// A repository seam-limit fact counted `total` unique seams; `lifted` when
 /// the built-in default cut was lifted because the total sits within the
 /// repair ceiling (#17051). Lets a test prove its subject is in that band
@@ -118,6 +126,7 @@ pub(crate) struct WorkCounts {
     pub(crate) typescript_parse_workers_started: u64,
     pub(crate) python_module_parses: u64,
     pub(crate) evidence_seams_evaluated: u64,
+    pub(crate) compact_evidence_seams_evaluated: u64,
     pub(crate) repo_seam_cuts_lifted: u64,
     pub(crate) repo_seam_total_max: u64,
 }
@@ -133,6 +142,7 @@ impl WorkCounts {
             typescript_parse_workers_started: read(&TYPESCRIPT_PARSE_WORKERS_STARTED),
             python_module_parses: read(&PYTHON_MODULE_PARSES),
             evidence_seams_evaluated: read(&EVIDENCE_SEAMS_EVALUATED),
+            compact_evidence_seams_evaluated: read(&COMPACT_EVIDENCE_SEAMS_EVALUATED),
             repo_seam_cuts_lifted: read(&REPO_SEAM_CUTS_LIFTED),
             repo_seam_total_max: read(&REPO_SEAM_TOTAL_MAX),
         }
