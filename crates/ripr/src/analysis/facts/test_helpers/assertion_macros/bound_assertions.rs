@@ -70,18 +70,21 @@ fn bound_assertion(call: &LocalMacroCall) -> Option<String> {
     let parse = parse_clean_source_file(&format!("fn wrapped() {expanded}"))?;
     let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
     let mut block = function.body()?;
-    while block.statements().next().is_none() {
-        let Some(ast::Expr::BlockExpr(inner)) = block.tail_expr() else {
-            break;
-        };
-        block = inner;
-    }
     if block
         .syntax()
         .descendants()
         .any(|node| ast::Attr::can_cast(node.kind()))
     {
         return None;
+    }
+    while block.statements().next().is_none() {
+        let Some(ast::Expr::BlockExpr(inner)) = block.tail_expr() else {
+            break;
+        };
+        if inner.modifier().is_some() || inner.label().is_some() {
+            return None;
+        }
+        block = inner;
     }
     let statements: Vec<_> = block
         .statements()
@@ -144,10 +147,18 @@ fn bare_path(expr: &ast::Expr) -> Option<String> {
 
 fn operand(text: &str) -> Option<ast::Expr> {
     let parse = parse_clean_source_file(&format!("fn operand() {{ let value = {text}; }}"))?;
-    parse
+    let body = parse
         .tree()
         .syntax()
-        .descendants()
-        .find_map(ast::LetStmt::cast)?
-        .initializer()
+        .children()
+        .find_map(ast::Fn::cast)?
+        .body()?;
+    let mut statements = body.statements();
+    let ast::Stmt::LetStmt(binding) = statements.next()? else {
+        return None;
+    };
+    if statements.next().is_some() || body.tail_expr().is_some() {
+        return None;
+    }
+    binding.initializer()
 }

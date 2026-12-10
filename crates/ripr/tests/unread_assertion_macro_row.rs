@@ -197,6 +197,12 @@ fn bindings_before_a_standard_assertion_name_only_the_unread_wrapper() -> Result
         (false, live, "verify!(1, 3);", true),
         (true, live, "verify!(1, 3);", true),
         (false, uncalled, "verify!(1, 3);", false),
+        (
+            false,
+            "async { let n = $n; let expected = $r; assert_eq!(bump(n), expected); }",
+            "verify!(1, 3);",
+            false,
+        ),
         (true, uncalled, "verify!(1, 3);", false),
         (false, live, "let _ = stringify!(verify!(1, 3));", false),
         (true, live, "return;\n        verify!(1, 3);", false),
