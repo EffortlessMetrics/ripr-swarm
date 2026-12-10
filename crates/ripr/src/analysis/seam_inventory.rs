@@ -5156,7 +5156,7 @@ fn seams_from_index_files_with_context<'index>(
                 &arm_ranges,
             )
         };
-        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, &build);
+        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, build);
         // One seam is live at a time: the bounded collector's live-object
         // bound holds per seam, not per file (#4997, #16996).
         for (shape, twin) in facts.probe_shapes.iter().zip(&twins) {
@@ -5442,7 +5442,7 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
                 &arm_ranges,
             )
         };
-        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, &build);
+        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, build);
         // One seam is live at a time: the bounded collector's live-object
         // bound holds per seam, not per file (#4997, #16996).
         for (shape, twin) in facts.probe_shapes.iter().zip(&twins) {

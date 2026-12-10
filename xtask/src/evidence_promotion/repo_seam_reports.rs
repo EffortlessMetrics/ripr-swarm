@@ -313,9 +313,6 @@ pub(super) fn repo_seam_cases(
     regenerable
 }
 
-/// Judge a typed limitation independently of the seam's unchanged grip class.
-/// A missing selector or malformed evidence is never a successful absence.
-/// Match the whole expression so a field cannot also select its enclosing return.
 /// The seams a grip or related-test selector judges: every seam of `owner`
 /// whose expression contains `expression`, except a seam that encloses
 /// another selected seam at the same file, line, column and kind. A one-line
@@ -362,6 +359,9 @@ pub(super) fn seams_selected_by<'a>(
         .collect()
 }
 
+/// Judge a typed limitation independently of the seam's unchanged grip class.
+/// A missing selector or malformed evidence is never a successful absence.
+/// Match the whole expression so a field cannot also select its enclosing return.
 pub(super) fn expected_limitation_violations(
     case_label: &str,
     report: &Value,
