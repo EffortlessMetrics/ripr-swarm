@@ -328,6 +328,46 @@ impl_cleanup!(super::Counter);
     Ok(())
 }
 
+/// #9407: a `macro_rules!` definition in an unrelated module, made visible by
+/// `#[macro_use] mod`, no longer withholds implicit-observer credit, because
+/// it expands only where it is invoked and every invocation is checked. An
+/// invocation of it anywhere, nested in an allowlisted macro's arguments, or
+/// a definition that shadows an allowlisted macro still refuses.
+#[test]
+fn an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit() -> Result<(), String> {
+    let expression = "self.sink.set(1)";
+    let twice = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
+    for (module, classification) in [
+        (twice.to_string(), "exposed"),
+        (
+            format!("{twice}fn f() {{ twice!(1); }}\n"),
+            "weakly_exposed",
+        ),
+        (
+            format!("{twice}fn f() {{ assert!(twice!(true)); }}\n"),
+            "weakly_exposed",
+        ),
+        (
+            "macro_rules! vec { ($($t:tt)*) => { Vec::<u8>::new() } }\n".to_string(),
+            "weakly_exposed",
+        ),
+    ] {
+        let files = [
+            ("src/lib.rs", "#[macro_use]\nmod macros;\nmod sensors;\n"),
+            ("src/macros.rs", module.as_str()),
+        ];
+        let row = finding_with_files(
+            ITERATOR_OBSERVER,
+            &changed_effect(ITERATOR_OBSERVER, expression),
+            expression,
+            "call_deletion",
+            &files,
+        )?;
+        assert_eq!(row["classification"], classification, "{module}: {row}");
+    }
+    Ok(())
+}
+
 #[test]
 fn implicit_trait_effect_observers_retain_strong_credit() -> Result<(), String> {
     for source in [

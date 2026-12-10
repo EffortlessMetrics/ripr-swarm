@@ -1426,6 +1426,15 @@ classification run, borrowing indexed source bytes. The run memo stores the
 workspace veto and receiver exclusion names; probes and candidate assertions
 reuse those facts. Parse failures, unknown macros/attributes and Drop across
 indexed files conservatively withhold the bounded exception, including when
-they occur outside the receiver file. This is a workspace-wide unknown, not
+they occur outside the receiver file. A `macro_rules!` definition counts as
+unknown only where it can matter (#9407): it expands where it is invoked, and
+every invocation must already be an unqualified allowlisted macro, so a
+definition whose name is not on the allowlist is admitted, and so is
+`#[macro_use]` on a file's top-level `mod` item, which only widens where those
+scanned definitions are visible. A definition named like an allowlisted macro
+may shadow it and still refuses; so do `#[macro_use]` on `extern crate` or a
+nested module, and an invocation of any other macro nested in an allowlisted
+macro's arguments (`assert!(hidden!())`), which the call check reads as
+tokens. This is a workspace-wide unknown, not
 general expansion or alias support. Token confirmation retains its independent
 identity gates even when this kind-only exception refuses an assertion.

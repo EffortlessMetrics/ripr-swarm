@@ -312,10 +312,20 @@ impl ExpansionSurface {
                     .and_then(|rename| rename.name())
                     .is_some_and(|name| matches!(name.text(), "std" | "core"))
         })
+            // A `macro_rules!` definition expands only where it is invoked,
+            // and every invocation must pass the call check below, so an
+            // unused or non-builtin-named definition proves nothing hidden
+            // (#9407). One spelled like an allowlisted macro may shadow it
+            // at every invocation the call check trusts, so it still refuses.
             && !tree
             .syntax()
             .descendants()
-            .any(|node| ast::MacroRules::can_cast(node.kind()))
+            .filter_map(ast::MacroRules::cast)
+            .any(|rules| {
+                rules
+                    .name()
+                    .is_none_or(|name| BUILTIN_MACROS.contains(&name.text().to_string().as_str()))
+            })
             // Preserve the Drop veto through renamed imports. Compacting a
             // whole use item joins `Drop as Alias`, hiding the Drop token.
             && !tree.syntax().descendants().filter_map(ast::UseTree::cast).any(|item| {
@@ -332,7 +342,9 @@ impl ExpansionSurface {
                         let path_text = path.syntax().text().to_string();
                         let path_text = path_text.trim();
                         !path_text.contains("::") && BUILTIN_MACROS.contains(&path_text)
-                    })
+                    }) && call
+                        .token_tree()
+                        .is_none_or(|tokens| !nests_unlisted_invocation(&tokens, BUILTIN_MACROS))
                 })
             // An imported macro can shadow a prelude macro with the same
             // spelling. Refuse wildcard imports and imports of any name in
@@ -366,7 +378,7 @@ impl ExpansionSurface {
                 .syntax()
                 .descendants()
                 .filter_map(ast::Attr::cast)
-                .all(|attr| known_builtin_attribute(&attr));
+                .all(|attr| known_builtin_attribute(&attr) || top_level_module_macro_use(&attr));
             // A `Drop` impl makes the general bounded proof unknown, since a
             // destructor runs when the consumed receiver leaves scope and may
             // write the same sink. Only the scope-end carrier admits one.
@@ -403,6 +415,57 @@ impl ExpansionSurface {
         }
     }
 }
+/// Whether a macro's unparsed arguments spell another invocation
+/// (`assert!(hidden!())`) whose name is not in `allowed` or is path
+/// qualified. The arguments are a token tree, so the call check cannot see
+/// such an invocation as a node; it expands as surely as a top-level one.
+fn nests_unlisted_invocation(tokens: &ast::TokenTree, allowed: &[&str]) -> bool {
+    let significant: Vec<_> = tokens
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    significant.windows(3).any(|window| {
+        let [name, bang, open] = window else {
+            return false;
+        };
+        bang.kind() == SyntaxKind::BANG
+            && matches!(
+                open.kind(),
+                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+            )
+            && (name.kind() != SyntaxKind::IDENT || !allowed.contains(&name.text()))
+    }) || significant.windows(4).any(|window| {
+        // `a::b!(..)`: a qualified invocation is never an allowlisted one.
+        let [colon, ident, bang, open] = window else {
+            return false;
+        };
+        matches!(colon.kind(), SyntaxKind::COLON | SyntaxKind::COLON2)
+            && ident.kind() == SyntaxKind::IDENT
+            && bang.kind() == SyntaxKind::BANG
+            && matches!(
+                open.kind(),
+                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+            )
+    })
+}
+
+/// `#[macro_use]` on a `mod` item at a file's top level only widens where
+/// that module's `macro_rules!` names are visible. Those definitions are
+/// scanned like any other, so it adds nothing the scan cannot see (#9407).
+/// On `extern crate` it imports another crate's macros, which the scan never
+/// reads, so it still refuses there.
+fn top_level_module_macro_use(attr: &ast::Attr) -> bool {
+    compact(&attr.syntax().text().to_string()) == "#[macro_use]"
+        && attr
+            .syntax()
+            .parent()
+            .and_then(ast::Module::cast)
+            .and_then(|module| module.syntax().parent())
+            .is_some_and(|parent| ast::SourceFile::can_cast(parent.kind()))
+}
+
 /// Only an explicit, empty destructor on a bare type can be discounted.
 fn empty_drop_body(item: &ast::Impl) -> bool {
     let Some(ast::Type::PathType(ty)) = item.self_ty() else {
