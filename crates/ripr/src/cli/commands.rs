@@ -571,12 +571,7 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
         .out_jsonl
         .as_ref()
         .map(|path| output::path::anchor_under_root(&options.root, path));
-    // The history is the file ripr itself appends to, so a relative `--history`
-    // is root-anchored like `--out-jsonl`: a rolling update reads what it writes.
-    options.history = options
-        .history
-        .as_ref()
-        .map(|path| output::path::anchor_under_root(&options.root, path));
+    // `--history` is an input like the evidence files and is read as typed.
     refuse_pr_ledger_output_naming_input(&options)?;
     crate::cli::commands_context::ensure_command_root(&options.root, "pr-ledger record")?;
     let gate_path = options
@@ -1608,7 +1603,7 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
 }
 
 /// Refuse a report destination that would replace a supplied input (#18180).
-/// Runs after the outputs and `--history` are anchored to the resolved root, so
+/// Runs after the outputs are anchored to the resolved root, so
 /// it compares the paths the command will actually open and write; a parse-time
 /// check would compare the typed, cwd-relative spellings.
 fn refuse_pr_ledger_output_naming_input(options: &PrEvidenceLedgerOptions) -> Result<(), String> {

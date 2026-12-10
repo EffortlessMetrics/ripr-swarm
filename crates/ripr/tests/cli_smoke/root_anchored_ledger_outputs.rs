@@ -233,15 +233,37 @@ fn baseline_commands_anchor_outputs_to_the_resolved_root() -> Result<(), String>
     std::fs::remove_dir_all(fixture.subdir.join("target"))
         .map_err(|error| format!("clear subdirectory target: {error}"))?;
 
-    // update: a relative `--baseline` is root-anchored, so the in-place update
-    // reads and rewrites the same file; a relative `--out` is root-relative.
-    fixture.run_ok(
+    // update: `--baseline` is an input, read as typed like `diff --baseline`.
+    // The root-relative spelling names no file in the subdirectory, so it is
+    // refused; the typed path updates that file in place.
+    let missed = fixture.run(
         &fixture.subdir,
         &[
             "baseline",
             "update",
             "--baseline",
             ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+            "--remove-resolved",
+        ],
+    )?;
+    if missed.status.success() {
+        return Err("`update --baseline` is read as typed, not under the root".to_string());
+    }
+    let ledger = fixture
+        .root
+        .join(".ripr/gate-baseline.json")
+        .to_str()
+        .map(str::to_string)
+        .ok_or("non-UTF-8 path")?;
+    fixture.run_ok(
+        &fixture.subdir,
+        &[
+            "baseline",
+            "update",
+            "--baseline",
+            &ledger,
             "--current",
             &gate,
             "--remove-resolved",
@@ -256,7 +278,7 @@ fn baseline_commands_anchor_outputs_to_the_resolved_root() -> Result<(), String>
             "--root",
             root,
             "--baseline",
-            ".ripr/gate-baseline.json",
+            &ledger,
             "--current",
             &gate,
             "--remove-resolved",
@@ -372,15 +394,16 @@ fn pr_ledger_record_anchors_reports_to_the_resolved_root() -> Result<(), String>
     fixture.assert_file("target/ripr/reports/pr-evidence-ledger.json")?;
     fixture.assert_untouched(&fixture.subdir, "pr-ledger record from a subdirectory")?;
 
-    // A relative `--out-jsonl` is root-relative, and `--history` naming it is
-    // the rolling update: it appends to the file it read.
+    // A relative `--out-jsonl` is root-relative; `--history` is an input, so
+    // the rolling update names the file it read by its typed path.
+    let rolling = fixture
+        .root
+        .join(".ripr/ledger.jsonl")
+        .to_str()
+        .map(str::to_string)
+        .ok_or("non-UTF-8 path")?;
     let mut args = record.to_vec();
-    args.extend([
-        "--out-jsonl",
-        ".ripr/ledger.jsonl",
-        "--history",
-        ".ripr/ledger.jsonl",
-    ]);
+    args.extend(["--out-jsonl", ".ripr/ledger.jsonl", "--history", &rolling]);
     fixture.run_ok(&fixture.subdir, &args)?;
     fixture.run_ok(&fixture.subdir, &args)?;
     fixture.assert_untouched(&fixture.subdir, "pr-ledger record rolling history")?;
@@ -425,8 +448,7 @@ fn plus_anchors_the_receipt_to_the_resolved_root() -> Result<(), String> {
     let text = std::fs::read_to_string(fixture.root.join(receipt))
         .map_err(|error| format!("read receipt: {error}"))?;
     assert!(
-        !text.contains("\"head\": \"unknown\"")
-            && !text.contains("\"observed_repository_head\": \"unknown\""),
+        !text.contains("\"observed_repository_head\": \"unknown\""),
         "the receipt binds the git HEAD at the root, not the foreign cwd: {text}"
     );
 
@@ -466,6 +488,10 @@ fn plus_anchors_the_receipt_to_the_resolved_root() -> Result<(), String> {
     assert!(
         stderr.contains(base_name),
         "the hint names the resolved root: {stderr}"
+    );
+    assert!(
+        stderr.contains("paths above are under"),
+        "the failure says which repository holds the receipt files: {stderr}"
     );
     fixture.assert_untouched(&fixture.subdir, "plus failed run from a subdirectory")?;
 
@@ -527,5 +553,81 @@ fn a_root_that_is_not_a_directory_is_refused_before_writing() -> Result<(), Stri
         }
     }
     fixture.assert_untouched(&fixture.foreign, "unusable root")?;
+    Ok(())
+}
+
+/// A report path is compared with the inputs after it is anchored: from a
+/// subdirectory, a root-relative `--out` that lands on a supplied input is
+/// still refused and the input is left as it was, while the same spelling
+/// under `--root .` names another file and is written.
+#[test]
+fn an_anchored_output_that_lands_on_an_input_is_refused() -> Result<(), String> {
+    let fixture = Fixture::new("root-anchored-output-names-input")?;
+    let baseline = fixture.input("baseline.json")?;
+    let gate = fixture.input("gate.json")?;
+    for args in [
+        vec![
+            "baseline",
+            "diff",
+            "--baseline",
+            &baseline,
+            "--current",
+            &gate,
+            "--out",
+            "inputs/gate.json",
+        ],
+        vec![
+            "baseline",
+            "create",
+            "--from",
+            &gate,
+            "--out",
+            "inputs/gate.json",
+        ],
+        vec![
+            "pr-ledger",
+            "record",
+            "--pr-number",
+            "1",
+            "--base",
+            "a",
+            "--head",
+            "b",
+            "--gate",
+            &gate,
+            "--out",
+            "inputs/gate.json",
+        ],
+    ] {
+        let output = fixture.run(&fixture.subdir, &args)?;
+        let kept = std::fs::read_to_string(fixture.root.join("inputs/gate.json"))
+            .map_err(|error| format!("read gate: {error}"))?;
+        if output.status.success() || kept != GATE {
+            return Err(format!(
+                "{args:?}: a report path that lands on an input must be refused and leave it intact:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    fixture.assert_untouched(&fixture.subdir, "refused output")?;
+
+    // Control: pinned to the subdirectory, the same spelling is another file.
+    fixture.run_ok(
+        &fixture.subdir,
+        &[
+            "baseline",
+            "create",
+            "--root",
+            ".",
+            "--from",
+            &gate,
+            "--out",
+            "inputs/gate.json",
+        ],
+    )?;
+    if !fixture.subdir.join("inputs/gate.json").is_file() {
+        return Err("`--root .` writes the pinned directory's own file".to_string());
+    }
+    ignore_remove_dir_all(&fixture.base);
     Ok(())
 }

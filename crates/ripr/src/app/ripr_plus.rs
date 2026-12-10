@@ -82,7 +82,18 @@ pub(crate) fn execute_ripr_plus(options: RiprPlusOptions) -> Result<(), String> 
         None => invocation_repo_root_with_directory_hint()?,
     };
     let head = git_head(&repo);
-    compose_and_write_receipt(&repo, &options, &head)
+    compose_and_write_receipt(&repo, &options, &head).map_err(|err| {
+        // The failure text names receipt files by their path under the
+        // repository; say which repository when it is not this directory.
+        if repo == Path::new(".") || options.root.is_none() {
+            err
+        } else {
+            format!(
+                "{err} The target/ripr paths above are under {}.",
+                output::path::human_path(&repo)
+            )
+        }
+    })
 }
 
 /// Writes the receipt for `options`. When the named artifact cannot be read
@@ -118,7 +129,14 @@ fn compose_and_write_receipt(
 
 /// `ripr check --root <selected root>`, quoted for a shell and absolute so a
 /// pasted hint analyzes the repository this run selected from any directory.
+/// A root of `.` stays `.`.
 fn bound_check_command(repo: &Path) -> String {
+    // Run from the repository itself, the hint and the stored
+    // `source_command` keep the portable `--root .` spelling, so a receipt
+    // does not carry a machine path.
+    if repo == Path::new(".") {
+        return "ripr check --root .".to_string();
+    }
     format!(
         "ripr check --root {}",
         crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(

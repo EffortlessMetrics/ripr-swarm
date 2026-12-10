@@ -1044,8 +1044,8 @@ Diff options:
                      under the root; a relative path resolves against the root.
 
 Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh; a relative path resolves
-                                against the root, like --out, so an in-place update reads the file it writes.
+  --baseline PATH               Reviewed baseline ledger to refresh. Read as typed from the
+                                current directory; without --out it is rewritten in place.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
@@ -1054,8 +1054,8 @@ Update options:
                                 required; adopting new debt is never supported.
   --root PATH                   Repository root. Defaults to the current directory, then walks up to
                                 the enclosing workspace or package, or the git top level; `--root .`
-                                pins this directory. A relative --baseline and --out resolve against
-                                it; --current is read as typed from the current directory.
+                                pins this directory. A relative --out resolves against it;
+                                --baseline and --current are read as typed from the current directory.
   --out PATH                    Updated baseline path; a relative path resolves against the root.
                                 Defaults to --baseline.
 
@@ -1194,8 +1194,8 @@ Usage:
   ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--root PATH] [--out PATH]
 
 Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh; a relative path resolves
-                                against the root, like --out, so an in-place update reads the file it writes.
+  --baseline PATH               Reviewed baseline ledger to refresh. Read as typed from the
+                                current directory; without --out it is rewritten in place.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
@@ -1204,8 +1204,8 @@ Update options:
                                 required; adopting new debt is never supported.
   --root PATH                   Repository root. Defaults to the current directory, then walks up to
                                 the enclosing workspace or package, or the git top level; `--root .`
-                                pins this directory. A relative --baseline and --out resolve against
-                                it; --current is read as typed from the current directory.
+                                pins this directory. A relative --out resolves against it;
+                                --baseline and --current are read as typed from the current directory.
   --out PATH                    Updated baseline path; a relative path resolves against the root.
                                 Defaults to --baseline.
 
@@ -3745,9 +3745,8 @@ Record options:
   --recommendation-calibration PATH    Optional recommendation calibration JSON.
   --agent-receipt PATH                 Optional agent receipt JSON.
   --coverage PATH                      Optional coverage summary JSON.
-  --history PATH                       Optional previous PR evidence ledger JSONL history; a relative path
-                                       resolves against the root, like --out-jsonl, so a rolling update
-                                       reads the file it appends to.
+  --history PATH                       Optional previous PR evidence ledger JSONL history. Read as typed
+                                       from the current directory, like the other inputs.
   --out PATH                           JSON output path. Defaults to target/ripr/reports/pr-evidence-ledger.json
                                        under the root; a relative path resolves against the root.
   --out-md PATH                        Markdown output path. Defaults to target/ripr/reports/pr-evidence-ledger.md

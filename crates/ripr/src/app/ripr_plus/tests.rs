@@ -1022,4 +1022,5 @@ fn regeneration_hint_names_the_selected_root_not_the_current_directory() {
         "{command}"
     );
     assert!(!command.contains("--root ."), "{command}");
+    assert_eq!(bound_check_command(Path::new(".")), "ripr check --root .");
 }

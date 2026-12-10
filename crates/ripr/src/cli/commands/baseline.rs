@@ -78,7 +78,12 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
             &[(from_flag, Some(&options.from))],
         )?;
     }
-    crate::cli::commands_context::ensure_command_root(&options.root, "baseline create")?;
+    if options.dry_run {
+        // A dry run writes nothing, so only the directory check applies.
+        crate::cli::commands_context::ensure_command_root_dir(&options.root, "baseline create")?;
+    } else {
+        crate::cli::commands_context::ensure_command_root(&options.root, "baseline create")?;
+    }
     let (recovery, build_report): (&str, BaselineBuilder) = if options.from_check {
         (
             CHECK_ARTIFACT_RECOVERY,
@@ -199,11 +204,11 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
 
 fn baseline_update(args: &[String]) -> Result<(), String> {
     let mut options = parse_baseline_update_options(args)?;
-    // #18180: same root resolution as `baseline create`. The baseline is the
-    // file this command rewrites, so a relative `--baseline` is root-anchored
-    // like `--out`: an in-place update reads the file it writes.
+    // #18180: same root resolution as `baseline create`. `--baseline` is an
+    // input and is read as typed, like `baseline diff --baseline`, so one
+    // spelling names one file across the family; without `--out` the update
+    // rewrites that same file in place.
     super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
-    options.baseline = output::path::anchor_under_root(&options.root, &options.baseline);
     options.out = options
         .out
         .as_ref()

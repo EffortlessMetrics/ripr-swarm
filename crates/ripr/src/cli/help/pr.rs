@@ -26,9 +26,8 @@ Record options:
   --recommendation-calibration PATH    Optional recommendation calibration JSON.
   --agent-receipt PATH                 Optional agent receipt JSON.
   --coverage PATH                      Optional coverage summary JSON.
-  --history PATH                       Optional previous PR evidence ledger JSONL history; a relative path
-                                       resolves against the root, like --out-jsonl, so a rolling update
-                                       reads the file it appends to.
+  --history PATH                       Optional previous PR evidence ledger JSONL history. Read as typed
+                                       from the current directory, like the other inputs.
   --out PATH                           JSON output path. Defaults to target/ripr/reports/pr-evidence-ledger.json
                                        under the root; a relative path resolves against the root.
   --out-md PATH                        Markdown output path. Defaults to target/ripr/reports/pr-evidence-ledger.md

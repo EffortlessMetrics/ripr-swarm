@@ -49,9 +49,10 @@ The contract is:
 `ripr baseline create`, `diff` and `update` take `--root` and, without it,
 resolve the workspace root the way `ripr check` does (#18180). Default and
 relative `--out` / `--out-md` paths are written under that root, never the
-invocation directory. Supplied input paths are read as typed, except
-`baseline update --baseline`, the file that command rewrites, which resolves
-against the root like `--out`.
+invocation directory. Supplied input paths, `--baseline` included, are read as
+typed from the invocation directory, so one spelling names one file across the
+three commands; `baseline update` without `--out` rewrites the `--baseline` file
+it read.
 
 The command surface is:
 

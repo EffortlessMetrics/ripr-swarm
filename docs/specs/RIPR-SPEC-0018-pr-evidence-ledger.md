@@ -82,8 +82,8 @@ an imported runtime calibration artifact explicitly supplies that vocabulary.
 Without `--root`, `ripr pr-ledger record` resolves the workspace root the way
 `ripr check` does (#18180); the default and relative `--out`, `--out-md` and
 `--out-jsonl` paths are written under that root, never the invocation
-directory. `--history`, the file a rolling update appends to, resolves against
-the root like `--out-jsonl`; the other supplied input paths are read as typed.
+directory. Supplied input paths, `--history` included, are read as typed from
+the invocation directory.
 
 The PR evidence ledger reads existing artifacts and writes one advisory PR
 record. It should:

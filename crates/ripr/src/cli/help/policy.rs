@@ -196,8 +196,8 @@ Diff options:
                      under the root; a relative path resolves against the root.
 
 Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh; a relative path resolves
-                                against the root, like --out, so an in-place update reads the file it writes.
+  --baseline PATH               Reviewed baseline ledger to refresh. Read as typed from the
+                                current directory; without --out it is rewritten in place.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
@@ -206,8 +206,8 @@ Update options:
                                 required; adopting new debt is never supported.
   --root PATH                   Repository root. Defaults to the current directory, then walks up to
                                 the enclosing workspace or package, or the git top level; `--root .`
-                                pins this directory. A relative --baseline and --out resolve against
-                                it; --current is read as typed from the current directory.
+                                pins this directory. A relative --out resolves against it;
+                                --baseline and --current are read as typed from the current directory.
   --out PATH                    Updated baseline path; a relative path resolves against the root.
                                 Defaults to --baseline.
 
