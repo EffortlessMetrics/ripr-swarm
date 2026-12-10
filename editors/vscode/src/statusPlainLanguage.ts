@@ -130,7 +130,11 @@ export function topLimitationReportLines(fields: TopLimitationFields, refreshCom
   if (nextStep) {
     lines.push(`  What to do: ${nextStep}`);
   }
-  lines.push('  This is a static analysis limit, not a test result.');
+  // States where nothing was analyzed (a failed, pending or unselected run)
+  // are not a static analysis limit, so they do not get that disclaimer.
+  if (!NOT_ANALYZED_LIMITATION_KEYS.has(fields.status || fields.category || '')) {
+    lines.push('  This is a static analysis limit, not a test result.');
+  }
   const details: string[] = [];
   if (fields.category) {
     details.push(`    limitation_category: ${fields.category}`);
@@ -149,6 +153,15 @@ export function topLimitationReportLines(fields: TopLimitationFields, refreshCom
   }
   return lines;
 }
+
+const NOT_ANALYZED_LIMITATION_KEYS: ReadonlySet<string> = new Set([
+  'analysis_failed',
+  'analysis_queued',
+  'analysis_running',
+  'no_snapshot',
+  'workspace_ambiguous',
+  'input_invalid'
+]);
 
 function capitalize(text: string): string {
   return text.length > 0 ? text[0].toUpperCase() + text.slice(1) : text;

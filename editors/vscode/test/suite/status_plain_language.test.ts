@@ -81,6 +81,15 @@ suite('Show Main Analysis Limit plain-language lead (#17414)', () => {
     assert.ok(lead.includes('This is a static analysis limit, not a test result.'));
   });
 
+  test('a run where nothing was analyzed does not claim a static analysis limit', () => {
+    for (const status of ['analysis_failed', 'no_snapshot', 'analysis_running', 'workspace_ambiguous']) {
+      const lines = topLimitationReportLines({ status, category: status }, REFRESH);
+      assert.ok(!lines.includes('  This is a static analysis limit, not a test result.'), `${status}: ${lines.join('\n')}`);
+    }
+    const limited = topLimitationReportLines({ status: 'run_limited', category: 'run_limited' }, REFRESH);
+    assert.ok(limited.includes('  This is a static analysis limit, not a test result.'), limited.join('\n'));
+  });
+
   test('an unknown category falls back to the server sentence, not an invented meaning', () => {
     assert.strictEqual(topLimitationHeadline({ status: 'static_unknown_limit' }), undefined);
     const lines = topLimitationReportLines({
