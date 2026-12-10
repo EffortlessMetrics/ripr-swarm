@@ -14,6 +14,7 @@ use super::super::rust_index::{FunctionSummary, OracleFact};
 use super::super::seams::{RepoSeam, SeamKind};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::OracleKind;
+use ra_ap_syntax::ast::{HasArgList, HasGenericArgs};
 use ra_ap_syntax::{AstNode, ast};
 
 /// #17378: a smoke-only assertion applied directly to the owner's own call
@@ -86,46 +87,84 @@ fn condition_of_tail_if(body: &str, start_line: usize, line: usize) -> bool {
 }
 
 /// Whether a smoke assertion's text is `assert!(<path::>owner(..).<probe>())`
-/// with one owner call whose result the probe method reads directly.
+/// with one owner call whose result the probe method reads directly. The
+/// assertion and its operand are matched on the syntax tree, so a delimiter
+/// inside a literal argument (`parse(")")`) cannot end the call early.
 fn smoke_text_calls_owner(text: &str, owner: &str) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let Some(inner) = compact
-        .strip_prefix("assert!(")
-        .and_then(|rest| rest.strip_suffix(");").or_else(|| rest.strip_suffix(')')))
-    else {
+    let statement = text.trim().trim_end_matches(';');
+    let Some(operand) = sole_expression(statement).and_then(|expr| assert_operand(&expr)) else {
         return false;
     };
-    let call = format!("{owner}(");
-    let Some(at) = inner.find(&call) else {
+    let Some(ast::Expr::MethodCallExpr(probe)) = sole_expression(&operand) else {
         return false;
     };
-    let before = &inner[..at];
-    if !(before.is_empty() || before.ends_with("::")) || inner.matches(&call).count() != 1 {
+    let probe_name = probe.name_ref().map(|name| name.text().to_string());
+    if !matches!(
+        probe_name.as_deref(),
+        Some("is_some" | "is_none" | "is_ok" | "is_err")
+    ) || probe.generic_arg_list().is_some()
+        || probe
+            .arg_list()
+            .is_none_or(|args| args.args().next().is_some())
+    {
         return false;
     }
-    let after = &inner[at + call.len()..];
-    let mut depth = 1usize;
-    let mut close = None;
-    for (offset, ch) in after.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(offset);
-                    break;
-                }
-            }
-            _ => {}
+    let Some(ast::Expr::CallExpr(call)) = probe.receiver() else {
+        return false;
+    };
+    let names_owner = |name: Option<ast::NameRef>| name.is_some_and(|name| name.text() == owner);
+    let callee_is_owner = |call: &ast::CallExpr| match call.expr() {
+        Some(ast::Expr::PathExpr(path)) => {
+            names_owner(path.path().and_then(|path| path.segment()?.name_ref()))
         }
-    }
-    let Some(close) = close else {
-        return false;
+        _ => false,
     };
-    matches!(
-        &after[close + 1..],
-        ".is_some()" | ".is_none()" | ".is_ok()" | ".is_err()"
-    )
+    if !callee_is_owner(&call) {
+        return false;
+    }
+    let owner_calls = probe
+        .syntax()
+        .descendants()
+        .filter(|node| {
+            ast::CallExpr::cast(node.clone()).is_some_and(|call| callee_is_owner(&call))
+                || ast::MethodCallExpr::cast(node.clone())
+                    .is_some_and(|method| names_owner(method.name_ref()))
+        })
+        .count();
+    owner_calls == 1
+}
+
+/// The one expression `text` holds, parsed as the tail of a function body.
+/// Text that does not parse cleanly as exactly one expression yields `None`.
+fn sole_expression(text: &str) -> Option<ast::Expr> {
+    let parse = parse_clean_source_file(&format!("fn __ripr_smoke() {{\n{text}\n}}\n"))?;
+    let list = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?
+        .body()?
+        .stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    list.tail_expr()
+}
+
+/// The operand text of a bare `assert!(..)` with exactly one argument.
+fn assert_operand(expr: &ast::Expr) -> Option<String> {
+    let ast::Expr::MacroExpr(expr) = expr else {
+        return None;
+    };
+    let call = expr.macro_call()?;
+    let path = call.path()?;
+    if path.qualifier().is_some() || path.segment()?.name_ref()?.text() != "assert" {
+        return None;
+    }
+    let tree = call.token_tree()?;
+    let text = tree.syntax().text().to_string();
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    Some(inner.to_string())
 }
 
 #[cfg(test)]

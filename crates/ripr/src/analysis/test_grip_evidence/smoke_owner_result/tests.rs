@@ -22,6 +22,9 @@ fn a_probe_method_on_one_owner_call_reads_the_result() {
         "assert!(discount(f(1), 2).is_none())",
         "assert!( discount(500, 100) .is_ok() );",
         "assert!(discount(500, 100).is_err());",
+        "assert!(discount(\")\", 100).is_ok());",
+        "assert!(discount(\"(\", 100).is_ok());",
+        "assert!(discount(')', 100).is_ok());",
     ] {
         assert!(smoke_text_calls_owner(text, "discount"), "{text}");
     }
@@ -39,6 +42,11 @@ fn other_smoke_shapes_do_not_read_the_owner_result() {
         "assert!(discount(500, 100).is_some_and(|v| v > 1));",
         "assert!(discount(500, 100) == Some(50));",
         "debug_assert!(discount(500, 100).is_some());",
+        "assert!(discount(500, 100).is_some(), \"msg\");",
+        "assert!(discount(\")\", 1).is_some() || discount(1, 2).is_none());",
+        "assert!(discount(discount(1, 2), 3).is_some());",
+        "assert!(discount(1, 2).is_some()); assert!(true);",
+        "assert![discount(500, 100).is_some()];",
     ] {
         assert!(!smoke_text_calls_owner(text, "discount"), "{text}");
     }
