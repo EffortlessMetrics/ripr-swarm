@@ -3772,7 +3772,8 @@ mod tests {
     #[test]
     fn transaction_help_requires_a_lone_flag() {
         use XtaskCommand::*;
-        let routes: &[(&str, fn(Vec<String>) -> XtaskCommand)] = &[
+        type Route = fn(Vec<String>) -> XtaskCommand;
+        let routes: &[(&str, Route)] = &[
             (
                 "release-github-transaction-plan",
                 ReleaseGithubTransactionPlan,
