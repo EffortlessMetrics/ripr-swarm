@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (no Python test reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test that calls it by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (ripr found no Python test that reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`
   File: src/tomli/_parser.py:2
   Language: python
   Language status: preview
@@ -21,10 +21,13 @@ Start here:
   Why no path: no related test was found that reaches this change
   Gap ID (for scripts): gap:python:src/tomli/_parser.py:loads:predicate_boundary:predicate:text==x
   Changed behavior: if text == "x":
-  Missing check: No Python test references `loads(`; add a pytest or unittest test that calls the changed owner
-  Next step — Python preview: no statically linked test calls `loads(`; add a test that calls the
-    changed owner with a focused boundary assertion, run the project's native Python test command,
-    then rerun `ripr check` to refresh the finding
+  Missing check: ripr found no Python test that references `loads(`; a test may still run it through
+    a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest
+    or unittest test that calls the changed owner
+  Next step — Python preview: no statically linked test calls `loads(`; check the existing tests for
+    a call ripr does not trace, and if none runs it, add a test that calls the changed owner with a
+    focused boundary assertion, run the project's native Python test command, then rerun `ripr
+    check` to refresh the finding
   Evidence: reach no · infection yes · propagation weak · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `loads`
