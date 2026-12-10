@@ -432,6 +432,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # Only the launcher needs a working file. The verifier reads the four
+          # protected input blob IDs from the checked-out commit with git ls-tree.
+          sparse-checkout: /tools/ci/shard-verifier-artifact.py
+          sparse-checkout-cone-mode: false
 
       # No toolchain or cache here: the verifier is the xtask binary shard 1 built
       # from this same checkout, so this job never compiles anything.
