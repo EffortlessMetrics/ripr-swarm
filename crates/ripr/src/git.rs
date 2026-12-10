@@ -786,39 +786,66 @@ fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// [`probe_work_tree_root`]. `None` when Git finds no work tree, refuses the
 /// directory, or cannot run.
 pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Option<PathBuf> {
-    let bytes = discovered_git_location(dir, "--show-toplevel", timeout)?;
-    let top = String::from_utf8(bytes).ok()?;
+    let args = ["rev-parse", "--show-toplevel"];
+    let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
+    let timeout = timeout.unwrap_or(Duration::ZERO);
+    clear_repository_selectors(&mut command);
+    let describe = format!("git top-level probe in {}", dir.display());
+    let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
+        .ok()
+        .filter(|output| output.status.success())?;
+    let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
 }
 
-/// Whether the index of the enclosing work tree records this checkout as a
-/// submodule. A linked checkout can itself occupy a superproject gitlink.
-pub(crate) fn discovered_superproject(dir: &Path, timeout: Duration) -> Option<bool> {
-    discovered_git_location(dir, "--show-superproject-working-tree", timeout)
-        .map(|bytes| !bytes.is_empty())
+/// The enclosing index entry for this checkout, even when its own
+/// administrative directory belongs to another repository. Git reports stage
+/// entries relative to the parent, so a descendant gitlink does not count.
+pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
+    let parent = checkout.parent()?;
+    let name = checkout.file_name()?.to_str()?;
+    let args = ["ls-files", "--stage", "-z", "--", name];
+    let (mut command, timeout) = git_command_within(parent, &args, Some(Duration::from_secs(2)));
+    clear_repository_selectors(&mut command);
+    command
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1");
+    let describe = format!("git submodule index probe in {}", parent.display());
+    let output = collect_output_with_deadline_and_limit(
+        command,
+        timeout.unwrap_or(Duration::ZERO),
+        64 * 1024,
+        &describe,
+    )
+    .ok()?;
+    if !output.status.success() {
+        // In a deep path there may be no repository above the checkout.
+        // A marked enclosing repository that fails to answer stays unknown.
+        return (!known_repository
+            && output
+                .stderr
+                .starts_with(b"fatal: not a git repository (or any of the parent directories)"))
+        .then_some(false);
+    }
+    Some(output.stdout.split(|byte| *byte == 0).any(|record| {
+        record.starts_with(b"160000 ")
+            && record
+                .splitn(2, |byte| *byte == b'\t')
+                .nth(1)
+                .is_some_and(|path| !path.contains(&b'/'))
+    }))
 }
 
-fn discovered_git_location(dir: &Path, location: &str, timeout: Duration) -> Option<Vec<u8>> {
-    let args = ["rev-parse", location];
-    let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
-    let timeout = timeout.unwrap_or(Duration::ZERO);
+fn clear_repository_selectors(command: &mut Command) {
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE");
-    if location == "--show-superproject-working-tree" {
-        // A ceiling exported by a surrounding process could hide a tracked
-        // gitlink from this probe without Git reporting an error.
-        command
-            .env_remove("GIT_CEILING_DIRECTORIES")
-            .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1");
-    }
-    let describe = format!("git rev-parse {location} in {}", dir.display());
-    let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
-        .ok()
-        .filter(|output| output.status.success())?;
-    Some(output.stdout)
 }
 
 /// #16956: repository changes that lie outside an analysis root nested below

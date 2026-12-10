@@ -1492,9 +1492,13 @@ fn registered_worktree_reads_the_superproject_config_after_becoming_a_gitlink() 
         ],
     )?;
     let registered = strengths_at(&checkout);
+    std::fs::write(outer.join(".git/index"), b"invalid index")
+        .map_err(|error| error.to_string())?;
+    let unknown = strengths_at(&checkout);
     let _ = std::fs::remove_dir_all(&temp);
     assert_eq!(standalone, vec![OracleStrength::Strong]);
     assert_eq!(registered, vec![OracleStrength::Medium]);
+    assert_eq!(unknown, vec![OracleStrength::Medium]);
     Ok(())
 }
 

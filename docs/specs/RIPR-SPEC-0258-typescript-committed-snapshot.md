@@ -338,8 +338,9 @@ existing rules and limits.
   `modules`. For a separately stored Git directory, a matching worktree
   backlink and `commondir` record can also identify a linked checkout. A
   linked checkout can itself occupy a submodule path. When an enclosing
-  repository may track it, Git checks for a superproject, and the walk
-  continues on a registered gitlink or an inconclusive check.
+  repository may track it, Git checks the checkout’s literal name in the
+  enclosing index. The walk continues for a direct gitlink or an unreadable
+  index. A gitlink beneath the checkout does not establish ownership.
 - The analysis root itself may be a symlink (it is the user's own checkout
   path and is canonicalized), but every directory below it, and the
   `__snapshots__` directory, must not be; the asymmetry is deliberate.

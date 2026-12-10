@@ -1160,25 +1160,23 @@ fn is_submodule_pointer(marker: &Path) -> bool {
 /// enclosing index. Read failures and the depth bound leave ownership open.
 fn checkout_has_superproject(checkout: &Path) -> bool {
     let mut ancestors = checkout.ancestors().skip(1);
-    let possible_index = ancestors
-        .by_ref()
-        .take(ABOVE_ROOT_LIMIT)
-        .find_map(|dir| {
-            let marker = dir.join(".git");
-            match std::fs::symlink_metadata(&marker) {
-                Ok(metadata) if metadata.is_dir() => Some(
-                    marker.join("index").try_exists().unwrap_or(true)
-                        || dir.join(".gitmodules").try_exists().unwrap_or(true),
-                ),
-                Ok(_) => Some(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(_) => Some(true),
-            }
-        })
-        .unwrap_or_else(|| ancestors.next().is_some());
-    possible_index
-        && crate::git::discovered_superproject(checkout, std::time::Duration::from_secs(2))
-            .unwrap_or(true)
+    let enclosing_index = ancestors.by_ref().take(ABOVE_ROOT_LIMIT).find_map(|dir| {
+        let marker = dir.join(".git");
+        match std::fs::symlink_metadata(&marker) {
+            Ok(metadata) if metadata.is_dir() => Some(
+                marker.join("index").try_exists().unwrap_or(true)
+                    || dir.join(".gitmodules").try_exists().unwrap_or(true),
+            ),
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(true),
+        }
+    });
+    match enclosing_index {
+        Some(false) => false,
+        None if ancestors.next().is_none() => false,
+        known => crate::git::enclosing_index_gitlink(checkout, known.is_some()).unwrap_or(true),
+    }
 }
 
 /// With `--separate-git-dir` or a bare common repository, the final three
