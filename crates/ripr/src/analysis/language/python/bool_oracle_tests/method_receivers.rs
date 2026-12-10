@@ -244,7 +244,7 @@ fn given_a_replaced_method_in_the_owner_module_then_the_assert_stays_smoke() {
         "{owner}"
     );
     // A write to another attribute name leaves the credit.
-    let owner = format!("{PATH_OWNER}\n\nP.other = 1\n");
+    let owner = format!("{PATH_OWNER}\n\nother.other = 1\n");
     assert_eq!(
         credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
         vec![OracleStrength::Strong]
@@ -261,16 +261,16 @@ fn given_a_base_class_then_the_assert_stays_smoke() {
         "class P(make_base()):",
         "class P(*bases):",
     ] {
-        let owner = PATH_OWNER.replacen("class P:", header, 1);
+        let owner = PATH_OWNER.replacen("class P():", header, 1);
         let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
         assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
     }
-    let owner = PATH_OWNER.replacen("class P:", "class P(object):", 1);
+    let owner = PATH_OWNER.replacen("class P():", "class P(object):", 1);
     assert_eq!(
         credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
         vec![OracleStrength::Strong]
     );
-    let owner = PATH_OWNER.replacen("class P:", "class P(metaclass=Meta):", 1);
+    let owner = PATH_OWNER.replacen("class P():", "class P(metaclass=Meta):", 1);
     assert_eq!(
         credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"])),
         vec![OracleStrength::Smoke]
@@ -301,7 +301,8 @@ fn given_a_rebound_builtin_predicate_then_the_assert_stays_smoke() {
 #[test]
 fn given_an_ambiguous_or_foreign_class_then_the_assert_stays_smoke() {
     // Two classes define the method, only one is imported: the import decides.
-    let two = format!("{PATH_OWNER}\n\nclass Q():\n    def is_dir(self):\n        return self.at\n");
+    let two =
+        format!("{PATH_OWNER}\n\nclass Q():\n    def is_dir(self):\n        return self.at\n");
     assert_eq!(
         credited_strengths(&two, &tests_in(&["assert P(\"\").is_dir()"])),
         vec![OracleStrength::Strong]
@@ -462,5 +463,58 @@ fn given_a_package_init_that_rewrites_the_class_then_the_assert_stays_smoke() {
         "from .rules import P\nsetattr(P, \"is_dir\", None)\n",
     ] {
         assert_eq!(strength_with(Some(init)), OracleStrength::Smoke, "{init}");
+    }
+}
+
+#[test]
+fn given_a_receiver_local_used_beyond_direct_asserts_then_the_assert_stays_smoke() {
+    for extra in [
+        "q = p",
+        "q = [p]",
+        "q = (p, 1)",
+        "helper(p)",
+        "x = p.at",
+        "p.reset()",
+        "x = p.is_dir()",
+        "print(f\"{p}\")",
+        "assert p.is_dir() and p.is_dir()",
+    ] {
+        let source = tests_in(&["p = P(\"\")", extra, "assert p.is_dir()"]);
+        let strengths = credited_strengths(PATH_OWNER, &source);
+        assert_eq!(strengths.last(), Some(&OracleStrength::Smoke), "{source}");
+    }
+    // Repeated direct asserts on the local are all its own receiver uses.
+    let source = tests_in(&["p = P(\"\")", "assert p.is_dir()", "assert not p.is_dir()"]);
+    assert_eq!(
+        credited_strengths(PATH_OWNER, &source),
+        vec![OracleStrength::Strong; 2]
+    );
+}
+
+#[test]
+fn given_a_class_attribute_write_then_the_assert_stays_smoke() {
+    let assert_dir = "def test_dir():\n    assert P(\"\").is_dir()\n";
+    for source in [
+        // In the test function, at test-module level and through an alias.
+        "from src.rules import P\n\n\ndef test_dir():\n    P.at = prop\n    assert P(\"\").is_dir()\n".to_string(),
+        format!("from src.rules import P\n\nP.at = prop\n\n\n{assert_dir}"),
+        format!("from src.rules import P\n\nP.x.y = 1\n\n\n{assert_dir}"),
+        format!("from src.rules import P\n\nQ = P\nQ.at = prop\n\n\n{assert_dir}"),
+        format!("from src.rules import P\nimport src\n\nsrc.rules.P.at = prop\n\n\n{assert_dir}"),
+        "from src.rules import P as R\n\nR.at = prop\n\n\ndef test_dir():\n    assert R(\"\").is_dir()\n".to_string(),
+    ] {
+        let strengths = credited_strengths(PATH_OWNER, &source);
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{source}");
+    }
+    // In the owner module, directly, through an alias and nested.
+    for tail in [
+        "\n\nP.at = prop\n",
+        "\n\nAlias = P\nAlias.at = prop\n",
+        "\n\nP.x.y = 1\n",
+        "\n\ndef patch():\n    P.at = prop\n",
+    ] {
+        let owner = format!("{PATH_OWNER}{tail}");
+        let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
     }
 }

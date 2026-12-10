@@ -6,7 +6,8 @@ Spec: RIPR-SPEC-0108
 
 ## Given
 
-Five classes with a method that returns `bool` (`-> bool` or a comparison), each changed once,
+Five classes, each in its own owner module (`fake.py`, `swapped.py`, `workspace.py`,
+`reborn.py`, `pkg/impl.py`) so that one module's rewrite cannot refuse another class, with a method that returns `bool` (`-> bool` or a comparison), each changed once,
 and a bare `assert recv.is_dir()` whose receiver is not established as the class:
 
 - `Fake`: constructed as `Fake(FakeAt())`, a non-literal constructor argument. Its method is

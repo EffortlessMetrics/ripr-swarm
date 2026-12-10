@@ -1,5 +1,8 @@
+from fake import Fake
 from pkg.impl import Packaged
-from rules import Fake, Reborn, Swapped, Workspace
+from reborn import Reborn
+from swapped import Swapped
+from workspace import Workspace
 
 
 class FakeAt:

@@ -69,6 +69,7 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
     let owners = owners.into_iter();
     let mut parsed: BTreeMap<PathBuf, Option<(Mod, &'a str)>> = BTreeMap::new();
     let mut kept: BTreeMap<(PathBuf, String, String), bool> = BTreeMap::new();
+    let mut checks = method::MethodChecks::default();
     let mut credits: Vec<(usize, usize, bool)> = Vec::new();
     for (test_index, test) in tests.iter().enumerate() {
         for (assertion_index, assertion) in test.assertions.iter().enumerate() {
@@ -95,7 +96,7 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
                         receiver,
                         &read_source,
                         &mut parsed,
-                        &mut kept,
+                        &mut checks,
                     );
                 if credited {
                     credits.push((test_index, assertion_index, call.negated));

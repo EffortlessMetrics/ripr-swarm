@@ -24,3 +24,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (3)
+
+Reason:
+RIPR-SPEC-0238: one owner module per negative bare-bool method receiver so each guard pins its own case (#18687)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

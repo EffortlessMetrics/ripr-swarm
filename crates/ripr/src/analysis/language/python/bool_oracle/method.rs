@@ -12,7 +12,9 @@
 //! - a plain local whose only binding in the test function is one top-level
 //!   `name = Cls(..)` before the assertion (no rebinding, loop, `with`, walrus,
 //!   `del`, augmented assignment, nested scope, parameter, `__class__` write or
-//!   attribute write on the local).
+//!   attribute write on the local), and whose name appears nowhere else in the
+//!   function but as the receiver of such bare-bool assertions: an alias,
+//!   container, argument, attribute read or other call on it refuses.
 //!
 //! Every constructor argument must be a literal (`str`, number, bool, `None`; no
 //! `*args`/`**kwargs`): a fake or fixture argument could make the receiver's
@@ -38,12 +40,12 @@
 //! (`mod.Cls(..)`) is not resolved and stays smoke.
 //!
 //! Residual, not established: a custom `__eq__` returning a non-bool in a
-//! compared operand, a `-> bool` annotation that lies, state changed by a call
-//! on the receiver between construction and the assert, a custom string-like
-//! `startswith` on a module global read by a plain function, and rewrites made
+//! compared operand, a `-> bool` annotation that lies, a custom string-like
+//! `startswith` on a module global read by a function or method, and rewrites made
 //! from a module other than the owner module, the test file and the owner's
 //! package `__init__.py` files.
 
+use super::super::module_constants::visit_statements;
 use super::super::oracles::is_literal_constructor_call;
 use super::super::{
     PythonAssertion, PythonBareBoolCall, PythonBoolReceiver, PythonOwner, PythonTest,
@@ -64,15 +66,66 @@ const CLASS_REWRITE_MARKERS: [&str; 4] = ["__class__", "setattr(", "__dict__", "
 /// Whether `source` (parsed as `body`) can rewrite a class or its method from
 /// outside the class body: a rewrite marker anywhere in the file, or an
 /// attribute write whose name is the method or any dunder (`P.__new__ = ..`,
-/// `P.__init__ = ..`). A class's own `def __init__` is not an attribute write.
-fn rewrites_class(source: &str, body: &[Stmt], method: &str) -> bool {
-    CLASS_REWRITE_MARKERS
+/// `P.__init__ = ..`), or whose target path starts at or passes through the
+/// class or an alias of it (`P.at = ..`, `P.x.y = ..`, `pkg.P.at = ..`: a
+/// class attribute can be a data descriptor that shadows the instance
+/// attribute). A class's own `def __init__` is not an attribute write.
+fn rewrites_class(source: &str, body: &[Stmt], method: &str, classes: &[&str]) -> bool {
+    if CLASS_REWRITE_MARKERS
         .iter()
         .any(|marker| source.contains(marker))
-        || writes_attribute(body, &|attribute| {
-            let name = attribute.attr.as_str();
-            name == method || is_dunder(name)
-        })
+    {
+        return true;
+    }
+    let names = class_names_with_aliases(body, classes);
+    writes_attribute(body, &|attribute| {
+        let name = attribute.attr.as_str();
+        name == method || is_dunder(name) || path_names_class(&attribute.value, &names)
+    })
+}
+
+/// `classes` plus every name the module binds to one of them with a plain
+/// `Alias = Cls` (repeated until no new alias appears).
+fn class_names_with_aliases(body: &[Stmt], classes: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = classes.iter().map(|name| (*name).to_string()).collect();
+    loop {
+        let before = names.len();
+        visit_statements(body, &mut |stmt| {
+            let Stmt::Assign(assign) = stmt else {
+                return;
+            };
+            let Expr::Name(value) = assign.value.as_ref() else {
+                return;
+            };
+            if !names.iter().any(|name| name == value.id.as_str()) {
+                return;
+            }
+            for target in &assign.targets {
+                if let Expr::Name(target) = target
+                    && !names.iter().any(|name| name == target.id.as_str())
+                {
+                    names.push(target.id.to_string());
+                }
+            }
+        });
+        if names.len() == before {
+            return names;
+        }
+    }
+}
+
+/// Whether an attribute/subscript path starts at a class name or passes
+/// through an attribute named like one (`pkg.P.at`).
+fn path_names_class(expr: &Expr, names: &[String]) -> bool {
+    match expr {
+        Expr::Name(name) => names.iter().any(|class| class == name.id.as_str()),
+        Expr::Attribute(attribute) => {
+            names.iter().any(|class| class == attribute.attr.as_str())
+                || path_names_class(attribute.value.as_ref(), names)
+        }
+        Expr::Subscript(subscript) => path_names_class(subscript.value.as_ref(), names),
+        _ => false,
+    }
 }
 
 fn is_dunder(name: &str) -> bool {
@@ -85,6 +138,7 @@ fn is_dunder(name: &str) -> bool {
 fn package_inits_keep_class<'a>(
     owner_file: &Path,
     method: &str,
+    class_name: &str,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
 ) -> bool {
     let mut dir = owner_file.parent();
@@ -96,7 +150,7 @@ fn package_inits_keep_class<'a>(
             let Ok(Mod::Module(module)) = parse_module_result(&init, source) else {
                 return false;
             };
-            if rewrites_class(source, &module.body, method) {
+            if rewrites_class(source, &module.body, method, &[class_name]) {
                 return false;
             }
         } else if init != owner_file {
@@ -108,9 +162,10 @@ fn package_inits_keep_class<'a>(
 }
 
 /// Fill the constructor class of each `assert local.m(..)` whose local is bound
-/// exactly once, at the test function's top level before the assertion
-/// (#18687). Any other shape leaves the receiver unsettled and the assertion
-/// smoke.
+/// exactly once, at the test function's top level before the assertion, and is
+/// used nowhere else but as the receiver of such assertions (#18687). Any other
+/// shape leaves the receiver unsettled, and the assertion's bare-bool call is
+/// dropped: it is smoke and needs no owner lookup.
 pub(in super::super) fn settle_method_receivers(
     assertions: &mut [PythonAssertion],
     body: &[Stmt],
@@ -118,10 +173,17 @@ pub(in super::super) fn settle_method_receivers(
     function_range: TextRange,
     function_text: &str,
 ) {
+    let receiver_locals: Vec<Option<String>> = assertions
+        .iter()
+        .map(|assertion| {
+            assertion
+                .bare_bool_call
+                .as_ref()
+                .and_then(|call| call.receiver.as_ref())
+                .and_then(|receiver| receiver.local.clone())
+        })
+        .collect();
     for assertion in assertions {
-        let Some(range) = assertion.source_range else {
-            continue;
-        };
         let Some(call) = assertion.bare_bool_call.as_mut() else {
             continue;
         };
@@ -131,26 +193,49 @@ pub(in super::super) fn settle_method_receivers(
         let Some(local) = receiver.local.clone() else {
             continue;
         };
-        if let Some(class) = constructed_once(
-            &local,
-            range.start(),
-            body,
-            args,
-            function_range,
-            function_text,
-        ) {
-            receiver.class = class;
-            receiver.settled = true;
+        let class = assertion.source_range.and_then(|range| {
+            let receiver_uses = receiver_locals
+                .iter()
+                .filter(|other| other.as_deref() == Some(local.as_str()))
+                .count();
+            constructed_once(
+                &local,
+                receiver_uses,
+                range.start(),
+                body,
+                args,
+                function_range,
+                function_text,
+            )
+        });
+        match class {
+            Some(class) => {
+                receiver.class = class;
+                receiver.settled = true;
+            }
+            None => assertion.bare_bool_call = None,
         }
     }
 }
 
+/// How many whole-word occurrences of `name` the text holds (comments, strings
+/// and attribute names included: a false match only refuses).
+fn word_occurrences(text: &str, name: &str) -> usize {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| *word == name)
+        .count()
+}
+
 /// The bare class name `local` is constructed from, when `local` has exactly
-/// one binding in the function: a top-level `local = Cls(..)` that ends before
-/// `assert_start`. Assertion ranges are relative to the function's own text, so
-/// the statement range is rebased onto `function_range`.
+/// one binding in the function (a top-level `local = Cls(..)` that ends before
+/// `assert_start`) and every other occurrence of the name in the function is
+/// the receiver of one of the `receiver_uses` bare-bool assertions: an alias
+/// (`q = p`, `[p]`, `helper(p)`), an attribute read or any other call on the
+/// local could change its class or state. Assertion ranges are relative to the
+/// function's own text, so the statement range is rebased onto `function_range`.
 fn constructed_once(
     local: &str,
+    receiver_uses: usize,
     assert_start: TextSize,
     body: &[Stmt],
     args: &ast::Arguments,
@@ -158,6 +243,7 @@ fn constructed_once(
     function_text: &str,
 ) -> Option<String> {
     if may_walrus_bind(function_text, local)
+        || word_occurrences(function_text, local) != 1 + receiver_uses
         || CLASS_REWRITE_MARKERS
             .iter()
             .any(|marker| function_text.contains(marker))
@@ -202,6 +288,19 @@ fn is_parameter(args: &ast::Arguments, name: &str) -> bool {
         .any(|parameter| parameter == name)
 }
 
+/// Per-call memo of file-level class checks shared by every method assertion
+/// of one `credit_bare_bool_asserts` run, keyed by file, method and class.
+#[derive(Default)]
+pub(super) struct MethodChecks {
+    /// Whether the test file keeps the class bound to its import, by test
+    /// file, receiver class name and `Class.method`.
+    test_keeps: BTreeMap<(PathBuf, String, String), bool>,
+    /// Whether the owner module is free of class rewrites.
+    owner_rewrites: BTreeMap<(PathBuf, String, String), bool>,
+    /// Whether every package `__init__.py` above the owner file is.
+    package_inits: BTreeMap<(PathBuf, String, String), bool>,
+}
+
 /// Whether the settled method assertion resolves to one class method that
 /// provably returns a `bool` and the test file keeps the class and method.
 pub(super) fn credits_method_call<'a, 'o>(
@@ -211,39 +310,60 @@ pub(super) fn credits_method_call<'a, 'o>(
     receiver: &PythonBoolReceiver,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
     parsed: &mut BTreeMap<PathBuf, Option<(Mod, &'a str)>>,
-    kept: &mut BTreeMap<(PathBuf, String, String), bool>,
+    checks: &mut MethodChecks,
 ) -> bool {
     let Some((owner, class_name)) = unique_method_owner(test, owners, call, receiver) else {
         return false;
     };
-    let keeps = *kept
-        .entry((
-            test.file.clone(),
-            format!("method:{}", receiver.class),
-            format!("{class_name}.{}", owner.name),
-        ))
-        .or_insert_with(|| {
-            read_source(&test.file).is_some_and(|source| {
-                test_keeps_class(
-                    source,
-                    &test.file,
-                    &receiver.class,
-                    &class_name,
-                    &owner.name,
-                )
-            })
-        });
+    let key = (
+        test.file.clone(),
+        receiver.class.clone(),
+        format!("{class_name}.{}", owner.name),
+    );
+    let keeps = match checks.test_keeps.get(&key) {
+        Some(keeps) => *keeps,
+        None => {
+            let keeps =
+                parsed_module(parsed, &test.file, read_source).is_some_and(|(module, source)| {
+                    test_keeps_class(source, module, &receiver.class, &class_name, &owner.name)
+                });
+            checks.test_keeps.insert(key, keeps);
+            keeps
+        }
+    };
     if !keeps {
         return false;
     }
-    let module = parsed.entry(owner.file.clone()).or_insert_with(|| {
-        let source = read_source(&owner.file)?;
-        let module = parse_module_result(&owner.file, source).ok()?;
+    let owner_key = (owner.file.clone(), owner.name.clone(), class_name.clone());
+    let Some((module, source)) = parsed_module(parsed, &owner.file, read_source) else {
+        return false;
+    };
+    let rewritten = *checks
+        .owner_rewrites
+        .entry(owner_key.clone())
+        .or_insert_with(|| rewrites_class(source, module, &owner.name, &[&class_name]));
+    !rewritten
+        && method_returns_bool(module, source, owner, &class_name, &call.bool_arguments)
+        && *checks.package_inits.entry(owner_key).or_insert_with(|| {
+            package_inits_keep_class(&owner.file, &owner.name, &class_name, read_source)
+        })
+}
+
+/// The parsed statements and source of `path`, parsed once per call.
+fn parsed_module<'p, 'a>(
+    parsed: &'p mut BTreeMap<PathBuf, Option<(Mod, &'a str)>>,
+    path: &Path,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> Option<(&'p [Stmt], &'a str)> {
+    let entry = parsed.entry(path.to_path_buf()).or_insert_with(|| {
+        let source = read_source(path)?;
+        let module = parse_module_result(path, source).ok()?;
         Some((module, source))
     });
-    matches!(module, Some((Mod::Module(module), source))
-        if method_returns_bool(&module.body, source, owner, &class_name, &call.bool_arguments))
-        && package_inits_keep_class(&owner.file, &owner.name, read_source)
+    match entry {
+        Some((Mod::Module(module), source)) => Some((module.body.as_slice(), *source)),
+        _ => None,
+    }
 }
 
 /// The one method owner `Cls.m` the test's receiver class and call name reach,
@@ -279,24 +399,21 @@ fn unique_method_owner<'o>(
     Some((owner, class_name.to_string()))
 }
 
-/// Whether the test file keeps the receiver's class bound to the one import (or
-/// import that brought it in and neither patches nor rebinds the class or
-/// the method. A file that does not parse is not trusted.
+/// Whether the test file keeps the receiver's class bound to the one import
+/// that brought it in and neither patches, rebinds nor writes attributes on
+/// the class or the method. A file that does not parse is not trusted.
 fn test_keeps_class(
     source: &str,
-    path: &Path,
+    module: &[Stmt],
     alias: &str,
     class_name: &str,
     method: &str,
 ) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
-        return false;
-    };
-    !may_rebind_dynamically(source, &[alias, class_name, method], &module.body)
-        && !rewrites_class(source, &module.body, method)
-        && count_bindings(&module.body, alias) == 1
+    !may_rebind_dynamically(source, &[alias, class_name, method], module)
+        && !rewrites_class(source, module, method, &[alias, class_name])
+        && count_bindings(module, alias) == 1
         // `Cls.m = fake` or any other binding of the method name in the file.
-        && count_bindings(&module.body, method) == 0
+        && count_bindings(module, method) == 0
 }
 
 /// Whether the owner's class method provably returns a `bool`: one top-level
@@ -312,10 +429,6 @@ fn method_returns_bool(
     if !owner.decorators.is_empty()
         || may_rebind_dynamically(source, &[owner.name.as_str(), class_name], module)
         || count_bindings(module, class_name) != 1
-        // `X.m = ..` / `del X.m` / `X.__new__ = ..` anywhere (any receiver,
-        // any nesting), a `setattr(` call or a `__class__` text replaces the
-        // method or the instance after the class body ran.
-        || rewrites_class(source, module, &owner.name)
     {
         return false;
     }

@@ -340,8 +340,10 @@ mock expectations, and custom `assert_*` helpers.
     Hypothesis input (#15310), which counts as the row's literal. A bare
     `assert recv.m(lit, ..)` / `assert not recv.m(..)` is read the same way when
     `recv` is an inline `Cls(..)` or a local whose only binding in the test
-    function is one top-level `name = Cls(..)` before the assertion (no
-    attribute write on the local), every constructor argument is a literal,
+    function is one top-level `name = Cls(..)` before the assertion and the
+    local appears nowhere else in the function but as the receiver of such
+    assertions (no alias, container, argument, attribute read or write, or
+    other call on it), every constructor argument is a literal,
     `Cls` is imported from the module of the one workspace class that owns the
     method, and the method provably returns `bool` (#18687). The class has no
     decorator, keyword, base other than `object`, `__new__` or
@@ -350,17 +352,17 @@ mock expectations, and custom `assert_*` helpers.
     dotted constructor or non-literal constructor argument stays smoke. A class
     `__init__` must only store a parameter or a literal in `self.<name>`; any
     call, control flow or `super()` there refuses. Any attribute write whose
-    name is the method or a dunder (`X.__new__ = ..`, `X.__init__ = ..`), and
-    the text `__class__`, `setattr(`, `__setattr__` or `__dict__`, refuse when
+    name is the method or a dunder (`X.__new__ = ..`, `X.__init__ = ..`) or
+    whose target path starts at the class or an alias of it (`X.at = ..`),
+    and the text `__class__`, `setattr(`, `__setattr__` or `__dict__`, refuse when
     found anywhere in the owner module, the whole test file or a package
     `__init__.py` above the owner file. A call of a known-bool builtin
     (`isinstance`, `callable`, `hasattr`, `issubclass`)
     counts as a `bool` operand; so does a string predicate (`startswith`,
     `endswith`, `isdigit`, ..) on a plain operand in a function, but not on an
     operand rooted at `self` in a method. Residual, not established: a custom
-    `__eq__` returning a non-bool, a lying `-> bool` annotation, state changed
-    by a call on the receiver between construction and the assert, a custom
-    string-like predicate on a module global read by a plain function, and
+    `__eq__` returning a non-bool, a lying `-> bool` annotation, a custom
+    string-like predicate on a module global read by a function or method, and
     rewrites from a module other than those three. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,
