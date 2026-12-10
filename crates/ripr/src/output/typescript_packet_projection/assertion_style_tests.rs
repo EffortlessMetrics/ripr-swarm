@@ -87,7 +87,10 @@ fn the_related_assertion_names_its_style() {
         style_of_assertion("t.assert.strictEqual(clamp(1), 1)"),
         Some(NodeTestContext)
     );
-    assert_eq!(style_of_assertion("t.assert.deepEqual(a, b)"), Some(NodeTestContext));
+    assert_eq!(
+        style_of_assertion("t.assert.deepEqual(a, b)"),
+        Some(NodeTestContext)
+    );
     // AVA's truthy `t.assert(value)` is a call, not node:test's context object.
     assert_eq!(style_of_assertion("t.assert(ok(1))"), Some(Ava));
     assert_eq!(style_of_assertion("expect(x).to.equal(1)"), Some(Chai));
