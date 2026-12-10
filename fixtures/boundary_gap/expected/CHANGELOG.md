@@ -1,13 +1,22 @@
 # Golden Output Changes
 
-## Pending — corpus cache generation 1.250 for two more admitted block_on executors (#17398)
+## Pending — corpus cache generation 1.253 for admitted block_on executors (#17398)
 
 `futures_lite::future::block_on` and `async_io::block_on` now run an async
 block's assertions like the other admitted executors, which bumps the analyzer
-cache schema to 1.250 (1.244 to 1.249 are claimed in flight). The portable
-unchanged-attempt snapshots now carry generation 1.250. Their content
+cache schema to 1.253 (1.249 to 1.252 are claimed in flight). The portable
+unchanged-attempt snapshots now carry generation 1.253. Their content
 commitments, verify bindings and receipt hashes were recomputed. The test
 evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.248 for tuple-element return evaluation (#17430)
+
+A changed `let` binding returned as one element of the owner's tuple tail is
+now evaluated against exact tuple pins, which bumps the analyzer cache schema
+to 1.248 (1.244 to 1.247 are claimed in flight). The portable unchanged-attempt
+snapshots now carry generation 1.248. Their content commitments, verify
+bindings and receipt hashes were recomputed. The test evidence and unchanged
+movement are identical to the prior fixture.
 
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
