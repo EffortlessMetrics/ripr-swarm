@@ -1064,15 +1064,15 @@ fn root_glob_admitted(lib: &str, tests: &str) -> Vec<String> {
             )
     });
     assert!(owner.is_some(), "premise: `impl T2 for W::a` is indexed");
-    owner
-        .and_then(|owner| {
-            OwnerReturnPin::establish(
-                &return_probe(owner, ROOT_GLOB_TRAIT_CHANGED),
-                owner,
-                &index,
-            )
-        })
-        .map(|pin| admitted_texts(&index, &pin))
+    let pin = owner.and_then(|owner| {
+        OwnerReturnPin::establish(&return_probe(owner, ROOT_GLOB_TRAIT_CHANGED), owner, &index)
+    });
+    // An empty answer must mean "pin refused the test", never "no pin".
+    assert!(
+        pin.is_some(),
+        "premise: the `W::a` return pin is established"
+    );
+    pin.map(|pin| admitted_texts(&index, &pin))
         .unwrap_or_default()
 }
 

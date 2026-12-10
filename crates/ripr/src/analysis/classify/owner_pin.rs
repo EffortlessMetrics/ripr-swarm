@@ -8205,12 +8205,14 @@ impl OwnerReturnPin {
                         .and_then(split_glob_prefix)
                         .is_some_and(|(first, rest)| {
                             rest.is_empty()
-                                && self.binding(false).krate_root_names_owner_crate(
-                                    first,
-                                    &test.file,
-                                    test_source,
-                                    index,
-                                )
+                                && self
+                                    .binding(index.doctest_source(test).is_some())
+                                    .krate_root_names_owner_crate(
+                                        first,
+                                        &test.file,
+                                        test_source,
+                                        index,
+                                    )
                         })
                 });
         if !glob_of_owner_root {
