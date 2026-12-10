@@ -153,7 +153,12 @@ Each publishable or stale-comment operation in `operations[]` must have one
 - `create`: no existing RIPR comment matches the `dedupe_key`; create a new
   inline comment when publishing is enabled and safe.
 - `update`: an existing RIPR comment with the same `dedupe_key` exists and the
-  body or placement should be refreshed.
+  body or placement should be refreshed. Also used when no comment has the key
+  but a RIPR comment that is not outdated sits on the same path, line and side,
+  and no recommendation in this run names its key: the key carries the seam's
+  line, so code that only moved (a line inserted above it) gets a new key while
+  GitHub moves the old comment with the code. The update rewrites that
+  comment's body and marker instead of posting a second comment beside it.
 - `keep`: an existing RIPR comment with the same `dedupe_key` already matches
   the planned body and placement.
 - `delete`: an existing RIPR comment is stale and no longer corresponds to a
