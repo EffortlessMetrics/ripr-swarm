@@ -676,6 +676,7 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         ignored: IgnoredPaths::default(),
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
+        parent_snapshot_config_changed: false,
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
             ("never.rs".to_string(), None),
