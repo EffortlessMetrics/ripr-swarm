@@ -148,6 +148,7 @@ mod match_object_guard;
 mod method_receiver_witness_tests;
 mod method_replacement_guard;
 mod mock_payload_guard;
+mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
@@ -189,6 +190,7 @@ mod probe_shape;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
 mod repo;
@@ -778,7 +780,12 @@ impl TypeScriptAdapter {
         // config is resolved for its own importers, so its content joins the
         // cache digest, and a map must exist even with no root config.
         let nested_configs = if options.resolve_tsconfig_paths {
-            tsconfig::nested_configs_fingerprint(&options.root, &workspace_files)
+            // The fingerprint only feeds the persisted-facts digest, so it
+            // reads the configs through the root's identity: `.` and the
+            // absolute spelling of one root must fingerprint alike (#17533).
+            let root_identity =
+                std::fs::canonicalize(&options.root).unwrap_or_else(|_| options.root.clone());
+            tsconfig::nested_configs_fingerprint(&root_identity, &workspace_files)
         } else {
             None
         };
@@ -1195,6 +1202,14 @@ impl TypeScriptAdapter {
         // A member called on an ES namespace import of a barrel resolves
         // through the same chain a named import follows (#15923).
         reexport_index.record_barrel_namespace_members(
+            &mut all_tests,
+            alias_map_ref,
+            Some(&options.root),
+        );
+
+        // A second binding of an owner's module through a barrel counts for
+        // RIPR-SPEC-0243 rule 5 like one that names the module (#14083 A4).
+        reexport_index.record_barrel_reached_modules(
             &mut all_tests,
             alias_map_ref,
             Some(&options.root),
@@ -1664,6 +1679,7 @@ impl TypeScriptAdapter {
                             owner_plan.owners(),
                             context,
                             &all_tests,
+                            Some(&source_cache),
                             Some(&options.root),
                             &reexport_index,
                             alias_map_ref,
@@ -1830,6 +1846,7 @@ impl TypeScriptAdapter {
                         std::slice::from_ref(owner),
                         context,
                         &all_tests,
+                        Some(&source_cache),
                         Some(&options.root),
                         &reexport_index,
                         alias_map_ref,

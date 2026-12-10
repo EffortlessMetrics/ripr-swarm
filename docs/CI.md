@@ -746,7 +746,7 @@ and single-platform CI was the root cause enabling both.
   (#5044). A sidecar from another report cannot qualify changed bytes even when
   both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
-- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished.
+- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
@@ -1201,7 +1201,7 @@ docs-only qualification retains its docs gate. Cancellation prevents obsolete
 requests from starting either hosted producer.
 
 For admitted non-docs qualification, the admission job first installs and
-verifies Rust 1.95.0 with rustfmt in its isolated toolchain home, then requires
+verifies Rust 1.100.0 (the build pin) with rustfmt in its isolated toolchain home, then requires
 `cargo fmt --check` on the actual integration checkout (#8198). Formatting
 failure prevents the gate, shard and extension product jobs from allocating.
 H admission and docs-only qualification skip this toolchain and formatting work.
@@ -1425,15 +1425,18 @@ run the Rust-only tests. The Windows advisory lane runs the
 same command on Windows. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
-The CI workflow also has an explicit MSRV job that pins Rust `1.95.0` and runs:
+The CI workflow also has an explicit MSRV job that sets
+`RUSTUP_TOOLCHAIN=1.95.0` and runs:
 
 ```bash
-cargo check --workspace --all-targets
+cargo +1.95.0 check --locked --workspace --all-targets
 ```
 
-The `release-proof` job pins the declared `1.95.0` toolchain; the MSRV job
-duplicates that baseline and runs on manual dispatch or a validated callable
-selection with `run_msrv`. It has no independent PR subscription.
+The `release-proof` and `rust-only-features` jobs select the Rust `1.100.0`
+build/release compiler. The MSRV job checks the retained `1.95` source minimum
+independently of the repository's newer toolchain pin. It runs on manual
+dispatch or a validated callable selection with `run_msrv` and has no
+independent PR subscription.
 
 The legacy workflow's `release-proof`, `rust-only-features`, and `msrv` jobs
 run on `ubuntu-latest`. They carry release-surface and baseline proof and must not
@@ -2592,6 +2595,11 @@ configure the workflow, so changing a mode never means editing the file:
   stays green: the **Explain failed SARIF upload** step then adds a
   `RIPR SARIF upload failed` warning to the run page. Set `"false"` to stop
   trying; the job summary, annotations and artifacts do not depend on it.
+  When the upload works, GitHub code scanning adds a `ripr` check and turns
+  each diff finding on a changed line into a pull request review comment from
+  `github-advanced-security[bot]`, including findings ripr could not judge.
+  `RIPR_COMMENT_MODE` does not control those comments; `"false"` here is the
+  switch that stops them.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a
@@ -3350,7 +3358,7 @@ accept explicit `workflow_dispatch` only; their PR, main-push and daily schedule
 are retired. Codecov upload remains non-blocking.
 
 The `future-clippy` job runs on `ubuntu-latest` with installation and invocation
-pinned to Rust `1.95.0`. Selected lint findings remain advisory warnings. A
+pinned to Rust `1.100.0`. Selected lint findings remain advisory warnings. A
 missing component, compilation failure, failed log capture, or absent Cargo
 artifact/completion evidence fails that job instead of appearing as a completed
 scan. Its always-run summary and artifact retain the source SHA, run ID and
@@ -3363,9 +3371,9 @@ recorded in [Clippy policy](CLIPPY_POLICY.md).
 The same workflow's separate `stable-repo-policy` job executes the marked
 [focused toolchain-upgrade recipe](ci/coverage.md#validate-locally) after running
 its workflow controls. It starts with the stable SDK first on `PATH` and an
-absolute stable `RUSTC`, so the recipe must switch to the repository pin and back
-to stable. The recipe explicitly installs the pin, refreshes stable, and selects
-matching LLVM tools. The job requires ordered successful pinned/stable diagnostics,
+absolute stable `RUSTC`, so the recipe must switch to the previous 1.95.0
+baseline and back to stable. The recipe explicitly installs that baseline,
+refreshes stable, and selects matching LLVM tools. The job requires ordered successful baseline/stable diagnostics,
 stable `frontdoor` fixtures and strict package Clippy, with nonempty test summaries,
 genuine profile observations, and completion tied to the current run. Missing or
 malformed recipe boundaries, omitted checks, native failures and stale evidence

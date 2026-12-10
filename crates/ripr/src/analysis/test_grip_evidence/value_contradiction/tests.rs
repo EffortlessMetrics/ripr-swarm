@@ -1035,6 +1035,42 @@ fn one_separating_call_or_an_unreadable_call_is_not_invisible() -> Result<(), St
     Ok(())
 }
 
+/// #16481: a declared return width holds the owner's integer literals too.
+#[test]
+fn a_literal_beyond_the_declared_width_refuses_the_fold() {
+    assert_eq!(
+        fold_function_value("pub fn f(x: i8) -> i8 { x % 200 }", &[120]),
+        None
+    );
+    assert_eq!(
+        fold_function_value("pub fn f(x: i8) -> i8 { x % 100 }", &[120]),
+        Some(Value::Int(20))
+    );
+}
+
+/// #16772: the typed statement fold's range is the narrowest width the owner
+/// spells anywhere. A legal unsuffixed `i32` literal beyond it still folds,
+/// while an arithmetic result beyond it is refused as before.
+#[test]
+fn the_typed_statement_fold_does_not_hold_literals_to_the_named_width() {
+    let ints: BTreeMap<String, i128> = [("weight_g".to_string(), -14), ("divisor".to_string(), 7)]
+        .into_iter()
+        .collect();
+    let bools = BTreeMap::new();
+    let constant: &dyn Fn(&str) -> Option<(String, String)> = &|_| None;
+    let range = named_integer_range("pub fn f(weight_g: i8, divisor: i8) -> u32 { 0 }");
+    assert_eq!(range, Some((0, 127)));
+    let initializer = "if weight_g % divisor == 0 { 400 } else { 900 }";
+    assert_eq!(
+        fold_typed(initializer, &ints, &bools, constant, range),
+        Some(Value::Int(400))
+    );
+    assert_eq!(
+        fold_typed("weight_g * divisor * 3", &ints, &bools, constant, range),
+        None
+    );
+}
+
 /// #16968: the reached-tail pin's operands, with the own-crate path spelled
 /// bare and a `let` the assertion names resolved, are the bare owner call
 /// and the other compared operand. A path the caller did not establish, a
@@ -1309,5 +1345,63 @@ fn versions_reading_different_record_fields_are_not_compared() -> Result<(), Str
     assert!(!versions_differ_on_small_inputs(&current, &baseline));
     let same = OwnerFold::read("fn owner(p: P) -> i32 { -p.x }").ok_or("same reads")?;
     assert!(versions_differ_on_small_inputs(&same, &baseline));
+    Ok(())
+}
+
+// #17347: an owner that hands its changed payload to another function
+// (`level(n)` to `level(n.min(4))`) is read through the shared call: equal
+// payloads give equal results, so asserted inputs where both payloads agree
+// reach no difference.
+const CALL_WRAPPER: &str = "pub fn level(n: usize) -> Option<usize> {\n    if n <= 5 { Some(n) } else { None }\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    level(n.min(4))\n}";
+
+#[test]
+fn a_shared_call_wrapper_hides_a_clamp_no_asserted_input_reaches() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(3), owner(3));\n}";
+    assert_eq!(
+        invisible_reason(CALL_WRAPPER, "level(n)", "level(n.min(4))", test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shared_call_wrapper_input_past_the_clamp_keeps_the_credit() -> Result<(), String> {
+    // `owner(5)` passes 4 on the change and 5 on the baseline: the payloads
+    // differ, so the peel claims nothing (the wrapper might still map both to
+    // one value, which is why it never grants credit either).
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(4), owner(5));\n}";
+    assert!(!invisible(
+        CALL_WRAPPER,
+        "level(n)",
+        "level(n.min(4))",
+        test
+    )?);
+    Ok(())
+}
+
+#[test]
+fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() -> Result<(), String>
+{
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n}";
+    // A cast may leave the parameters' type, so the payload's width is unknown.
+    let cast = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: u8) -> Option<usize> {\n    level((n as usize).min(4))\n}";
+    assert!(!invisible(
+        cast,
+        "level(n as usize)",
+        "level((n as usize).min(4))",
+        test
+    )?);
+    // Parameters of two types name no single payload type.
+    let mixed = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: usize, _k: u8) -> Option<usize> {\n    level(n.min(4))\n}";
+    let mixed_test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1, 0));\n}";
+    assert!(!invisible(
+        mixed,
+        "level(n)",
+        "level(n.min(4))",
+        mixed_test
+    )?);
+    // A different callee on each side is not one shared wrapper.
+    let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
+    assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
     Ok(())
 }

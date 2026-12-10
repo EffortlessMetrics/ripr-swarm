@@ -133,7 +133,8 @@ complete paths, including the read-only [MCP analysis session](docs/interop/mcp.
 
 Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds a short
 find-gap, write-test, verify loop with an explicit done and stop rule to your
-agent's instruction file (see the [agent quickstart](docs/AGENT_QUICKSTART.md)).
+agent's instruction file, and creates a `ripr.toml` when none exists (see the
+[agent quickstart](docs/AGENT_QUICKSTART.md)).
 Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible
 repair exists, `ripr check` prints the `ripr repair` command.
@@ -169,18 +170,19 @@ a promise that every surface is available from the published package.
 | Language | Current scope |
 | --- | --- |
 | Rust | Static analysis and bounded test-only repair are `usable alpha`. Repairs require a valid route; ordinary real-repository route yield and success remain unestablished. |
-| Python | Analysis is `preview`. Selected pytest/unittest repair routes are `usable alpha`; a finding without a complete route has no repair card. The [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) quickstart covers the marker-based auto-enable, the `check`/`pilot` flow, and the preview caveat. `ripr repair` and `ripr agent stub` are Rust-only; follow `check` -> `agent repair --gap-id` -> edit test -> commit -> `continue`. |
-| TypeScript / JavaScript | `preview` analysis, auto-enabled for detected TypeScript projects when no `ripr.toml` exists (opt out with `enabled = ["rust"]`). When a finding has a complete repair packet, `check` names the test file, the missing case, and the test command to run; see the [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview). `ripr repair` and `ripr agent stub` are Rust-only. |
+| Python | Analysis is `preview`. Selected pytest/unittest repair routes are `usable alpha`; a finding without a complete route has no repair card. The [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) quickstart covers the marker-based auto-enable, the `check`/`pilot` flow, and the preview caveat. `ripr repair` and `ripr agent stub` are Rust-only; follow `check` -> `agent repair --gap-id` -> edit test -> commit -> `continue` -> run the printed verify command. |
+| TypeScript / JavaScript | `preview` analysis, auto-enabled for detected TypeScript projects and for a root `package.json` with JavaScript or TypeScript source unless `ripr.toml` sets an `enabled` list (opt out with `enabled = ["rust"]`). When a TypeScript finding has a complete repair packet, `check` names the test file, the missing case, and the test command to run; see the [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview). JavaScript findings have no repair packet yet: strengthen those tests by hand. `ripr repair` and `ripr agent stub` are Rust-only. |
 | Perl | `preview` / advisory development only. It needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter (build it from `crates/perl-ripr-facts` in `EffortlessMetrics/perl-lsp` with `cargo build --release -p perl-ripr-facts`, put it on `PATH`, and set `[languages] enabled = ["perl"]` plus `[perl] producer = "perl-ripr-facts"`); no released build/exporter combination is usable yet. |
 | Julia | Spec-only preview contract ([RIPR-SPEC-0405](docs/specs/RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md)); no adapter yet. Next implementation checkpoint: `adr/julia-parser-substrate`. |
 
-With no `ripr.toml`, ripr analyzes Rust and also enables Python preview when
-it detects Python project markers or Python source under `src/` or `tests/`;
-TypeScript preview is likewise enabled when it detects a root `tsconfig.json`,
-`jsconfig.json`, `deno.json` or `deno.jsonc`, or TypeScript source under `src/` or `tests/`; otherwise
-TypeScript/JavaScript is enabled through `[languages] enabled` in `ripr.toml`,
-and a `ripr.toml` that sets `enabled = ["rust"]` keeps Python off (and
-TypeScript off too)
+With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
+Rust, enables Python preview when it finds
+a Python project marker or Python source under `src/` or `tests/`, and enables
+the TypeScript/JavaScript preview when it finds a root `tsconfig.json`,
+`jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or
+`tests/`, or a root `package.json` with JavaScript or TypeScript source. Once
+`ripr.toml` sets a `[languages] enabled` list, that list decides: `enabled = ["rust"]`
+keeps Python off and TypeScript off
 (see [Configuration](docs/CONFIGURATION.md#languages)).
 
 Findings are static and advisory. An empty result does not establish test

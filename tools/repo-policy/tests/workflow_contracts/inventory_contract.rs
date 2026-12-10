@@ -33,6 +33,11 @@ const CONTROLS: &[&str] = &[
     "workflow_contracts::inventory_contract::runner_migration_requires_every_active_control",
 ];
 
+// Added after the frozen consolidation baseline; never attribute new cases to it.
+const ADDED_WORKFLOW_CASES: &[&str] = &[
+    "workflow_contracts::workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception",
+];
+
 const RETIRED_CACHE: &[&str] = &[
     "admission_scope_cannot_remove_the_main_push_cache_writer",
     "broadening_saves_is_not_a_trusted_default_scope_writer",
@@ -183,7 +188,12 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
             false,
         )
     }));
-    expected.extend(CONTROLS.iter().map(|name| ((*name).to_string(), false)));
+    expected.extend(
+        CONTROLS
+            .iter()
+            .chain(ADDED_WORKFLOW_CASES)
+            .map(|name| ((*name).to_string(), false)),
+    );
     if &expected != actual {
         return Err(format!(
             "native inventory mismatch: missing {:?}; extra {:?}",
@@ -231,9 +241,16 @@ fn missing_native_case_is_refused() -> Result<(), String> {
         .iter()
         .find(|case| !case.linux_only && case.old_binary != "hosted_cache_continuity")
         .ok_or("no portable baseline case")?;
-    let mut actual = native_inventory()?;
-    assert!(actual.remove(&(first.new_test.clone(), first.ignored)));
-    assert!(validate(&cases, &actual).is_err());
+    let actual = native_inventory()?;
+    for case in std::iter::once((first.new_test.clone(), first.ignored)).chain(
+        ADDED_WORKFLOW_CASES
+            .iter()
+            .map(|name| ((*name).to_string(), false)),
+    ) {
+        let mut missing = actual.clone();
+        assert!(missing.remove(&case));
+        assert!(validate(&cases, &missing).is_err());
+    }
     Ok(())
 }
 
@@ -244,10 +261,17 @@ fn changed_ignore_state_is_refused() -> Result<(), String> {
         .iter()
         .find(|case| !case.linux_only && case.old_binary != "hosted_cache_continuity")
         .ok_or("no portable baseline case")?;
-    let mut actual = native_inventory()?;
-    assert!(actual.remove(&(first.new_test.clone(), first.ignored)));
-    actual.insert((first.new_test.clone(), !first.ignored));
-    assert!(validate(&cases, &actual).is_err());
+    let actual = native_inventory()?;
+    for (name, ignored) in std::iter::once((first.new_test.clone(), first.ignored)).chain(
+        ADDED_WORKFLOW_CASES
+            .iter()
+            .map(|name| ((*name).to_string(), false)),
+    ) {
+        let mut changed = actual.clone();
+        assert!(changed.remove(&(name.clone(), ignored)));
+        changed.insert((name, !ignored));
+        assert!(validate(&cases, &changed).is_err());
+    }
     Ok(())
 }
 

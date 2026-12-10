@@ -140,6 +140,7 @@ mod schema_cut_replay;
 mod schema_producer_sweep;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
+mod verification_allocation_shadow;
 mod verification_contracts;
 mod verification_plan_corpus;
 mod verify_test_shards;
@@ -3121,7 +3122,7 @@ type WorkflowXtaskInvocation = (String, String);
 
 /// Scans one workflow file and returns the xtask invocations CI enforces:
 /// run-block commands without `|| true` shielding and outside any job or step
-/// marked `continue-on-error: true`. Line-scanning on purpose: check-workflows
+/// marked `continue-on-error: true`, or any step disabled by a literal `if: false`. Line-scanning on purpose: check-workflows
 /// reads workflows the same way and the repo does not take a YAML dependency.
 fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvocation> {
     let mut enforced = BTreeSet::new();
@@ -3176,7 +3177,9 @@ fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvoca
             continue;
         }
         if indent == 8 {
-            if trimmed == "continue-on-error: true" {
+            // A literal `if: false` step never runs, so CI cannot enforce it
+            // (the #1646 publication canary's start and writer steps).
+            if trimmed == "continue-on-error: true" || trimmed == "if: false" {
                 step_continue_on_error = true;
                 continue;
             }
@@ -22757,8 +22760,12 @@ fn local_context_line_findings(line: &str) -> Vec<(String, String)> {
     }
 
     let lower = line.to_ascii_lowercase();
+    // #17573: Codex's project config file is a product path that `ripr init
+    // --agents codex --mcp` writes, not Codex memory or session state. Mask
+    // only that exact path; any other Codex path on the line still matches.
+    let markers_scan = lower.replace(concat!(".", "codex/config.toml"), "");
     for (marker, marker_lower, problem) in local_context_marker_table() {
-        if lower.contains(marker_lower.as_str()) {
+        if markers_scan.contains(marker_lower.as_str()) {
             findings.insert((marker.clone(), problem.clone()));
         }
     }

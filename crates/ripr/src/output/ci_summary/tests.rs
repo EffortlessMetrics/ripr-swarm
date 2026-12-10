@@ -189,7 +189,9 @@ impl Fixture {
             &json!({
                 "status": "ready",
                 "summary": {"headline": "one gap", "top_issue_state": "open"},
-                "top_issue": {"path": "src/a.rs", "line": 4, "classification": "weakly_exposed", "repair_command": REPAIR, "agent_command": REPAIR},
+                "artifacts": [{"group": "start_here", "label": "PR review front panel", "path": super::FRONT_PANEL_MD}],
+                "inputs": {"pr_guidance": super::COMMENTS_JSON},
+                "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "path": "src/a.rs", "line": 4, "classification": "weakly_exposed", "repair_command": REPAIR, "agent_command": REPAIR},
                 "policy": {"mode": "visible-only", "decision": "pass"},
             }),
         )?;
@@ -657,6 +659,72 @@ fn given_changed_behavior_delimiters_when_rendered_then_one_literal_code_span() 
     Ok(())
 }
 
+/// #16331: repair-card text quotes its discriminator in its own backticks.
+/// A backslash cannot escape a backtick inside a code span, so the old
+/// `\`` spelling closed the span at `` `years `` and left the instruction
+/// dangling; each producer-text row now takes the shared longer fence.
+#[test]
+fn given_card_text_with_backticks_when_rendered_then_rows_keep_one_code_span() -> TestResult {
+    let card = "Strengthen the existing related test in `tests/test_pricing.py`: `Assert the owner result at `years == 5` first`.";
+    let assertion = "assert loyalty(`years == 5`)";
+    let expected_card = format!("``{card}``");
+    let expected_assertion = "``assert loyalty(`years == 5`)``";
+    let fixture = Fixture::new("card-text-backticks")?;
+    fixture.json(
+        super::START_HERE_JSON,
+        &json!({"selected": {
+            "focused_proof_intent": card,
+            "missing_discriminator": assertion,
+            "repair": {"route": assertion},
+        }}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let first_run = block(&summary, "#### First-run status");
+    for row in [
+        format!("- Focused proof intent: {expected_card}"),
+        format!("- Missing discriminator: {expected_assertion}"),
+        format!("- Repair: {expected_assertion}"),
+    ] {
+        assert!(
+            first_run.lines().any(|line| line == row),
+            "start-here row {row:?} missing:\n{first_run}"
+        );
+    }
+    assert!(!first_run.contains("\\`"), "{first_run}");
+
+    let fixture = Fixture::new("card-text-backticks-first-action")?;
+    fixture.json(
+        super::FIRST_ACTION_JSON,
+        &json!({"selected": {
+            "focused_proof_intent": card,
+            "missing_discriminator": assertion,
+        }}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let first_run = block(&summary, "#### First-run status");
+    for row in [
+        format!("- Focused proof intent: {expected_card}"),
+        format!("- Missing discriminator: {expected_assertion}"),
+    ] {
+        assert!(
+            first_run.lines().any(|line| line == row),
+            "first-action row {row:?} missing:\n{first_run}"
+        );
+    }
+    // Plain text keeps the byte-identical single-backtick spelling.
+    let fixture = Fixture::new("card-text-plain")?;
+    fixture.json(
+        super::START_HERE_JSON,
+        &json!({"selected": {"focused_proof_intent": "Add one assertion."}}),
+    )?;
+    let summary = fixture.render(&[])?;
+    assert!(
+        summary.contains("- Focused proof intent: `Add one assertion.`\n"),
+        "{summary}"
+    );
+    Ok(())
+}
+
 #[test]
 fn given_changed_behavior_fallback_when_rendered_then_delimiters_stay_literal() -> TestResult {
     let fixture = Fixture::new("changed-behavior-fallback")?;
@@ -815,7 +883,8 @@ fn checkout_paths_become_the_repository_root_in_copied_commands() -> TestResult 
     let sibling = format!("{checkout}-other/notes.md");
     fixture.json(
         "target/ripr/reports/pr-review-front-panel.json",
-        &json!({"top_issue": {"verify_command": verify}}),
+        &json!({"artifacts": [{"group": "start_here", "label": "PR review front panel", "path": super::FRONT_PANEL_MD}],
+                "inputs": {"pr_guidance": super::COMMENTS_JSON}, "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "verify_command": verify}}),
     )?;
     fixture.write(
         "target/ripr/reports/pr-review-front-panel.md",
@@ -917,10 +986,28 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     let enabled = fixture.render_with(&[], "true", "", "")?;
     let sarif = block(&enabled, "### SARIF and badge status");
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
+    // An uploaded diff SARIF becomes code-scanning review comments that
+    // `RIPR_COMMENT_MODE` does not control; the summary says so.
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
+    let disabled_sarif = block(&disabled, "### SARIF and badge status");
+    assert!(disabled_sarif.starts_with("- SARIF upload: disabled by `RIPR_UPLOAD_SARIF`\n"));
     assert!(
-        block(&disabled, "### SARIF and badge status")
-            .starts_with("- SARIF upload: disabled by `RIPR_UPLOAD_SARIF`\n")
+        !disabled_sarif.contains("Code scanning shows"),
+        "{disabled_sarif}"
+    );
+    // Upload on but no diff SARIF rendered: nothing reaches code scanning.
+    fs::remove_file(fixture.root.join("target/ripr/reports/ripr-findings.sarif"))?;
+    let no_diff = fixture.render_with(&[], "true", "", "")?;
+    let no_diff_sarif = block(&no_diff, "### SARIF and badge status");
+    assert!(
+        no_diff_sarif.starts_with("- Diff SARIF: missing or skipped\n"),
+        "{no_diff_sarif}"
+    );
+    assert!(
+        !no_diff_sarif.contains("Code scanning shows"),
+        "{no_diff_sarif}"
     );
     let comments = block(&disabled, "### PR inline comments");
     assert!(comments.starts_with("- Mode: `plan\\`x`\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
@@ -1143,6 +1230,7 @@ const HEADLINE: &str = "### What RIPR found in this pull request";
 fn card() -> Value {
     json!({
         "seam": {"file": "src/pricing.rs", "line": 88},
+        "placement": {"path": "src/pricing.rs", "line": 88, "mode": "exact_seam_line"},
         "owner": "pricing::discounted_total",
         "missing_discriminator": "amount == discount_threshold",
         "llm_guidance": {"repair_command": REPAIR},
@@ -1168,9 +1256,7 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
     assert!(headline < start_here, "{summary}");
     let head = block(&summary, HEADLINE);
     assert!(
-        head.contains(
-            "**3 changed-behavior spots where the tests may not notice a wrong result.**"
-        ),
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
         "{head}"
     );
     assert!(
@@ -1308,11 +1394,11 @@ fn an_unproven_clean_report_is_never_clean() -> TestResult {
         &json!({"summary": {"comments": 2}, "analysis_outcome": {"analysis_complete": true}, "comments": []}),
     )?;
     let head = block(&stated.render(&[])?, HEADLINE).to_string();
-    assert!(head.contains("**2 changed-behavior spots"), "{head}");
     assert!(
-        head.contains("The report lists a count without individual spot details."),
+        head.contains("2 item(s) lack verified changed-line placement"),
         "{head}"
     );
+    assert!(!head.contains("changed-behavior spots where"), "{head}");
     Ok(())
 }
 
@@ -1345,11 +1431,11 @@ fn a_summary_only_report_names_its_first_spot_from_the_root_array() -> TestResul
         &json!({"summary": {"comments": 0, "summary_only": 2}, "comments": []}),
     )?;
     let head = block(&counted.render(&[])?, HEADLINE).to_string();
-    assert!(head.contains("**2 changed-behavior spots"), "{head}");
     assert!(
-        head.contains("count without individual spot details"),
+        head.contains("2 item(s) lack verified changed-line placement"),
         "{head}"
     );
+    assert!(!head.contains("changed-behavior spots where"), "{head}");
     Ok(())
 }
 
@@ -2091,6 +2177,35 @@ fn a_run_without_a_pull_request_says_so() -> TestResult {
         "{bare}"
     );
     assert!(!bare.contains("still ran"), "{bare}");
+    Ok(())
+}
+
+/// #17422: the compact pull request page says that the uploaded diff SARIF
+/// becomes code-scanning review comments, which `RIPR_COMMENT_MODE` does not
+/// control. No uploaded diff SARIF, no note.
+#[test]
+fn the_compact_page_names_code_scanning_comments_only_for_an_uploaded_diff_sarif() -> TestResult {
+    const NOTE: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`";
+    let fixture = Fixture::complete("compact-code-scanning")?;
+    let compact = render_event(&fixture, "pull_request")?;
+    assert!(
+        compact.contains("### Reports in the `ripr-reports` artifact"),
+        "{compact}"
+    );
+    assert_eq!(compact.matches(NOTE).count(), 1, "{compact}");
+    let note = compact.find(NOTE).ok_or("the note is missing")?;
+    let reports = compact
+        .find("### Reports in the `ripr-reports` artifact")
+        .ok_or("the reports heading is missing")?;
+    assert!(note < reports, "{compact}");
+
+    fs::remove_file(fixture.root.join("target/ripr/reports/ripr-findings.sarif"))?;
+    let without = render_event(&fixture, "pull_request")?;
+    assert!(
+        without.contains("### Reports in the `ripr-reports` artifact"),
+        "{without}"
+    );
+    assert!(!without.contains(NOTE), "{without}");
     Ok(())
 }
 

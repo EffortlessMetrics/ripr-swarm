@@ -76,6 +76,65 @@ fn context_packet_escapes_observed_values_and_discriminator_reasons() {
     assert!(packet.contains("No test checks \\\"boundary\\\"\\ncase"));
 }
 
+/// The packet's observed values come from every matched related test, not
+/// only the displayed window, so a same-file match over a large test module
+/// carried hundreds of unrelated literals (243 values, 16 KB of a 20 KB packet
+/// on strsim). The packet renders the same bounded projection as check JSON
+/// and SARIF and discloses the pre-cap count; under the cap nothing changes.
+#[test]
+fn context_packet_caps_observed_values_and_discloses_the_total() -> Result<(), String> {
+    let cap = crate::output::observed_values::MAX_OBSERVED_VALUES_PER_FINDING;
+    let value = |line: usize, context: ValueContext| ValueFact {
+        line,
+        text: format!("assert_eq!(v{line}, f())"),
+        value: format!("v{line}"),
+        context,
+    };
+    let mut finding = sample_finding();
+    // One call argument after `cap` assertion arguments: the bounded
+    // projection keeps input-shaped values ahead of bare assertion arguments.
+    finding.activation.observed_values = (1..=cap + 8)
+        .map(|line| value(line, ValueContext::AssertionArgument))
+        .chain(std::iter::once(value(900, ValueContext::FunctionArgument)))
+        .collect();
+
+    let packet = render_context_packet(&finding, 5, &test_config(), Path::new("."));
+    let json: serde_json::Value =
+        serde_json::from_str(&packet).map_err(|error| format!("{error}: {packet}"))?;
+
+    let rendered = json["observed_values"]
+        .as_array()
+        .ok_or_else(|| format!("observed_values array: {packet}"))?;
+    assert_eq!(rendered.len(), cap, "{packet}");
+    assert_eq!(
+        json["observed_values_total"],
+        serde_json::json!(cap + 9),
+        "{packet}"
+    );
+    assert!(
+        rendered.iter().any(|row| row["value"] == "v900"),
+        "the call argument outranks dropped assertion arguments: {packet}"
+    );
+    assert!(
+        !rendered
+            .iter()
+            .any(|row| row["value"] == format!("v{}", cap + 8)),
+        "the last assertion argument is the one dropped: {packet}"
+    );
+
+    finding.activation.observed_values.truncate(cap);
+    let under_cap = render_context_packet(&finding, 5, &test_config(), Path::new("."));
+    let json: serde_json::Value =
+        serde_json::from_str(&under_cap).map_err(|error| format!("{error}: {under_cap}"))?;
+    assert_eq!(
+        json["observed_values"].as_array().map(Vec::len),
+        Some(cap),
+        "{under_cap}"
+    );
+    assert!(json.get("observed_values_total").is_none(), "{under_cap}");
+    Ok(())
+}
+
 /// #10717: the witness `DiagnosticConfidence` serializes at the contract's
 /// two decimals; computed `f32` noise is rounded, clean values are kept.
 #[test]

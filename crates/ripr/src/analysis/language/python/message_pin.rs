@@ -377,13 +377,14 @@ fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&st
 /// related error assertions all fail to name `New` exactly (#15356). A
 /// `pytest.raises(Base, match=...)` / `assertRaisesRegex(Base, ...)` passes
 /// for the old and the new class alike when `New` derives from `Base` (or is
-/// `Base`), so it pins only the base class. Residual: an imported `New` is not
-/// read, so an alias of the old builtin in its own module (`New = ValueError`)
-/// would still be credited. Only an assertion expecting exactly
-/// `New` (and the old class lying outside `New`'s subtree, so the assertion
-/// fails before the edit), with the name resolving to the owner's own class (the same import, a
-/// plain import from the owner's module, or an untouched builtin), is read as
-/// discriminating; any other shape, a tuple, the old type, a base class or
+/// `Base`), so it pins only the base class. Only an assertion expecting
+/// exactly `New` (and the old class lying outside `New`'s subtree, so the
+/// assertion fails before the edit), with the name resolving to the owner's
+/// own class (the same import, a plain import from the owner's module, or an
+/// untouched builtin), is read as discriminating. An imported `New` must also
+/// be a class statement of its own in its defining module
+/// (`imported_class_distinct`): an alias of the old builtin there
+/// (`New = ValueError`) accepts the old raise too; any other shape, a tuple, the old type, a base class or
 /// `Exception` keeps the finding weak. `None` when the raised type does not
 /// change, no strong error assertion exists, or one of them names `New` exactly.
 pub(super) fn python_raised_type_pin_gap(
@@ -393,6 +394,7 @@ pub(super) fn python_raised_type_pin_gap(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    imported_class_distinct: bool,
 ) -> Option<MessagePinGap> {
     let old_type = raised_type_name(old_line_text?)?;
     let new_type = raised_type_name(line_text)?;
@@ -406,6 +408,9 @@ pub(super) fn python_raised_type_pin_gap(
     let scope_clear =
         owner_scope_leaves_unbound(owner_source, owner, &[old_type.as_str(), new_type.as_str()]);
     let mut seen = false;
+    // An exact context on an imported class whose module was not read as a
+    // class statement of its own: it may be an alias of the old class.
+    let mut unproven_import = false;
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -471,7 +476,10 @@ pub(super) fn python_raised_type_pin_gap(
                     &owner.imports,
                 )
             {
-                return None;
+                if owner_import.is_none() || imported_class_distinct {
+                    return None;
+                }
+                unproven_import = true;
             }
             // An exact old-class expectation the new class is statically known
             // not to satisfy fails against the new raise, which the edit does
@@ -515,6 +523,15 @@ pub(super) fn python_raised_type_pin_gap(
                 return None;
             }
         }
+    }
+    if seen && unproven_import {
+        return Some(MessagePinGap {
+            action: "Check that the new class is a class of its own; an alias of the old class raises the same class before and after, and no test can tell those raises apart.",
+            discriminator: format!("pytest.raises({new_type}) on a class distinct from {old_type}"),
+            reason: format!(
+                "the raised class changed from `{old_type}` to `{new_type}` and a strong related error assertion expects `{new_type}` exactly, though static evidence cannot show that its defining module binds `{new_type}` as a class of its own over builtin exceptions (the module was not read, the name is not bound by one class statement, or a base is imported or unread), so it cannot show that the old raise fails that assertion (an alias such as `{new_type} = {old_type}` accepts both)"
+            ),
+        });
     }
     seen.then(|| MessagePinGap {
         action: "Add an assertion that expects the new class exactly.",
