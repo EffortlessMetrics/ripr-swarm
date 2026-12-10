@@ -19,9 +19,11 @@ is set; an empty one runs the surface listing, not an action.
 `exposed` and `weakly_exposed` findings. A non-zero exit from `check` means the
 analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
-after writing its report. `ripr gate check --base REV` runs `review-comments`
+after writing its report. Bare `ripr gate` prints help and exits `0`. With
+evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
+the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?
@@ -63,6 +65,11 @@ object (RIPR-SPEC-0190). Orchestrators that discover commands from that
 document should branch on `exit`, not on free-text `stop_states`. External
 standalone interruption (130 or native signal termination) is separate from
 that completion metadata.
+
+Every catalogued command answers `--help` with exit `0` and an unknown flag
+with exit `2` and empty stdout (one `cli_refusal` document under its JSON
+spelling). `crates/ripr/tests/cli_exit_code_contract.rs` checks this for every
+`help --json` row and pins the set of commands that may exit `3`.
 
 Error and panic diagnostics on stderr are best effort. If a stderr reader
 closes after a JSON refusal has been written, the command retains that stdout
@@ -116,9 +123,10 @@ reached the caller.
   commands (#7331): `diff --json`, `rerun --json`, `context` (which emits
   JSON only), `agent brief --json`, and `agent packet --json` each write the
   shared refusal shape keyed with their own `schema_version` (rerun
-  `ripr-targeted-rerun-v1`, context `1.1`, diff and agent brief `0.1`, agent
-  packet `0.5`; an unknown or policy-withheld `agent packet --seam-id` is the one typed
-  refusal among these and exits `3`, see above), and `mode` appears only on commands that accept `--mode`.
+  `ripr-targeted-rerun-v1`, context `1.1`, diff `0.1` and agent brief
+  `0.2`, agent packet `0.5`; an unknown or policy-withheld `agent packet --seam-id`
+  is the one typed refusal among these and exits `3`, see above), and `mode`
+  appears only on commands that accept `--mode`.
   A fresh `context` run preserves the check producer's typed failure and
   recovery route for both committed and working-tree analysis; an invalid
   base therefore names `base_unresolvable`, not the generic `analysis_failed`.
@@ -150,7 +158,10 @@ reached the caller.
   together (#14925), a malformed number caught by the CLI's shared numeric readers
   (#11979), a `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
-  receipt or `--ledger`, `cache status --root`: code `input_unusable`), and a
+  receipt or `--ledger`, `cache status --root`, and a missing or
+  non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
+  `swarm ingest|queue`, `feedback export|record`, `repair`, `continue`, `status`
+  and `pilot --format json` (#17754): code `input_unusable`), and a
   malformed `agent status --attempt` ID (`invalid_value`, #15260). The document carries
   `schema_version`, `tool`, `status: "refused"` and
   `error {code, message, token?, next}`. Exit code and stderr are
@@ -217,11 +228,16 @@ reached the caller.
   behind a redirect, `ripr --version > /dev/full`). ripr prints
   `ripr: write to stdout failed: <cause>` with a next step, no backtrace and
   no internal-error wording, and exits `2` because the output is incomplete
-  (#15369).
+  (#15369). On Unix, Rust's standard library runtime reopens a closed fd 1
+  (`>&-`) onto `/dev/null` before `main` runs, so a closed stdout descriptor
+  behaves like `> /dev/null` (exit `0`) rather than a write error; a closed
+  pipe reader (`| head`) or a failing destination (`> /dev/full`, or an
+  invalid Windows stdout handle) still exits `2` as above.
 
 ## When you see exit code 3
 
-- **Gate failure**: `ripr gate evaluate` or `ripr gate check` evaluated
+- **Gate failure**: `ripr gate` with evaluator flags, `ripr gate evaluate`,
+  or `ripr gate check` evaluated
   successfully and blocked the PR; the full report was still written to
   `--out`. `ripr reports ci-packet` passes that exit through when the gate
   blocked and no other required step failed.
@@ -358,6 +374,7 @@ reached the caller.
   | `several_eligible_seams` | 3 | `needs_selection` | bare `repair`: choose from the printed list |
   | `repair_needs_item` | 3 | `needs_selection` | bare `repair` binds no seam by itself |
   | `start_refused_uncommitted_target` | 3 | `not_started` | the focused test file has uncommitted changes |
+  | `start_refused_dirty_premise` | 3 | `not_started` | tracked files outside the repair's allowed edit surface (usually production source, or a test file other than the focused one) have uncommitted changes; commit or restore them, then rerun the printed start. `agent repair --phase before` keeps exit `2` with the same lines (#15265) |
   | `build_output_not_ignored` | 3 | `not_started` | Cargo's build directory is not Git-ignored, so a Rust repair cannot start; `agent repair --phase before` keeps exit `2` with the same lines. Only the admission and pre-write checks are this typed hold: an ignore flip found later, at attempt publication, is an operational failure (exit `2`, no code line) that warns shared workflow files may already have been rewritten |
   | `no_test_route` | 2 | `not_started` | no test file or module ripr can safely edit |
   | `awaiting_edit` | 3 | `retryable` | `continue`: edit the focused test, then rerun |

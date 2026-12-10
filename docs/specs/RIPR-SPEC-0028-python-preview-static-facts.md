@@ -224,11 +224,94 @@ Test discovery:
   `ripr doctor` checks PATH `python -m pytest` instead when there is no
   project venv; with a venv, doctor reads the same static venv facts
   (RIPR-SPEC-0007). The
-  unittest route is unchanged. JSON (`evidence`, `repair_placement`,
+  unittest route keeps PATH `python`. JSON (`evidence`, `repair_placement`,
   `python_repair_card`), SARIF, GitHub, human, pilot and MCP gap evidence all
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
+  `StaticLiveServerTestCase` are collected as unittest case bases like
+  `TestCase` (#17441)
+- a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
+  imports its own package only when something puts it on the import path
+  (#15619). When nothing statically does, a pytest route run from that
+  project directory drops from `high` to `medium`, because it fails with
+  `found no collectors` until the project is installed. Established means a
+  pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
+  `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
+  project directory and every directory down to the test's) whose code
+  calls `sys.path.insert`, `append` or `extend` with a path that resolves to
+  the project's own `src` (rebuilt from the call's string literals, relative
+  to the project directory, or to the conftest's directory when it starts
+  from `__file__`, then resolved through the file system so a symlink before
+  `..` is followed; `'vendor/src'`, a missing directory or another project's
+  absolute `src` does not count), or the project venv's `site-packages` holding the package, an
+  `__editable__` hook or a `.pth` naming a `src` directory. The cap is
+  skipped only when the test file and those `conftest.py` files are read
+  and none may need `src` on the import path: `python -m pytest` puts the
+  project directory on `sys.path`, so `from src.pkg import ...` resolves
+  `src` as a namespace package and keeps `high`. The files are read with the
+  Python lexer, so strings, comments, continuations and one-line compound
+  statements are handled as Python handles them (#17314). It fails closed: a
+  bare import of a `src` package, an import of a helper module beside the
+  project or test (relative imports included), `importlib.import_module` or
+  `__import__` of such a module or of anything but a complete plain string
+  literal, the name `pytest_plugins` in code, a literal write to the current
+  module's plugin key (#17320), and a test or conftest file
+  that cannot be read or tokenized all keep the cap. An unreadable or
+  untokenizable module keeps the cap even beside path evidence (#17321).
+  The plugin check recognizes a literal `pytest_plugins` key assigned through
+  `globals()` or `sys.modules[__name__].__dict__`, and a literal attribute
+  set by `setattr(sys.modules[__name__], ...)`. A single text literal is
+  compared by its decoded value, including Unicode prefixes and raw-string
+  semantics. The check does not resolve aliases
+  or computed keys. A string mention alone supplies no plugin evidence.
+  `yield from` is not read as an import, and an f-string whose text holds
+  `__import__` or `import_module` counts as a dynamic import. A path edit is
+  rebuilt only from plain literals, a `__file__` base with `dirname`,
+  `parent` or exactly `parents[<integer>]` steps, known path helpers in
+  their own role (a function called, an attribute after `.`, a module before
+  `.`), and module-level names bound to such a path by one top-level
+  `NAME = expr` before the edit
+  (`ROOT = Path(__file__).resolve().parent.parent`). The name check fails
+  closed: every other appearance must be a read in an assignment's right
+  side, a `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
+  `assert` or `return` expression or an expression statement, with no `=`,
+  `:=`, `for`, `lambda` or `yield` in that span. Any other appearance (an
+  import list, a `case` pattern, an augmented, tuple, annotated, `for` or
+  `with ... as` target, a parameter, `global`, `del`, a keyword argument)
+  leaves the name unread, as does the name's spelling inside any string
+  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
+  `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
+  `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
+  a path. `extend` is read only from a list or tuple literal, each item a
+  separate entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
+  path-based finder ignores non-string entries. Concatenation, formatting,
+  adjacent literals and any other name are not evidence.
+  For a nested project
+  the test path is taken relative to that project. A test file
+  under `src/` is left alone: pytest's default import mode puts its package
+  root on `sys.path`
+- a test module that imports `django` fails with `ImproperlyConfigured`
+  under the printed command unless something names the settings module for
+  the run (#17400). When nothing statically does, the pytest or unittest
+  route drops to `low` and gains
+  `suggested_verify_django_settings: unconfigured`. For `python -m unittest`,
+  established means the test module or a package `__init__.py` between the
+  project directory and the test whose code holds the string literal
+  `"DJANGO_SETTINGS_MODULE"` (an `os.environ` write or `setdefault`) or
+  calls `settings.configure(`. For `python -m pytest` the `conftest.py`
+  files pytest loads for the test count the same way, and so does a
+  pytest section (`[pytest]`, `[tool:pytest]`,
+  `[tool.pytest.ini_options]`) of `pytest.ini`, `pyproject.toml`,
+  `setup.cfg` or `tox.ini` that sets pytest-django's
+  `DJANGO_SETTINGS_MODULE` or passes `--ds`; a tox `setenv` or a comment
+  does not. Files are read with the Python lexer; nothing is imported or
+  run. A settings module exported in the user's shell, a project runner
+  such as `runtests.py`, and a test that reaches Django only through a
+  project helper module are not seen, so the route keeps its command and
+  the cap only lowers confidence
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -407,7 +490,17 @@ same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
 neither. Repository scans record the same project-relative names and test-local module shadows as diff checks (they do not run the src-layout ambiguity or rival-definition passes, so a rival root's module is withheld there by the project-root gate alone), except that a capped or discovery-incomplete scan records no project-relative names, and a
 package `__init__.py` of the owner's own project that re-exports the owner is
 also known by its project-relative name (`from pkg import f` for
-`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). Bare file stems and arbitrary path suffixes never count as module
+`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). A dotted
+project-relative name of an installable project (`pyproject.toml`, `setup.py`
+or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
+other workspace file yields under any import root is the name the project is
+installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
+the owner from a test of any project, as a src-layout name does (#17534). A
+bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+test in a rival project that imports the owner's name from that project's own
+module of a shared name (`from common.util import norm` in `libs/b`, where
+`libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
+related test of the owner (#17534). Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
@@ -417,8 +510,13 @@ directory pytest's prepend import mode puts ahead on `sys.path` for that test
 means a bare import of that name is not the owner's for that test (#13706). The
 directory set is the basedir of the test's directory (the first ancestor,
 inclusive, without an `__init__.py`), the same basedir for each `conftest.py`
-at or above the test, and the repository root; package directories themselves
-are not on `sys.path` and are not included.
+at or above the test, the same basedir for each directory above the test, up
+to and including its nearest project root, that holds a module pytest collects
+by default (`test_*.py`, `*_test.py`; a run that collects that directory
+inserts it, #14083), and the repository root; package directories themselves
+are not on `sys.path` and are not included. Collection order and a run of the
+test's subdirectory alone (which does not collect the modules above it) are not
+modeled, nor are sibling directories collected in the same run.
 Known limits of this pass: directories a pytest `pythonpath` setting
 (`pytest.ini`, `[tool.pytest.ini_options]`, `tox.ini`, `setup.cfg`) puts ahead on
 `sys.path` are not read, so a shadowing module reachable only through one is not
@@ -539,6 +637,46 @@ Such a test does not hide the rows of tests that reach the owner through a
 same-module or cross-module caller; a test both reach keeps one row. Because a
 value-helper test reaches the owner from its own file, its row also keeps the
 reading weak where cross-module callers alone would read the edit as unresolved.
+A top-level helper function that no test calls itself is related, with the
+weak `route_helper_call` relation, to a test that requests a route whose
+handler directly calls the helper (#14150). The handler must be a top-level
+function whose every decorator is a static route decorator, the only binding
+of its name in its file, and the route must be unambiguous: another route that
+can answer the same request (same verb and a matching path, or a framework
+default path) makes no edge, because registration order is not read. The
+handler must call the helper directly, under the name its own module binds the
+helper to: the bare name in the helper's file, or an exact
+`from <helper module> import <name>` elsewhere. A call in a parameter default
+does not count, because Python evaluates it when the module is defined, not
+per request. A call inside a nested
+`def` block, `async def` block, `class` body or `lambda` body does not count
+either, nor does one in the element, targets, conditions or later iterables
+of a generator expression, because it runs only if the handler calls or
+iterates that scope. What runs while the handler runs does count, among them a
+decorator, a default or an annotation of a nested definition and the first
+iterable of a generator expression. The handler's own scope is read from the
+parse the adapter already made, with each deferred part removed by its parsed
+extent, so the spelling and the indentation of a line do not matter. A name
+the handler's own scope binds, such as a nested `def` with the helper's name,
+an annotated or tuple assignment, a `match` capture or a walrus, is not read
+as the helper; a comprehension's target and a `global` declaration bind
+nothing in that scope, so they do not hide it there. A `global` declaration
+of the helper's name still withholds the relation by the module-level
+rule, because the declaring function may rebind the name. A helper the
+handler calls
+itself is still related when a nested function sits beside the call, and
+the handler's own scope alone decides the route relation: a decorator of
+a nested definition, or a comprehension target that shares the helper's
+name, keeps the helper out of the textual list of a handler's callees
+without keeping it out of the handler's own scope, so a test that
+requests the route is related and a test that calls the handler itself
+keeps the reading of that textual list. The
+relation is uncertain, carries no oracle, and never reaches `exposed`. For a
+route that
+another route can answer as well it is withheld, and so is a generic caller
+relation that rests on that request alone, whether the handler shares the
+helper's module or not; a test that calls the handler itself keeps its
+relation.
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
 as the first argument of `<runner>.invoke(` (`runner.invoke(hello, [...])`),
@@ -577,7 +715,7 @@ subcommand's `decorator_indirection` limit is lifted only while such a test
 exists; with none, the owner keeps the limit.
 An owner left `no_static_path` while a test that imports its module (or a
 package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
-class but replaces the generic "No Python test references" line with one
+class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
@@ -1390,6 +1528,49 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+A changed equality or inequality comparison (`n == 11` -> `n == 10`,
+`n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
+different witness: a strong related call counts only when the old and the new
+comparison give it different results, because an input that satisfies both, or
+neither, passes either way (#15287). An operand may be a slice of an owner
+parameter with integer-literal bounds and no step (`tag[:4]`, `name[-3:]`),
+read against a plain string-literal argument, a literal default or an
+unrebound test-module constant. When a slice bound and its compared literal
+move together (`tag[:4] != "musl"` -> `tag[:3] != "mus"`) no operand is
+shared, so the missing discriminator is the pair itself,
+`(tag[:3] == "mus") != (tag[:4] == "musl")`, and the reason lists the slice
+values the calls produced. The pair is also the discriminator whenever an
+operand is a slice, because two slices of one name are not independent
+(`tag[:4] == "mus"` holds only where `tag[:3] == "mus"` does). A slice result
+is read only when it is printable ASCII. A string with a backslash or quote,
+a stepped or computed slice, a parameter the owner rebinds on either side of
+the edit, and a call whose argument cannot be read leave the witness unknown,
+and a `!=` finding reads `weakly_exposed`; a call that takes only a literal
+default is read like any other. For `==`, a call whose old comparison cannot
+be read keeps the earlier reading, where placing the new equality is the
+witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
+edit that also changes the text around the comparison (`n != 11 and on` ->
+`n != 10 or on`) stay outside this gate.
+
+For a direct multi-argument function or method call, a test cannot witness
+a change if a straight-line setup or a supplied argument demonstrably raises
+before entry (#16324). The generic reader checks candidate promotions for
+absent names, division of literal numbers by zero, unhashable literal keys or
+members, calls to names bound to noncallable literals, and arguments a parsed
+fixed function signature rejects. It reclassifies
+with the failing test set aside so a separate runnable assertion can still
+supply the witness. Opaque arguments, loop-bound values, callbacks and fixture
+paths retain the existing readers’ evidence. Existing negative findings retain
+their boundary-specific explanation.
+
+In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)`
+or a failed lookup in that expression prevents module collection. This includes
+decorators inside eagerly defined helper classes. A function-local class is
+deferred until the function runs. Defined values of unknown type, including
+computed IDs, do not establish a collection failure. At module and class scope,
+the reader follows the selected suite of a literal Boolean `if`, including its
+`else`. Other modules retain their independent test evidence.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`
@@ -1871,7 +2052,15 @@ commands then follow that card's route instead of the diff-first
 command, unless the card carries one; then the test edit, the card's verify
 command, and the receipt command), and that `ripr first-pr`
 can route an existing Python preview GapRecord into a preview-limited
-start-here packet for a Python project root. The first-PR mapping also covers
+start-here packet for a Python project root. A Python project root is one with
+Python markers or source at the root, or one whose resolved `ripr.toml` (its
+own or one inherited from an ancestor, as `ripr check` resolves it) explicitly
+enables Python while Python source sits below it (a nested `py/pyproject.toml`
+layout `ripr check` already analyzes, #15573); first-pr's root admission,
+project preflight row and check-output ledger route share that one decision.
+No config, a config enabling only another language, or a tooling-only
+`pyproject.toml` with no Python source does not admit the root, and the
+`wrong_root` reason names any Python packages found below it. The first-PR mapping also covers
 the direct `--check-output <check.json>` bridge that materializes the
 check-output-derived gap decision ledger before selecting the same preview
 Python repair card. When that start-here packet ends with a
@@ -2117,10 +2306,28 @@ When a side has no bracket evidence (the file does not lex, or there is no
 rebuilt old file), a string-to-string edit keeps the no-op reading. Comment and
 blank lines inside brackets stay no-ops.
 
+Any other changed non-blank line inside the bracket span of a multi-line
+`raise E(` takes the raise's error-path family too (#15246): a non-literal
+argument (an f-string, `"msg" % x`, a name), an argument line that closes the
+call and so does not lex on its own (`f"msg {x}")`), a nested container line,
+a `) from exc` line, or an argument replaced by a comment. Other statements'
+non-literal continuation lines are still classified alone. The joined
+statement goes through the ordinary shape rules, so a raise whose joined text
+holds ` if ... else ` still reads as a predicate. The `match=` message pin
+still reads only a plain literal on its own line, so a literal that closes the
+call (`"msg")`) is not pinned.
+
 Tests: `tests.rs::a_changed_message_string_on_a_continuation_line_gets_a_probe`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comma_is_an_error_path`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comment_is_an_error_path`,
 `tests.rs::a_bracketed_raise_message_is_not_credited_to_a_return_assertion`,
+`tests.rs::an_f_string_raise_argument_on_a_continuation_line_is_an_error_path_not_exposed`,
+`tests.rs::an_f_string_raise_argument_stays_weak_under_a_bare_pytest_raises`,
+`tests.rs::an_f_string_raise_argument_matches_the_one_line_verdict_under_a_match_pin`,
+`tests.rs::a_non_literal_percent_raise_argument_on_a_continuation_line_is_not_exposed`,
+`tests.rs::an_f_string_raise_argument_that_closes_the_call_is_an_error_path_not_exposed`,
+`tests.rs::a_raise_argument_replaced_by_a_comment_is_an_error_path_not_exposed`,
+`tests.rs::a_non_raise_continuation_argument_keeps_its_own_shape`,
 `tests.rs::an_unlexable_file_keeps_a_changed_bare_string_quiet`,
 `deleted_lines_tests.rs::deleted_string_argument_inside_brackets_is_base_side_evidence` and
 `deleted_lines_tests.rs::changed_string_argument_inside_brackets_gets_a_finding`.
@@ -2197,6 +2404,117 @@ Tests: `connective_swap_tests.rs::agreeing_operands_do_not_expose_an_and_or_swap
 `connective_swap_tests.rs::an_if_condition_with_a_module_constant_reads_agreeing_calls`,
 `connective_swap_tests.rs::only_a_lone_connective_swap_between_simple_operands_is_read`.
 
+A one-line edit whose only change picks another `strip`, `lstrip` or `rstrip`
+on a parameter with no arguments, or another literal digit count in
+`round(<parameter>, <int>)` (a negative count rounds to tens and coarser; the
+count's sign is read on each side, so an edit that adds or removes the `-` is
+still one edit), or
+flips the literal `reverse` flag alone on one `sorted(<parameter>)` or
+`<parameter>.sort()` call with no other argument (#16203), changes the result
+only for a string with whitespace on a side one version keeps, a number the
+two counts round differently (an int spelling is read by exact decimal
+half-to-even rounding, a plain decimal float spelling likewise, except that
+Python rounds a float by the double it names, which can lie on either side of
+a decimal tie, so a float spelling on an exact tie at either count is not
+read; a count whose place lies past the value's leading digit rounds the value
+to zero; the reading stays within 15 significant digits, a spelling of 48
+digits and counts within ±20, and a number beyond those bounds, or in
+scientific notation, is not read, so the gate does not apply to it), or a
+collection holding
+two different elements,
+where two scalars agree only as Python compares them: an int spelling is the
+exact number and a float spelling is the nearest representable double, so
+above `2^53` `9007199254740993` and `9007199254740993.0` are unequal while
+`9007199254740992` and `9007199254740993.0` are equal. The parameter must be one the body never
+rebinds; for a sort, the changed line must also be the start of the first
+top-level body statement that names the parameter, and name it once, so the
+sort sees the collection the test passed. A body statement holding a
+non-ASCII character in code, outside strings and comments, may spell the
+parameter under Python's NFKC normalization or a confusable, so the
+first-mention scan abstains for that parameter and the sort gate does not
+fire (#16221). The scan also abstains for a statement the text reader
+cannot follow to its end (a single-line f-string whose quote pairing cannot
+be followed, or a field of a triple-quoted f-string it cannot prove closed),
+because a mention of the parameter after that place would be missed. The gate does not read a recursive owner (its own call can
+hand it an argument no test passes), an owner whose file rebinds `round`
+or `sorted` anywhere (the bare call may be that other function), or a
+changed line inside a multi-line string (its text is data). For a sort,
+only a display the call itself spells is read, not a parametrize case
+value the test may change in place. When every
+strong related call binds the parameter to a plain literal the rule
+evaluates (a quoted string without escapes, an int or decimal float within
+the bounds above, or a list, tuple or set display of scalars that the call
+itself spells, where a string element with an escape is compared as spelled,
+so two spellings of one text are two elements) and both
+versions give the same result, the edit reads `weakly_exposed` and the
+missing discriminator names an input the two versions treat differently; the
+messages say only that no related call is seen to pass it, not that the
+versions agree on every input. For a `round` count the message names a value
+the two counts round differently, never a wider set such as a number with
+more digits than the smaller count keeps, and it gives an example only when
+the same rule finds one the counts round differently inside the bounds
+above. A call the reader cannot resolve, an unreadable literal, or no
+resolved call at all, leaves the reading to the other rules.
+
+The same gate reads a one-line edit that changes only the literal fallback of
+`<parameter>.get(<literal key>, <literal>)` (#16203): the result differs only
+for a dict without the key. As for a sort, the changed line must start the
+first top-level body statement that names the parameter and name it once, and
+a parametrize case value is not read. When every strong related call binds the
+parameter to a dict display the call spells whose keys are all scalar
+literals, and each such dict holds the key, the edit reads `weakly_exposed`
+and the missing discriminator names a dict without the key. A key matches by
+Python equality in any key order; a float key, or a comparison the reader
+cannot settle with no other key matching, leaves the call unread. The key and
+both fallbacks must be literals other than f-strings, and the two fallbacks
+must differ in value.
+
+Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_strip_to_lstrip`,
+`call_variant_tests.rs::an_input_with_trailing_whitespace_keeps_strip_to_lstrip_exposed`,
+`call_variant_tests.rs::inputs_within_the_smaller_digit_count_do_not_expose_a_round_change`,
+`call_variant_tests.rs::a_literal_both_counts_round_alike_does_not_expose_a_round_change`,
+`call_variant_tests.rs::an_input_with_more_decimals_keeps_a_round_change_exposed`,
+`call_variant_tests.rs::a_negative_count_agreeing_input_does_not_expose_a_round_change`,
+`call_variant_tests.rs::an_example_the_reader_cannot_read_is_left_out_of_the_message`,
+`call_variant_tests.rs::the_missing_check_names_an_input_the_counts_round_differently`,
+`call_variant_tests.rs::every_example_is_an_input_the_counts_round_differently`,
+`call_variant_tests.rs::a_count_that_changes_its_sign_is_read_as_one_edit`,
+`call_variant_tests.rs::a_sign_added_to_a_count_is_read_as_one_edit`,
+`call_variant_tests.rs::a_negative_count_off_grid_input_keeps_a_round_change_exposed`,
+`call_variant_tests.rs::a_recursive_owner_keeps_the_entry_rows_from_reading_agreement`,
+`call_variant_tests.rs::a_line_inside_a_multiline_string_is_not_read_as_a_call`,
+`call_variant_tests.rs::an_unrelated_non_ascii_string_does_not_block_the_sort_reading`,
+`call_variant_tests.rs::an_unread_argument_keeps_its_reading`,
+`call_variant_tests.rs::only_a_strip_side_or_round_digits_edit_on_a_name_is_read`,
+`call_variant_tests.rs::agreement_follows_python_strip_and_round`,
+`call_variant_tests.rs::lists_without_two_different_elements_do_not_expose_a_sort_direction_flip`,
+`call_variant_tests.rs::a_list_with_different_elements_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::a_list_python_compares_unequal_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::a_list_python_compares_equal_does_not_expose_a_sort_direction_flip`,
+`call_variant_tests.rs::an_unread_list_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::a_list_the_body_changes_before_the_sort_keeps_its_reading`,
+`call_variant_tests.rs::a_list_the_body_changes_where_the_text_reader_stops_short_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::only_a_lone_reverse_flag_flip_on_a_named_sort_is_read`,
+`call_variant_tests.rs::sorting_agrees_only_without_two_different_elements`,
+`call_variant_tests.rs::a_module_round_or_sorted_keeps_its_reading`,
+`call_variant_tests.rs::a_module_that_defines_round_is_not_read_as_the_builtin`,
+`call_variant_tests.rs::a_parametrized_list_keeps_a_sort_direction_flip_exposed`,
+`call_variant_tests.rs::a_recursive_owner_keeps_its_reading`,
+`call_variant_tests.rs::a_call_shaped_line_inside_a_multiline_string_is_not_read_as_a_call`,
+`call_variant_tests.rs::a_prior_use_spelled_with_a_normalized_identifier_keeps_the_sort_exposed`,
+`call_variant_tests.rs::an_exact_tie_rounds_to_the_even_digit`,
+`call_variant_tests.rs::a_count_past_the_leading_digit_keeps_a_round_change_exposed`,
+`call_variant_tests.rs::a_float_on_a_decimal_tie_keeps_a_round_change_exposed`,
+`boundary.rs::an_int_spelling_its_float_spelling_above_two_to_the_53rd`,
+`boundary.rs::a_float_spelling_is_the_nearest_double_not_its_digits`,
+`call_variant_tests.rs::dicts_holding_the_key_do_not_expose_a_get_fallback_change`,
+`call_variant_tests.rs::a_dict_without_the_key_keeps_a_get_fallback_change_exposed`,
+`call_variant_tests.rs::an_unpacked_dict_keeps_a_get_fallback_change_exposed`,
+`call_variant_tests.rs::only_a_lone_literal_fallback_edit_on_a_named_get_is_read`,
+`call_variant_tests.rs::dict_keys_are_read_only_from_a_literal_display`,
+`call_variant_tests.rs::a_held_key_is_read_whatever_the_dict_key_order`,
+`call_variant_tests.rs::a_parametrized_dict_keeps_a_get_fallback_change_exposed`.
+
 ## Changed Range Header Amendment (#12948)
 
 A strong exact-value assertion on an owner does not establish that a changed
@@ -2261,6 +2579,48 @@ inputs, zero steps, rebinding, other loop bodies and unavailable owner source
 remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
+
+## Nested Route-Client Fixture Amendment (#14141)
+
+A route client built by a fixture over one of its parameters
+(`def client(items_app): return TestClient(items_app)`) is identified
+through the fixture that supplies that parameter, transitively, up to
+four hops. A dependency resolves from the requesting test's scope first
+(its module, then the conftest chain from there), as pytest resolves a
+fixture dependency for the test that ultimately requests it, falling back
+to the requesting fixture's file and its conftest chain. A dependency the
+test directly parametrizes is supplied by pytest rather than by its
+fixture, a parameter with a default is never injected, and pytest's fixture
+argument reader skips a positional-only parameter, so any of the three ends
+the chain. The same reader decides whether a test itself takes a fixture as a
+parameter: a positional-only or defaulted parameter of a test is not a fixture
+request, so a fixture does not resolve a limit for such a test and the
+route-client chain is not walked for it. Every `return` or `yield`
+of a supplying fixture counts under
+any spacing Python allows, including a bare exit and an exit whose value
+starts with punctuation (`return[other]`, `yield+x`) and a parenthesized yield
+(`held = (yield other)`); only a name that starts with the keyword
+(`returns = ...`) is not an exit. An exit that does not
+return the same plain name, a rebound, cyclic or over-cap link, or an
+unresolved dependency leaves the application unidentified and earns no
+oracle credit. A link's parameter is rebound by every statement that
+binds the name, a `case` capture included (`case base_app:` binds
+`base_app`), and such a link ends the chain.
+
+Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_identified`,
+`route_identity_tests.rs::a_nested_fixture_client_over_a_rival_app_does_not_relate`,
+`route_identity_tests.rs::a_two_hop_nested_fixture_client_is_identified`,
+`route_identity_tests.rs::nested_fixture_chains_that_cannot_be_read_stay_unidentified`,
+`route_identity_tests.rs::a_test_module_app_override_wins_over_the_conftest_app_fixture`,
+`route_identity_tests.rs::a_directly_parametrized_app_dependency_is_not_followed_to_its_fixture`,
+`route_identity_tests.rs::a_defaulted_app_parameter_is_not_a_fixture_request`,
+`route_identity_tests.rs::a_positional_only_app_parameter_is_not_a_fixture_request`,
+`route_identity_tests.rs::a_parenthesized_yield_counts_as_an_exit`,
+`route_identity_tests.rs::a_test_parameter_pytest_does_not_inject_does_not_start_the_chain`,
+`route_identity_tests.rs::a_case_capture_that_rebinds_the_app_parameter_stops_the_chain`,
+`literal_fixture_tests.rs::a_positional_only_test_parameter_is_not_a_fixture_request`,
+`route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
+`route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
 
 ## Metrics
 
@@ -2351,6 +2711,25 @@ or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
 such as `sys.modules["math"]`) or a star import also refuses the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
-assigned to a local of the same name does not stand in for it. The finding carries an infection stop
+assigned to a local of the same name does not stand in for it. An assertion
+that the owner call on an empty literal list or tuple `is None` (or `== None`)
+may sit beside those pins in any of these tests: the empty input never enters
+the loop, so it cannot observe the changed comparison. A `None` pin on a
+non-empty input or an `is not None` check is outside the rule. The finding carries an infection stop
 reason and no repair suggestion. Other source and test shapes retain their
 existing behavior.
+
+## Unconfirmed No-Path Wording Amendment (2026-12-08, #2379)
+
+A `no_static_path` finding with no related Python test says what ripr could
+not find, not that no test exists. The Missing line reads "ripr found no
+Python test that references `owner(`; a test may still run it through a
+caller, class or fixture ripr does not trace. Check the existing tests before
+adding a pytest or unittest test that calls the changed owner." The triage
+safe action names the same state ("ripr found no Python test that reaches this
+code") and asks the user to check whether an existing test already runs the
+code before adding one. Class, routing and the fail-closed repair card are
+unchanged. Rationale: hosted mutation runs on real Python repositories killed
+132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
+having no discriminating test, so an instruction to add a test the user
+usually already has was the wrong default.

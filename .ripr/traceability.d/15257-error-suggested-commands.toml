@@ -15,5 +15,5 @@ tests = [
   "crates/ripr/tests/cli_smoke/error_next_steps.rs::ts_false_actionable_error_points_at_help_that_documents_the_corpus",
   "crates/ripr/tests/cli_smoke/error_next_steps.rs::agent_repair_unknown_seam_names_agent_repair",
   "crates/ripr/tests/cli_smoke/error_next_steps.rs::help_text_matches_behavior",
-  "crates/ripr-contract/src/domain/feedback.rs::tests::unknown_reason_lists_codes_without_naming_a_flag",
+  "crates/ripr-contract/src/domain/feedback/tests.rs::unknown_reason_lists_codes_without_naming_a_flag",
 ]

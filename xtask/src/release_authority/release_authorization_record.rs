@@ -408,6 +408,9 @@ pub(crate) struct Receipt {
     /// True only for a live GitHub read; a replayed fixture is not authority.
     pub(crate) live: bool,
     pub(crate) authorization_id: Option<String>,
+    /// The packet, once it parsed, satisfied its profile and hashed to its
+    /// id. Present for a refused record too; `admits` is the authority.
+    packet: Option<Packet>,
     value: Json,
 }
 
@@ -415,6 +418,11 @@ impl Receipt {
     /// The record is authorized and was read from GitHub, not replayed.
     pub(crate) fn admits(&self) -> bool {
         self.disposition == Disposition::Authorized && self.live
+    }
+
+    /// The verified packet, only for a record that is live authority.
+    pub(crate) fn packet(&self) -> Option<&Packet> {
+        self.packet.as_ref().filter(|_| self.admits())
     }
 
     pub(crate) fn json(&self) -> String {
@@ -477,11 +485,19 @@ impl Receipt {
                 cell("detail")
             ));
         }
-        out.push_str(
-            "\nThis receipt establishes that one exact record was read and evaluated. It does \
-             not bind the record to an event, reserve or consume it, create a tag, request a \
-             credential or publish anything.\n",
-        );
+        let read = if self
+            .value
+            .pointer("/observations/comment")
+            .is_some_and(Json::is_object)
+        {
+            "one exact record was read and evaluated"
+        } else {
+            "the located record was not read"
+        };
+        out.push_str(&format!(
+            "\nThis receipt establishes that {read}. It does not bind the record to an event, \
+             reserve or consume it, create a tag, request a credential or publish anything.\n"
+        ));
         out
     }
 }
@@ -707,11 +723,16 @@ fn evaluate(
                     "the cited ruling comment is not the exact located bytes".to_string(),
                 ));
             }
-            if policy.authorizer(cited.author_id).is_none() {
+            // Same identity rule as the record itself: the policy user id,
+            // still carrying the policy login.
+            if policy
+                .authorizer(cited.author_id)
+                .is_none_or(|authorizer| authorizer.login != cited.author_login)
+            {
                 return Err(run.reject(
                     "policy_ruling",
                     D::Denied,
-                    "the cited ruling was not written by a policy authorizer".to_string(),
+                    "the cited ruling was not written by a current policy authorizer".to_string(),
                 ));
             }
             run.pass(
@@ -1023,9 +1044,9 @@ fn build_receipt(
             json!({"id": id, "state": state, "detail": detail})
         })
         .collect::<Vec<_>>();
-    // Live authority needs an actual GitHub observation, not only a live
-    // reader: a receipt that stopped before any read observed nothing.
-    let live = source == "github_api" && observed.repository.is_some();
+    // Live authority needs a GitHub observation of the record itself, not
+    // only a live reader or the repository lookup that precedes it.
+    let live = source == "github_api" && observed.comment.is_some();
     let now = observed.decided_at.unwrap_or_default();
     let authorization_id = observed
         .packet
@@ -1102,6 +1123,7 @@ fn build_receipt(
             .collect(),
         live,
         authorization_id,
+        packet: observed.packet,
         value,
     }
 }

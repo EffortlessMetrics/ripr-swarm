@@ -448,9 +448,18 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    crate::analysis::input_boundary::observe_module_read(root, &root.join(relative), false);
+    read_selected_bytes(root, relative, |path| std::fs::read(path))
+}
+
+fn read_selected_bytes(
+    root: &Path,
+    relative: &Path,
+    read_worktree: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let path = root.join(relative);
+    crate::analysis::input_boundary::observe_module_read(root, &path, false);
     match lookup(root, relative) {
-        CommittedSourceRead::Worktree => std::fs::read(root.join(relative)).map(Some),
+        CommittedSourceRead::Worktree => read_worktree(&path).map(Some),
         CommittedSourceRead::Committed(bytes) => Ok(Some(bytes)),
         CommittedSourceRead::AbsentAtHead => Ok(None),
     }
@@ -476,7 +485,9 @@ pub(crate) fn read_cargo_manifest(
             _ => {}
         }
     }
-    read_source_bytes(root, relative)
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_with_limit(path, crate::bounded_input::MAX_METADATA_TOML_BYTES)
+    })
 }
 
 pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {
@@ -703,12 +714,26 @@ pub(crate) fn untracked_and_ignored_routed_paths(
 /// (for example `target/release/build/*/out/lib.rs`) is never a source file a
 /// developer could stage, so the gitignored-files disclosure leaves it out
 /// rather than naming paths the suggested `git add -f` repair should not apply
-/// to. Cargo marks the directory it generates with `CACHEDIR.TAG`; a `target/`
-/// without that marker is authored content and stays disclosed, as do genuine
-/// ignored sources elsewhere, including a nested `target/` inside a crate.
+/// to. Cargo marks the directory it generates with `CACHEDIR.TAG`, but only
+/// when cargo itself creates `target/`: when ripr's own `target/ripr` cache
+/// came first, cargo writes no tag (#17333). Cargo's `.rustc_info.json` at the
+/// target root (absent under `CARGO_CACHE_RUSTC_INFO=0`) and the
+/// `<profile>/.cargo-lock` every build takes mark the directory too. A
+/// `target/` without any of these markers is authored content and stays
+/// disclosed, as do genuine ignored sources elsewhere, including a nested
+/// `target/` inside a crate.
 fn is_cargo_build_output(root: &Path, path: &str) -> bool {
-    (path == "target" || path.starts_with("target/"))
-        && root.join("target").join("CACHEDIR.TAG").is_file()
+    if path != "target" && !path.starts_with("target/") {
+        return false;
+    }
+    let target = root.join("target");
+    target.join("CACHEDIR.TAG").is_file()
+        || target.join(".rustc_info.json").is_file()
+        || std::fs::read_dir(&target).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().join(".cargo-lock").is_file())
+        })
 }
 
 /// Vendored dependency and generated-output directories (#13597). Files under
@@ -718,14 +743,26 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// wrong and floods the output. `dist` and `build` count only at the root of
 /// the checked-out tree, where they are conventional output directories; a
 /// nested `build/` stays listed because it may hold hand-written sources.
+/// Build-tool cache directories (#17575) count anywhere: Playwright component
+/// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
+/// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
+/// hold framework bundles, so advising `git add -f` on them is wrong too.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 6] = [
+    const ANYWHERE: [&str; 14] = [
         "node_modules",
         ".venv",
         "venv",
         "site-packages",
         "bower_components",
         "vendor",
+        ".cache",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".vite",
+        ".angular",
     ];
     let mut components = path.split('/').filter(|part| !part.is_empty());
     if let Some(first) = components.clone().next()
@@ -831,10 +868,12 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
         // A bare repository resolves a base and then has no work tree to
         // read status from. That state has its own next action (check out a
-        // work tree), not a probe failure to print raw (#14104).
+        // work tree), not a probe failure to print raw (#14104). A non-bare
+        // repository with a broken `core.worktree` says the same; it gets its
+        // own repair (#17408).
         if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
             return Err(CoreError::repository_root_unusable(
-                crate::analysis::bare_repository_message(root),
+                crate::analysis::no_work_tree_message(root, deadline),
             ));
         }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the

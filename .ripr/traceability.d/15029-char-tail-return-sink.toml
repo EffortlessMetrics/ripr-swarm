@@ -3,5 +3,5 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/classify/flow.rs::tests::char_literal_tail_reaches_the_return_sink",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::char_literal_tail_reaches_the_return_sink",
 ]

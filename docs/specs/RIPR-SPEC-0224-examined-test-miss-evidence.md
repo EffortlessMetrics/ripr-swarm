@@ -124,6 +124,12 @@ vector is not by itself `no_assertion`. `assertion_not_credited` is not a
 bucket for unsupported syntax; only a typed established refusal (#5446) may use it. Rust splits
 every such row into `assertion_inert` or `assertion_admission_unproven` from its typed
 refusal (#5446), so the unsplit value is not left on a Rust refused row.
+An `assertion_inert` row whose every refusal names the same conditional
+construct carries that construct as its `miss_support` value (`a \`for\` loop,
+which may run zero times`), and `output::related_test_miss` renders "this
+test's assertion is inside <construct>" (#15337). Refusals that disagree, or
+that name no construct, leave the support absent and the generic sentence in
+place. The support stays evidence only.
 
 ### Minimum evidence per miss
 
@@ -414,33 +420,26 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   misses such as `observation_unconfirmed`, which record an unestablished
   observation, not an absent one. It does not read the relation: a
   proximity-only row can still reach the owner through a helper, and the
-  producer's `no_call_path` miss is the one owner of that fact. Every
-  picker that names one row of a finding uses it, keeping its own keys
-  within a tier: the agent
-  `tK=` row (`strongest_test`), the fix site
-  (`DiagnosticWitness::best_related_test`, which the code lens and hover
-  read), the human `Related test` headline (the first row of the best tier,
-  then the Python changed-file rule within that tier), the JSON
-  `oracle_kind`/`oracle_strength` summary (the tier, then strength, so a
-  strong oracle held only by a `no_call_path` row no longer speaks for the
-  finding, last of equal rows as before), the agent `open=` row
-  (`triage::weak_assertion_row`, the first bound weak row of the best tier)
-  and the agent `done=` noticer (`noticing_test`, the tier, then strength).
-  The headline and the JSON summary always come from the same tier, though
-  the headline can name a weaker row of that tier than the summary
-  describes; `tK=` and the fix site lead with relation confidence and reach,
-  so they can name a row of another tier. The
-  TypeScript/JavaScript preview row and the per-test lead row of `ripr
-  explain` keep their own rules, and editor seam actions read seam grips,
-  which carry no miss. The fix site keeps reach as its leading key
-  (#5335), so among rows of equal reach it places the row after every row
-  that can observe the change, and places a `no_call_path` row after it,
-  because a test with no call to the changed code reaches it least of all; a
-  non-observing direct caller still outranks an observing row linked only by
-  the owner's name, import path or a fixture. The `tK=` row keeps relation
-  confidence as its leading key (#13603), so it places the row after every
-  observing row of the same confidence tier; a non-observing direct caller
-  can still outrank an observing row linked only by file location.
+  producer's `no_call_path` miss records that fact.
+- The human headline, agent test reference, JSON oracle summary and the
+  first row of a capped context packet use one display selection (#15347).
+  A Python sink-alignment credit or a witnessed JavaScript/TypeScript
+  predicate input can identify the test by its exact file and start line.
+  Remaining candidates are ordered by recorded miss, graded assertion and
+  strength. Equal candidates retain producer order, subject to the Python
+  same-diff tie-break. Equally graded exposed JS/TS tests need row-specific
+  evidence to identify the observer. A location-only match cannot
+  supply the headline. When the retained rows identify no representative, the
+  human display says so, the JSON summary reports unknown/none and the packet
+  keeps its navigation rows. Repair fix sites and test-side weak-assertion
+  navigation retain their own eligibility and ranking. The TypeScript repair
+  preview can still identify a place to add the missing assertion when no
+  existing assertion supplies a headline.
+  For a modeled Python predicate, the credited assertion must contain the
+  located call at the edited boundary. A name-only or file-only preview
+  relation remains navigational even when the legacy row omits a domain
+  relation. Artifact replay preserves a unique observer’s source identity
+  and abstains when that identity is ambiguous.
 - Row-owned support (#5564): the Rust annotation pass still computes boundary
   and exact-assertion presence once from the finding-wide
   `missing_discriminators` list and assigns `missing_input` or
@@ -651,12 +650,13 @@ assertion than the strength-only pick surfaces
 reason, so no repair card becomes agent-packet eligible because of this
 selection.
 
-The human `Related test` headline row is one shared display pick: among the
-rows with the first row's oracle strength, the first row whose test file the
-same diff changed leads, and otherwise the first row stays, so the headline
-names the test the change extended rather than an untouched same-strength
-file that sorts earlier (#14027). The pick moves no row, class or oracle
-strength.
+For Python, a sink-alignment credit identifies its test while the producer
+still holds the file and name. An ambiguous identity supplies no preference.
+A same-diff file-and-line stamp breaks ties within the fallback rank, whose
+first key is the observation tier (#14483). A test with a different strength
+or observation tier cannot win on a diff stamp. The Python adapter writes no
+changed-file marks when the ranked anchor is already in a changed file; a
+changed first row that ranks below the anchor does not suppress them (#14083).
 
 ### Family-relevant assertion selection (TypeScript)
 
@@ -723,7 +723,16 @@ position rules as the witness (#5527):
 1. `not_applicable`: the changed line is not a predicate.
 2. `witnessed`: a strong, pinned, family-matching assertion of this test
    observes an owner call carrying the boundary input, and its expected side
-   is live. The finding-wide witness is "some row is `witnessed`".
+   is live. The finding-wide witness is "some row is `witnessed`". An owner
+   call is spelled with the owner's name, through a namespace receiver bound
+   to the owner module, or as a bare call of a renamed import of the owner
+   (`import { applyDiscount as discount }`, `const { applyDiscount: discount }
+   = require(...)`) whose source resolves to the owner module. The aliases are
+   exactly those that give the test its `ImportAliasOwnerCall` relation, so a
+   body-local, destructured or enclosing-scope shadow of the alias is not an
+   owner call (#16452). A renamed import through a barrel the
+   resolver cannot place, and a re-export that renames the owner (`export {
+   applyDiscount as discount }`), are not owner calls here.
 3. `reached_without_discriminator`: an owner call in this test carries the
    boundary input, but no such assertion witnesses it. The input is present,
    so this is never a missing input.
@@ -765,8 +774,11 @@ position rules as the witness (#5527):
    underived boundary, a computed, absent or spread input, or an owner
    reference that is not a plain call). Never a missing input.
 
-Activation is not serialized and changes no class, stage, missing text,
-actionability or rendered output.
+Activation is not serialized. The per-row split itself changes no class,
+stage, missing text, actionability or rendered output: the finding-wide
+witness it reduces to is the RIPR-SPEC-0027 boundary witness, so only a
+change to the witness rules (such as the owner-call spellings in state 2,
+#16452) moves a class.
 
 ## Required Evidence
 

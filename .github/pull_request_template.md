@@ -27,6 +27,9 @@ Spec:
 ADR:
 Plan item:
 Governing issue or accepted claim:
+Closing keyword: <!-- If this PR fully resolves the governing issue, replace this comment with Closes #N (use the issue number).
+For partial work, write "none" and leave a reconciliation comment on the issue after merge explaining what remains.
+If there is no governing issue, write "n/a". -->
 Acceptance delta (one sentence):
 
 <!-- A ripr <-> ripr-swarm sync merge with the `history-sync` label also adds the
@@ -175,7 +178,10 @@ normal CI cannot validate the revert, document that explicitly.
 
 ## Gates
 
-- [ ] `cargo fmt --check`
+- [ ] Formatting: `cargo fmt --check`; on native Windows, run `cargo xtask precommit`
+  from the repository root instead. Its bounded formatting step avoids OS error 206
+  from direct `cargo fmt`. Check this box only after formatting passes. If a later
+  precommit check fails, report it separately; the full precommit run did not pass.
 - [ ] `cargo check --workspace --all-targets`
 - [ ] `cargo test --workspace`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`

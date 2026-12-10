@@ -8,7 +8,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -42,11 +42,8 @@ struct Repo {
 
 impl Repo {
     fn new(label: &str) -> Result<Self, String> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("ripr-freeze-{label}-{nonce}"));
+        let suffix = crate::tests::unique_temp_suffix();
+        let root = std::env::temp_dir().join(format!("ripr-freeze-{label}-{suffix}"));
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         let repo = Self { root };
         repo.git(&["init", "--quiet"])?;
@@ -247,12 +244,9 @@ impl Cut {
 
     /// Write a check-runs response beside the repository, outside its tree.
     fn hosted(&self, runs: &[Value]) -> Result<PathBuf, String> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
+        let suffix = crate::tests::unique_temp_suffix();
         let aux = self.repo.aux()?;
-        let path = aux.join(format!("checks-{nonce}.json"));
+        let path = aux.join(format!("checks-{suffix}.json"));
         fs::write(&path, json!({ "check_runs": runs }).to_string())
             .map_err(|error| error.to_string())?;
         Ok(path)

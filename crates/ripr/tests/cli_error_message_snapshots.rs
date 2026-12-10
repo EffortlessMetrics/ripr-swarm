@@ -15,6 +15,35 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    // `check` deadlines are seconds; `pilot`'s is milliseconds. The suggestion
+    // names the unit when it crosses between the two spellings.
+    Case {
+        args: &["check", "--timeout-ms", "5000"],
+        exit: 2,
+        stderr: "ripr: unknown check argument \"--timeout-ms\". Did you mean `--timeout`? It takes seconds, not milliseconds. Run `ripr check --help --all`.\n",
+    },
+    Case {
+        args: &["pilot", "--timeout", "30"],
+        exit: 2,
+        stderr: "ripr: unknown pilot argument \"--timeout\". Did you mean `--timeout-ms`? It takes milliseconds, not seconds. Run `ripr pilot --help`.\n",
+    },
+    // Alternate: a suggestion in the same unit family carries no note.
+    Case {
+        args: &["check", "--timout", "5"],
+        exit: 2,
+        stderr: "ripr: unknown check argument \"--timout\". Did you mean `--timeout`? Run `ripr check --help --all`.\n",
+    },
+    // #17342: a synonym from another command names this command's spelling.
+    Case {
+        args: &["pr-ledger", "record", "--pull-request", "7"],
+        exit: 2,
+        stderr: "ripr: unknown pr-ledger record argument \"--pull-request\". This command spells it `--pr-number`. Run `ripr pr-ledger record --help`.\n",
+    },
+    Case {
+        args: &["explain", "--finding", "x"],
+        exit: 2,
+        stderr: "ripr: unknown explain argument \"--finding\". This command spells it `--at`. Run `ripr explain --help`.\n",
+    },
     Case {
         args: &["outcome"],
         exit: 2,
@@ -34,6 +63,37 @@ const CASES: &[Case] = &[
         args: &["review-comments", "--base", "origin/main"],
         exit: 2,
         stderr: "ripr: review-comments requires --head <sha>; pass the pull request's head commit, for example `--base origin/main --head HEAD`\n",
+    },
+    Case {
+        args: &[
+            "review-comments",
+            "--base",
+            "origin/main",
+            "--head",
+            "HEAD",
+            "--suppression-policy",
+            "",
+        ],
+        exit: 2,
+        stderr: "ripr: review-comments --suppression-policy requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)\n",
+    },
+    Case {
+        args: &[
+            "review-comments",
+            "--base",
+            "origin/main",
+            "--head",
+            "HEAD",
+            "--out",
+            "",
+        ],
+        exit: 2,
+        stderr: "ripr: review-comments --out requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)\n",
+    },
+    Case {
+        args: &["pr-comments", "plan", "--max-inline-comments", "0"],
+        exit: 2,
+        stderr: "ripr: pr-comments plan --max-inline-comments must be greater than zero; pass a whole number of 1 or more\n",
     },
     Case {
         args: &["receipt", "write"],
@@ -214,6 +274,33 @@ const CASES: &[Case] = &[
         exit: 2,
         stderr: "ripr: evidence-health root /ripr-missing-root is not a directory; pass the directory that contains the workspace (for a Cargo.toml path, its parent directory)\n",
     },
+    // #16374: a help request for an unknown topic refuses as a help topic and
+    // names the routes that list topics. The controls keep their wording.
+    Case {
+        args: &["help", "bogus-topic"],
+        exit: 2,
+        stderr: "ripr: unknown help topic \"bogus-topic\". Run `ripr help` to list commands, or `ripr help workflow` to list workflows.\n",
+    },
+    Case {
+        args: &["help", "chekc"],
+        exit: 2,
+        stderr: "ripr: unknown help topic \"chekc\". Did you mean `ripr help check`? Run `ripr help` to list commands, or `ripr help workflow` to list workflows.\n",
+    },
+    Case {
+        args: &["help", "clear"],
+        exit: 2,
+        stderr: "ripr: unknown help topic \"clear\". Did you mean `ripr help cache clear`? Run `ripr help` to list commands, or `ripr help workflow` to list workflows.\n",
+    },
+    Case {
+        args: &["clear"],
+        exit: 2,
+        stderr: "ripr: unknown command \"clear\". Did you mean `ripr cache clear`? Run `ripr --help`.\n",
+    },
+    Case {
+        args: &["bogus"],
+        exit: 2,
+        stderr: "ripr: unknown command \"bogus\". Run `ripr --help`.\n",
+    },
     // An option typed before the command. The `ripr check` example may only
     // name a spelling `check` accepts: `ripr -q check` used to be told to run
     // `ripr check -q ...`, which `check` rejects.
@@ -286,6 +373,28 @@ const CASES: &[Case] = &[
         args: &["pilot", "--format=yaml"],
         exit: 2,
         stderr: "ripr: unknown format \"yaml\". Accepted: human, json.\n",
+    },
+    // The refusal names the gate spelling the caller typed: the explicit
+    // subcommand, the implicit `ripr gate --flag` form, or `gate check`.
+    Case {
+        args: &["gate", "evaluate", "--bad"],
+        exit: 2,
+        stderr: "ripr: unknown gate evaluate argument \"--bad\". Run `ripr gate evaluate --help`.\n",
+    },
+    Case {
+        args: &["gate", "evaluate", "--out", ""],
+        exit: 2,
+        stderr: "ripr: gate evaluate --out requires a non-empty value\n",
+    },
+    Case {
+        args: &["gate", "--bad"],
+        exit: 2,
+        stderr: "ripr: unknown gate argument \"--bad\". Run `ripr gate --help`.\n",
+    },
+    Case {
+        args: &["gate", "check", "--bad"],
+        exit: 2,
+        stderr: "ripr: unknown gate check argument \"--bad\". Run `ripr gate check --help`.\n",
     },
     Case {
         args: &["-x", "check"],
@@ -460,6 +569,86 @@ fn wrong_shape_config_values_say_what_to_write() -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// #16374 control: a real help topic still prints that command's help (exit 0,
+/// nothing on stderr), the same text as `ripr check --help`.
+#[test]
+fn a_real_help_topic_still_prints_its_help() -> Result<(), String> {
+    let here = std::env::temp_dir();
+    let run = |args: &[&str]| {
+        ripr_in(&here)
+            .args(args)
+            .output()
+            .map_err(|error| format!("run ripr {args:?}: {error}"))
+    };
+    let via_help = run(&["help", "check"])?;
+    let direct = run(&["check", "--help"])?;
+    if via_help.status.code() != Some(0)
+        || via_help.stdout.is_empty()
+        || via_help.stdout != direct.stdout
+        || !via_help.stderr.is_empty()
+    {
+        return Err(format!(
+            "ripr help check: exit {:?}, stderr {:?}",
+            via_help.status.code(),
+            String::from_utf8_lossy(&via_help.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// A stray option with no command (`ripr --bogus`, `ripr help --bogus`) is
+/// refused as an unknown option, so its `cli_refusal` code is
+/// `unknown_argument`; an unknown command word keeps `unknown_command`.
+#[test]
+fn a_stray_top_level_option_is_an_unknown_argument_not_a_command() -> Result<(), String> {
+    /// Removes the scratch directory on every exit, including an early `?`.
+    struct ScratchGuard(std::path::PathBuf);
+    impl Drop for ScratchGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("ripr-error-codes-{}", std::process::id()));
+    let guard = ScratchGuard(dir.clone());
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create scratch: {error}"))?;
+    let cases: [(&[&str], &str, &str); 3] = [
+        (&["--bogus", "--json"], "unknown_argument", "--bogus"),
+        (
+            &["help", "--bogus", "--json"],
+            "unknown_argument",
+            "--bogus",
+        ),
+        (&["frobnicate", "--json"], "unknown_command", "frobnicate"),
+    ];
+    let mut failures = Vec::new();
+    for (args, code, token) in cases {
+        let output = ripr_in(&dir)
+            .args(args)
+            .output()
+            .map_err(|error| format!("run ripr {args:?}: {error}"))?;
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("ripr {args:?}: stdout is not JSON: {error}"))?;
+        if output.status.code() != Some(2)
+            || document["status"] != "refused"
+            || document["error"]["code"] != code
+            || document["error"]["token"] != token
+        {
+            failures.push(format!(
+                "ripr {}: exit {:?}, wanted code {code} token {token}, got {}",
+                args.join(" "),
+                output.status.code(),
+                document["error"]
+            ));
+        }
+    }
+    drop(guard);
     if failures.is_empty() {
         Ok(())
     } else {

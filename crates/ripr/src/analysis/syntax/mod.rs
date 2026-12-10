@@ -6,10 +6,12 @@ pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
 pub(crate) mod lexical;
+mod library_modules;
 mod local_assertion_macros;
 mod local_test_macros;
 pub(crate) mod loop_accumulator;
 mod macro_scope;
+mod module_ancestors;
 mod module_tree;
 mod mut_parameter;
 mod name_scope;
@@ -25,11 +27,13 @@ pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
 pub(crate) use fn_cfg_gates::unestablished_cfg_gates_of_fn;
+pub(crate) use module_ancestors::{declares_module_named, enclosing_module_files};
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 #[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 #[cfg(test)]
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
+pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::macro_binding_candidates;
@@ -45,7 +49,8 @@ pub(crate) use owner_pin::{
     owner_reference_count, qualified_matches_paths, returns_leave_the_function,
     skipping_table_column, source_binds_value_name, source_declares_value_name,
     source_imported_claims_macros, standard_derive_names, supported_targeted_item_context,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites, use_rebinds_crate_name,
+    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
     ClaimsMacroKind, claims_macro_names, claims_payload_variant, decimal_u8,
@@ -59,6 +64,7 @@ pub(crate) mod ra;
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
+pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
     LocalMacroCall, MacroArm, local_macro_calls, local_macro_calls_many,
 };
@@ -73,14 +79,14 @@ pub(crate) use macro_scope::{
 };
 pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
 pub(crate) use name_scope::{
-    NameScope, NameScopes, UseBinding, expansion_declares_items, fn_call_has_local_binding,
-    function_type_param_names, name_scope_for_file, name_scope_for_items, name_scopes_for_fn,
-    use_item_bindings,
+    NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
+    fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
+    name_scope_for_file, name_scope_for_items, name_scopes_for_fn, use_item_bindings,
 };
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
-    block_comment_only_lines, non_code_token_end, parse_clean_source_file,
+    WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_source_file,
     parse_clean_source_file_memoized, rust_nesting_refusal, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
@@ -100,5 +106,5 @@ pub(crate) use ra::{
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
-    ItemNesting, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
+    ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };

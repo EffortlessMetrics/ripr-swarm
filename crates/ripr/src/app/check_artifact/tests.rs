@@ -803,7 +803,8 @@ fn perl_facts_packet_content_is_part_of_the_identity() -> Result<(), String> {
             &[
                 "cannot be reused",
                 "recorded Perl facts packet",
-                "no longer exists",
+                "no longer exists or is unreadable: not found",
+                "; restore that packet, or regenerate the artifact with `ripr check --write-artifact`",
             ],
         )
     })();
@@ -1160,4 +1161,46 @@ fn source_currentness_wire_vocabulary_and_legacy_back_compat() -> Result<(), Str
         SourceCurrentness::UnresolvedSubject
     );
     Ok(())
+}
+
+#[test]
+fn load_fails_closed_when_uncompiled_inherited_languages_differ() -> Result<(), String> {
+    // #16130: in a build without `lang-python`, an inherited
+    // `enabled = ["rust", "python"]` resolves to the same `enabled_languages`
+    // as `["rust"]`, but only the first discloses changed Python files. An
+    // artifact recorded under one must not be reused under the other.
+    let dir = unique_temp_dir("uncompiled-languages-mismatch")?;
+    let result = (|| {
+        let (path, input, config, _) = write_sample_artifact(&dir)?;
+        let text = std::fs::read_to_string(&path).map_err(|err| format!("read: {err}"))?;
+        if text.contains("uncompiled_configured_languages") {
+            return Err(format!("an empty set must not be serialized: {text}"));
+        }
+        let mut inherited = config.clone();
+        inherited.languages.uncompiled_configured = vec![crate::domain::LanguageId::Python];
+        require_err_containing(
+            load_findings_for_reuse(&path, &input, &inherited, None),
+            &[
+                "cannot be reused",
+                "identity mismatch",
+                "uncompiled_configured_languages",
+            ],
+        )?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|err| format!("parse: {err}"))?;
+        value["identity"]["uncompiled_configured_languages"] = serde_json::json!(["python"]);
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?,
+        )
+        .map_err(|err| format!("write: {err}"))?;
+        require_err_containing(
+            load_findings_for_reuse(&path, &input, &config, None),
+            &["identity mismatch", "uncompiled_configured_languages"],
+        )?;
+        // The same disclosure on both sides is reusable.
+        load_findings_for_reuse(&path, &input, &inherited, None).map(|_| ())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
 }

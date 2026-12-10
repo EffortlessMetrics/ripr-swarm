@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "task_first_facade/gate_receipt.rs"]
+mod gate_receipt;
+
 #[path = "common/printed_words.rs"]
 mod printed_words;
 
@@ -258,13 +261,13 @@ fn marker_free_dir(label: &str) -> Result<PathBuf, String> {
         .filter_map(|dir| dir.canonicalize().ok())
         .find(|dir| !anchored(dir))
         .ok_or("no temp directory outside every project was found for the unanchored control")?;
-    let outer = base.join(format!(
-        "ripr-{label}-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outer).map_err(|e| e.to_string())?;
-    Ok(outer)
+    // Claim a new leaf atomically, so an old fixture or a directory link
+    // can never introduce a Git anchor below the checked ancestors.
+    tempfile::Builder::new()
+        .prefix(&format!("ripr-{label}-"))
+        .tempdir_in(base)
+        .map(|dir| dir.keep())
+        .map_err(|error| error.to_string())
 }
 
 fn attempt_ids(root: &Path) -> Vec<String> {
@@ -648,6 +651,39 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
     assert!(
         !stderr.contains("analyze the workspace") && !stderr.contains("ripr pilot"),
         "must not loop back through pilot:\n{stderr}"
+    );
+    Ok(())
+}
+
+/// A JavaScript-only change keeps its own output label in the same repair
+/// guidance and still carries the TypeScript-family gap-bound start (#17224).
+/// The positive text is mutation-sensitive: path routing alone would say
+/// TypeScript, while dropping the JavaScript start arm would omit the start.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), String> {
+    let fixture = Fixture::empty("facade-javascript-repair-guidance")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("pricing.js"), "export const t = 10;\n").map_err(|e| e.to_string())?;
+    run_git(root, &["add", "ripr.toml", "pricing.js"])?;
+    git_commit(root, "add javascript source")?;
+    std::fs::write(root.join("pricing.js"), "export const t = 11;\n").map_err(|e| e.to_string())?;
+    let repair = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert_exit(&repair, 3, "repair with changed JavaScript");
+    let stderr = stderr_text(&repair);
+    assert!(
+        stderr.contains("is JavaScript.\nThe `ripr repair` seam flow is Rust only.")
+            && stderr.contains(
+                "JavaScript preview gaps start with the `ripr agent repair --gap-id ...` command"
+            )
+            && !stderr.contains("is TypeScript."),
+        "must name JavaScript and keep the family start route:\n{stderr}"
     );
     Ok(())
 }
@@ -1649,7 +1685,6 @@ fn member_directory_root_resolution_failure_keeps_the_json_refusal_envelope() ->
     Ok(())
 }
 
-#[cfg(unix)]
 fn tree_snapshot(dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -2196,6 +2231,62 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 && !message.contains("ripr pilot"),
             "{message}"
         );
+    }
+    // #17156: the canonical gap ID `ripr check` prints for the same finding
+    // carries the static_unknown family too. Every surface names the
+    // terminal state and the inspection route instead of calling the
+    // current ID stale and pointing at the pilot listing.
+    let json = run_ripr(
+        root,
+        &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
+    )?;
+    assert_exit(&json, 0, "check the committed range change as JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&json)).map_err(|e| e.to_string())?;
+    let gap = json["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|finding| finding["id"] == id)
+        .and_then(|finding| finding["canonical_gap_id"].as_str())
+        .ok_or_else(|| format!("missing canonical gap ID: {json}"))?
+        .to_string();
+    assert!(
+        gap.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:static_unknown:"),
+        "{gap}"
+    );
+    for args in [
+        vec!["repair", gap.as_str()],
+        vec!["agent", "repair", "--seam-id", &gap, "--phase", "before"],
+        vec!["agent", "card", "--seam-id", &gap, "--json"],
+        vec!["agent", "packet", "--seam-id", &gap, "--json"],
+    ] {
+        let refused = run_ripr(root, &args)?;
+        let message = stderr_text(&refused);
+        assert!(
+            !refused.status.success()
+                && message.contains("static_unknown gap ID has no repair seam")
+                && message.contains("ripr explain")
+                && !message.contains("stale")
+                && !message.contains("ripr pilot"),
+            "{args:?}: {message}"
+        );
+        // The structured remedy on the JSON surfaces is the inspection
+        // command, not the pilot listing.
+        if args.contains(&"--json") {
+            let document: serde_json::Value =
+                serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
+            let remedy = document["error"]["remedy"]
+                .as_object()
+                .or_else(|| document["run_limitations"][0]["remedy"].as_object())
+                .ok_or_else(|| format!("{args:?}: missing remedy: {document}"))?;
+            assert_eq!(remedy["command"], "ripr explain", "{args:?}: {document}");
+            assert_eq!(
+                remedy["alternatives"],
+                serde_json::json!([]),
+                "{args:?}: {document}"
+            );
+        }
     }
     assert!(
         attempt_ids(root).is_empty(),
@@ -3755,6 +3846,130 @@ fn pilot_and_brief_withhold_the_should_panic_limitation() -> Result<(), String> 
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt()
+-> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    assert_eq!(changed.matches(">=").count(), 2);
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let old_id = attempt_id_from_before(&start)?;
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert_eq!(discounted_total(200, 100), 190)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let first = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&first, 0, "finish weak edit");
+    let text = stdout_text(&first);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    let retained = root.join("target/ripr/repair-attempts").join(&old_id);
+    let old_files = tree_snapshot(&retained)?;
+    assert!(!old_files.is_empty());
+    let next = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Restart: "))
+        .ok_or_else(|| format!("missing restart command for the terminal attempt:\n{text}"))?;
+    assert!(
+        text.contains("stash")
+            && text.contains("tests/pricing.rs")
+            && !text.contains("rerun agent verify"),
+        "{text}"
+    );
+    let words = printed_words::printed_words(next)?;
+    let (program, args) = words.split_first().ok_or("empty restart command")?;
+    assert_eq!(program, "ripr");
+
+    run_git(root, &["stash", "push", "--", "tests/pricing.rs"])?;
+    let restart = run_ripr(
+        root.parent().ok_or("fixture has no parent")?,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    assert_exit(
+        &restart,
+        0,
+        "follow printed restart from outside the repository",
+    );
+    let new_id = attempt_id_from_before(&restart)?;
+    assert_ne!(new_id, old_id);
+    assert_eq!(read_manifest(root, &new_id)?["seam_id"], FIXTURE_SEAM);
+    run_git(root, &["stash", "apply"])?;
+    assert_eq!(
+        std::fs::read_to_string(&tests).map_err(|e| e.to_string())?,
+        format!("{original}{weak}")
+    );
+    std::fs::write(&tests, format!("{original}{FIXTURE_BOUNDARY_TEST}"))
+        .map_err(|e| e.to_string())?;
+    let strong = run_ripr(root, &["continue", "--attempt", &new_id, "--root", "."])?;
+    assert_exit(&strong, 0, "finish strengthened test");
+    let improved = stdout_text(&strong);
+    assert!(
+        improved.contains("weak -> exposed") && !improved.contains("Restart: "),
+        "{improved}"
+    );
+    assert_eq!(
+        tree_snapshot(&retained)?,
+        old_files,
+        "the completed attempt must remain byte-identical"
+    );
+    Ok(())
+}
+
+/// Control for the restart above: a weak edit at the changed boundary leaves
+/// a related weakly asserting test, so the repair gate refuses a new attempt
+/// for the seam and status withholds its restart. The finish must not print a
+/// start the same build refuses.
+#[test]
+fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue withheld")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert!(discounted_total(100, 100) > 0)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let finish = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&finish, 0, "finish weak boundary edit");
+    let text = stdout_text(&finish);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Restart: ") && !text.contains("--phase before"),
+        "the finish printed a start the repair gate refuses:\n{text}"
+    );
     Ok(())
 }
 
@@ -7800,5 +8015,215 @@ fn typed_facade_refusals_under_json_write_code_and_disposition() -> Result<(), S
             stdout_text(&plain)
         );
     }
+    Ok(())
+}
+
+/// #15265: a selected external test file with uncommitted changes (usually
+/// the test an earlier repair added) refuses the start up front with the same
+/// typed refusal as an uncommitted inline target: exit 3, one `cli_refusal`
+/// document under `--json`, no attempt, and a next step naming the file.
+#[test]
+fn repair_refuses_an_uncommitted_external_test_file_before_starting() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-uncommitted-external-test")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    std::fs::write(
+        root.join("tests/pricing.rs"),
+        format!("{FIXTURE_WEAK_TEST}// helper notes kept beside the tests\n"),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let refused = run_ripr(root, &["repair", "--root", &root_arg, "--json"])?;
+    assert_exit(&refused, 3, "repair over an uncommitted external test file");
+    assert_refusal_code(
+        &refused,
+        "start_refused_uncommitted_target",
+        "not_started",
+        "uncommitted external test file",
+    );
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(document["status"], "refused", "{document:#}");
+    assert_eq!(
+        document["error"]["code"], "start_refused_uncommitted_target",
+        "{document:#}"
+    );
+    assert_eq!(
+        document["error"]["disposition"], "not_started",
+        "{document:#}"
+    );
+    let message = document["error"]["message"]
+        .as_str()
+        .ok_or("refusal message missing")?;
+    assert!(
+        message.contains("`tests/pricing.rs` has uncommitted changes")
+            && message.contains("commit or stash `tests/pricing.rs`"),
+        "the refusal must name the held test file:\n{message}"
+    );
+    assert!(attempt_ids(root).is_empty(), "no attempt may be created");
+    assert!(
+        !root.join("target/ripr/workflow/workflow.json").exists(),
+        "a refused start writes no workflow artifact"
+    );
+    assert!(
+        message.contains(&format!("ripr repair {FIXTURE_SEAM} --root ")),
+        "the facade start reruns the facade:\n{message}"
+    );
+
+    // The advanced start with an explicit store reruns that same spelling,
+    // so the retried attempt lands in the store the caller chose.
+    let store = root.join("chosen-store");
+    let store_arg = store.to_string_lossy().into_owned();
+    let advanced = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--store",
+            &store_arg,
+            "--seam-id",
+            FIXTURE_SEAM,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let advanced_err = stderr_text(&advanced);
+    assert!(
+        advanced_err.contains("ripr agent repair --root ")
+            && advanced_err.contains(" --store ")
+            && advanced_err.contains("chosen-store")
+            && advanced_err.contains("--phase before")
+            && advanced_err.contains("has uncommitted changes"),
+        "the advanced refusal must rerun the advanced start with its store:\n{advanced_err}"
+    );
+    assert!(attempt_ids(root).is_empty(), "no attempt may be created");
+
+    // Control: once the test file is committed, the same start proceeds.
+    run_git(root, &["add", "tests/pricing.rs"])?;
+    git_commit(root, "commit the test file edit")?;
+    let started = run_ripr(root, &["repair", "--root", &root_arg, "--json"])?;
+    assert_exit(&started, 0, "repair over a committed test file");
+    assert_eq!(
+        attempt_ids(root).len(),
+        1,
+        "the clean start creates one attempt"
+    );
+    Ok(())
+}
+
+/// #15265: uncommitted production source is a typed not-started start hold
+/// too. `ripr repair --json` exits 3 with one `cli_refusal` document coded
+/// `start_refused_dirty_premise` and keeps the commit-first prose,
+/// instead of an operational exit 2 with empty stdout.
+#[test]
+fn repair_refuses_uncommitted_source_with_a_typed_json_refusal() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-uncommitted-source")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("{FIXTURE_LIB}// an unrelated note\n"),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let refused = run_ripr(
+        root,
+        &["repair", FIXTURE_SEAM, "--root", &root_arg, "--json"],
+    )?;
+    assert_exit(&refused, 3, "repair over uncommitted production source");
+    assert_refusal_code(
+        &refused,
+        "start_refused_dirty_premise",
+        "not_started",
+        "uncommitted production source",
+    );
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(document["status"], "refused", "{document:#}");
+    assert_eq!(
+        document["error"]["code"], "start_refused_dirty_premise",
+        "{document:#}"
+    );
+    assert_eq!(
+        document["error"]["disposition"], "not_started",
+        "{document:#}"
+    );
+    let message = document["error"]["message"]
+        .as_str()
+        .ok_or("refusal message missing")?;
+    assert!(
+        message.contains("Uncommitted: src/lib.rs")
+            && message.contains(&format!("ripr repair {FIXTURE_SEAM} --root ")),
+        "the refusal names the file and the facade rerun:\n{message}"
+    );
+    assert!(attempt_ids(root).is_empty(), "no attempt may be created");
+    assert!(
+        !root.join("target/ripr/workflow/workflow.json").exists(),
+        "a refused start writes no workflow artifact"
+    );
+
+    // Control: committing the source lets the same start proceed.
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "commit the source note")?;
+    let started = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", &root_arg])?;
+    assert_exit(&started, 0, "repair over committed source");
+    assert_eq!(
+        attempt_ids(root).len(),
+        1,
+        "the clean start creates one attempt"
+    );
+    Ok(())
+}
+
+/// #15265: the dirty-premise hold also covers the exact premise check, which
+/// the git-time preflight leaves test paths to. An uncommitted edit to a test
+/// file other than the focused one is outside the allowed edit surface, so
+/// the start refuses with the same typed code before writing anything.
+#[test]
+fn repair_refuses_an_off_target_test_edit_with_the_dirty_premise_code() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-off-target-test-edit")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    let other = "#[test]\nfn unrelated_smoke() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    std::fs::write(root.join("tests/shipping.rs"), other).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "tests/shipping.rs"])?;
+    git_commit(root, "an unrelated test file")?;
+    std::fs::write(
+        root.join("tests/shipping.rs"),
+        format!("{other}// an unrelated note\n"),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let refused = run_ripr(
+        root,
+        &["repair", FIXTURE_SEAM, "--root", &root_arg, "--json"],
+    )?;
+    assert_exit(&refused, 3, "repair over an off-target test edit");
+    assert_refusal_code(
+        &refused,
+        "start_refused_dirty_premise",
+        "not_started",
+        "off-target test edit",
+    );
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(
+        document["error"]["code"], "start_refused_dirty_premise",
+        "{document:#}"
+    );
+    let message = document["error"]["message"]
+        .as_str()
+        .ok_or("refusal message missing")?;
+    assert!(
+        message.contains("tests/shipping.rs"),
+        "the refusal names the off-target file:\n{message}"
+    );
+    assert!(attempt_ids(root).is_empty(), "no attempt may be created");
+    assert!(
+        !root.join("target/ripr/workflow/workflow.json").exists(),
+        "a refused start writes no workflow artifact"
+    );
     Ok(())
 }

@@ -55,7 +55,7 @@ fn valid_crate_name(name: &str) -> bool {
 }
 
 /// crates.io treats `-` and `_` and letter case as the same name.
-fn registry_name(name: &str) -> String {
+pub(crate) fn registry_name(name: &str) -> String {
     name.to_ascii_lowercase().replace('_', "-")
 }
 
@@ -192,7 +192,11 @@ pub(crate) enum PackageState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AggregateState {
+    /// Every package was read as absent.
     NothingPublished,
+    /// No package was read as public, and at least one could not be read as
+    /// absent either. "Could not read" is never "nothing published".
+    PublicationNotEstablished,
     PartialPublicationHold,
     PackageSetPublishedExact,
 }
@@ -310,6 +314,11 @@ pub(crate) fn decide(
             // Some packages are public and the set is not, whether or not
             // the next upload is admitted.
             AggregateState::PartialPublicationHold
+        } else if packages
+            .iter()
+            .any(|(_, state)| *state == PackageState::HoldAmbiguous)
+        {
+            AggregateState::PublicationNotEstablished
         } else {
             AggregateState::NothingPublished
         };

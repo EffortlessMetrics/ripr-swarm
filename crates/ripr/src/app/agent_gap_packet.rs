@@ -35,7 +35,7 @@ pub(crate) fn render_agent_packet_from_gap_ledger(
         output::gap_decision_ledger_live::parse_gap_record_source_with_provenance_json(&contents)
             .map_err(|err| {
             format!(
-                "agent packet --gap-ledger {} is invalid: {err}",
+                "agent packet --gap-ledger {} is invalid: {err}; regenerate it with `ripr reports gap-ledger` or pass the ledger that command wrote",
                 gap_ledger.display()
             )
         })?;
@@ -73,34 +73,4 @@ pub(crate) fn render_agent_packet_from_gap_ledger(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_gap_ledger_names_path_and_recovery_route() -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-agent-packet-missing-ledger-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
-        let missing = root.join("missing-gap-ledger.json");
-        let err = render_agent_packet_from_gap_ledger(&root, &missing, "gap:demo")
-            .err()
-            .ok_or("missing gap ledger must fail")?;
-        let expected_path = output::outcome::display_path(&missing);
-        assert!(
-            err.contains(&format!(
-                "agent packet --gap-ledger {expected_path} is invalid:"
-            )),
-            "{err}"
-        );
-        assert!(err.contains("not found"), "{err}");
-        assert!(
-            err.contains("ripr reports gap-ledger --root . --repo-exposure"),
-            "error should name the gap-ledger recovery route, got: {err}"
-        );
-        assert!(!err.contains("os error"), "{err}");
-        std::fs::remove_dir_all(&root).map_err(|error| format!("remove root: {error}"))?;
-        Ok(())
-    }
-}
+mod tests;

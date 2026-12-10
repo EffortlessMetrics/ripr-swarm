@@ -2,5 +2,5 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/probes/diff.rs::tests::a_function_closer_slid_ahead_of_an_appended_item_seeds_no_probe",
+  "crates/ripr/src/analysis/probes/diff/tests.rs::a_function_closer_slid_ahead_of_an_appended_item_seeds_no_probe",
 ]

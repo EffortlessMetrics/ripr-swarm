@@ -4,11 +4,12 @@ root: fixtures/typescript_boundary_transformed_local/input
 config: <cwd>/fixtures/typescript_boundary_transformed_local/input/ripr.toml
 
 Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
-Terms: exposed = tests appear to notice the change; weakly_exposed = tests reach it but check it
-  only loosely; reachable_unrevealed = tests reach it but nothing appears to notice a change;
-  no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr
-  could not tell from the code (analysis limited, not a verdict); finding = one reported gap;
-  unsuppressed = not hidden by your suppression policy
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
 
 Changed file(s) by language: typescript = 1
 
@@ -67,7 +68,7 @@ TypeScript preview card (advisory)
   oracle: exact_value (strong)
   missing discriminator: msAbs == 3600000
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest test/format.test.ts
+  verify: npx --no-install jest --coverage=false test/format.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
   repair action: add a focused assertion for the missing check `msAbs == 3600000` in the related test, shaped like `expect(formatShort(3_600_000)).toBe(expected)`
@@ -82,8 +83,8 @@ TypeScript repair packet (advisory)
   related test: test/format.test.ts::format
   oracle: expect(formatShort(3_600_000)).toBe(expected)
   edit surface: test/format.test.ts
-  verify: npx --no-install jest test/format.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:78a8fe04 --verify-command 'npx --no-install jest test/format.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-78a8fe04.json
+  verify: npx --no-install jest --coverage=false test/format.test.ts
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:78a8fe04 --verify-command 'npx --no-install jest --coverage=false test/format.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-78a8fe04.json
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.

@@ -109,6 +109,29 @@ fn generated_workflow_batches_compact_review_comments() -> Result<(), Box<dyn Er
         "{stdout}"
     );
 
+    // #17809: an inline plan that skipped every recommendation and blocked
+    // nothing has nothing to post; it is not reported as unsafe.
+    let all_skipped = serde_json::json!({
+        "mode": "inline",
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 3, "blocked": 0},
+        "operations": [],
+        "skipped": [
+            {"skip_reason": "not_publishable"},
+            {"skip_reason": "not_publishable"},
+            {"skip_reason": "not_publishable"}
+        ],
+        "blocked": []
+    });
+    let (requests, stdout) = run_pr_comments_requests(&root, &all_skipped)?;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(
+        stdout.trim_end(),
+        "No RIPR inline comments to post: 3 recommendations were skipped \
+         (3 not_publishable); see comment-publish-plan.md.",
+        "{stdout}"
+    );
+    assert!(!stdout.contains("not safe"), "{stdout}");
+
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -263,6 +286,33 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
     );
 
     let summary = fs::read_to_string(base.join("step-summary.md"))?;
+    assert!(
+        summary.len() < 4096 && summary.lines().count() <= 32,
+        "{summary}"
+    );
+    assert_eq!(summary.matches(repair_command).count(), 1, "{summary}");
+    for name in [
+        "ripr/reports/start-here.md",
+        "ripr/reports/index.md",
+        "ripr/review/comments.json",
+    ] {
+        assert!(summary.contains(name), "{summary}");
+    }
+    assert!(
+        !summary.contains("<details") && !summary.lines().any(|line| line.starts_with("# ")),
+        "{summary}"
+    );
+    // The preview reads the event as the step does. A runner's own
+    // `GITHUB_EVENT_NAME` must not reach it: under `merge_group` the queue
+    // runs this test, and the renderer would print the non-pull-request page.
+    let preview = replay::ripr_with_env(
+        &root,
+        &["reports", "ci-summary", "--full", "--root", "."],
+        &CI_PACKET_WINDOW_ENV,
+        &[("GITHUB_EVENT_NAME", "pull_request")],
+    )?;
+    assert!(preview.status.success());
+    let summary = String::from_utf8(preview.stdout)?;
     let first_block = summary
         .split("#### First-run status\n")
         .nth(1)
@@ -395,7 +445,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             .ok_or_else(|| format!("summary has no {heading:?} block"))?;
         assert!(
             block.starts_with(&format!(
-                "- Repair start: `{repair_command}`\n- After the test edit: run the `--attempt ... --phase after` command"
+                "- Repair start: `{repair_command}`\n- After the test edit: run the after-phase command"
             )),
             "{heading:?} must lead with the repair start:\n{}",
             block.lines().take(4).collect::<Vec<_>>().join("\n")
@@ -413,7 +463,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
         .ok_or("summary has no Agent review packet block")?;
     assert!(
         packet.starts_with(&format!(
-            "- Receipt: No agent receipt yet. None is expected before a repair: the `--attempt ... --phase after` command writes it after the focused test edit.\n- Start repair: `{repair_command}`\n- After the test edit: run the `--attempt ... --phase after` command"
+            "- Receipt: No agent receipt yet. None is expected before a repair: the after-phase command the before phase prints writes it after the focused test edit.\n- Start repair: `{repair_command}`\n- After the test edit: run the after-phase command"
         )),
         "the review packet must lead with the repair start:\n{packet}"
     );
@@ -2747,7 +2797,13 @@ fn generated_capture_step_uses_pinned_diff_contract() -> Result<(), Box<dyn Erro
             "packet capture must pin {pin}; got:\n{packet}"
         );
     }
-    let shared = body("run_git_diff_bytes")?;
+    // Since #14230 the shared loader is a first read plus an optional text
+    // read of binary-rendered source files; both go through one argv.
+    assert!(
+        body("run_git_diff_bytes")?.contains("run_git_diff_once("),
+        "the shared loader must read through the pinned argv"
+    );
+    let shared = body("run_git_diff_once")?;
     for pin in [
         "\"--no-ext-diff\"",
         "\"--no-textconv\"",
@@ -3488,7 +3544,7 @@ fn generated_compact_body_lifts_code_spans_of_any_fence_length() -> Result<(), B
     ));
     fs::create_dir_all(&root)?;
     let verify_body = "### ripr gap: missing boundary assertion\n\nChanged behavior:\n``a` b``\n\nWhy this matters:\nw\n\nRepair:\nAdd one.\n\nVerify:\n`` ripr agent verify `x` ``";
-    let start_body = "### ripr gap: weak oracle\n\nWhy this matters:\nw\n\nRepair:\nAdd one.\n\nStart the repair:\n```ripr agent repair ``x`` --phase before```\n\nIt prints the `--attempt ... --phase after` command that verifies the new test.";
+    let start_body = "### ripr gap: weak oracle\n\nWhy this matters:\nw\n\nRepair:\nAdd one.\n\nStart the repair:\n```ripr agent repair ``x`` --phase before```\n\nIt prints the after-phase command that verifies the new test.";
     let plain_body = "### ripr gap: weak oracle\n\nWhy this matters:\nw\n\nRepair:\nAdd one.\n\nVerify:\n`ripr agent verify`";
     let operation = |key: &str, body: &str| {
         serde_json::json!({"operation": "create", "safe_to_publish": true, "dedupe_key": key,
@@ -3537,6 +3593,34 @@ fn generated_compact_body_lifts_code_spans_of_any_fence_length() -> Result<(), B
     Ok(())
 }
 
+/// #17654: a push that only updates existing RIPR inline comments sends the
+/// PATCHes and no count-only review, even with leftover or suppressed
+/// recommendations; the summary comment carries those counts.
+#[test]
+fn generated_update_only_plan_sends_no_count_only_review() -> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-update-only-review-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root)?;
+    let plan = serde_json::json!({
+        "summary": {"safe_to_publish": true, "publishable": 1, "summary_only": 2, "suppressed": 1},
+        "operations": [{"operation": "update", "safe_to_publish": true,
+            "existing_comment_id": 9, "dedupe_key": "ripr:k",
+            "body": "### ripr gap: weak oracle\n\nRepair:\nAdd one."}]
+    });
+    let ran = run_pr_comments_requests(&root, &plan);
+    let _ = fs::remove_dir_all(&root);
+    let (requests, _) = ran?;
+    let calls: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.endpoint.as_str()))
+        .collect();
+    assert_eq!(calls, vec![("PATCH", "pulls/comments/9")], "{requests:?}");
+    Ok(())
+}
+
 /// The CI summary's PR review summary and Recommended next test blocks
 /// print commands a reader copies on
 /// another machine. When `ripr agent start` bound them to the runner's
@@ -3566,32 +3650,47 @@ fn generated_summary_prints_repository_relative_commands() -> Result<(), Box<dyn
     );
     let agent = format!("ripr agent brief --root '{checkout}' --seam-id s1 --json");
     fs::write(
-        root.join("target/ripr/reports/pr-review-front-panel.json"),
-        serde_json::json!({
-            "status": "ready",
-            "top_issue": {"verify_command": verify, "agent_command": agent},
-        })
-        .to_string(),
-    )?;
-    fs::write(
-        root.join("target/ripr/reports/pr-review-front-panel.md"),
-        format!("- Verify after the test edit: `{verify}`\n- Notes: `{sibling}`\n"),
-    )?;
-    fs::write(
         root.join("target/ripr/reports/first-useful-action.json"),
         serde_json::json!({
-            "status": "ready",
-            "commands": {"verify": verify, "receipt": receipt},
+            "kind": "first_useful_action",
+            "status": "actionable",
+            "selected": {"source": "pr_guidance", "seam_id": "s1"},
+            "commands": {"verify": verify, "receipt": receipt, "context_packet": agent},
         })
         .to_string(),
     )?;
     fs::write(
         root.join("target/ripr/reports/first-useful-action.md"),
-        format!("- Verify after the test edit: `{verify}`\n- Receipt after verify: `{receipt}`\n"),
+        format!(
+            "- Verify after the test edit: `{verify}`\n- Receipt after verify: `{receipt}`\n- Notes: `{sibling}`\n"
+        ),
     )?;
 
-    // The generated step runs this command from the checkout root.
-    let run = replay::ripr(&root, &["reports", "ci-summary", "--root", "."])?;
+    let generated = replay::ripr(
+        &root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            "target/ripr/reports/first-useful-action.json",
+        ],
+    )?;
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+
+    // The generated step runs this command from the checkout root, on a pull
+    // request event of its own rather than the runner's.
+    let run = replay::ripr_with_env(
+        &root,
+        &["reports", "ci-summary", "--root", ".", "--full"],
+        &CI_PACKET_WINDOW_ENV,
+        &[("GITHUB_EVENT_NAME", "pull_request")],
+    )?;
     assert!(
         run.status.success(),
         "summary command failed: {}",
@@ -4419,6 +4518,25 @@ mod archive_replay {
         Ok((install, version, base))
     }
 
+    /// Whether the test double's `unzip` extracted the symlink entry at
+    /// `path` as a symlink. When it did not, the installer's link refusal was
+    /// never exercised: that is an error under GitHub Actions and a printed
+    /// NOT OBSERVED line elsewhere, never a silent pass.
+    pub(super) fn symlink_materialized(path: &Path) -> TestResult<bool> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Ok(true);
+        }
+        let why = format!(
+            "this host's unzip did not extract the symlink entry as a symlink ({}), so the installer's link refusal was not exercised",
+            path.display()
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(why.into());
+        }
+        eprintln!("NOT OBSERVED zip symlink refusal: {why}");
+        Ok(false)
+    }
+
     pub(super) fn tools_present() -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
         ["bash", "unzip", "sha256sum", "tar"]
@@ -4689,23 +4807,31 @@ fn generated_install_windows_zip_route_replays_securely() -> Result<(), Box<dyn 
     }
 
     // A symlink entry named ripr.exe passes the listing but is not a regular
-    // file once extracted.
+    // file once extracted. The link points at a regular file inside the
+    // archive root: the installer refuses any link (`-L`) whatever its
+    // target, and some hosts' `unzip` saves a link that leads outside the
+    // folder as a plain file holding its target, which would test nothing.
     let link = Case::new("zip-symlink", &version)?;
     link.serve_verified(
         &asset,
-        &zip_bytes(&[Entry {
-            name: "ripr.exe",
-            data: b"/bin/sh",
-            mode: 0o120_777,
-        }])?,
+        &zip_bytes(&[
+            file("ripr-real", good_exe.as_bytes()),
+            Entry {
+                name: "ripr.exe",
+                data: b"ripr-real",
+                mode: 0o120_777,
+            },
+        ])?,
     )?;
     let run = link.run(&install, "Windows", "X64")?;
     let out = String::from_utf8_lossy(&run.stdout);
-    assert_eq!(run.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("did not extract a regular file named ripr.exe"),
-        "{out}"
-    );
+    if archive_replay::symlink_materialized(&link.temp.join("ripr-bin/ripr.exe"))? {
+        assert_eq!(run.status.code(), Some(1), "{out}");
+        assert!(
+            out.contains("did not extract a regular file named ripr.exe"),
+            "{out}"
+        );
+    }
     assert!(link.cargo_calls().is_empty());
 
     // Falsifier 3: a checksum published for another target's archive does not
@@ -5010,6 +5136,7 @@ fn summary_step_updates_the_bot_comment_it_posted_before() -> Result<(), Box<dyn
             serde_json::json!({
                 "comments": [{
                     "seam": {"file": "src/lib.rs", "line": 2},
+                    "placement": {"mode": "exact_seam_line", "path": "src/lib.rs", "line": 2},
                     "owner": "src/lib.rs::discount",
                     "kind": "predicate_boundary",
                     "missing_discriminator": "5 (equality boundary)"
@@ -5462,7 +5589,8 @@ fn ci_packet_replays_child_stderr_inside_a_stop_commands_window() -> Result<(), 
 /// A pull request can name a file `a<newline>::error ...`, and a child's
 /// report quotes that path, so the path's second line starts a job-log line
 /// with a workflow command. The real `reports ci-packet` pilot step prints the
-/// line (the fixture is live) and the runner reads none of it: the only
+/// line (the fixture is live) with its leading `:` spelled `\u{3a}` (#17467),
+/// so the line stays visible and the runner reads none of it: the only
 /// commands outside a window are the step's own group markers.
 #[cfg(unix)]
 #[test]
@@ -5495,9 +5623,16 @@ fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn
         let stdout = String::from_utf8(output.stdout)?;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stdout}\n--\n{stderr}");
+        let escaped = format!("\\u{{3a}}{}", &forged[1..]);
         assert!(
-            stdout.lines().any(|line| line == forged),
-            "the pilot report must print the forged line: {stdout}\n--\n{stderr}"
+            stdout.lines().any(|line| line == escaped),
+            "the pilot report must print the forged line, escaped: {stdout}\n--\n{stderr}"
+        );
+        assert!(
+            !stdout
+                .lines()
+                .any(|line| line.trim_start().starts_with(forged)),
+            "the forged line must not reach the log raw: {stdout}"
         );
         assert!(!stderr.contains("INJECTED"), "{stderr}");
         let (read, _) = commands_read_by_the_runner(&stdout)?;
@@ -6025,3 +6160,6 @@ fn a_manual_run_summary_says_there_is_no_pull_request() -> Result<(), Box<dyn Er
     );
     Ok(())
 }
+
+#[cfg(all(unix, feature = "lang-python"))]
+mod python_summary;

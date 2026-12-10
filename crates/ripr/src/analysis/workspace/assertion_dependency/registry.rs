@@ -103,6 +103,7 @@ pub(crate) fn locked_at_audited_version(root: &Path, name: &str, audited: &[&str
 /// The function macro, Just strategy and assertion failure path audited in
 /// proptest 1.11.0. Cargo/cache integrity has the same instrument assumptions
 /// as the other registry receipts; a matching spelling is never authority.
+#[cfg(test)]
 pub(crate) fn verified_proptest_identity(root: &Path) -> Option<RegistryIdentity> {
     verified_proptest_identity_result(root).ok().flatten()
 }
@@ -153,6 +154,7 @@ pub(crate) fn eligible_bolero_root(root: &Path) -> bool {
         && package.get("checksum").and_then(toml::Value::as_str) == Some(BOLERO_CHECKSUM)
 }
 
+#[cfg(test)]
 pub(crate) fn verified_bolero_identity(root: &Path) -> Option<RegistryIdentity> {
     verified_bolero_identity_result(root).ok().flatten()
 }
@@ -526,6 +528,10 @@ impl RegistryIdentity {
         self.crate_name == "bolero"
             && snapshot(root).as_ref() == Some(&self.input_snapshot)
             && self.admits_file(root, file)
+    }
+
+    pub(crate) fn snapshot_matches(&self, root: &Path) -> bool {
+        snapshot(root).as_ref() == Some(&self.input_snapshot)
     }
 
     pub(crate) fn admits_file(&self, root: &Path, file: &Path) -> bool {

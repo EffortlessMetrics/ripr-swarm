@@ -60,13 +60,13 @@ impl ProcessFactMemo {
             Arc::clone(state.by_path.get(path)?)
         };
         // The copy runs outside the lock so parallel lookups do not queue.
-        (remembered.source.as_bytes() == bytes).then(|| FileFacts::clone(&remembered))
+        read_from(&remembered.source, bytes).then(|| FileFacts::clone(&remembered))
     }
 
     /// Remember `facts` as the parse of `bytes` at `path`, replacing any
     /// facts for an earlier version of the file.
     pub(crate) fn remember(&self, path: &Path, bytes: &[u8], facts: &FileFacts) {
-        if facts.source.as_bytes() != bytes || facts.path != path {
+        if !read_from(&facts.source, bytes) || facts.path != path {
             return;
         }
         let Ok(mut state) = self.state.lock() else {
@@ -110,68 +110,16 @@ pub(super) fn process_fact_memo() -> Option<&'static ProcessFactMemo> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    fn facts(path: &str, source: &str) -> FileFacts {
-        FileFacts {
-            path: PathBuf::from(path),
-            source: Arc::from(source),
-            ..FileFacts::default()
-        }
+/// Whether `source` is the index's reading of `bytes`. A CRLF file is indexed
+/// as LF (#14230), so a byte comparison would never serve one from the memo;
+/// an undecodable file never matches, since two different invalid byte runs
+/// decode to the same replacement text.
+fn read_from(source: &str, bytes: &[u8]) -> bool {
+    if source.as_bytes() == bytes {
+        return true;
     }
-
-    #[test]
-    fn hit_requires_the_exact_remembered_bytes() {
-        let memo = ProcessFactMemo::new();
-        let path = Path::new("src/lib.rs");
-        let remembered = facts("src/lib.rs", "pub fn a() {}\n");
-        memo.remember(path, b"pub fn a() {}\n", &remembered);
-
-        assert_eq!(memo.lookup(path, b"pub fn a() {}\n"), Some(remembered));
-        assert_eq!(memo.lookup(path, b"pub fn b() {}\n"), None);
-        assert_eq!(
-            memo.lookup(Path::new("src/other.rs"), b"pub fn a() {}\n"),
-            None
-        );
-    }
-
-    #[test]
-    fn a_new_version_replaces_the_old_one() {
-        let memo = ProcessFactMemo::new();
-        let path = Path::new("src/lib.rs");
-        memo.remember(
-            path,
-            b"pub fn a() {}\n",
-            &facts("src/lib.rs", "pub fn a() {}\n"),
-        );
-        let second = facts("src/lib.rs", "pub fn a() { 1; }\n");
-        memo.remember(path, b"pub fn a() { 1; }\n", &second);
-
-        assert_eq!(memo.len(), 1);
-        assert_eq!(memo.lookup(path, b"pub fn a() {}\n"), None);
-        assert_eq!(memo.lookup(path, b"pub fn a() { 1; }\n"), Some(second));
-    }
-
-    #[test]
-    fn bytes_that_differ_from_the_decoded_text_are_never_remembered() {
-        let memo = ProcessFactMemo::new();
-        let path = Path::new("src/lib.rs");
-        // A BOM is stripped from the decoded source, so the bytes differ.
-        memo.remember(
-            path,
-            b"\xEF\xBB\xBFpub fn a() {}\n",
-            &facts("src/lib.rs", "pub fn a() {}\n"),
-        );
-        // Facts produced for another path are not remembered either.
-        memo.remember(
-            path,
-            b"pub fn a() {}\n",
-            &facts("src/other.rs", "pub fn a() {}\n"),
-        );
-
-        assert_eq!(memo.len(), 0);
-        assert_eq!(memo.lookup(path, b"pub fn a() {}\n"), None);
-        assert_eq!(memo.lookup(path, b"\xEF\xBB\xBFpub fn a() {}\n"), None);
-    }
+    let read = super::build::rust_source_text(bytes);
+    !read.not_utf8 && read.text == source
 }

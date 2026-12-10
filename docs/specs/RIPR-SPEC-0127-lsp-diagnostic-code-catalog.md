@@ -53,6 +53,10 @@ constructor that is the single source of truth for that family:
   `ripr-diagnostic-analysis-pending` (#7774) names a workspace no analysis
   snapshot exists for yet, served on both pull paths in place of an empty
   report that would claim a clean workspace;
+  `ripr-diagnostic-analysis-failed` (#17006) is the same marker, with the
+  same catalog metadata, once the latest attempt failed (and the withdrawal
+  marker after a failure), so a client filtering by code can tell "has not
+  run yet" from "failed";
   `ripr-diagnostic-language-not-analyzed` (#10715) names a changed file whose
   language adapter is not enabled, so an empty list for it is not a clean
   result (served for every document of that language when the producer's file sample is incomplete);
@@ -152,6 +156,17 @@ reason that then loses authority to the store limit refreshes its marker to
 the new reason without repeating the once-per-episode disclosure. This is a
 static delivery limitation, not a finding, repair, or runtime outcome.
 
+A never-saved document whose path lies outside the session's effective
+analyzed root (#15462) is disclosed with the reason `outside_analyzed_root`
+instead of `no_analyzed_saved_content`, because saving it can never give it
+analyzed saved content in this session. The text names the analyzed root and
+the recovery of opening that file's repository in its own editor window or
+session (`data.recovery` `open_repository_in_own_session`). The mapping happens
+at serve time over the stored reason, so push and pull markers, hover, the log
+line and the workspace-status `staleness_reason` agree; without an effective
+root it fails closed to the stored reason. It changes disclosure only and
+never relaxes withdrawal.
+
 Each catalog entry carries the code identity used today: the stable `code` and
 the deprecated `aliases` that still resolve to it. Compatibility aliases are
 added only where current output already requires them; none are required today.
@@ -188,6 +203,7 @@ Named fixture families earn the following defaults:
 | static-limited | `static_unknown`, `ripr-gap-StaticLimitation` | `static_limitation` | typed `no_bounded_action` |
 | stale | any `current_snapshot` code + stale witness | join → `stale` | catalog kinds unchanged; instance freshness fails |
 | no-snapshot | `ripr-diagnostic-analysis-pending` | `inspect_only` | `refresh_analysis`, `repair_configuration`, `select_workspace_root` |
+| failed attempt | `ripr-diagnostic-analysis-failed` | `inspect_only` | same kinds as the pending code |
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |
@@ -351,6 +367,14 @@ test-sufficiency claim.
   (idle session, snapshot without `no_changed_lines`).
 - The existing LSP diagnostic unit tests continue to pass unchanged, pinning
   the byte-identical emitted code strings for known kinds.
+- `lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
+  pins the `outside_analyzed_root` pull marker, result id and workspace-status
+  reason for a file outside the root, against an in-root never-saved file
+  that keeps `save_then_refresh` (#15462).
+- `lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
+  pins that a buffer with no admitted file path (an `untitled:` document)
+  keeps `no_analyzed_saved_content` while a root is set, and that no root
+  keeps the stored reason (#15462).
 
 ## Implementation Mapping
 

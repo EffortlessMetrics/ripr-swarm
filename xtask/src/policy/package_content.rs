@@ -49,6 +49,11 @@ const PRODUCTION_ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     (
         "ripr",
+        "src/analysis/executable_tests.rs",
+        "unconditional `mod executable_tests;` in analysis/mod.rs; its executable-test name/body readers are called by the production focused-run edit coverage path in app/focused_run (#16311)",
+    ),
+    (
+        "ripr",
         "src/analysis/facts/macro_generated_tests.rs",
         "unconditional module in facts/mod.rs; register_macro_generated_tests is called on the production fact path",
     ),
@@ -97,9 +102,28 @@ const PRODUCTION_DIRECTORY_ALLOWLIST: &[(&str, &str)] = &[
 
 pub(crate) fn check_package_content() -> Result<(), String> {
     let mut violations = Vec::new();
+    // The package list names files relative to the crate directory; read
+    // them from this checkout, not the process working directory.
+    let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|root| root.join("crates"));
     for package in PACKAGES {
-        let package_list = crate::run_output("cargo", &["package", "-p", package, "--list"]);
+        let package_list = crate::run_output(
+            "cargo",
+            &["package", "-p", package, "--list", "--allow-dirty"],
+        );
+        if let (Ok(list), Some(crates_dir)) = (&package_list, &crates_dir) {
+            violations.extend(package_module_violations(
+                package,
+                &listed_members(&crates_dir.join(package), list),
+            ));
+        }
         collect_package_violations(package, package_list, &mut violations);
+    }
+    if crates_dir.is_none() {
+        violations.push(
+            "the workspace root cannot be resolved from the xtask manifest, so packaged module declarations were not checked".to_string(),
+        );
     }
     finish_policy_report(report_spec(), &violations)
 }
@@ -117,6 +141,56 @@ fn collect_package_violations(
         Err(err) => violations.push(format!(
             "`cargo package -p {package} --list` failed; packaged content cannot be judged without the list cargo would ship: {err}"
         )),
+    }
+}
+
+/// Reads each listed package member from the working tree under `root`.
+/// Members cargo generates (`Cargo.toml.orig`, `.cargo_vcs_info.json`) are
+/// not on disk and are skipped; the module graph only reads `.rs` sources.
+fn listed_members(
+    root: &std::path::Path,
+    package_list: &str,
+) -> std::collections::BTreeMap<String, Vec<u8>> {
+    package_list
+        .lines()
+        .map(normalize_slashes)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| {
+            std::fs::read(root.join(&path))
+                .ok()
+                .map(|bytes| (path, bytes))
+        })
+        .collect()
+}
+
+/// The rehearsal's module graph catches both missing production files and
+/// shipped test-only modules with otherwise ordinary names.
+pub(crate) fn package_module_violations(
+    package: &str,
+    members: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Vec<String> {
+    match crate::source_package_contents::listed_module_findings(members) {
+        Ok(findings) => findings
+            .missing_production
+            .into_iter()
+            .map(|path| {
+                format!(
+                    "{package}: `{path}` is declared by a production module but the package leaves it out, so the published crate cannot compile; re-include it in crates/{package}/Cargo.toml (and PRODUCTION_ALLOWLIST if it is named `*_tests.rs`)"
+                )
+            })
+            .chain(
+                findings
+                    .listed_test_only
+                    .into_iter()
+                    .filter(|path| forbidden_listed_path(package, path).is_none())
+                    .map(|path| format!(
+                        "{package}: the package includes `{path}`, a module compiled only in test or Kani builds; exclude it in crates/{package}/Cargo.toml"
+                    )),
+            )
+            .collect(),
+        Err(err) => vec![format!(
+            "{package}: the packaged module graph cannot be read: {err}"
+        )],
     }
 }
 
@@ -152,20 +226,25 @@ pub(crate) fn package_content_violations(package: &str, package_list: &str) -> V
     }
     listed
         .iter()
-        .filter(|path| !is_allowlisted_production(package, path))
         .filter_map(|path| {
-            let rule = forbidden_rule(path)?;
-            // A `*_tests/` directory violation is waived only for children
-            // of an allowlisted production module's own directory; every
-            // other rule (including basename rules inside those dirs) fires.
-            if rule == TESTS_DIR_RULE && is_under_allowlisted_production_dir(package, path) {
-                return None;
-            }
+            let rule = forbidden_listed_path(package, path)?;
             Some(format!(
                 "`cargo package -p {package} --list` includes forbidden test-only path `{path}` ({rule}); test-only sources must not ship in the published crate"
             ))
         })
         .collect()
+}
+
+fn forbidden_listed_path(package: &str, path: &str) -> Option<&'static str> {
+    if is_allowlisted_production(package, path) {
+        return None;
+    }
+    let rule = forbidden_rule(path)?;
+    // Only a verified directory owner waives the matching directory rule.
+    if rule == TESTS_DIR_RULE && is_under_allowlisted_production_dir(package, path) {
+        return None;
+    }
+    Some(rule)
 }
 
 const TESTS_DIR_RULE: &str = "*_tests/** directory";
@@ -279,6 +358,7 @@ LICENSE-MIT
     /// code with a test-shaped name must not be flagged.
     const PRODUCTION_LIST: &str = "\
 src/analysis/classify/related_tests.rs
+src/analysis/executable_tests.rs
 src/analysis/facts/macro_generated_tests.rs
 src/analysis/facts/parameterized_tests.rs
 src/analysis/language/python/doctest_tests.rs
@@ -302,6 +382,85 @@ src/analysis/classify/decision/kani_proofs.rs
 src\\testing\\cwd_lock.rs
 tests/integration.rs
 ";
+
+    fn members(files: &[(&str, &str)]) -> std::collections::BTreeMap<String, Vec<u8>> {
+        files
+            .iter()
+            .map(|(path, text)| ((*path).to_string(), text.as_bytes().to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn a_production_module_left_out_of_the_package_is_a_violation() {
+        let listed = members(&[
+            ("src/lib.rs", "mod kept;\nmod executable_tests;\n"),
+            ("src/kept.rs", "pub fn f() {}\n"),
+        ]);
+        let violations = package_module_violations("ripr", &listed);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains("`src/executable_tests.rs`"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn a_test_only_module_left_out_of_the_package_is_not_a_violation() {
+        let listed = members(&[
+            ("src/lib.rs", "mod kept;\n#[cfg(test)]\nmod widget_tests;\n"),
+            ("src/kept.rs", "pub fn f() {}\n"),
+        ]);
+        assert_eq!(
+            package_module_violations("ripr", &listed),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn ordinary_names_do_not_hide_shipped_test_only_modules() {
+        let listed = members(&[
+            ("src/lib.rs", "mod reveal;\n"),
+            (
+                "src/reveal.rs",
+                "#[cfg(any(test, kani))] mod cap_contract;\nmod normal;\n#[cfg(test)] mod fixture_tests;\n",
+            ),
+            ("src/reveal/cap_contract.rs", "fn proof() {}\n"),
+            ("src/reveal/normal.rs", "pub fn product() {}\n"),
+            ("src/reveal/fixture_tests.rs", "fn test_case() {}\n"),
+            ("examples/sample/tests/pricing.rs", "fn example() {}\n"),
+        ]);
+        let violations = package_module_violations("ripr", &listed);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains("`src/reveal/cap_contract.rs`"),
+            "{violations:?}"
+        );
+
+        // A listed path with a separate production owner is not test-only.
+        let mut production_owned = listed;
+        production_owned.insert(
+            "src/reveal.rs".to_string(),
+            b"#[cfg(not(any(test, kani)))] mod cap_contract;\n#[cfg(any(test, kani))] mod cap_contract;\nmod normal;\n".to_vec(),
+        );
+        assert!(package_module_violations("ripr", &production_owned).is_empty());
+    }
+
+    #[test]
+    fn inner_cfg_does_not_hide_files_required_by_production() {
+        // The outer mod is unconditional: rustc needs the file in order to
+        // see its inner cfg. Independently, production consumes its bytes.
+        for root in [
+            "mod cap;\n",
+            "pub const DOC: &str = include_str!(\"cap.rs\");\nmod cap;\n",
+        ] {
+            let listed = members(&[
+                ("src/lib.rs", root),
+                ("src/cap.rs", "#![cfg(any(test, kani))]\nfn proof() {}\n"),
+            ]);
+            let findings = package_module_violations("ripr", &listed);
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+    }
 
     #[test]
     fn clean_list_has_no_violations() {

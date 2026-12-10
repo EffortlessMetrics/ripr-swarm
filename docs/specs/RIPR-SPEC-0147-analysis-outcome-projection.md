@@ -32,12 +32,24 @@ on it would make `verify=complete` unreachable in ordinary repositories; the
 human, GitHub and JSON disclosures keep naming it;
 full JSON is an explicit drilldown. The report must describe the same root,
 base and saved source; changed inputs require a fresh check. The consumer
-requires `verify=complete` before claiming done. An empty findings list alone is not completion evidence.
+requires `verify=complete` (or `verify=complete_with_limits`, below) before claiming done. An empty findings list alone is not completion evidence.
 When full summary findings exceed full summary exposed findings the refusal
 reason is `unexposed_findings_remain` (#13825). It names what it counts rather
 than "gaps": a limited finding (`static_unknown`, `propagation_unknown`, ...)
 is reported under the header's `limits=`, not `gaps=`, so the record never
 claims gaps remain beside a `gaps=0` header.
+When that is the only unmet condition and every unexposed finding is an
+analyzer limit no test edit can close (a candidate-current, non-preview,
+non-withheld `static_unknown`, `infection_unknown` or `propagation_unknown`
+finding that a reaching related test pins `strong`/`medium` here or, as an
+examined-only row (selected by role, not `miss`), on another finding
+of the same owner function in the run, with no owner-bound related
+test asserting only weakly), the record
+reads `verify=complete_with_limits|...|limits=CLASS:COUNT,...` (#14821), and
+the consumer may finish with those limits disclosed. It upgrades no finding
+and establishes no test adequacy; `no_static_path`, `weakly_exposed` and
+`reachable_unrevealed` findings, weak related tests and suppressed unexposed
+findings keep the refusal.
 Explain navigation retains its printed format for artifact replay with an
 explicit suppression policy, since that combination refuses Agent format.
 
@@ -74,7 +86,10 @@ A standalone edited binary rename admitted by the non-text limitation guard
 remains `unsupported_input`, even though rename metadata registered a changed
 path without text hunks. The existing deletion, submodule, artifact and
 prior-limitation guard conditions are unchanged. Pure rename-only input without
-content or mode changes retains complete `no_changed_lines`.
+content changes retains complete `no_changed_lines`. A diff whose only sections
+are file-mode changes changes no byte, so it is a complete empty scope
+(`no_scope`, exit 0), not `unsupported_input`; a binary section anywhere in the
+diff keeps the refusal (#17359).
 
 A `copy from`/`copy to` section is not a rename: its source stays in place,
 so every line of the destination is new code the patch does not carry. When
@@ -182,7 +197,11 @@ exposed. With no test-side action left, `stop=` states that the analysis is
 incomplete rather than claiming a clean result. Retained test-side gaps keep
 their detail and navigation as advisory evidence beneath the incomplete state;
 they do not acquire a contradictory completion or stop claim. Complete outcomes
-retain their existing triage behavior (#13138).
+retain their existing triage behavior (#13138). When the incomplete `stop=`
+leaves no other route, `next=` names the `ripr explain` drill-in for the same
+triage-selected finding that the human `Next:` and the JSON
+`canonical_next_action.stop.detail_route` name, so the agent format is not the
+one surface without a route on a partial run.
 
 A run that analyzed nothing because the diff held no analyzable source (for
 example docs-only; the empty-diff `no_scope` case is RIPR-SPEC-0083) never emits `done=` in the agent format and never prints the
@@ -196,6 +215,19 @@ must not be appended. Complete kinds, including explicit empty-input `no_scope`,
 and `partial_with_limitations` retain advisory exit `0`. Neither incomplete
 analysis generally nor zero findings owns this decision. Repo-only formats do
 not consume this diff outcome and keep their own status contract.
+
+### Amendment (#15274 repro 6): a removed line's twin beside an exposed replacement
+
+One base-side finding also counts as a test-unclosable limit: the
+`static_unknown` twin of a removed line (`source_currentness =
+base_deleted`) whose replacement, at the same owner, file and line, has a
+non-withheld, candidate-current, non-preview `exposed` finding in the same
+run. No test edit can reach the deleted text. The reach rule and the
+exact-pin rule above still apply to it. Its own contributing row, which the
+twin's probe cannot grade (`unknown`), may count only through the same-owner
+exact voucher. Every other finding's rows keep the ordinary rule. A twin
+without an `exposed` replacement at that line, a moved or renamed one, and
+any other class keep the refusal.
 
 ## PR boundary
 
@@ -407,7 +439,7 @@ surface carry the same envelope without changing the legacy gap-ledger route.
 ## Implementation Mapping
 
 The producer contract is implemented in
-`crates/ripr/src/analysis_outcome.rs`; parser-to-pipeline projection is in
+`crates/ripr-contract/src/analysis_outcome.rs`; parser-to-pipeline projection is in
 `crates/ripr/src/analysis/` and `crates/ripr/src/analysis/pipeline.rs`.
 Human rendering is in `crates/ripr/src/output/human.rs`, while JSON/status
 projection is in `crates/ripr/src/output/json/` and the related output

@@ -18,7 +18,7 @@ tests = [
   "crates/ripr/tests/typescript_replaced_methods.rs::a_method_replaced_in_a_hook_withholds",
   "crates/ripr/tests/typescript_replaced_methods.rs::a_receiver_the_body_rebinds_withholds",
   "crates/ripr/tests/typescript_replaced_methods.rs::a_static_method_relates_unless_the_file_replaces_it",
-  "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs::a_replacement_call_must_name_the_member_as_its_second_argument",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/tests.rs::a_replacement_call_must_name_the_member_as_its_second_argument",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/setup_file_mocks.rs::apply_setup_file_mocks",

@@ -108,11 +108,13 @@ pub(crate) enum XtaskCommand {
     ReleaseServerArchive(Vec<String>),
     ReleaseServerManifest(Vec<String>),
     ReleaseBindServerDescriptor(Vec<String>),
-    ReleaseUploadAssets(Vec<String>),
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
+    ReleaseGithubTransactionRehearse(Vec<String>),
+    ReleaseCratesIoTransactionPrepare(Vec<String>),
     ReleaseCratesIoTransactionPlan(Vec<String>),
     ReleaseCratesIoTransactionObserve(Vec<String>),
+    ReleaseCratesIoTransactionRehearse(Vec<String>),
     TargetedTestOutcome(Vec<String>),
     NativeLibtest(Vec<String>),
     MutationCalibration(Vec<String>),
@@ -216,8 +218,9 @@ pub(crate) enum XtaskCommand {
     VscodeTest,
     VscodeTestE2e,
     Package,
-    PublishDryRun,
-    PublishPrecheck,
+    PublishDryRun(Vec<String>),
+    PublishPrecheck(Vec<String>),
+    PublishStageVerify(Vec<String>),
     Help(Vec<String>),
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
@@ -356,12 +359,18 @@ impl XtaskCommand {
             "release-server-archive" => Self::ReleaseServerArchive(rest),
             "release-server-manifest" => Self::ReleaseServerManifest(rest),
             "release-bind-server-descriptor" => Self::ReleaseBindServerDescriptor(rest),
-            "release-upload-assets" => Self::ReleaseUploadAssets(rest),
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
+            "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
+            "release-crates-io-transaction-prepare" => {
+                Self::ReleaseCratesIoTransactionPrepare(rest)
+            }
             "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
             "release-crates-io-transaction-observe" => {
                 Self::ReleaseCratesIoTransactionObserve(rest)
+            }
+            "release-crates-io-transaction-rehearse" => {
+                Self::ReleaseCratesIoTransactionRehearse(rest)
             }
             "targeted-test-outcome" => Self::TargetedTestOutcome(rest),
             "native-libtest" => Self::NativeLibtest(rest),
@@ -470,8 +479,9 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
-            "publish-precheck" => Self::PublishPrecheck,
+            "publish-dry-run" => Self::PublishDryRun(rest),
+            "publish-precheck" => Self::PublishPrecheck(rest),
+            "publish-stage-verify" => Self::PublishStageVerify(rest),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -616,9 +626,15 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "merge-queue conflict-notice <new-output-directory> <pr> <main> <head> [--post]",
         "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
         "release-authority render-revocation --input <revocation-draft.json> [--out <dir>]",
+        "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
         "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
+        "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
+        "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+        "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
-        "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log>]",
+        "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
         "windows-advisory-acl-evidence --log <path> --status <path> --expect <test-path> [--expect <test-path>...]",
         "windows-advisory-file-policy-evidence --report <path> --subject <path> --log <path> --status <path> --head <sha>",
@@ -659,7 +675,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-release-challenge-selection",
         "check-release-challenge-judgments",
         "python-judged-panel check [--check]",
-        "python-judged-panel replay [--check] [--limit <n>] [--network]",
+        "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
         "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
         "python-judged-panel adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]",
         "python-judged-panel feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]",
@@ -694,7 +710,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "agentic-bench [--bench <id>]",
         "muse-plugin-setup [--scenario <id>] [--setup <missing-ripr|unapproved-capability>] [--muse <path>] [--suite <dir>] [--plugin-dir <dir>] [--expose-ripr <dir>] [--bundle-dir <dir>] [--read-only] | --evaluate-only <bundle-dir>",
         "seam-inventory-scaling-benchmark [--sizes <n,n,n>] [--samples <n>] [--timeout-ms <n>] [--keep-workspaces]",
-        "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json>",
+        "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>] | mutation-spot-check --validate-stryker-report <mutation.json>",
         "pilot-ranking check|fetch|label|score [--manifest <path>] [--root <dir>] [--repo <id>]... [--allow-network] [--mutants-out <id>=<dir>] [--ripr <binary>]",
         "real-crate-dogfood check|fetch|run [--manifest <path>] [--root <dir>] [--case <id>]... [--allow-network] [--ripr <binary>]",
         "dx-scoreboard [--boards <list>] [--repo <id>] [--include-heavy] [--corpus-dir <dir>] [--clone] [--ripr-bin <path>] [--ingest <file>] [--baseline <report.json>] [--gate] [--timeout-ms <n>] [--samples <n>]",
@@ -744,11 +760,13 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-server-archive --version <version> --target <triple> --executable <name> --archive <zip|tar.gz>",
         "release-server-manifest --version <version> --repository <owner/repo>",
         "release-bind-server-descriptor --version <version> --manifest <path> --manifest-sha256 <hex>",
-        "release-upload-assets --version <version>",
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
+        "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+        "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
         "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-crates-io-transaction-observe --request <request.json>",
+        "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
         "targeted-test-outcome --before <path> --after <path>",
         "native-libtest --root <path> --package <name> [--target-dir <path>] [--locked] [--offline] [--replay-filter <name>] [--out <path>]",
         "mutation-calibration [root] --mutants-json <path>",
@@ -848,7 +866,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-package-content",
         "check-positioning-language",
         "check-doc-roles",
-        "check-release-targets [--fixture <path>]",
+        "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
         "package-qualification-gate --receipt <path>",
         "size-scaling --binary <path>",
         "warm-ab --baseline <path> --candidate <path> --tree <dir> --diff <file> [--control-slowdown <ratio>]",
@@ -863,6 +881,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "package",
         "publish-dry-run",
         "publish-precheck",
+        "publish-stage-verify",
         "issue-intake --issue <number>",
         "work portfolio [--captured <dir>] [--json]",
         "work candidates [--captured <dir>] [--campaign <id>] [--surface <id>] [--limit <n>] [--json]",
@@ -1036,12 +1055,60 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Canonicalizes one release authorization revocation draft and renders the copy-ready comment body (ripr#1651). It posts nothing.",
         ),
         command_entry(
+            "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
+            "report_only",
+            "<out>/consumption-comment.md (default target/ripr/reports/release-authority)",
+            true,
+            false,
+            "Canonicalizes one release authorization consumption draft and renders the copy-ready comment body (ripr#1652). It posts nothing and reads no remote state.",
+        ),
+        command_entry(
             "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
             "external_state_read",
             "<out>/authorization-receipt.{json,md} (default target/ripr/reports/release-authority)",
             false,
             false,
             "Re-reads one exact authorization comment through GET-only GitHub endpoints (or a saved --fixture replay, which is never authority), verifies canonical bytes, issuer policy, profile, exact bindings, validity and supersession, and writes a deterministic receipt (ripr#1651). It creates no ref, comment or release and requests no credential.",
+        ),
+        command_entry(
+            "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
+            "external_state_mutating",
+            "<out>/pre-event-receipt.json (default target/ripr/reports/release-authority); with --push exact-tag, one new annotated tag ref on <remote>",
+            true,
+            false,
+            "Re-verifies one exact authorization record, derives the event envelope and the exact annotated tag object, reads the consumption state and the remote ref, and writes a pre-event receipt (ripr#1652). Without --push it only plans. With --push exact-tag it pushes one <oid>:<ref> no-force refspec and nothing else; it never moves, replaces or deletes a ref, refuses a --fixture replay and a CI or workflow run, creates no release and requests no environment or credential. Judgment required: the push is the release authorization event.",
+        ),
+        command_entry(
+            "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+            "external_state_read",
+            "<out>/event-receipt.json (default target/ripr/reports/release-authority)",
+            false,
+            false,
+            "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, the workflow file and authorizer policy in the workflow commit, and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted, and exits zero only when it is. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
+        ),
+        command_entry(
+            "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/publication-start-receipt.json and, on first start, one execution_started comment on the authorized issue",
+            true,
+            false,
+            "Revalidates the live workflow, authenticated input bytes, fixed environment and control account. Records or verifies the exact run's execution start before any publication. An uncertain POST is reconciled by fresh readback.",
+        ),
+        command_entry(
+            "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/github-publication-receipt.json and, when admitted, one GitHub draft release, its exact assets and its finalization",
+            true,
+            false,
+            "Inside the admitted GitHub environment job after record-publication-start, drives the GitHub release transaction (ripr#1644) with the reviewed route's publication credential. Every write follows a fresh revalidation of the event, start and retained inputs and a fresh read that decides exactly that step. It never creates or moves a tag, never replaces an asset and never retries a write whose outcome is unknown; exit is zero only when a fresh read shows the release complete.",
+        ),
+        command_entry(
+            "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/crates-io-publication-receipt.json; crates.io uploads of the exact retained packages; a per-package attempt record in RUNNER_TEMP",
+            true,
+            false,
+            "Inside the admitted crates.io environment job, after record-publication-start: revalidates the live workflow, inputs and route, requires this run's durable execution start, then drives the crates.io transaction (ripr#1649). Each upload is decided from a fresh registry read, recorded durably before it starts, sends only the captured exact payload and is never retried. Judgment required: this publishes to crates.io.",
         ),
         command_entry(
             "module-health [--threshold <n>]",
@@ -1052,7 +1119,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Walks crates/ripr/src/ and xtask/src/ for *.rs files, counts lines per file, and writes an advisory ranked report flagging files over the configurable line threshold (default 2000); always exits 0, never mutates source, and is never wired into CI gates.",
         ),
         command_entry(
-            "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log>]",
+            "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
             "report_only",
             "stdout only",
             false,
@@ -1121,7 +1188,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/precommit.md",
             false,
             true,
-            "Local formatting, repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
+            "Checks workspace formatting in bounded rustfmt batches on native Windows and Unix, then runs repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. On Unix, cargo fmt --check also checks formatting alone. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
         ),
         command_entry(
             "check-fast",
@@ -1364,12 +1431,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Validates the retained Python judged PR panel inventory (RIPR-SPEC-0092 seed plus the two historical judged panels): envelope identity, judgment and direction contracts, derived totals, and diff/anchor proofs. Read-only over immutable fixtures; replay and report land in later #3555 slices.",
         ),
         command_entry(
-            "python-judged-panel replay [--check] [--limit <n>] [--network]",
+            "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
             "report_only",
-            "target/ripr/python-judged-panel/replay/<case_id>.json",
+            "<out>/replay/<case_id>.json (default <out>: target/ripr/python-judged-panel)",
             false,
             false,
-            "Replays the retained Python judged-panel inventory against the real ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
+            "Replays the retained Python judged-panel inventory against one explicit ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
         ),
         command_entry(
             "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
@@ -1644,7 +1711,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Times cold repo-seams-json and repo-exposure-json inventory runs on deterministic generated workspaces across file counts; the cost curve backs the seam-inventory construction-cap issues (#1887/#4996/#4997).",
         ),
         command_entry(
-            "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json>",
+            "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>] | mutation-spot-check --validate-stryker-report <mutation.json>",
             "report_only",
             "target/ripr/reports/mutation-spot-check.{json,md} and mutation-spot-check-records.jsonl",
             false,
@@ -1865,7 +1932,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/readiness-snapshot.{json,md}",
             false,
             false,
-            "Projects exact-SHA package, toolchain and supply-chain evidence into the readiness snapshot without building, installing, publishing, or signing.",
+            "Projects retained exact-SHA readiness evidence, including the saved-edit sequence receipt from lsp-performance-report, without running its producers.",
         ),
         command_entry(
             "freeze-readiness --candidate <full-sha> [--public-head <full-sha>] [--control-tip <full-sha>] [--hosted-checks <check-runs.json>]... [--repo <dir>]",
@@ -2044,14 +2111,6 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Verifies a published server manifest against its receipted digest and writes the editor descriptor at package time.",
         ),
         command_entry(
-            "release-upload-assets --version <version>",
-            "external_state_mutating",
-            "GitHub release assets",
-            true,
-            false,
-            "Source-repo release command; uploads assets only with explicit release approval.",
-        ),
-        command_entry(
             "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
             "non_mutating_check",
             "stdout",
@@ -2068,6 +2127,22 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Reads the request's GitHub tag, releases and expected asset bytes with GET requests only and prints the remote inventory, verifying provenance of downloaded subjects with gh attestation verify; it writes nothing remote (ripr#1644).",
         ),
         command_entry(
+            "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the GitHub tag/release transaction to a receipt against an in-memory remote, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1644).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Derives the complete publishable package roster from committed source/stage manifests and captures the closed retained archives into the existing transaction request and byte-custody receipt; no registry access, credential or upload (ripr#1649).",
+        ),
+        command_entry(
             "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
             "non_mutating_check",
             "stdout",
@@ -2082,6 +2157,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Reads each requested package version from the crates.io API, sparse index and archive host with GET requests only and prints the registry inventory; it uploads nothing and holds no credential (ripr#1649).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the crates.io transaction to a receipt against an in-memory registry, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1649).",
         ),
         command_entry(
             "targeted-test-outcome --before <path> --after <path>",
@@ -2369,7 +2452,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/agent-skills.{md,json}",
             false,
             true,
-            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, and required architecture-map module tokens in AGENTS.md, CLAUDE.md, and docs/ARCHITECTURE.md; it does not enforce prose symmetry or model choices.",
+            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, required architecture-map module tokens, required precommit inventories against the canonical source table, and equality of the marked shared evidence block; it does not establish semantic correctness, full prose symmetry, runtime loading or model compliance.",
         ),
         command_entry(
             "check-admission-incident-route",
@@ -2864,8 +2947,8 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "non_mutating_check",
             "target/ripr/reports/package-content.md",
             false,
-            false,
-            "Checks `cargo package -p ripr --list` and `-p ripr-contract --list` carry no test-only paths (`src/testing/**`, `tests.rs`, `tests/**`, `*_tests.rs`, `corpus_tests`, `kani_proofs`); fails closed when a list cannot be obtained.",
+            true,
+            "Checks `cargo package -p ripr --list` and `-p ripr-contract --list` carry no test-only paths (`src/testing/**`, `tests.rs`, `tests/**`, `*_tests.rs`, `corpus_tests`, `kani_proofs`) and no production-declared module is left out of the list; runs in precommit and ci-policy; fails closed when a list cannot be obtained.",
         ),
         command_entry(
             "check-positioning-language",
@@ -2884,12 +2967,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Checks documentation role policy.",
         ),
         command_entry(
-            "check-release-targets [--fixture <path>]",
+            "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
             "non_mutating_check",
-            "target/ripr/reports/release-targets.{json,md} or release-milestone-fixture.{json,md}",
+            "target/ripr/reports/release-targets.{json,md}, release-milestone-fixture.{json,md}, or release-milestone-live.{json,md}",
             false,
             true,
-            "Checks release graph integrity offline. With --fixture, compares the checked graph with a local milestone snapshot.",
+            "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. --retention-pr compares one checklist row with a captured PR and prints its finding. All modes write local reports and leave GitHub unchanged.",
         ),
         command_entry(
             "package-qualification-gate --receipt <path>",
@@ -3002,6 +3085,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Refuses to proceed unless a fresh registry-mode ripr package from the retained stage matches the rehearsal receipt's ripr_sha256.",
+        ),
+        command_entry(
+            "publish-stage-verify",
+            "non_mutating_check",
+            "none",
+            false,
+            false,
+            "Verifies the retained rehearsal source and receipt offline, without packaging or qualifying publication.",
         ),
         command_entry(
             "issue-intake --issue <number>",
@@ -3200,7 +3291,30 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{
+        XtaskCommand, command_catalog, help_message, known_command_root, known_commands,
+        levenshtein,
+    };
+
+    #[test]
+    fn legacy_release_upload_has_no_dispatch_or_catalog_entry() {
+        let legacy = "release-upload-assets";
+        let args = [legacy, "--version", "0.11.0"].map(String::from);
+        assert_eq!(
+            XtaskCommand::parse(args),
+            XtaskCommand::Unknown(legacy.into())
+        );
+        assert!(
+            known_commands()
+                .iter()
+                .all(|command| known_command_root(command) != legacy)
+        );
+        assert!(
+            command_catalog()
+                .iter()
+                .all(|entry| known_command_root(entry.command) != legacy)
+        );
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

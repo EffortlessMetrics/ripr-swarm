@@ -1055,6 +1055,59 @@ fn verify_command_quotes_shell_metacharacters_and_leaves_plain_paths_raw() -> Re
 }
 
 #[test]
+fn excinfo_value_field_read_uses_exception_assertion_shape() -> Result<(), String> {
+    let source = r#"
+import pytest
+
+from src.app import parse
+
+
+def test_parse_error():
+    with pytest.raises(ValueError) as excinfo:
+        parse("")
+    assert excinfo.value.args[0] == "empty"
+"#;
+    let shapes: BTreeSet<_> = assertion_shapes(source).into_iter().collect();
+    if !shapes.contains(&PythonOracleShape::ExceptionAssertion)
+        || shapes.contains(&PythonOracleShape::FieldAssertion)
+    {
+        return Err(format!(
+            "excinfo.value assertion must be exception-shaped, not field-shaped: {:?}",
+            shapes
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_return_and_excinfo_compare_stays_non_exception_shaped() -> Result<(), String> {
+    let source = r#"
+import pytest
+
+from src.app import scale
+
+
+def test_mixed():
+    with pytest.raises(ValueError) as excinfo:
+        scale(-1)
+    assert scale(2) == excinfo.value.args[0]
+"#;
+    let tests = extract_tests(Path::new("tests/test_inline.py"), source);
+    let mixed = tests
+        .iter()
+        .flat_map(|test| test.assertions.iter())
+        .find(|assertion| assertion.text.contains("scale(2)"))
+        .ok_or_else(|| "missing mixed compare assertion".to_string())?;
+    if mixed.oracle_shape == PythonOracleShape::ExceptionAssertion {
+        return Err(format!(
+            "mixed return/excinfo compare must not be exception-only shaped: {:?}",
+            mixed.oracle_shape
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn unittest_oracle_shapes_use_assertion_arguments() -> Result<(), String> {
     let source = r#"
 import unittest
@@ -1316,6 +1369,8 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -1326,6 +1381,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
 
@@ -1478,6 +1534,49 @@ fn is_unittest_class_accepts_bare_and_dotted_test_case_bases() -> Result<(), Str
     }
     if !neither.is_empty() {
         return Err("non-TestCase, non-Test* class should not be a pytest class".to_string());
+    }
+    Ok(())
+}
+
+/// #17441: Django's test case classes are `unittest.TestCase` subclasses that
+/// Django's runner and plain unittest collect; a project base whose name only
+/// ends with one is not one of them.
+#[test]
+fn is_unittest_class_accepts_django_test_case_bases() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "tests/test_simple.py",
+            "from django.test import SimpleTestCase\nclass A(SimpleTestCase):\n    def test_a(self):\n        pass\n",
+        ),
+        (
+            "tests/test_dotted.py",
+            "import django.test\nclass B(django.test.TransactionTestCase):\n    def test_b(self):\n        pass\n",
+        ),
+        (
+            "tests/test_live.py",
+            "from django.test import LiveServerTestCase\nclass C(LiveServerTestCase):\n    def test_c(self):\n        pass\n",
+        ),
+        (
+            "tests/test_static.py",
+            "from django.contrib.staticfiles.testing import StaticLiveServerTestCase\nclass D(StaticLiveServerTestCase):\n    def test_d(self):\n        pass\n",
+        ),
+    ] {
+        let tests = extract_tests(Path::new(file), source);
+        if tests.first().map(|t| t.framework) != Some(PythonFramework::Unittest) {
+            return Err(format!(
+                "{file}: a Django test case base should mark unittest"
+            ));
+        }
+    }
+    let lookalike = extract_tests(
+        Path::new("tests/test_lookalike.py"),
+        "from helpers import MySimpleTestCase\nclass E(MySimpleTestCase):\n    def test_e(self):\n        pass\n",
+    );
+    if lookalike
+        .iter()
+        .any(|t| t.framework == PythonFramework::Unittest)
+    {
+        return Err("`MySimpleTestCase` must not read as a unittest base".to_string());
     }
     Ok(())
 }
@@ -1654,7 +1753,7 @@ fn source_fact_extraction_stays_linear_on_a_large_module() {
     // (quadratic: 15s at 5k lines, 62s at 10k) and the indexed path about
     // 1.3s (#4495). Compare 2,500 with 5,000 functions on the same runner
     // instead of bounding seconds, so runner speed cancels out.
-    crate::testing::scale::assert_growth_within(
+    crate::testing::scale::Retry::Paired.assert_growth_within(
         "python extraction",
         2_500,
         5_000,
@@ -1929,6 +2028,8 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -1939,6 +2040,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let dotted = PythonImport {
@@ -2003,6 +2105,8 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2013,6 +2117,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let sources = [
@@ -2099,6 +2204,8 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2109,6 +2216,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let sources = [
@@ -2165,6 +2273,8 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2175,6 +2285,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let import = PythonImport {
@@ -2235,6 +2346,8 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2245,6 +2358,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let mut test = align_importing_test("core", "");
@@ -2296,6 +2410,8 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2306,6 +2422,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let import = |module: &str| PythonImport {
@@ -2417,6 +2534,8 @@ fn same_stem_related_handles_missing_stems() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2427,6 +2546,7 @@ fn same_stem_related_handles_missing_stems() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let test = PythonTest {
@@ -5044,6 +5164,8 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -5054,6 +5176,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let line = "return retry_state.attempt_number > self.max_attempt_number";
@@ -5135,6 +5258,8 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -5145,6 +5270,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let line = "return amount + 2";
@@ -5231,6 +5357,8 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -5241,6 +5369,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     }
 }
@@ -6053,6 +6182,8 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -6063,6 +6194,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     let identifies = |files: &[&str], module: &str, test: &str| {
@@ -6163,6 +6295,8 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -6173,6 +6307,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
+        route_dispatch_ambiguous: false,
         route_dict_annotation: false,
     };
     // All forms of `core` imported by `test`; true when the owner at
@@ -6255,6 +6390,50 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
     ];
     let unit = "svc/a/tests/unit/test_x.py";
     assert!(identifies(&nested, "svc/a/core.py", unit).0);
+    // #14083 A5: a module pytest collects in `tests` inserts that basedir too,
+    // ahead of the subdirectory's own import (checked under pytest 9.2: a run
+    // of the whole tree resolves `core` in `unit/test_x.py` to the helper,
+    // while a run of `tests/unit` alone reaches the project module).
+    let with_collected = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/test_a.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(!identifies(&with_collected, "svc/a/core.py", unit).0);
+    // A helper module pytest does not collect (`tests/helpers.py`, under a
+    // `tests` directory) inserts nothing: the layout stays identifying.
+    let uncollected = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/helpers.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(identifies(&uncollected, "svc/a/core.py", unit).0);
+    // A collected test module above the test's own project root belongs to
+    // the outer project's run, not to `svc/a`'s: the nested project's tests
+    // keep their credit (`svc/test_health.py` beside the outer `svc/core.py`).
+    let nested_project = [
+        "svc/pyproject.toml",
+        "svc/core.py",
+        "svc/test_health.py",
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/test_core.py",
+    ];
+    assert!(identifies(&nested_project, "svc/a/core.py", "svc/a/tests/test_core.py").0);
+    // The project root itself is inside the project: a collected module in
+    // `svc/a` puts `svc/a` on the path, where the owner lives anyway.
+    let at_root = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/test_root.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(identifies(&at_root, "svc/a/core.py", unit).0);
     let with_conftest = [
         "svc/a/pyproject.toml",
         "svc/a/core.py",

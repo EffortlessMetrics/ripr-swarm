@@ -63,7 +63,7 @@ impl McpServer {
         // discloses a language gate the analysis does not have.
         let profile = workspace::SessionProfile::resolve(analysis_root.as_deref());
         let session = workspace::WorkspaceSession {
-            workspace_failure: workspace::available_root(analysis_root.as_deref()).err(),
+            workspace_failure: workspace::available_root(analysis_root.as_deref(), &status).err(),
             ..Default::default()
         };
         let mut server = Self {
@@ -152,26 +152,10 @@ impl McpServer {
                 })),
             ));
         }
-        let root = match workspace::available_root(self.analysis_root.as_deref()) {
+        let root = match workspace::available_root(self.analysis_root.as_deref(), &self.status) {
             Ok(root) => root.to_path_buf(),
             Err(failure) => {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
-            }
-        };
-        // #13096: an omitted `source` takes `ripr check`'s default through the
-        // one shared selection owner, so an agent that just edited a tracked
-        // file analyzes that edit instead of an empty committed diff.
-        let source_defaulted = source.is_none();
-        let source = match source {
-            Some(source) => source,
-            None => {
-                let probe_root = root.clone();
-                // A probe that could not finish keeps committed history, the
-                // same fallback the selection owner takes for a failed probe;
-                // `requested_source: "default"` still discloses the choice.
-                tokio::task::spawn_blocking(move || default_refresh_source(&probe_root))
-                    .await
-                    .unwrap_or(workspace::RefreshSource::Committed)
             }
         };
         let root_identity = self.root_identity.clone();
@@ -195,11 +179,31 @@ impl McpServer {
             session.in_flight = true;
             self.attempt_running.store(true, Ordering::SeqCst);
             session.desired_base = base.clone();
-            session.desired_source = source;
-            session.desired_source_defaulted = source_defaulted;
+            // Expose a worktree source only once requested or selected. Clear
+            // any previous worktree selection while the default probe runs.
+            session.desired_source = source.unwrap_or_default();
+            session.desired_source_defaulted = source.is_none();
         }
         let _attempt_running = AttemptRunning(self.attempt_running.clone());
         let mut attempt = workspace::InFlightAttempt::new(session.clone());
+        // #13096: an omitted `source` takes `ripr check`'s default through the
+        // one shared selection owner, so an agent that just edited a tracked
+        // file analyzes that edit instead of an empty committed diff.
+        let source = match source {
+            Some(source) => source,
+            None => {
+                let probe_root = root.clone();
+                // A probe that could not finish keeps committed history, the
+                // same fallback the selection owner takes for a failed probe;
+                // `requested_source: "default"` still discloses the choice.
+                let selected =
+                    tokio::task::spawn_blocking(move || default_refresh_source(&probe_root))
+                        .await
+                        .unwrap_or(workspace::RefreshSource::Committed);
+                session.lock().await.desired_source = selected;
+                selected
+            }
+        };
         #[cfg(test)]
         super::panic_containment::injected_tool_panic::fire(
             self.analysis_root.as_deref(),
@@ -272,7 +276,7 @@ impl McpServer {
                 "repair_ready",
             ],
         )?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let offset = optional_nonnegative_argument(&arguments, "offset")?;
         let omitted_offset = optional_nonnegative_argument(&arguments, "omitted_offset")?;
         let independent_pages = optional_bool_argument(&arguments, "independent_pages")?;
@@ -296,17 +300,17 @@ impl McpServer {
                 .iter()
                 .map(crate::domain::ExposureClass::as_str)
                 .collect::<Vec<_>>();
-            // The echoed token is caller-controlled and unbounded; cap it so
+            // The echoed token is caller-controlled and unbounded; the shared
+            // helper escapes control and bidi characters and caps the echo so
             // the error stays well under the writer's response bound.
             const ECHO_CHARS: usize = 32;
-            let echoed: String = token.chars().take(ECHO_CHARS).collect();
-            let marker = if token.chars().nth(ECHO_CHARS).is_some() {
-                "..."
-            } else {
-                ""
-            };
+            let mut echoed =
+                super::escape_echoed_argument(&token.chars().take(ECHO_CHARS).collect::<String>());
+            if token.chars().nth(ECHO_CHARS).is_some() {
+                echoed.push_str("...");
+            }
             return Err(ErrorData::invalid_params(
-                format!("unknown class \"{echoed}{marker}\"; allowed: {allowed:?}"),
+                format!("unknown class \"{echoed}\"; allowed: {allowed:?}"),
                 Some(serde_json::json!({ "argument": "class", "allowed": allowed })),
             ));
         }
@@ -321,9 +325,10 @@ impl McpServer {
                 .collect();
             // Echo only a short value: a huge one would push the error past
             // the response cap and replace -32602 with a generic -32603.
-            let shown: String = language.chars().take(32).collect();
+            let shown =
+                super::escape_echoed_argument(&language.chars().take(32).collect::<String>());
             return Err(ErrorData::invalid_params(
-                format!("unknown language {shown:?}; allowed: {allowed:?}"),
+                format!("unknown language \"{shown}\"; allowed: {allowed:?}"),
                 Some(serde_json::json!({ "allowed": allowed })),
             ));
         }
@@ -363,9 +368,20 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
-        match session.get_gap_with_recovery(&canonical_id, requested.as_deref()) {
+        let root = self.analysis_root.as_deref();
+        match session
+            .get_gap_with_recovery(&canonical_id, requested.as_deref())
+            .and_then(|read| {
+                session.require_item_sources_unchanged(
+                    root,
+                    &canonical_id,
+                    requested.as_deref(),
+                    "gap evidence",
+                )?;
+                Ok(read)
+            }) {
             Ok((document, recovery)) => self.bounded_tool_result(
                 document,
                 gaps::GAP_SCHEMA_VERSION,
@@ -386,8 +402,18 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let session = self.session.lock().await;
-        let result =
-            resource_id_document(canonical_id, |id| session.get_gap_with_recovery(id, None));
+        let root = self.analysis_root.as_deref();
+        // The drift check runs on the id the lookup resolved, after the
+        // percent-decoding ambiguity check, so it cannot mask an ambiguity.
+        let result = resource_id_document(canonical_id, |id| {
+            session
+                .get_gap_with_recovery(id, None)
+                .map(|read| (id.to_owned(), read))
+        })
+        .and_then(|(id, read)| {
+            session.require_item_sources_unchanged(root, &id, None, "gap evidence")?;
+            Ok(read)
+        });
         match result {
             Ok((document, recovery)) => {
                 self.resource_result(document, uri, &recovery, max_envelope_bytes)
@@ -403,9 +429,20 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
-        match session.get_limitation(&canonical_id, requested.as_deref()) {
+        let root = self.analysis_root.as_deref();
+        match session
+            .get_limitation(&canonical_id, requested.as_deref())
+            .and_then(|document| {
+                session.require_item_sources_unchanged(
+                    root,
+                    &canonical_id,
+                    requested.as_deref(),
+                    "gap limitation",
+                )?;
+                Ok(document)
+            }) {
             Ok(document) => self.bounded_tool_result(
                 document,
                 gaps::LIMITATION_SCHEMA_VERSION,
@@ -425,7 +462,16 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let session = self.session.lock().await;
-        let result = resource_id_document(canonical_id, |id| session.get_limitation(id, None));
+        let root = self.analysis_root.as_deref();
+        let result = resource_id_document(canonical_id, |id| {
+            session
+                .get_limitation(id, None)
+                .map(|document| (id.to_owned(), document))
+        })
+        .and_then(|(id, document)| {
+            session.require_item_sources_unchanged(root, &id, None, "gap limitation")?;
+            Ok(document)
+        });
         match result {
             Ok(document) => self.resource_result(
                 document,
@@ -444,13 +490,25 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
-        let mut session = self.session.lock().await;
-        match session.prepare_repair(
-            &canonical_id,
-            requested.as_deref(),
-            self.root_identity.as_deref(),
-        ) {
+        let requested = optional_snapshot_id_argument(&arguments)?;
+        let result = match self.analysis_root.clone() {
+            Some(root) => {
+                self.prepare_repair_document_with(
+                    &canonical_id,
+                    requested.as_deref(),
+                    move |lookup| lookup.read(&root),
+                )
+                .await
+            }
+            // No store to check: the session-only route, as before.
+            None => self.session.lock().await.prepare_repair_checked(
+                &canonical_id,
+                requested.as_deref(),
+                self.root_identity.as_deref(),
+                None,
+            ),
+        };
+        match result {
             Ok(document) => {
                 // A refused item created no transaction: say so with
                 // `isError`, the same convention `ripr_get_repair_card`
@@ -467,6 +525,41 @@ impl McpServer {
             }
             Err(failure) => self.typed_failure(failure, repair::REPAIR_PACKET_SCHEMA_VERSION),
         }
+    }
+
+    /// `ripr_prepare_repair` without holding the session lock across the
+    /// durable store read (#15244): the lookup is taken under the lock, read
+    /// on a blocking worker (it runs git and the filesystem inventory, which
+    /// would stall the current-thread runtime), and the session lock is
+    /// re-taken to revalidate the admitted snapshot before any transaction is
+    /// replayed or created.
+    async fn prepare_repair_document_with(
+        &self,
+        canonical_id: &str,
+        requested: Option<&str>,
+        durable_read: impl FnOnce(
+            repair::DurableLookup,
+        ) -> Result<repair::DurableCheck, workspace::AttemptFailure>
+        + Send
+        + 'static,
+    ) -> Result<Value, workspace::AttemptFailure> {
+        let lookup = {
+            let session = self.session.lock().await;
+            session.prepare_repair_durable_lookup(canonical_id, requested)?
+        };
+        let durable = blocking_durable_worker(
+            move || durable_read(lookup),
+            "durable attempt store read worker failed",
+            "retry ripr_prepare_repair",
+        )
+        .await?;
+        let mut session = self.session.lock().await;
+        session.prepare_repair_checked(
+            canonical_id,
+            requested,
+            self.root_identity.as_deref(),
+            Some(durable),
+        )
     }
 
     async fn list_repair_attempts_tool(
@@ -607,7 +700,7 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
-        let requested = optional_string_argument(&arguments, "snapshot_id")?;
+        let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
         match session.repair_card_document(
             &canonical_id,
@@ -891,6 +984,34 @@ fn optional_string_argument(
             Some(serde_json::json!({ "argument": name, "expected": "string" })),
         )),
     }
+}
+
+/// A tool's optional `snapshot_id`: a string of the portable
+/// `snapshot:sha256:<64 lowercase hex>` shape the server issues. A value of
+/// any other shape can never name a snapshot, so it is a malformed argument
+/// (`invalid_argument`) rather than a well-formed identity that merely is not
+/// current (`stale_snapshot`). Resources keep their own stale handling.
+fn optional_snapshot_id_argument(
+    arguments: &Option<serde_json::Map<String, Value>>,
+) -> Result<Option<String>, ErrorData> {
+    let Some(value) = optional_string_argument(arguments, "snapshot_id")? else {
+        return Ok(None);
+    };
+    if workspace::is_snapshot_identity_wire(&value) {
+        return Ok(Some(value));
+    }
+    // The form and the omit option come before the echoed preview: the
+    // detail is bounded, and an escaped preview can fill that bound.
+    Err(ErrorData::invalid_params(
+        format!(
+            "snapshot_id must be `snapshot:sha256:<64 lowercase hex characters>` as returned by ripr_refresh or ripr_workspace_status, or omit snapshot_id for the current snapshot; received \"{}\"",
+            super::escape_echoed_argument(&value)
+        ),
+        Some(serde_json::json!({
+            "argument": "snapshot_id",
+            "expected": "snapshot:sha256:<64 lowercase hex characters>, or omit for the current snapshot",
+        })),
+    ))
 }
 
 /// The refusal sentence for a wrongly typed optional argument. Optional
@@ -1461,11 +1582,24 @@ fn repair_document_from_session(
 async fn blocking_repair_read(
     read: impl FnOnce() -> Result<Value, workspace::AttemptFailure> + Send + 'static,
 ) -> Result<Value, workspace::AttemptFailure> {
+    blocking_durable_worker(
+        read,
+        "durable repair read worker failed",
+        "retry the exact attempt or receipt read",
+    )
+    .await
+}
+
+async fn blocking_durable_worker<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, workspace::AttemptFailure> + Send + 'static,
+    failure: &str,
+    recovery: &str,
+) -> Result<T, workspace::AttemptFailure> {
     tokio::task::spawn_blocking(read).await.map_err(|error| {
         workspace::AttemptFailure::new(
             workspace::CODE_ANALYSIS_FAILED,
-            format!("durable repair read worker failed: {error}"),
-            "retry the exact attempt or receipt read",
+            format!("{failure}: {error}"),
+            recovery,
         )
     })?
 }
@@ -1524,10 +1658,19 @@ impl ServerHandler for McpServer {
         ];
         if SERVED_METHODS.contains(&request.method.as_str()) {
             let message = if request.method == "initialize" {
-                "invalid params for `initialize`: expected `protocolVersion`, `capabilities` and `clientInfo`"
-                    .to_owned()
+                // The same description the pre-handshake path gives, so a
+                // repeated malformed `initialize` names its bad field too.
+                super::transport::describe_malformed_initialize(request.params.as_ref())
+                    .unwrap_or_else(|| {
+                        "invalid params for `initialize`: expected `protocolVersion`, `capabilities` and `clientInfo`"
+                            .to_owned()
+                    })
             } else {
-                format!("invalid params for `{}`", request.method)
+                match request.method.as_str() {
+                    "tools/call" => "invalid params for `tools/call`: `name` (string) is required and `arguments`, when present, must be an object".to_owned(),
+                    "resources/read" => "invalid params for `resources/read`: `uri` (string) is required".to_owned(),
+                    other => format!("invalid params for `{other}`"),
+                }
             };
             return Err(ErrorData::invalid_params(
                 message,

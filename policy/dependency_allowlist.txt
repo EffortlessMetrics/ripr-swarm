@@ -32,6 +32,10 @@
 # scoped parallelism PR.
 # home|production_configuration_identity|analysis|#7573 pins Cargo's canonical
 # safe home resolver to 0.5.12 for OS fallback and relative-home configuration.
+# mimalloc|production_allocator|cli|#17862 approves mimalloc as the `ripr`
+# binary's global allocator (src/main.rs only): glibc arena retention held
+# ~0.5-0.8 GB of a ~2.2 GB peak RSS on ripr-swarm's own check. First C-compiled product dependency
+# (libmimalloc-sys builds with `cc`).
 
 Cargo.lock|rust_workspace_lockfile|rust|Pinned Cargo dependency graph.
 Cargo.toml|rust_workspace_manifest|rust|Root Cargo workspace manifest.
@@ -60,6 +64,7 @@ fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|ana
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
 fixtures/python_coarse_sign/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
 fixtures/python_membership_removed_member/input/pyproject.toml|fixture_input|analysis-fixtures|Python membership-member honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#15632).
+fixtures/python_parent_collected_test_shadow/input/svc/a/pyproject.toml|fixture_input|analysis-fixtures|Python parent collected-test shadow honesty control needs a dependency-free project marker as analyzed input (#14083).
 fixtures/python_package_alias_attribute_write/input/pyproject.toml|fixture_input|analysis-fixtures|Python package-bound alias honesty witness keeps a dependency-free project marker with a src pythonpath as analyzed input (#13927).
 fixtures/python_package_alias_nested_root/input/pyproject.toml|fixture_input|analysis-fixtures|Python package-bound alias honesty witness keeps a dependency-free project marker with a src pythonpath as analyzed input (#13927).
 fixtures/python_coarse_residue/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).

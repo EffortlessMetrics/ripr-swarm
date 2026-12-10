@@ -107,7 +107,6 @@ impl VerifiedAuthorization {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "step")]
 pub(crate) enum Step {
-    CreateTag,
     CreateDraftRelease,
     UploadSubject {
         name: String,
@@ -186,6 +185,7 @@ fn decide_classified(
     authorization: &VerifiedAuthorization,
     inventory: &RemoteInventory,
     classified: &Classified,
+    provenance: ProvenancePolicy,
 ) -> Decision {
     match classified.tag {
         TagState::UnknownOrUnavailable => {
@@ -197,7 +197,13 @@ fn decide_classified(
                 "the tag exists but is not the authorized annotated tag object at the candidate",
             );
         }
-        TagState::Absent | TagState::ExactCandidate => {}
+        TagState::Absent => {
+            return stop(
+                StopKind::RemoteConflict,
+                "the exact reserved annotated tag must already exist; this transaction never creates tags",
+            );
+        }
+        TagState::ExactCandidate => {}
     }
     match classified.release {
         ReleaseState::UnknownOrUnavailable => {
@@ -255,19 +261,6 @@ fn decide_classified(
             }
         }
     }
-    if classified.tag == TagState::Absent {
-        if classified.release != ReleaseState::Absent {
-            return stop(
-                StopKind::RemoteConflict,
-                "a release exists for a tag that does not",
-            );
-        }
-        return authorized(
-            authorization,
-            Operation::CreateAnnotatedTag,
-            Step::CreateTag,
-        );
-    }
     let release_operation = request.release_operation();
     let Some(release_id) = classified.release_id else {
         return authorized(authorization, release_operation, Step::CreateDraftRelease);
@@ -287,11 +280,15 @@ fn decide_classified(
     } else if let Some(name) = first_absent {
         return authorized(
             authorization,
-            Operation::GithubAssetUpload,
+            Operation::AssetUpload,
             Step::UploadSubject { name },
         );
     }
-    for subject in &request.subjects {
+    let required = match provenance {
+        ProvenancePolicy::Required => request.subjects.as_slice(),
+        ProvenancePolicy::NotClaimedBySelectedPolicy => &[],
+    };
+    for subject in required {
         // Exactly one observation, and it is verified. Two observations for
         // one subject are ambiguous whatever their order.
         let states: Vec<AttestationState> = inventory
@@ -340,10 +337,36 @@ fn decide_classified(
 }
 
 /// Decide the next step from one fresh inventory.
+/// Whether finalization waits for a verified source provenance attestation
+/// on every subject. Only the verified ship policy's explicit nonclaim relaxes
+/// it; no request, authorization file or command flag can select the relaxed
+/// value, because it is not deserializable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProvenancePolicy {
+    Required,
+    /// The selected ship policy records that this release makes no signed
+    /// provenance claim. Attestation state is then not a finalization input.
+    NotClaimedBySelectedPolicy,
+}
+
 pub(crate) fn decide(
     request: &GitHubReleaseTransactionRequest,
     authorization: &VerifiedAuthorization,
     inventory: &RemoteInventory,
+) -> Planned {
+    decide_under(
+        request,
+        authorization,
+        inventory,
+        ProvenancePolicy::Required,
+    )
+}
+
+pub(crate) fn decide_under(
+    request: &GitHubReleaseTransactionRequest,
+    authorization: &VerifiedAuthorization,
+    inventory: &RemoteInventory,
+    provenance: ProvenancePolicy,
 ) -> Planned {
     let planned = |request_id, classified, decision| Planned {
         schema: DECISION_SCHEMA,
@@ -396,6 +419,6 @@ pub(crate) fn decide(
         );
     }
     let classified = classify(request, &authorization.expected_tag_object, inventory);
-    let decision = decide_classified(request, authorization, inventory, &classified);
+    let decision = decide_classified(request, authorization, inventory, &classified, provenance);
     planned(Some(request_id), Some(classified), decision)
 }

@@ -33,7 +33,9 @@ impl Subject {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        // "No config" must mean none: the temp dir sits inside this checkout,
+        // whose root `ripr.toml` (#16130) would otherwise be inherited.
+        std::fs::create_dir_all(root.join(".git")).map_err(|e| e.to_string())?;
         for (name, body) in files {
             let path = root.join(name);
             if let Some(parent) = path.parent() {

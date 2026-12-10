@@ -1,6 +1,30 @@
 mod json_construction;
 mod module_local_glob;
 mod retention_parity;
+/// #16400: only a plain module path before `name(` is stripped for the
+/// closed "neither version returns this" reading.
+#[test]
+fn strip_module_path_reads_only_a_plain_module_path() {
+    for (call, read) in [
+        ("mycrate::fee(4)", "fee(4)"),
+        ("::mycrate::fee(4)", "fee(4)"),
+        ("crate::fees::fee(4)", "fee(4)"),
+        ("fee(4)", "fee(4)"),
+        ("mycrate::fee(4).await", "fee(4).await"),
+    ] {
+        assert_eq!(strip_module_path(call, "fee"), read, "{call}");
+    }
+    for refused in [
+        "::fee(4)",
+        "Fees::<u8>::fee(4)",
+        "make()::fee(4)",
+        "a::b.c::fee(4)",
+        "mycrate::other(4)",
+    ] {
+        assert_eq!(strip_module_path(refused, "fee"), refused, "{refused}");
+    }
+}
+
 /// A `lib.rs`/`main.rs` that a `mod lib;` declaration reaches nests its
 /// children under `lib/`, so only an actual crate root (or `mod.rs`) may
 /// resolve a `cfg_if!` module beside itself.
@@ -68,6 +92,7 @@ fn module_shadow_exempts_only_the_owners_nearest_module() -> Result<(), String> 
 
 mod glob_prelude_macros;
 mod nested_json_pass_through;
+mod rebound_integer_memo;
 mod shared_macro_scan;
 mod shared_target_context;
 mod standalone_proptest_wrapper;
@@ -762,7 +787,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
     const ENUM: &str = "pub enum Rule {\n    None,\n    Upper,\n    Tagged(u32),\n}\n";
     let decide = |name: &str, test_file: &str| {
         let index = index(&[(HELPERS, ENUM), (LIB, test_file)]);
-        imported_enum_variant_value(name, "Rule", Path::new(LIB), &index)
+        decide_imported_variant(name, "Rule", &index)
     };
     let glob = "use crate::Rule::*;\n#[test]\nfn t() { assert_eq!(Upper.apply(1), 1); }\n";
     assert!(decide("Upper", glob));
@@ -800,7 +825,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
         "Upper",
         "use crate::Rule::*;\n#[test]\nfn t() { let Upper = 1; }\n"
     ));
-    // A second glob (file-wide use scan) or a same-named parameter keeps the
+    // A second glob in scope or a same-named parameter keeps the
     // spelling ambiguous.
     assert!(!decide(
         "Upper",
@@ -808,7 +833,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
     ));
     assert!(!decide(
         "Upper",
-        "use crate::Rule::*;\n#[test]\nfn t(Upper: u32) { assert_eq!(Upper.apply(1), 1); }\n"
+        "use crate::Rule::*;\n#[test]\nfn t() { fn helper(Upper: u32) {} }\n"
     ));
     assert!(!decide(
         "Upper",
@@ -816,12 +841,7 @@ fn imported_enum_variant_value_admits_only_the_single_unambiguous_import() {
     ));
     // Two declarations of the enum make it ambiguous.
     let two = index(&[(HELPERS, ENUM), (LIB, glob), ("src/other.rs", ENUM)]);
-    assert!(!imported_enum_variant_value(
-        "Upper",
-        "Rule",
-        Path::new(LIB),
-        &two
-    ));
+    assert!(!decide_imported_variant("Upper", "Rule", &two));
 }
 
 /// The sole declaring file of the enum is decided once per index: repeated
@@ -835,27 +855,12 @@ fn imported_enum_variant_value_reuses_the_declarer_decision_per_index() {
     let glob = "use crate::Rule::*;\n#[test]\nfn t() { assert_eq!(Upper.apply(1), 1); }\n";
     let one = index(&[(HELPERS, ENUM), (LIB, glob)]);
     for _ in 0..3 {
-        assert!(imported_enum_variant_value(
-            "Upper",
-            "Rule",
-            Path::new(LIB),
-            &one
-        ));
+        assert!(decide_imported_variant("Upper", "Rule", &one));
     }
     let two = index(&[(HELPERS, ENUM), (LIB, glob), ("src/other.rs", ENUM)]);
     for _ in 0..3 {
-        assert!(!imported_enum_variant_value(
-            "Upper",
-            "Rule",
-            Path::new(LIB),
-            &two
-        ));
-        assert!(!imported_enum_variant_value(
-            "Upper",
-            "Missing",
-            Path::new(LIB),
-            &two
-        ));
+        assert!(!decide_imported_variant("Upper", "Rule", &two));
+        assert!(!decide_imported_variant("Upper", "Missing", &two));
     }
     let stored = two
         .call_identity_memos
@@ -865,6 +870,14 @@ fn imported_enum_variant_value_reuses_the_declarer_decision_per_index() {
         .call_identity_memos
         .sole_type_declarer("Rule", || Some(PathBuf::from("recomputed")));
     assert_eq!(stored.as_deref(), Some(Path::new(HELPERS)));
+}
+
+fn decide_imported_variant(name: &str, enum_name: &str, index: &RustIndex) -> bool {
+    let test = index.tests().iter().find(|test| test.name == "t");
+    assert!(test.is_some(), "fixture did not produce a test");
+    test.is_some_and(|test| {
+        imported_enum_variant_value(name, enum_name, test, index, &OwnerPinSyntax::default())
+    })
 }
 
 /// #7172: per-assertion unit-struct pin admission must not rescan the
@@ -6397,6 +6410,94 @@ fn any_mention_in_another_macros_arguments_stays_ambiguous() {
     );
 }
 
+/// #16388: an item macro whose tokens name `serde_json` may alias the root
+/// a bare `json!` import names, so the scan reports a `json` site and the
+/// stored candidates record `json` (the slice-boundary count then reads the
+/// file). An expression-position call naming the root does neither, and a
+/// plain `json` import reports no site.
+#[test]
+fn an_item_macro_naming_serde_json_is_a_json_binding_site() {
+    let sites = |source: &str| {
+        trusted_macro_binding_sites(source, &BTreeSet::new(), &["json"], &|_, _| false, &|_| {
+            true
+        })
+    };
+    let candidates = |source: &str| {
+        parse_clean_source_file(source)
+            .map(|parse| macro_binding_candidates(&parse.tree()).may_bind_any_trusted())
+    };
+    for source in [
+        "use serde_json::json;\nshim! { use compat as serde_json; }",
+        "cfg_if::cfg_if! { if #[cfg(unix)] { use compat as serde_json; } }",
+        "mod m { shim! { use compat as r#serde_json; } }",
+    ] {
+        assert!(!sites(source).is_empty(), "{source}");
+        assert_eq!(candidates(source), Some(true), "{source}");
+    }
+    // The import alone reports no site, though its `json` name is still a
+    // stored candidate (every trusted import is).
+    assert!(sites("use serde_json::json;").is_empty());
+    let expression = "fn f() { let _ = serde_json::json!(null); shim!(serde_json); }";
+    assert!(sites(expression).is_empty());
+    assert_eq!(candidates(expression), Some(false));
+}
+
+/// #16420: a file that declares, renames or imports a `tracing` or `log`
+/// namespace reports a site for each requested logging name, even when it
+/// never names the macro, so a verified `use tracing::info;` elsewhere stops
+/// counting. The crate's own spellings and other names report none.
+#[test]
+fn a_logging_root_rebinding_reports_each_requested_logging_name() {
+    let sites = |source: &str, names: &[&str]| -> BTreeSet<String> {
+        trusted_macro_binding_sites(source, &BTreeSet::new(), names, &|_, _| false, &|_| true)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let both: BTreeSet<String> = ["info", "warn"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    for source in [
+        "mod log {}",
+        "mod tracing {}",
+        "extern crate other as tracing;",
+        "use other::log;",
+        "use other as tracing;",
+        // #16424 review: an item macro whose expansion is not read may
+        // alias the root.
+        "cfg_if::cfg_if! { if #[cfg(unix)] { use compat as tracing; } }",
+        "mod m { shim! { use compat as log; } }",
+    ] {
+        assert_eq!(sites(source, &["info", "warn"]), both, "{source}");
+        assert!(sites(source, &["json"]).is_empty(), "{source}");
+    }
+    for source in [
+        "use tracing::info;",
+        "use log::{self, warn};",
+        "use ::tracing::{debug, info};",
+        "use log;",
+        "fn log() {}",
+        // A logging call in expression position names no root binding.
+        "fn f() { tracing::info!(\"order\"); shim!(log); }",
+    ] {
+        assert!(sites(source, &["info", "warn"]).is_empty(), "{source}");
+    }
+    // An import of the name from anywhere else, or one Cargo may route to
+    // another package, is a site for that name.
+    assert!(sites("use other::info;", &["info"]).contains("info"));
+    assert!(
+        !trusted_macro_binding_sites(
+            "use tracing::info;",
+            &BTreeSet::new(),
+            &["info"],
+            &|_, _| false,
+            &|_| false,
+        )
+        .is_empty()
+    );
+}
+
 /// #5993: `#[macro_use] mod NAME;` written directly in the branches of a
 /// verified registry `cfg_if::cfg_if!` is that item written directly; any
 /// other `macro_use`, any `no_implicit_prelude`, and an unverified or
@@ -6931,6 +7032,10 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
         "use pretty_assertions::{assert_eq, assert_ne};",
         "use pretty_assertions::assert_eq as assert_eq;",
         "mod pretty_assertions {}\nuse ::pretty_assertions::assert_eq;",
+        // #16388: a rootless group verifies each leaf by its own root, and
+        // keeps the `::` of the tree its root comes from.
+        "use {pretty_assertions::assert_eq, std::fmt};",
+        "mod pretty_assertions {}\nuse {::pretty_assertions::{assert_eq, assert_ne}};",
     ];
     let mut outcomes = Vec::new();
     for other in imports {
@@ -7315,6 +7420,29 @@ fn each_refusal_names_the_gate_that_failed() {
     assert_eq!(
         refusal(&format!("if true {{ {pin} }}"), ""),
         conditional("an `if` branch")
+    );
+    // A position the construct always evaluates is named as that position,
+    // not as a branch, arm or body that may be skipped (#15337 review).
+    let check = "assert_eq!(weight(4), 12)";
+    assert_eq!(
+        refusal(&format!("if {{ {check}; true }} {{}}"), ""),
+        conditional("the condition of an `if`")
+    );
+    assert_eq!(
+        refusal(&format!("match {{ {check}; true }} {{ _ => {{}} }}"), ""),
+        conditional("the scrutinee of a `match`")
+    );
+    assert_eq!(
+        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        conditional("a `match` arm")
+    );
+    assert_eq!(
+        refusal(&format!("while {{ {check}; false }} {{}}"), ""),
+        conditional("the condition of a `while` loop")
+    );
+    assert_eq!(
+        refusal(&format!("for _ in {{ {check}; 0..2 }} {{}}"), ""),
+        conditional("the iterable of a `for` loop")
     );
     assert_eq!(
         refusal(&format!("return; {pin}"), ""),
@@ -14412,6 +14540,13 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "#[cfg(all(not(feature = \"std\"), not(test)))]\nextern crate core as std;\n",
         "extern crate std as core;\n",
         "extern crate core as alloc;\n",
+        // A no_std crate's `std` feature gate (indexmap's `src/lib.rs`):
+        // `#[macro_use]` on a standard crate imports only the standard
+        // macros the prelude already supplies.
+        "#[cfg(feature = \"std\")]\n#[macro_use]\nextern crate std;\n",
+        "#[macro_use]\nextern crate core;\n",
+        "#[macro_use(assert_eq)]\nextern crate std;\n",
+        "#[macro_use]\nextern crate core as std;\n",
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
@@ -14449,8 +14584,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "extern crate other as std;\n",
         // `alloc` has no manifest proof, so its alias stays foreign too.
         "extern crate alloc as std;\n",
-        // `#[macro_use]` keeps its own refusal whatever the alias names.
-        "#[macro_use]\nextern crate core as std;\n",
+        // `#[macro_use]` on any crate but `std` or `core` keeps its own
+        // refusal whatever the alias names; `alloc` has no manifest proof.
+        "#[macro_use]\nextern crate other as std;\n",
+        "#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use]\nextern crate stdx;\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
     }
@@ -14465,6 +14603,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     assert!(rebound(refusal_under(
         &renamed,
         "extern crate core as std;\n"
+    )));
+    // ... and its `#[macro_use]` imports that package's macros.
+    assert!(rebound(refusal_under(
+        &renamed,
+        "#[macro_use]\nextern crate core;\n"
     )));
     let aliased_elsewhere = index(&[
         (LIB, &format!("extern crate other as std;\n{WEIGHT_LIB}")),
@@ -15892,4 +16035,185 @@ fn the_include_pair_stays_unbounded_in_owner_code() {
         "let n = include_bytes!(\"n\"); n.len()"
     ));
     assert!(assertion_context_macros().contains(&"include_str"));
+}
+
+/// A macro an integration test file defines or expands stays in that test
+/// crate: no crate can depend on a test, bench or example target. indexmap's
+/// `tests/quick.rs` wraps its tests in `quickcheck_limit! { .. assert .. }`,
+/// which withheld every `assert!` in the library's unit tests. The same
+/// wrapper in a library module, or in a file the manifest stops discovering
+/// (`autotests = false`), still refuses.
+#[test]
+fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertions()
+-> Result<(), String> {
+    // A foreign wrapper, as `quickcheck_limit!` forwards to
+    // `quickcheck::quickcheck!`: ripr cannot read its expansion.
+    let wrapper = "other::wrap! {\n    #[test]\n    fn q() { assert!(demo::f() == 1); }\n}\n";
+    let refusal = |label: &str, manifest_extra: &str, wrapper_path: &str, lib_extra: &str| {
+        let lib = format!(
+            "{lib_extra}pub fn f() -> u32 {{\n    1\n}}\n#[cfg(test)]\nmod unit {{\n    #[test]\n    fn t() {{\n        assert!(super::f() == 1);\n    }}\n}}\n"
+        );
+        let manifest = format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{manifest_extra}"
+        );
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("src/lib.rs", lib.as_str()),
+            (wrapper_path, wrapper),
+        ];
+        let root = crate::analysis::facts::drop_in::temp_workspace(
+            &format!("owner-pin-test-target-wrapper-{label}"),
+            &files,
+        )?;
+        let mut index = index(&files[1..]);
+        index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, &root);
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.file == Path::new("src/lib.rs") && test.name == "t")
+            .ok_or("the library unit test must be indexed")?;
+        let assertion = test
+            .assertions
+            .first()
+            .ok_or("the unit test assertion must be indexed")?;
+        Ok::<_, String>(OwnerPinSyntax::default().refusal(test, assertion, &index))
+    };
+    let rebound = |refusal: &Option<AssertionRefusal>| {
+        matches!(
+            refusal,
+            Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::MacroBinding(_)
+            ))
+        )
+    };
+    // An automatically discovered integration test, bench or example.
+    for path in ["tests/quick.rs", "benches/quick.rs", "examples/quick.rs"] {
+        let label = path.replace('/', "-");
+        let result = refusal(&label, "", path, "")?;
+        assert!(!rebound(&result), "{path}: {result:?}");
+    }
+    // Controls: the wrapper inside the library, and a test file Cargo does
+    // not discover as a target, may each reach the unit test.
+    let in_library = refusal("in-library", "", "src/quick.rs", "mod quick;\n")?;
+    assert!(rebound(&in_library), "{in_library:?}");
+    let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
+    assert!(rebound(&undiscovered), "{undiscovered:?}");
+    Ok(())
+}
+
+/// #15274: a changed `Err(Type::Variant ..)` arm of the owner's tail
+/// `if COND { A } else { B }` takes the variant gate when no `return` builds
+/// it and the other arm cannot build it either.
+#[test]
+fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
+    let body = |then: &str, other: &str| {
+        format!(
+            "fn f(x: u32) -> Result<u32, E> {{\n    if x > 3 {{\n        {then}\n    }} else {{\n        {other}\n    }}\n}}"
+        )
+    };
+    let changed = "Err(E::TooMany(2))";
+    let line = 2;
+    for (text, reads) in [
+        (body(changed, "Ok(x)"), true),
+        (body(changed, "Err(E::Empty)"), true),
+        // The changed arm may be the `else` arm.
+        (
+            body("Ok(x)", changed).replace("if x > 3", "if x <= 3"),
+            false,
+        ),
+        // Another arm of the same variant, or an opaque error, may build it.
+        (body(changed, "Err(E::TooMany(x))"), false),
+        (body(changed, "Err(e(x))"), false),
+        // An arm holding a statement is not one value.
+        (body(changed, "let y = x; Ok(y)"), false),
+    ] {
+        let gate = return_path_gate(&text, changed, line);
+        assert_eq!(
+            matches!(&gate, Some(ReturnPathGate::ErrVariant { qualifier, variant, .. })
+                if qualifier == "E" && variant == "TooMany"),
+            reads,
+            "{text}"
+        );
+    }
+    let else_arm = "fn f(x: u32) -> Result<u32, E> {\n    if x <= 3 {\n        Ok(x)\n    } else {\n        Err(E::TooMany(2))\n    }\n}";
+    assert!(matches!(
+        return_path_gate(else_arm, changed, 4),
+        Some(ReturnPathGate::ErrVariant { .. })
+    ));
+    // #15274: an `else if` arm reads through the chain when every other arm
+    // (`Err(E::Empty)`, `Ok(x)`) cannot build the changed variant.
+    let chain_arm = "fn f(x: u32) -> Result<u32, E> {\n    if x == 0 {\n        Err(E::Empty)\n    } else if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}";
+    assert!(matches!(
+        return_path_gate(chain_arm, changed, 4),
+        Some(ReturnPathGate::ErrVariant { qualifier, variant, .. })
+            if qualifier == "E" && variant == "TooMany"
+    ));
+    for refused in [
+        // The changed text sits on another line than the probe.
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            4,
+        ),
+        // A `return` building the variant, a `?`, and a tail `if` that is a
+        // `let` initializer all refuse.
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x == 9 {\n        return Err(E::TooMany(9));\n    }\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            5,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    g(x)?;\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            3,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    let r = if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    };\n    r\n}",
+            2,
+        ),
+    ] {
+        assert!(
+            !matches!(
+                return_path_gate(refused.0, changed, refused.1),
+                Some(ReturnPathGate::ErrVariant { .. })
+            ),
+            "{}",
+            refused.0
+        );
+    }
+}
+
+/// #15274: the propagation witness reads a guard `return <lit>;` beside a
+/// parameter tail through the closed subset, which needs the diff's old line.
+#[test]
+fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subset() {
+    let body = "fn capped(n: u32) -> u32 {\n    if n > 3 {\n        return 11;\n    }\n    n\n}";
+    assert!(closed_guard_return_reads(
+        body,
+        "capped",
+        2,
+        "return 11",
+        Some("return 10")
+    ));
+    // No old line, a tail-branch value, or a body outside the subset (a
+    // closure) refuses.
+    assert!(!closed_guard_return_reads(
+        body,
+        "capped",
+        2,
+        "return 11",
+        None
+    ));
+    assert!(!closed_guard_return_reads(
+        "fn capped(n: u32) -> u32 {\n    if n > 3 {\n        11\n    } else {\n        n\n    }\n}",
+        "capped",
+        2,
+        "11",
+        Some("10")
+    ));
+    assert!(!closed_guard_return_reads(
+        "fn capped(n: u32) -> u32 {\n    let f = |x: u32| x;\n    if n > 3 {\n        return 11;\n    }\n    f(n)\n}",
+        "capped",
+        3,
+        "return 11",
+        Some("return 10")
+    ));
 }

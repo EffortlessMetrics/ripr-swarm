@@ -57,10 +57,17 @@ pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) ->
         } else {
             format!(" `{}`", code.replace('`', "'"))
         };
+        // #15335: the old-file line when the producer named one. A finding
+        // without it keeps the current-file position, labelled as such, so a
+        // reader never takes a projected line for an old one.
+        let line = match finding.base_line {
+            Some(old) => format!(" (old line {old})"),
+            None => format!(" (current line {})", finding.probe.location.line),
+        };
         let row = format!(
-            "    - {}:{}{} (kind: {}): {}\n",
+            "    - {}{}{} (kind: {}): {}\n",
             crate::output::path::human_location_text(root, &finding.probe.location.file),
-            finding.probe.location.line,
+            line,
             subject,
             // The same line can carry two findings; the kind tells them apart.
             super::super::evidence_lines::plain_probe_family(&finding.probe.family),
@@ -70,9 +77,8 @@ pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) ->
             rows.push(row);
         }
     }
-    let mut out = String::from(
-        "  Removed code (static evidence on the old lines, not a test result; each location is where the code stood in the current file):\n",
-    );
+    let mut out =
+        String::from("  Removed code (static evidence on the old lines, not a test result):\n");
     for row in rows.iter().take(REMOVED_ROW_LIMIT) {
         out.push_str(row);
     }
@@ -91,8 +97,7 @@ pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) ->
 fn removed_class_words(class: &ExposureClass) -> &'static str {
     match class {
         ExposureClass::Exposed => "a related test appears to check this behavior",
-        ExposureClass::WeaklyExposed => "tests reach it but check it only loosely",
-        ExposureClass::ReachableUnrevealed => "tests reach it but none appears to check it",
+        ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed => class.plain_gloss(),
         ExposureClass::NoStaticPath => "no test path was found",
         ExposureClass::InfectionUnknown
         | ExposureClass::PropagationUnknown
@@ -149,102 +154,4 @@ fn removed_class_counts(omitted: &[&Finding]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{removal_only_rows, removal_only_safe_action_line};
-    use crate::domain::{ExposureClass, Finding, SourceCurrentness};
-
-    fn removed(class: ExposureClass) -> Finding {
-        let mut finding = super::super::tests::test_finding("removed");
-        finding.class = class;
-        finding.source_currentness = SourceCurrentness::BaseDeleted;
-        finding
-    }
-
-    #[test]
-    fn removed_lines_name_their_static_evidence() {
-        let weak = removed(ExposureClass::WeaklyExposed);
-        let unclear = removed(ExposureClass::PropagationUnknown);
-        let no_path = removed(ExposureClass::NoStaticPath);
-        let line = removal_only_safe_action_line(&[&weak, &unclear, &no_path, &unclear]);
-        assert_eq!(
-            line.as_deref(),
-            Some(
-                "  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 1 partly noticed, 1 no test path, 2 unclear. Rerun with --format human-full for the evidence on each removed line\n"
-            )
-        );
-    }
-
-    #[test]
-    fn a_moved_line_keeps_the_earlier_wording() {
-        let weak = removed(ExposureClass::WeaklyExposed);
-        let mut moved = removed(ExposureClass::NoStaticPath);
-        moved.source_currentness = SourceCurrentness::MovedOrRenamed;
-        assert_eq!(removal_only_safe_action_line(&[&weak, &moved]), None);
-    }
-
-    #[test]
-    fn unresolved_or_empty_sets_keep_the_earlier_wording() {
-        let mut unresolved: Finding = removed(ExposureClass::Exposed);
-        unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
-        assert_eq!(removal_only_safe_action_line(&[&unresolved]), None);
-        assert_eq!(removal_only_safe_action_line(&[]), None);
-    }
-
-    fn removed_at(line: usize, code: &str, class: ExposureClass) -> Finding {
-        let mut finding = removed(class);
-        finding.probe.location.line = line;
-        finding.probe.expression = code.to_string();
-        finding
-    }
-
-    #[test]
-    fn removed_rows_name_the_code_and_what_tests_show() {
-        let guard = removed_at(2, "if percent < 0:", ExposureClass::WeaklyExposed);
-        let raise = removed_at(
-            3,
-            "raise ValueError(\"negative\")",
-            ExposureClass::ReachableUnrevealed,
-        );
-        let unclear = removed_at(9, "", ExposureClass::StaticUnknown);
-        let rows = removal_only_rows(std::path::Path::new("."), &[&guard, &raise, &unclear]);
-        assert_eq!(
-            rows.as_deref(),
-            Some(
-                "  Removed code (static evidence on the old lines, not a test result; each location is where the code stood in the current file):\n    - src/lib.rs:2 `if percent < 0:` (kind: unclear): tests reach it but check it only loosely\n    - src/lib.rs:3 `raise ValueError(\"negative\")` (kind: unclear): tests reach it but none appears to check it\n    - src/lib.rs:9 (kind: unclear): ripr could not tell whether a test checks it (analysis limited, not a verdict)\n"
-            )
-        );
-    }
-
-    #[test]
-    fn removed_rows_are_bounded_and_drop_repeats() {
-        let findings: Vec<Finding> = (1..=5)
-            .map(|line| removed_at(line, "total = 0", ExposureClass::NoStaticPath))
-            .collect();
-        let mut refs: Vec<&Finding> = findings.iter().collect();
-        // The same line, code and class twice is one row.
-        refs.extend(findings.first());
-        let rows = removal_only_rows(std::path::Path::new("."), &refs).unwrap_or_default();
-        assert_eq!(
-            rows.matches("`total = 0` (kind: unclear): no test path was found")
-                .count(),
-            3
-        );
-        assert!(
-            rows.ends_with("    - 2 more: rerun with --format human-full\n"),
-            "{rows}"
-        );
-    }
-
-    #[test]
-    fn rows_are_withheld_from_every_mix_that_is_not_removal_only() {
-        let weak = removed(ExposureClass::WeaklyExposed);
-        let mut moved = removed(ExposureClass::NoStaticPath);
-        moved.source_currentness = SourceCurrentness::MovedOrRenamed;
-        let mut unresolved = removed(ExposureClass::Exposed);
-        unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
-        let root = std::path::Path::new(".");
-        assert_eq!(removal_only_rows(root, &[&weak, &moved]), None);
-        assert_eq!(removal_only_rows(root, &[&unresolved]), None);
-        assert_eq!(removal_only_rows(root, &[]), None);
-    }
-}
+mod tests;

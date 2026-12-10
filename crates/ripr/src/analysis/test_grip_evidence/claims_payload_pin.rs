@@ -97,7 +97,7 @@ impl<'a> ClaimsPayloadPin<'a> {
             required_oracles: Vec::new(),
         };
         let pin = OwnerReturnPin::establish(&probe, owner, index)?
-            .with_current_owner_literal_check(owner);
+            .with_current_owner_literal_check(owner, index);
         Some(Self {
             owner,
             probe,

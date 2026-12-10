@@ -1,0 +1,25 @@
+# Actual authenticated retained origins and complete bytes; no publication authority.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/release_github_transaction/origin_tests.rs::origin_captures_all_members_without_attempt_qualification",
+  "xtask/src/release_github_transaction/origin_tests.rs::origin_refuses_rebound_repository_run_artifact_and_bytes",
+  "xtask/src/release_github_transaction/origin_tests.rs::origin_requires_complete_archive_controls_and_refuses_role_aliases",
+  "xtask/src/release_github_transaction/origin_tests.rs::origin_binds_git_commit_path_regular_mode_blob_and_actual_body",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_captures_public_and_control_bytes_without_filtering",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_rejects_hidden_duplicate_and_disagreeing_entries",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_refuses_aliases_nonregular_members_and_bounds",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_rejects_local_zip64_with_an_ordinary_footer",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_rejects_zip64_sentinels_and_extra_tags_on_both_headers",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_rejects_nonzero_member_disk_with_an_ordinary_footer",
+  "xtask/src/release_github_transaction/origin_archive_tests.rs::retained_artifact_refuses_surplus_central_records_omitted_from_the_count",
+  "xtask/src/release_github_transaction/origin_http.rs::tests::retained_origin_requests_are_fixed_host_gets_with_closed_bounds",
+  "xtask/src/release_github_transaction/origin_http.rs::tests::retained_origin_refuses_complete_http_from_failed_process",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/retained_capture.rs::sealed_ship_inputs_capture_members_without_publication_claims",
+]
+code = [
+  "xtask/src/release_authority/event_commands/workflow_admission.rs::verify_retained_inputs",
+  "xtask/src/release_github_transaction/origin.rs::CapturedRetained",
+  "xtask/src/release_github_transaction/origin_archive.rs::read",
+  "xtask/src/release_github_transaction/origin_http.rs::OriginRead",
+]

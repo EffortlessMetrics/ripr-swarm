@@ -257,20 +257,26 @@ fn baseline_diff_reads_both_inputs_in_a_powershell_encoding() -> Result<(), Stri
             String::from_utf8_lossy(&baseline_output.stderr)
         ));
     }
-    let baseline = String::from_utf8(baseline_output.stdout)
+    let baseline = String::from_utf8(baseline_output.stdout.clone())
         .map_err(|error| format!("baseline stdout: {error}"))?;
     // A gate decision with no decisions: the baseline gap is then compared
     // (and classed stale), where an unparsed input would be classed
     // `missing_current_input`.
     let current = "{\"schema_version\":\"0.1\",\"decisions\":[]}\n";
 
+    // Every gap the baseline holds is compared: the count comes from the
+    // baseline itself, so a classifier change that adds or removes a gap on
+    // this fixture (#13037 added the unpinned `else` tail) does not move it.
+    let gaps = u64::try_from(ledger_entries("utf8 baseline", &baseline_output)?.len())
+        .map_err(|error| format!("baseline entry count: {error}"))?;
     let control = baseline_diff_of(&root, baseline.as_bytes(), current.as_bytes())?;
-    let compared = control.1["baseline"]["valid"].as_u64() == Some(1)
+    let compared = gaps > 0
+        && control.1["baseline"]["valid"].as_u64() == Some(gaps)
         && control.1["delta"]["missing_current_input"].as_u64() == Some(0)
-        && control.1["delta"]["stale_baseline_entry"].as_u64() == Some(1);
+        && control.1["delta"]["stale_baseline_entry"].as_u64() == Some(gaps);
     if control.2.contains("could not read") || !compared {
         return Err(format!(
-            "the UTF-8 control did not compare one baseline entry against the current decision\n{}\n{}",
+            "the UTF-8 control did not compare each of the {gaps} baseline entries against the current decision\n{}\n{}",
             control.1, control.2
         ));
     }

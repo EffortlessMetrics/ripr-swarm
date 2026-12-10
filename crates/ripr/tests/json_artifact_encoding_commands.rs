@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[path = "common/mod.rs"]
 mod common;
 
-use common::fixture_git::fixture_git_ok;
+use common::fixture_git::{fixture_git_ok, fixture_git_output};
 
 static FIXTURE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -194,6 +194,18 @@ fn utf16le(text: &str) -> Vec<u8> {
 /// every line ended by CRLF.
 fn powershell_redirect(text: &str) -> Vec<u8> {
     utf16le(&text.replace('\n', "\r\n"))
+}
+
+/// The route the CRLF refusals name (docs/WINDOWS.md).
+const CRLF_NEXT_STEP: &str = "cmd /c \"ripr ... > FILE\"";
+
+/// The same values with one space added after the opening brace: text ripr
+/// did not write, which reaches the same integrity refusal as a CRLF rewrite.
+fn respace_once(text: &str) -> Result<String, String> {
+    if !text.starts_with("{\n") {
+        return Err("document does not open with a brace and a line end".to_string());
+    }
+    Ok(text.replacen("{\n", "{ \n", 1))
 }
 
 /// Drop the digits after each run-local stamp (`unix_ms:<n>`, the analyzer
@@ -899,12 +911,44 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
             ],
         ));
         let text = read_text(&root.join(case.source))?;
-        let (observed, said) = run_case(&root, case, &powershell_redirect(&text))?;
-        if observed.exit == Some(0) || !said.contains(crlf_refusal) {
-            failures.push(format!(
-                "{} [UTF-16LE redirect]: expected the CRLF rewrite to be refused with `{crlf_refusal}`\n{said}",
-                case.name
-            ));
+        // The refusal names the route that keeps ripr's bytes, for the
+        // redirect's file and for a UTF-8 file whose line ends alone changed.
+        let crlf_utf8 = text.replace('\n', "\r\n").into_bytes();
+        for (spelling, bytes) in [
+            ("UTF-16LE redirect", powershell_redirect(&text)),
+            ("UTF-8, CRLF line ends", crlf_utf8),
+        ] {
+            let (observed, said) = run_case(&root, case, &bytes)?;
+            if observed.exit == Some(0)
+                || !said.contains(crlf_refusal)
+                || !said.contains(CRLF_NEXT_STEP)
+                || !said.contains("docs/WINDOWS.md")
+            {
+                failures.push(format!(
+                    "{} [{spelling}]: expected the CRLF rewrite to be refused with `{crlf_refusal}`, naming `{CRLF_NEXT_STEP}` and docs/WINDOWS.md\n{said}",
+                    case.name
+                ));
+            }
+        }
+        // A document changed in any other way reaches the same refusal and
+        // is not described as a line-ending problem, with LF or CRLF ends.
+        let edited = respace_once(&text)?;
+        let edited_crlf = edited.replace('\n', "\r\n").into_bytes();
+        for (spelling, bytes) in [
+            ("edited, LF line ends", edited.into_bytes()),
+            ("edited, CRLF line ends", edited_crlf),
+        ] {
+            let (observed, said) = run_case(&root, case, &bytes)?;
+            if observed.exit == Some(0)
+                || !said.contains(crlf_refusal)
+                || said.contains(CRLF_NEXT_STEP)
+                || said.contains("CRLF")
+            {
+                failures.push(format!(
+                    "{} [{spelling}]: expected `{crlf_refusal}` without the CRLF next step\n{said}",
+                    case.name
+                ));
+            }
         }
     }
     finish(failures)
@@ -914,6 +958,7 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
 fn report_and_record_readers_accept_powershell_encodings() -> Result<(), String> {
     let guard = fixture()?;
     let root = guard.root.clone();
+    let head = fixture_git_output(&root, &["rev-parse", "--verify", "HEAD"])?;
     let gap = first_gap(&root)?;
     ripr_ok(
         &root,
@@ -1031,7 +1076,7 @@ fn report_and_record_readers_accept_powershell_encodings() -> Result<(), String>
                 "--pull-request",
                 "7",
                 "--head-sha",
-                "0123456789abcdef0123456789abcdef01234567",
+                head.trim(),
                 "--pr-guidance",
                 "{in}",
                 "--output-dir",

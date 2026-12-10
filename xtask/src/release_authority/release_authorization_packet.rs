@@ -205,6 +205,25 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// A JSON boolean. The strings "true" and "false" are not booleans.
+    pub(crate) fn bool(&mut self, key: &str) -> Result<bool, String> {
+        let path = format!("{}.{key}", self.path);
+        self.take(key)?
+            .as_bool()
+            .ok_or_else(|| format!("{path}: expected true or false"))
+    }
+
+    pub(crate) fn opt_bool(&mut self, key: &str) -> Result<Option<bool>, String> {
+        match self.take(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(flag) => Ok(Some(*flag)),
+            _ => Err(format!(
+                "{}.{key}: expected true, false or an explicit null",
+                self.path
+            )),
+        }
+    }
+
     pub(crate) fn id(&mut self, key: &str) -> Result<u64, String> {
         let path = format!("{}.{key}", self.path);
         self.take(key)?
@@ -767,6 +786,27 @@ impl Packet {
         })
     }
 
+    /// One digest over the exact subject set, or none for a packet without
+    /// subjects. Subjects are held sorted by name, so the digest is too.
+    pub(crate) fn subjects_digest(&self) -> Option<String> {
+        if self.subjects.is_empty() {
+            return None;
+        }
+        let lines = self
+            .subjects
+            .iter()
+            .map(|subject| {
+                format!(
+                    "{}\t{}\t{}\n",
+                    subject.class.as_str(),
+                    subject.name,
+                    subject.sha256
+                )
+            })
+            .collect::<String>();
+        Some(digest(lines.as_bytes()))
+    }
+
     pub(crate) fn authorized_channels(&self) -> Vec<Channel> {
         self.channels
             .iter()
@@ -794,20 +834,18 @@ impl Packet {
         }
         const READ_AND_RECORD: [Operation; 2] = [O::ReadEventEvidence, O::RecordConsumptionReceipt];
         const QUALIFIED: [EvidenceKind; 3] = [E::ShipPacket, E::Readiness, E::Qualification];
-        const STABLE: [EvidenceKind; 6] = [
+        const STABLE: [EvidenceKind; 5] = [
             E::ShipPacket,
             E::Readiness,
             E::Qualification,
             E::PublicRcVerification,
-            E::Cohort,
             E::StableDecision,
         ];
-        const CONTINUED: [EvidenceKind; 7] = [
+        const CONTINUED: [EvidenceKind; 6] = [
             E::ShipPacket,
             E::Readiness,
             E::Qualification,
             E::PublicRcVerification,
-            E::Cohort,
             E::StableDecision,
             E::PredecessorReceipt,
         ];
@@ -984,7 +1022,11 @@ impl Packet {
         for kind in EvidenceKind::ALL {
             let required = boundary.evidence.contains(kind);
             let present = self.evidence.get(kind).is_some_and(Option::is_some);
-            if required != present {
+            // The repair study is optional for stable decisions (ripr#1637).
+            // A supplied digest remains part of the packet and exact bindings.
+            let optional = *kind == E::Cohort
+                && matches!(self.profile, P::StableCore | P::StableChannelContinuation);
+            if required != present && !optional {
                 return Err(format!(
                     "evidence.{}: profile {profile} {} it",
                     kind.as_str(),

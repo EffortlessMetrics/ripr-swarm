@@ -262,3 +262,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_disabled (17)
+
+Reason:
+RIPR-SPEC-0082: the enable hint for an existing languages list is one line to set
+
+Command:
+`cargo xtask goldens bless typescript_disabled --reason "..."`
+
+Updated:
+- `expected/human.txt`

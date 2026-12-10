@@ -1,7 +1,7 @@
 # Agent quickstart
 
 Wire `ripr` into a coding agent in one step. `ripr` is a static test-gap finder:
-it reads your diff and names the changed behavior no current test would notice.
+it reads your diff and names the changed behavior no current test appears to check.
 It never runs tests or mutants, never edits files, and its answers are static
 evidence, not proof that tests catch real bugs.
 
@@ -23,14 +23,21 @@ so every session sees it.
 
 `--agents` looks at the repo root for `Cargo.toml`, `pyproject.toml` / `setup.py`
 / `pytest.ini`, and `package.json` / `tsconfig.json`. A Rust repo gets the Rust
-block below. A Python or TypeScript/JavaScript repo gets a variant with the
-test command (`pytest` or `unittest`, `jest` or `vitest`) and assertion advice
-that fit, and no promise of guided `ripr repair`, which covers Rust only; the
-route is `ripr check --format agent`, then a hand-written test. A repo with
-Rust plus another language keeps the Rust block and adds a short note. The
-Cursor rule's `globs` and description follow the detected languages. Detection
-looks at the root and its immediate children only. A detected language counts
-only when `[languages].enabled` in `ripr.toml` turns it on; otherwise the block
+block below. A Python or TypeScript/JavaScript repo gets test commands
+(`pytest` or `unittest`, `jest` or `vitest`) and assertion advice for that
+language.
+
+For a preview finding, start with `ripr check --quiet --format agent`. If it
+prints a `ripr agent repair --gap-id ...` start, run that exact command.
+If the start is absent or refused, use the manual loop for any actionable
+finding. Write a focused test, run it, and repeat the check with the same base
+and source. Follow the block's STOP rules and any recovery advice in a refusal.
+The seam-based `ripr repair` and `--seam-id` routes are Rust only.
+
+A repo with Rust plus another language keeps the Rust block and adds a short
+note. The Cursor rule's `globs` and description follow the detected languages.
+Detection looks at the root and its immediate children only. A detected language
+counts only when `[languages].enabled` in `ripr.toml` turns it on; otherwise the block
 says those files are not analyzed and points at `ripr doctor` instead of
 promising a loop. `--force` also refreshes the Cursor front matter, but only
 when it is exactly the one ripr wrote; your own front matter is kept.
@@ -42,7 +49,7 @@ variant requires a full JSON report for ordinary completion.
 
 ## What `--agents` does to your files
 
-- It writes a short block (about 700 tokens) between `<!-- ripr:agents:begin ... -->`
+- It writes a short block (about 3.4 KB, roughly 900 tokens) between `<!-- ripr:agents:begin ... -->`
   and `<!-- ripr:agents:end -->` markers.
 - A missing file is created. An existing file keeps all of your content; the
   section is appended after it.
@@ -61,52 +68,53 @@ loop, so you can paste it by hand into any agent instruction file.
 
 ```markdown
 ## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
-Before you start: commit the source change; `/target/` must be in .gitignore.
-Only edit tests. Never change production code to make a gap go away.
-Keep the same --base and source options for every check below.
+Before you start: save the source change in the worktree; do not commit it just for this loop.
+Only edit tests; never change production code to make a gap go away. Resolve the intended base
+to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
-           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
+1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
+           `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it.
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
            If it prints `next=ripr context ...`, follow that as-is (JSON). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
-3. WRITE   One focused test next to the related test. Use assert_eq! on exact changed
-           values: every changed field, branch and boundary (below, equal, above). Not
-           `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
-4. VERIFY  `cargo test <your_test_name>` must pass. Then run `ripr check --quiet --format agent`
-           once more on the same root, base and saved source (new files need `git add -N PATH`).
-           Check its exit status before reading it; do not change inputs before DONE.
-5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...`.
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP.
-           `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+3. WRITE   One focused test next to the related test, pinning what the changed code does now: assert_eq! on exact
+           values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
+4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too: another test failing
+           means STOP (the change may be unintended; do not pin it). Then run `ripr check --quiet --format agent`
+           once more with the same root, `--base` and `--worktree` on the saved source (new files
+           need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
+5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
+           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
-- the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
-  `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
+- verify is refused with no gap row: only `limits=` remain (analyzer limits); report them and any `stop=` advice as unproven;
+- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
-Optional guided repair (Rust seams ripr can bind to one test file):
+Optional guided repair (Rust seams ripr can bind to one test file; it needs committed production code, so commit that change first — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
-Do not read target/ripr/pilot/*.json (2-4 MB) or docs/OUTPUT_SCHEMA.md (1 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+Do not read target/ripr/pilot/*.json (2-4 MB).
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 ```
 
 ## Optional: register the MCP server
 
-The MCP server exposes a bounded, read-only evidence workflow. Start with
-`ripr_workspace_status`, call `ripr_refresh`, then use `ripr_list_gaps` and
-`ripr_get_gap` to inspect one selected item. `ripr_prepare_repair` prepares an
+The MCP server exposes a bounded, read-only evidence workflow. For a known
+workspace start with `ripr_refresh`, then use `ripr_list_gaps` and
+`ripr_get_gap` to inspect one selected item; `ripr_workspace_status` is for
+diagnosis and polling an in-flight refresh, not a prerequisite. `ripr_prepare_repair` prepares an
 eligible item's in-memory transaction or reports the typed limitation. It does
 not edit source or tests, run verification, or create a durable CLI attempt.
 See the [progressive MCP flow](interop/mcp.md#progressive-flow) for repair
@@ -117,15 +125,16 @@ tracked edits when any exist; pass `source: "committed"` or
 `source: "worktree"` to force one, and repeat any explicit `base` on each
 refresh. The server does not watch the worktree.
 
-The CLI loop above is cheaper. The default MCP tool list alone is about 12 KB
-(12,075 bytes on the wire) at every session start. Register it only if your
-agent prefers tools. `ripr` must be on
-`PATH`.
+The CLI loop avoids the MCP startup cost. Fetching the default MCP tool list
+adds about 12 KB to a session.
+
+Register the server if your agent prefers tools. `ripr` must be on `PATH`, or
+run through `npx` (see below).
 
 | Agent | Register |
 | --- | --- |
 | Claude Code | `ripr init --mcp` writes `.mcp.json` (keeps your other servers), or `claude mcp add --scope project ripr -- ripr mcp --stdio`. Claude Code asks you to approve the project server. |
-| Codex | `codex mcp add ripr -- ripr mcp --stdio` (user-global config; `init` never writes it). |
+| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` (keeps your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
 | Cursor | `ripr init --agents cursor --mcp` writes `.cursor/mcp.json` (keeps your other servers), or add the entry below by hand. |
 
 Cursor and Claude Code share one entry shape:
@@ -141,6 +150,10 @@ Cursor and Claude Code share one entry shape:
   }
 }
 ```
+
+If ripr is a project npm dev dependency rather than on `PATH`, set
+`"command": "npx"` and `"args": ["--no-install", "ripr", "mcp", "--stdio"]`
+instead; `ripr init --mcp` always writes `"command": "ripr"`.
 
 The slim `tools/list` is the default, and the `env` line keeps older ripr builds slim too (results are unchanged). If your host validates results against `outputSchema`, set the value to `full`.
 
@@ -181,6 +194,19 @@ subset:
   no-scope condition applies. A new file stays untracked until
   `git add -N <path>`, so stage new files before the post-edit check.
   Gitignored source is named in the notes but does not refuse.
+- `verify=complete_with_limits|outcome=O|findings=N|exposed=E|limits=CLASS:COUNT,...`
+  (#14821) means every condition above holds except equal counts, and every
+  unexposed finding is an analyzer limit no test edit can close: a
+  candidate-current, non-preview `static_unknown`, `infection_unknown` or
+  `propagation_unknown` finding that a test calls and that some exact test
+  pins: a related test reaches it and is `strong`/`medium` there, or is a
+  test ripr reads as `strong`/`medium` on another finding of the same
+  changed function in this run.
+  No related test bound to it may assert only weakly (`weak` or `smoke`).
+  The loop may end in DONE; report the `limits=` as unproven, not as
+  exposed. Any gap, `no_static_path`, weak or smoke-only related test, test
+  without an exact assertion, preview finding or suppressed unexposed
+  finding keeps `verify=refused`.
 - `verify=refused|...|reason=R,...` names every unmet condition
   (`outcome_missing`, `no_behavior_in_scope`, `analysis_incomplete`,
   `unexposed_findings_remain`, `unanalyzed_working_tree`, `untracked_source_excluded`,

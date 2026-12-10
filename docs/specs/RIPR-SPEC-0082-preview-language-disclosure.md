@@ -303,18 +303,18 @@ enabled adapter with a matching non-success `language_runs` entry carries
   support tier.
 - This spec does NOT change the exit code or the pass/fail gate authority.
 
-Amendment (#15989): the human copy-paste `[languages] enabled` line. When the
-configuration the analysis ran under sets `[languages].enabled` itself, the
-line is that list followed by the languages to add, the same rule the
-`ripr doctor` tip uses: a list that leaves `rust` out keeps it out, and a
-preview language it enables stays when the diff has no file of that language.
-A candidate-tree check reads the candidate's list, not the checkout's. Without
-an explicit list the line keeps the marker rule: `rust` where the root or a
-crate one or two directories below it has a Cargo manifest, then the preview
-languages this diff shows enabled, then the languages to add. Tests:
-`the_snippet_starts_from_an_explicit_language_list` and
-`a_candidate_tree_snippet_starts_from_the_candidate_list` in
-`crates/ripr/tests/check_not_analyzed_note_pointer.rs`.
+When the selected configuration explicitly sets `languages.enabled`, the human
+hint names only the missing adapters to append to that array. An inherited or
+candidate configuration keeps all of its existing choices, including adapters
+unavailable in this binary. Without an explicit array, the hint supplies the
+field for an existing languages table (including inline tables) or a new table
+when TOML permits adding its header. A child header such as `[languages.rust]`
+leaves the parent implicit and accepts the new table at the end of the file.
+When top-level dotted keys already define the parent, the hint places a dotted
+assignment at the start of the file. The report identifies the selected configuration. Tests: `the_hint_for_an_existing_list_applies_as_printed` (sets the
+line as printed, runs `ripr config validate`, and reruns the check),
+`the_hint_for_a_table_without_a_list_is_a_line_to_set` and
+`the_hint_without_a_list_is_a_block_to_add` in the same file.
 
 ## Non-Goals
 
