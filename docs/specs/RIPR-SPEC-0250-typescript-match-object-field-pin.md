@@ -142,7 +142,10 @@ registered through AVA's own `test` import and `t` to be used only as
 `t.method(...)`, the same two facts the AVA `t.throws` payload credit reads. A
 type-only `import type { ExecutionContext } from "ava"` beside a `tap.test`
 registration, or an AVA test that rebinds or passes `t` on, keeps the weak
-reading: the selector is not read as a literal expectation.
+reading when the registration is discovered. A callback with extra parameters,
+a reference to `arguments` or `eval`, or a shadowed or escaped receiver also
+keeps the weak reading. A regular callback can replace the matcher through
+`arguments[0]`.
 
 **Listed field outside rule 1** (#17553). On a `field_construction` change,
 a related pin (`toMatchObject`, or `t.like` in an AVA file) whose object lists

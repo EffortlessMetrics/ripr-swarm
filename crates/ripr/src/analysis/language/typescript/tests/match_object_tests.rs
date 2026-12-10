@@ -1152,9 +1152,23 @@ fn ava_like_credit_needs_the_ava_runner_and_a_plain_receiver() -> Result<(), Str
         "{:?}",
         finding.missing
     );
-    let tap = "import type { ExecutionContext } from \"ava\";\nimport tap from \"tap\";\nimport { buildProfile } from \"../src/profile\";\ntap.test(\"profile\", t => {\n  t.like(buildProfile(\"bo\", 18), { adult: true });\n});\n".to_string();
+    // The default tap.test form can be undiscovered. Its type-only AVA
+    // import must never turn it into an exact pin. Exercise a registered
+    // non-AVA runner below so that its negative cannot pass by losing reach.
+    let tap = "import type { ExecutionContext } from \"ava\";\nimport tap from \"tap\";\nimport { buildProfile } from \"../src/profile\";\ntap.test(\"profile\", t => {\n  t.like(buildProfile(\"bo\", 18), { adult: true });\n});\n";
+    let finding = profile_finding("ava-like-type-import-with-default-tap", tap)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    let named_tap = tap
+        .replace("import tap", "import { test }")
+        .replace("tap.test(", "test(")
+        .replace("\n});", "\n  t.end();\n});");
+    let other_runner = positive.replace(
+        "import test from \"ava\";",
+        "import ava from \"ava\";\nimport test from \"tape\";",
+    );
     for (label, test) in [
-        ("ava-like-type-import-with-tap-runner", tap),
+        ("ava-like-type-import-with-named-tap", named_tap),
+        ("ava-like-unused-import-with-tape", other_runner),
         (
             "ava-like-rebound-receiver",
             ava(
@@ -1165,11 +1179,26 @@ fn ava_like_credit_needs_the_ava_runner_and_a_plain_receiver() -> Result<(), Str
             "ava-like-receiver-passed-on",
             ava("  helper(t);\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
         ),
+        (
+            "ava-like-receiver-escaped-identifier",
+            ava("  helper(\\u0074);\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
+        ),
+        (
+            "ava-like-implicit-arguments",
+            positive.replace(
+                "t => {",
+                "function(t) {\n  arguments[0].like = () => t.pass();",
+            ),
+        ),
+        (
+            "ava-like-parameter-initializer",
+            positive.replace("t => {", "(t, ignored = change(t)) => {"),
+        ),
     ] {
         let finding = profile_finding(label, &test)?;
-        assert_ne!(
+        assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{label}: {:?}",
             finding.missing
         );
