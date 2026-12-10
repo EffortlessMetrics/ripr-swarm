@@ -1645,3 +1645,31 @@ fn operand_overflow_is_observed_apart_from_other_refusals() {
     let (_, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
     assert!(!overflowed);
 }
+
+/// #18728: only an operand that reads a parameter has the parameter's type.
+/// Literal-only arithmetic computes in `i32`, so a span past a narrow
+/// parameter's width is not that parameter overflowing.
+#[test]
+fn literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow() {
+    let observe = |body: &str, argument: i128| {
+        observe_operand_overflow(|| fold_function_value(body, &[argument]))
+    };
+    let (_, overflowed) = observe(
+        "fn f(a: u8) -> i32 { if a > 5 { if 300 + 1 > 5 { 1 } else { 0 } } else { 1 } }",
+        10,
+    );
+    assert!(!overflowed);
+    // A parameter read only inside a nested comparison types that
+    // comparison, not the enclosing operand.
+    let (_, overflowed) = observe(
+        "fn f(a: u8) -> i32 { if (if a > 1 { 300 } else { 0 }) + 1 > 5 { 1 } else { 0 } }",
+        10,
+    );
+    assert!(!overflowed);
+    // Control: the same span read through the parameter still overflows `u8`.
+    let (value, overflowed) = observe("fn f(a: u8) -> i32 { if a + 291 > 5 { 1 } else { 0 } }", 10);
+    assert_eq!((value, overflowed), (None, true));
+    // Control: a parameter on either side of the comparison counts.
+    let (value, overflowed) = observe("fn f(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }", 10);
+    assert_eq!((value, overflowed), (None, true));
+}

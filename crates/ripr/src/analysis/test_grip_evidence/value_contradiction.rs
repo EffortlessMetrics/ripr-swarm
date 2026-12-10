@@ -3001,6 +3001,11 @@ struct Parser<'a> {
     /// The lowest and highest arithmetic result checked since the innermost
     /// enclosing comparison began reading its operands.
     operand_span: Option<(i128, i128)>,
+    /// Whether the current comparison's operands read an owner parameter
+    /// directly (#18728). Only such an operand has a parameter's type;
+    /// literal-only arithmetic computes in `i32` whatever the parameters'
+    /// widths, so its span says nothing about a parameter overflowing.
+    operand_reads_parameter: bool,
 }
 
 /// The widths a comparison operand's arithmetic may compute in (#17022).
@@ -3013,10 +3018,11 @@ enum OperandWidth {
     /// Every operand type the owner can name fits inside `low..=high`: the
     /// intersection of the result range, each parameter's declared width
     /// and `i32` (an unconstrained literal's type). `certain` is the hull of
-    /// the parameters' declared widths when the body has no `as` cast: a
-    /// runtime comparison operand then has one parameter's type (literal-only
-    /// arithmetic that overflows does not compile), so a result outside the
-    /// hull overflows whichever type the operand has.
+    /// the parameters' declared widths when the body has no `as` cast: an
+    /// operand that reads a parameter then has one parameter's type, so a
+    /// result outside the hull overflows whichever type it has. Literal-only
+    /// arithmetic computes in `i32` instead and is never read against the
+    /// hull (#18728).
     Within {
         low: i128,
         high: i128,
@@ -3106,7 +3112,7 @@ impl<'a> Parser<'a> {
         else {
             return false;
         };
-        low < certain_low || certain_high < high
+        self.operand_reads_parameter && (low < certain_low || certain_high < high)
     }
 
     /// Whether every arithmetic result read for the current comparison's
@@ -3356,7 +3362,11 @@ impl<'a> Parser<'a> {
     /// toward any enclosing comparison's operands.
     fn parse_comparison(&mut self) -> Option<Value> {
         let enclosing = self.operand_span.take();
+        // A parameter read inside this comparison types only this
+        // comparison's operands; the enclosing operand gets a `bool`.
+        let enclosing_reads = std::mem::replace(&mut self.operand_reads_parameter, false);
         let value = self.parse_comparison_operands();
+        self.operand_reads_parameter = enclosing_reads;
         self.operand_span = match (enclosing, self.operand_span) {
             (Some((low, high)), Some((inner_low, inner_high))) => {
                 Some((low.min(inner_low), high.max(inner_high)))
@@ -3545,6 +3555,7 @@ impl<'a> Parser<'a> {
                 && let Some(&(low, high)) = widths.get(name)
             {
                 let value = *self.environment.get(name)?;
+                self.operand_reads_parameter = true;
                 let value = if negated { value.checked_neg()? } else { value };
                 self.position = name_at + 1;
                 return self.apply_casts(value, low, high);
@@ -3708,19 +3719,16 @@ impl<'a> Parser<'a> {
                 }
                 // Calls, method chains, paths and field access are outside
                 // the fold's scope; only bound parameters evaluate.
-                match self.peek_symbol() {
-                    Some("(" | "::") => None,
-                    _ => self
-                        .environment
-                        .get(&name)
-                        .copied()
-                        .map(Value::Int)
-                        .or_else(|| {
-                            self.bools
-                                .and_then(|bools| bools.get(&name).copied())
-                                .map(Value::Bool)
-                        }),
+                if matches!(self.peek_symbol(), Some("(" | "::")) {
+                    return None;
                 }
+                if let Some(&value) = self.environment.get(&name) {
+                    self.operand_reads_parameter = true;
+                    return Some(Value::Int(value));
+                }
+                self.bools
+                    .and_then(|bools| bools.get(&name).copied())
+                    .map(Value::Bool)
             }
             _ => None,
         }
@@ -3803,6 +3811,7 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         widths: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4318,6 +4327,7 @@ fn fold_typed(
         widths: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     (parser.position == tokens.len()).then_some(value)
@@ -4516,6 +4526,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         widths: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4546,6 +4557,7 @@ fn fold_block(
         widths: Some(widths),
         operand_width,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_block_value()?;
     if parser.position != tokens.len() {

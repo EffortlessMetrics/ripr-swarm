@@ -19136,6 +19136,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_arithmetic_is_held_to_its_operands_width",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_operand_width_intersects_the_declared_widths",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::comparison_arithmetic_on_a_receiver_field_is_not_folded",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow",
 ]
 fixtures = []
 code = [
