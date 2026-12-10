@@ -1,10 +1,9 @@
-//! Exact-input, read-only source/swarm promotion preflight.
-//!
-//! This command is deliberately a preflight only. It validates two named
-//! repository identities and exact commit inputs, then performs `git
-//! merge-tree` in a disposable repository containing fetched objects. It
-//! consumes native selection and complete qualification acceptance, never
-//! changes either caller checkout, and never creates the source join.
+//! Read-only source/swarm comparisons. The promotion preflight consumes native
+//! selection and qualification acceptance, verifies repository identity and
+//! probes merge geometry in a disposable repository. The planned-spec comparison
+//! inventories local commits for the resolution manifest. Neither constructs a join.
+
+mod planned_specs;
 
 use super::path_inventory::{PathInventory, path_inventory};
 use super::release::candidate_harness::{AdmittedHandoff, HandoffInput, HandoffReceipt};
@@ -137,6 +136,11 @@ struct Receipt {
 }
 
 pub(crate) fn source_promotion(args: &[String]) -> Result<(), String> {
+    if let Some((command, rest)) = args.split_first()
+        && command == "compare-planned-specs"
+    {
+        return planned_specs::compare(rest);
+    }
     let options = parse_args(args)?;
     let admitted = AdmittedHandoff::admit(&options.handoff, &options.version)?;
     admitted.verify_source(
@@ -271,7 +275,10 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
 }
 
 fn usage() -> String {
-    "usage: cargo xtask source-promotion preflight --source-parent <full-sha> --swarm-parent <full-sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]".to_string()
+    format!(
+        "usage: cargo xtask {}\n       cargo xtask source-promotion preflight --source-parent <full-sha> --swarm-parent <full-sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]",
+        crate::command::PLANNED_SPEC_COMPARISON
+    )
 }
 
 pub(super) fn validate_sha(name: &str, object_kind: &str, value: &str) -> Result<(), String> {
@@ -936,12 +943,16 @@ struct GitOutput {
     stdout: String,
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> Result<GitOutput, String> {
-    let output = Command::new("git")
+fn git_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new("git")
         .current_dir(repo)
         .args(args)
         .output()
-        .map_err(|error| format!("failed to execute git {}: {error}", args.join(" ")))?;
+        .map_err(|error| format!("failed to execute git {}: {error}", args.join(" ")))
+}
+
+fn run_git(repo: &Path, args: &[&str]) -> Result<GitOutput, String> {
+    let output = git_output(repo, args)?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() {
@@ -1472,6 +1483,155 @@ mod tests {
                 .map_err(|err| format!("create {}: {err}", parent.display()))?;
         }
         fs::write(&path, text).map_err(|err| format!("write {}: {err}", path.display()))
+    }
+
+    #[test]
+    fn planned_spec_inventory_reads_registrations_from_real_git() -> Result<(), String> {
+        // Binds the ls-tree path mapping, git grep row discovery, README row
+        // capture and cross-family spec rows to real committed objects.
+        let id = "RIPR-SPEC-0391";
+        let repo = temp_repo("ripr-planned-spec-inventory")?;
+        let result = (|| {
+            fixture_git(&repo, &["init"])?;
+            fixture_git(
+                &repo,
+                &["config", "user.email", "ripr-promotion@example.invalid"],
+            )?;
+            fixture_git(&repo, &["config", "user.name", "RIPR Promotion Test"])?;
+            write_repo_file(&repo, "unrelated.txt", "base\n")?;
+            fixture_git(&repo, &["add", "."])?;
+            fixture_git(&repo, &["commit", "--no-gpg-sign", "-m", "empty"])?;
+            let empty = test_git_output(&repo, &["rev-parse", "HEAD"])?;
+            write_repo_file(
+                &repo,
+                &format!("docs/specs/{id}-ruby.md"),
+                "generation one\n",
+            )?;
+            write_repo_file(&repo, &format!("docs/spec-index.d/{id}.md"), "index\n")?;
+            write_repo_file(
+                &repo,
+                "docs/specs/README.md",
+                &format!("| [{id}]({id}-ruby.md) | Ruby |\n"),
+            )?;
+            write_repo_file(
+                &repo,
+                &format!("policy/doc-artifacts.d/{id}.toml"),
+                &format!("[[artifact]]\nid = \"{id}\"\npath = \"docs/specs/{id}-ruby.md\"\n"),
+            )?;
+            write_repo_file(
+                &repo,
+                ".ripr/traceability.d/ruby.toml",
+                &format!(
+                    "[[behavior]]\nid = \"{id}\"\nspec = \"docs/specs/{id}-ruby.md\"\n\n\
+                     [[behavior]]\nid = \"RIPR-SPEC-0392\"\nspec = \"docs/specs/{id}-ruby.md\"\n"
+                ),
+            )?;
+            write_repo_file(
+                &repo,
+                "fixtures/dotnet-evidence-contract-corpus/case.json",
+                "{}\n",
+            )?;
+            fixture_git(&repo, &["add", "-A"])?;
+            fixture_git(&repo, &["commit", "--no-gpg-sign", "-m", "ruby"])?;
+            let first = test_git_output(&repo, &["rev-parse", "HEAD"])?;
+            write_repo_file(&repo, "unrelated.txt", "changed\n")?;
+            write_repo_file(
+                &repo,
+                "policy/doc-artifacts.toml",
+                "[[artifact]]\nid = \"Other\"\npath = \"docs/other.md\"\n",
+            )?;
+            fixture_git(&repo, &["add", "-A"])?;
+            fixture_git(&repo, &["commit", "--no-gpg-sign", "-m", "unrelated"])?;
+            let unrelated = test_git_output(&repo, &["rev-parse", "HEAD"])?;
+            write_repo_file(
+                &repo,
+                &format!("docs/specs/{id}-ruby.md"),
+                "generation two\n",
+            )?;
+            fixture_git(
+                &repo,
+                &["commit", "--no-gpg-sign", "-am", "second generation"],
+            )?;
+            let second = test_git_output(&repo, &["rev-parse", "HEAD"])?;
+            write_repo_file(
+                &repo,
+                &format!("docs/specs/{id}-ruby.md"),
+                "generation one\n",
+            )?;
+            write_repo_file(
+                &repo,
+                "policy/doc-artifacts.toml",
+                &format!(
+                    "[[artifact]]\nid = \"Other\"\npath = \"docs/other.md\"\n\n\
+                     [[artifact]]\nid = \"Ruby\"\npath = \"docs/specs/{id}-ruby.md\"\n"
+                ),
+            )?;
+            fixture_git(
+                &repo,
+                &["commit", "--no-gpg-sign", "-am", "shared artifact row"],
+            )?;
+            let shared = test_git_output(&repo, &["rev-parse", "HEAD"])?;
+
+            let absent = planned_specs::inventory(&repo, &empty)?;
+            if absent.len() != 16 || absent.values().any(|family| !family.is_empty()) {
+                return Err(format!(
+                    "empty commit must yield 16 empty families: {absent:?}"
+                ));
+            }
+            let swarm = planned_specs::inventory(&repo, &first)?;
+            let ruby = swarm.get(id).ok_or("missing 0391 family")?;
+            let keys: Vec<&str> = ruby.keys().map(String::as_str).collect();
+            let expected_keys = [
+                "artifact",
+                "behavior",
+                "docs/spec-index.d/RIPR-SPEC-0391.md",
+                "docs/specs/RIPR-SPEC-0391-ruby.md",
+                "policy/doc-artifacts.d/RIPR-SPEC-0391.toml",
+                "shared index row",
+            ];
+            if keys != expected_keys {
+                return Err(format!("unexpected 0391 inventory keys: {keys:?}"));
+            }
+            if ruby.get("behavior").map(Vec::len) != Some(2) {
+                return Err("a behavior naming the 0391 spec must join its family".into());
+            }
+            let dotnet = swarm.get("RIPR-SPEC-0393").ok_or("missing 0393 family")?;
+            if !dotnet.contains_key("fixtures/dotnet-evidence-contract-corpus/case.json") {
+                return Err(format!("dotnet corpus not mapped to 0393: {dotnet:?}"));
+            }
+            let status = |actual: &str, inventory| -> Result<(String, bool), String> {
+                let source = planned_specs::inventory(&repo, actual)?;
+                let other = source.get(id).ok_or("missing source 0391 family")?;
+                Ok(planned_specs::family_status(id, ruby, other, inventory))
+            };
+            if status(&unrelated, false)? != (format!("{id}: matching copy"), false) {
+                return Err("an unrelated file change must still match".into());
+            }
+            let changed = status(&second, false)?;
+            if changed
+                != (
+                    format!("{id}: review required: docs/specs/{id}-ruby.md"),
+                    true,
+                )
+            {
+                return Err(format!("generation change must name the spec: {changed:?}"));
+            }
+            let added = status(&shared, false)?;
+            if added != (format!("{id}: review required: artifact"), true) {
+                return Err(format!(
+                    "a shared artifact row for the spec must be named: {added:?}"
+                ));
+            }
+            if status(&empty, true)? != (format!("{id}: swarm only"), false) {
+                return Err("an absent public family is expected in inventory".into());
+            }
+            if planned_specs::inventory(&repo.join("docs"), &first).is_ok() {
+                return Err("a subdirectory must be refused as a repository root".into());
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
+        result
     }
 
     fn fixture_git(repo: &Path, args: &[&str]) -> Result<(), String> {
