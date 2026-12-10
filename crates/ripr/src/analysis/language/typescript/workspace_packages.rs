@@ -467,7 +467,8 @@ fn export_targets(exports: &serde_json::Value, subpath: &str) -> Option<Vec<Stri
 }
 
 /// Every string target the `exports`/`imports` key matching `subpath` gives,
-/// its `*` capture substituted. `None` when no key matches.
+/// the capture substituted into every `*` of each target, as Node does.
+/// `None` when no key matches.
 fn pattern_targets(
     object: &serde_json::Map<String, serde_json::Value>,
     subpath: &str,
@@ -477,7 +478,7 @@ fn pattern_targets(
         string_leaves(value)
             .into_iter()
             .map(|target| match &captured {
-                Some(captured) => target.replacen('*', captured, 1),
+                Some(captured) => target.replace('*', captured),
                 None => target,
             })
             .collect(),

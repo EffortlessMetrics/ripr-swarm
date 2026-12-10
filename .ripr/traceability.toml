@@ -9797,6 +9797,7 @@ tests = [
   "crates/ripr/tests/typescript_subpath_imports.rs::unpinnable_subpath_imports_stay_unresolved",
   "crates/ripr/tests/typescript_subpath_imports.rs::the_nearest_manifest_owns_the_imports_map",
   "crates/ripr/tests/typescript_subpath_imports.rs::a_tsconfig_paths_key_takes_precedence_over_imports",
+  "crates/ripr/tests/typescript_subpath_imports.rs::every_target_wildcard_takes_the_capture",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/tsconfig.rs",
