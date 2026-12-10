@@ -97,9 +97,9 @@ fn class_receiver_aliases(body: &[Stmt], receiver: &str) -> Vec<String> {
             }
             _ => false,
         };
-        let name = target.id.to_string();
-        if names_class && name != receiver && !aliases.contains(&name) {
-            aliases.push(name);
+        let name = target.id.as_str();
+        if names_class && name != receiver && !aliases.iter().any(|alias| alias == name) {
+            aliases.push(name.to_string());
         }
     }
     aliases
