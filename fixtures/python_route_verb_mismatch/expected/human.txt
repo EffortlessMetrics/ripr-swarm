@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (no Python test reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test that calls it by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (ripr found no Python test that reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`
   File: app/checkout.py:15
   Language: python
   Language status: preview
@@ -21,7 +21,9 @@ Start here:
   Why no path: no related test was found that reaches this change
   Gap ID (for scripts): gap:python:app/checkout.py:checkout:field_value:field_construction:return_detail_coupon_expired
   Changed behavior: return {"detail": "coupon expired"}
-  Missing check: No Python test references `checkout(`; add a pytest or unittest test that calls the changed owner
+  Missing check: ripr found no Python test that references `checkout(`; a test may still run it
+    through a caller, class or fixture ripr does not trace. Check the existing tests before adding a
+    pytest or unittest test that calls the changed owner
   Evidence: reach no · infection yes · propagation weak · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `checkout`

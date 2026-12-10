@@ -372,7 +372,7 @@ Updated:
 ## Pending — python_transitive_reach_positive (31)
 
 Reason:
-RIPR-SPEC-0201: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0201: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
 
 Command:
 `cargo xtask goldens bless python_transitive_reach_positive --reason "..."`

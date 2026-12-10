@@ -772,10 +772,14 @@ Updated:
 ## Pending — python_adversarial_free_function_module_collision (45)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

@@ -465,7 +465,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // or "no gap ID" (#17046).
     let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
         language: "Python".to_string(),
-        reason: "static limitation `metaprogramming`".to_string(),
+        reason: "analysis limit: code generated at run time".to_string(),
     }
     .advisory(gate);
     assert!(
@@ -619,9 +619,9 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !terminal.contains("ripr repair probe:one"),
         "terminal reason must name language, file and manual route: {terminal}"
     );
-    // #17401: TypeScript and Python start from a gap, so the check screen
+    // #17401: TypeScript, JavaScript and Python start from a gap, so the check screen
     // never tells them the Rust-only spot list is why there is no start.
-    for language in ["Python", "TypeScript"] {
+    for language in ["Python", "TypeScript", "JavaScript"] {
         for needs_base in [true, false] {
             let preview = RepairRouteRefusal::NoSeamInventory {
                 language: language.to_string(),

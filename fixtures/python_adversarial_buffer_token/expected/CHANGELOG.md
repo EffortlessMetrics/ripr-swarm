@@ -638,10 +638,12 @@ Updated:
 ## Pending — python_adversarial_buffer_token (51)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0028: #17329 withholds the truncated boundary buffer == limit for len(buffer) <= limit; a computed operand names no discriminator
 
 Command:
 `cargo xtask goldens bless python_adversarial_buffer_token --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

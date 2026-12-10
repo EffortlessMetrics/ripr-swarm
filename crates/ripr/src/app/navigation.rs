@@ -554,14 +554,14 @@ impl RepairRouteRefusal {
                  finding ({reason}); add or strengthen the test by hand as the Next step above \
                  says, then rerun `ripr check`"
             ),
-            // #17401: TypeScript and Python can start from a gap
+            // #17401: TypeScript, JavaScript and Python can start from a gap
             // (`ripr agent repair --gap-id`), so the Rust-only spot list is
             // not why this finding has no start; say what is missing.
             Self::NoSeamInventory {
                 language,
                 needs_base: true,
                 ..
-            } if matches!(language.as_str(), "TypeScript" | "Python") => format!(
+            } if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") => format!(
                 "no repair start offered: this check read a patch (`--diff`), and a {language} \
                  repair start needs a Git base; `ripr check --base <base>` prints one when the \
                  finding's repair packet is complete, or add the missing check by hand as the \
@@ -571,7 +571,7 @@ impl RepairRouteRefusal {
                 language,
                 needs_base: false,
                 ..
-            } if matches!(language.as_str(), "TypeScript" | "Python") => format!(
+            } if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") => format!(
                 "no repair start offered: ripr has no startable repair packet for this \
                  {language} finding yet; add the missing check by hand as the steps above say, \
                  then rerun `ripr check`"
