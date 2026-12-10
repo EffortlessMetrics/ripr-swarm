@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0279"
 code = [
   "crates/ripr/src/analysis/classify/owner_pin.rs",
   "crates/ripr/src/analysis/facts/drop_in.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
 ]
 tests = [
   "crates/ripr/tests/doctest_owner_pins.rs::a_claims_payload_doc_example_needs_its_own_import",

@@ -347,6 +347,18 @@ fn only_an_evaluated_claims_operand_reaches_the_imported_owner() -> Result<(), S
             "#[cfg(any())] let q = assert_ok!(checked_div(17, 5)); let q = 3; assert_eq!(q, 3);",
         ),
         (
+            "earlier return",
+            "return; let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "earlier conditional return",
+            "if true { return; } let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "owner argument exits the example",
+            "let q = assert_ok!(checked_div(return, 5)); assert_eq!(q, 3);",
+        ),
+        (
             "unexecuted closure",
             "let unused = || { let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3); };",
         ),

@@ -166,8 +166,10 @@ A top-level, unattributed `let` whose initializer is a verified claims
 payload macro on the bare owner call supplies direct reach (#17673).
 A separate exact comparison of the payload may then pin the return under
 RIPR-SPEC-0197. Merely extracting the payload does not discriminate it.
-An invocation in an uncalled closure, an inert token argument, and a
-different macro with the same final name supply no reach through this rule.
+An earlier return or diverging root statement keeps a later macro from
+supplying reach. An operand that can exit the example, an invocation in
+an uncalled closure, an inert token argument, and a different macro with
+the same final name supply no reach through this rule.
 
 ### Decisions
 

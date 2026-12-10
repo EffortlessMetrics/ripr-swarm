@@ -92,7 +92,7 @@ use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
     RootShadow, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome, cfg_if_module_name,
-    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
+    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
     empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
     is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
     owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
@@ -13382,11 +13382,11 @@ fn bound_by_macro_with(masked: &str, name: &str, bounded: &[&str]) -> bool {
 
 /// A caller can certify individual invocations by the offset of their opening
 /// delimiter, without granting other macros that share the final path segment.
-fn bound_by_macro_unless(masked: &str, name: &str, proven: impl Fn(&str, usize) -> bool) -> bool {
+fn bound_by_macro_unless(masked: &str, name: &str, admitted: impl Fn(&str, usize) -> bool) -> bool {
     macro_invocations(masked)
         .into_iter()
         .filter(|&(macro_name, delimiter)| {
-            !is_bounded_macro(macro_name) && !proven(macro_name, delimiter)
+            !is_bounded_macro(macro_name) && !admitted(macro_name, delimiter)
         })
         .any(|(_, delimiter)| {
             let (open, close) = match masked.as_bytes()[delimiter] {
@@ -13723,13 +13723,6 @@ fn doctest_reads_claims_operand(
     {
         return false;
     }
-    let Some(stmts) = parse_clean_source_file(source)
-        .and_then(|parse| parse.tree().syntax().children().find_map(ast::Fn::cast))
-        .and_then(|function| function.body())
-        .and_then(|body| body.stmt_list())
-    else {
-        return false;
-    };
     let bindings = trusted_macro_binding_sites(
         source,
         index.macro_scope_crates(),
@@ -13737,19 +13730,9 @@ fn doctest_reads_claims_operand(
         &|_, _| false,
         &|krate| krate == "claims",
     );
-    let proven: BTreeSet<_> = stmts
-        .statements()
-        .filter_map(|stmt| {
-            let ast::Stmt::LetStmt(binding) = stmt else {
-                return None;
-            };
-            if binding.attrs().next().is_some() {
-                return None;
-            }
-            let ast::Expr::MacroExpr(expr) = binding.initializer()? else {
-                return None;
-            };
-            let call = expr.macro_call()?;
+    let admitted_offsets: BTreeSet<_> = eager_doctest_let_macros(source)
+        .into_iter()
+        .filter_map(|call| {
             let text = call.syntax().text().to_string();
             let (name, operand) = claims_payload_call(&text)?;
             if !imported.contains(&name)
@@ -13763,9 +13746,9 @@ fn doctest_reads_claims_operand(
             ))
         })
         .collect();
-    !proven.is_empty()
+    !admitted_offsets.is_empty()
         && !bound_by_macro_unless(&mask_comments_and_strings(source), owner, |_, offset| {
-            proven.contains(&offset)
+            admitted_offsets.contains(&offset)
         })
 }
 
