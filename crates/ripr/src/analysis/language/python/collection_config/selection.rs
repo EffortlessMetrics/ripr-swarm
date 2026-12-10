@@ -523,9 +523,14 @@ impl ModifyItems {
 /// mark bound outside the hook (`OFF = pytest.mark.skip(...)`) or built at run
 /// time (`getattr(pytest.mark, kind)`) may skip the item.
 fn adds_unread_mark(hook: &str) -> bool {
-    ["add_marker(", "applymarker("].iter().any(|call| {
-        hook.match_indices(call).any(|(at, _)| {
-            call_argument(&hook[at + call.len()..])
+    ["add_marker", "applymarker"].iter().any(|method| {
+        hook.match_indices(method).any(|(at, _)| {
+            // `add_marker (OFF)` is the same call; a reference that is not
+            // called here (`mark = item.add_marker`) is not read either.
+            hook[at + method.len()..]
+                .trim_start()
+                .strip_prefix('(')
+                .and_then(call_argument)
                 .is_none_or(|argument| !ordinary_mark_literal(argument))
         })
     })

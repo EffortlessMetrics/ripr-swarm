@@ -40,6 +40,7 @@ const SLOW_MARK_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyite
 const HOISTED_SKIP_HOOK: &str = "import pytest\n\nOFF = pytest.mark.skip(reason=\"off\")\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker(OFF)\n";
 const COMPUTED_MARK_HOOK: &str = "import pytest\n\nKIND = \"sk\" + \"ip\"\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker(getattr(pytest.mark, KIND)(reason=\"off\"))\n";
 const APPLYMARKER_HOOK: &str = "import pytest\n\nOFF = pytest.mark.skip(reason=\"off\")\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.applymarker(OFF)\n";
+const SPACED_CALL_HOOK: &str = "import pytest\n\nOFF = pytest.mark.skip(reason=\"off\")\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker (OFF)\n";
 const COMMENT_ONLY_HOOK: &str = "# pytest_collection_modifyitems is not used here; see docs.\nimport pytest\n\n\n@pytest.fixture\ndef unit():\n    return 1\n";
 
 /// One workspace: the `addopts` value, the test file, and a root conftest.
@@ -154,6 +155,7 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         case("hoisted-skip-hook", None, PLAIN, Some(HOISTED_SKIP_HOOK)),
         case("computed-mark-hook", None, PLAIN, Some(COMPUTED_MARK_HOOK)),
         case("applymarker-hook", None, PLAIN, Some(APPLYMARKER_HOOK)),
+        case("spaced-call-hook", None, PLAIN, Some(SPACED_CALL_HOOK)),
         // The hook adds the mark `-m` deselects.
         case(
             "hook-mark-deselected",
