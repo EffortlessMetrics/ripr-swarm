@@ -1093,7 +1093,7 @@ This order is the existing behavior and is normative:
      statement that assigns an attribute spelled like the owner
      (`a.make = ...`, `A.make = ...`; for a module function only through a
      name the test imports, `m.price = ...`, since `item.price = 3` on a
-     data object replaces nothing); a `setattr(` call on any receiver
+     data object replaces nothing); a `setattr(` or `__setattr__(` call on any receiver
      (builtin, a `monkeypatch` fixture under another name,
      `MonkeyPatch.context()`) whose arguments spell the owner's name as a
      string; a store into `__dict__["<owner>"]`; and a call of `patch`

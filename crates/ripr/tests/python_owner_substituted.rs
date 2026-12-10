@@ -123,6 +123,11 @@ fn a_body_that_replaces_the_owner_is_not_credited() -> Result<(), String> {
             "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    setattr(a, \"make\", lambda n: 6)\n    assert a.make(2) == 6\n",
         ),
         (
+            "dunder-setattr",
+            METHOD_DIFF,
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    a.__setattr__(\"make\", lambda n: 6)\n    assert a.make(2) == 6\n",
+        ),
+        (
             "instance-dict-store",
             METHOD_DIFF,
             "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    a.__dict__[\"make\"] = lambda n: 6\n    assert a.make(2) == 6\n",

@@ -13,7 +13,7 @@
 //!   is no substitution;
 //!   an owner decorated `@property` or `@<name>.setter` is left alone, as an
 //!   assignment or `setattr` there runs the setter;
-//! - a `setattr(...)` call on any receiver (builtin `setattr`, a
+//! - a `setattr(...)` or `__setattr__(...)` call on any receiver (builtin `setattr`, a
 //!   `monkeypatch` fixture under another name, `MonkeyPatch.context()`)
 //!   whose arguments spell the owner's name as a string;
 //! - a store into `__dict__["<owner>"]`;
@@ -89,15 +89,25 @@ fn assigns_owner_attribute(test: &PythonTest, owner: &PythonOwner, body: &str, n
     })
 }
 
-/// A `setattr(` call whose argument text spells `"<name>"` or ends a dotted
+/// A `setattr(` or `__setattr__(` call whose argument text spells `"<name>"` or ends a dotted
 /// string target with `.<name>`.
 fn setattr_names_owner(body: &str, name: &str) -> bool {
     let mut hidden = PythonHiddenCode::new(body);
-    body.match_indices("setattr(").any(|(at, call)| {
+    // `setattr(` also ends `monkeypatch.setattr(`; the dunder is the same
+    // store spelled as a method (`stats.__setattr__("make", stub)`).
+    let mut calls: Vec<(usize, usize)> = ["setattr(", "__setattr__("]
+        .iter()
+        .flat_map(|needle| {
+            body.match_indices(needle)
+                .map(|(at, call)| (at, at + call.len()))
+        })
+        .collect();
+    calls.sort_unstable();
+    calls.into_iter().any(|(at, arguments_start)| {
         if hidden.hides(at) {
             return false;
         }
-        let arguments = &body[at + call.len()..];
+        let arguments = &body[arguments_start..];
         let end = arguments.find('\n').unwrap_or(arguments.len());
         let arguments = &arguments[..end];
         ['"', '\''].iter().any(|quote| {
