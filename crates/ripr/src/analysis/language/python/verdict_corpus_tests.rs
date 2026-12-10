@@ -1121,6 +1121,29 @@ fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Resu
 }
 
 #[test]
+fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<(), String> {
+    // `def patch` defines a method; it writes no namespace, so the module's
+    // `unittest` import still holds and rule 12 credits (#7567). A module
+    // scope `patch(...)` call can rebind it and still withholds.
+    let module = |helper: &str| {
+        format!(
+            "import unittest\n\n{helper}\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n"
+        )
+    };
+    assert_eq!(
+        fee_class(&module(
+            "class Client:\n    def patch(self, path):\n        return path"
+        ))?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        fee_class(&module("patch(\"tests.test_fee.unittest\", None)"))?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
 fn a_fluent_helper_chain_is_an_opaque_custom_helper() -> Result<(), String> {
     // Rule 3 (#6603): the helper body is not read, so the verdict abstains
     // rather than reporting a gap the helper may already close.
