@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript preview: the added-alternative rule (#17417) no longer withdraws `exposed` from a test that does notice the change. An element inserted before others in an `indexOf` / `findIndex` search, a predicate such as `(p) => p.startsWith(s)`, a transformed search argument, and an appended `.replace(...)` whose needle an earlier replace in the chain can write now keep the ladder verdict, because an input without the added text can change their result (#17589).

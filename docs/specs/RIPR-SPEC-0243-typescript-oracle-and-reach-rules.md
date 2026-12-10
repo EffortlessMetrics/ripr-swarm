@@ -57,6 +57,8 @@ Linked issues:
 - #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
 - #17137 (a value keyword shared by the changed value and an unrelated call
   argument is not a changed token)
+- #17417 (an added input-conditional alternative needs a tested input that
+  activates it)
 
 Linked PRs:
 
@@ -1952,6 +1954,60 @@ operators over boolean values, the rule 18 `Math` helpers and the `String` /
 literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
+
+**An added input-conditional alternative needs a tested input that activates
+it (#17417).** When the new changed line is the old one with one inserted span,
+and that span is either a plain string element of an array literal that a
+search method reads (`some`, `includes`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `indexOf`, `lastIndexOf`), or one whole appended
+`.replace(pattern, value)` / `.replaceAll(pattern, value)` call, the change
+alters the owner's result only for an input the added alternative matches:
+`["./", "../"]` gaining `".../"` before `.some((p) => s.startsWith(p))` matters
+only for an input holding `.../`, and an appended `.replace(/~/g, "&#126;")`
+only for an input holding `~`. An exact assertion on any other input passes on
+both versions, so an `exposed` value-seam result reads `weakly_exposed` and the
+missing evidence names the added alternative and the activating text, unless a
+related strong assertion of an oracle relation calls the owner with an
+activating input. The activating text is the added element's content, a string
+pattern's content, a regex body of literal characters (escaped punctuation
+allowed, matched case-insensitively under `i`), or any one character of a
+single literal character class; any other pattern (`/\s+/`, a range, a
+quantifier) has no readable activating text and is never witnessed. The
+witness is a read owner-call argument that holds the activating text; when an
+argument is not a closed literal (a table row such as `t.input`, a variable)
+or the call's arguments are not read, a test file that holds the activating
+text outside its import and `require` lines also witnesses it, since a table
+row may supply it. Owner calls whose arguments are all closed literals and
+none holds the text are no witness. The withdrawn finding names no
+changed-value target shape and withholds the repair packet: another exact
+assertion on a tested input would not tell the versions apart. Only additions
+are read: a dropped element or replace is observed by any tested input it
+matched, which is a different witness. An element that is not a plain string
+literal, an array that is returned or mapped rather than searched, an
+appended call that is not a replace, and an added `&&` / `||` operand (the
+#16969 rule) keep the ladder verdict. The rule reads only shapes whose
+activating input must hold the activating text (#17589), because a withdrawn
+credit on any other shape takes credit from a test that does discriminate.
+A value search (`includes`, `indexOf`, `lastIndexOf`) is read only when its
+single argument is an identifier or member path, since a transformed argument
+such as `s.toLowerCase()` is activated by an input that differs from the
+element. A predicate search is read only when its single argument is an arrow
+of the form `(p) => s.startsWith(p)`, `s.endsWith(p)`, `s.includes(p)`,
+`p === s` or `s === p`, with `s` an identifier or member path; the
+reversed `(p) => p.startsWith(s)` is activated by input `...` for an added
+`".../"`, and loose `p == s` coerces, so `s = true` matches an added `"01"`
+that it does not hold. An index-returning search (`indexOf`, `lastIndexOf`, `findIndex`,
+`findLastIndex`) is read only for an element appended at the end: an element
+inserted before others shifts the index of every later match, so
+`["a", "b"].indexOf(x)` becoming `["c", "a", "b"].indexOf(x)` changes the
+result for `"b"`. An appended replace is read only when the chain before it
+starts at an identifier or member path and holds only `trim` / `trimStart` /
+`trimEnd` calls and replace calls whose replacement is a plain string without
+`$` that holds no needle (case folded under the added pattern's `i` flag);
+with any earlier replace, every needle must also be one character, because a
+removal joins its neighbors into longer text. `s.replace(/&/g, "&amp;")`
+gaining `.replace(/;/g, "")` changes `"a&b"` without a `;` in the input, so it
+keeps the ladder verdict.
 
 ### Static limits
 
@@ -3903,6 +3959,30 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #17417 (added input-conditional alternative):
+  `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
+  pins the reader (appended, leading and middle elements, literal regex,
+  character-class and string replace patterns, the unreadable pattern, and
+  the returned, mapped, non-literal, dropped, non-replace and `||` refusals,
+  and the #17589 narrowing: index searches only for an appended element,
+  predicates an activating input must satisfy by holding the element, and
+  replace chains whose earlier steps cannot write the needle);
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on the
+  issue shapes (an added search element and an appended replace), each
+  `weakly_exposed` and not packet-ready with no activating input and `exposed`
+  with an activating literal, and on a table test whose rows do and do not
+  hold the added text. Fixtures
+  `typescript_vitest_added_search_element_unactivated`,
+  `typescript_vitest_appended_replace_unactivated` and the control
+  `typescript_vitest_added_search_element_activated_control` pin the
+  production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+  The #17589 controls `typescript_vitest_inserted_index_element_control`,
+  `typescript_vitest_appended_replace_chain_written_control` and
+  `typescript_vitest_reverse_prefix_predicate_control` and
+  `typescript_vitest_loose_equality_predicate_control` are `must_promote`
+  honesty-corpus cases whose tested input changes the result without holding
+  the added text.
+
 - #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
   runs `ripr check` on a chaining-identity test whose local is initialized
   from a call passing `false`, `true`, `null` or `undefined` (one-hop alias
@@ -4030,6 +4110,12 @@ keys); do not take the next number.
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
+- #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
+  reads the added alternative (`ts_added_alternative`) and its witness
+  (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
+  `classifier.rs` withdraws the credit and marks the verdict
+  `input_not_shown`, which leaves `missing_discriminators` empty so the
+  repair packet stays withheld.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 
