@@ -626,6 +626,28 @@ fn path_within_root_refuses_linked_ancestor_and_passes_real_ones() -> Result<(),
     Ok(())
 }
 
+/// A regular file where a directory should be is not a link: the check judges
+/// the file's own location and leaves the obstacle to the caller's create
+/// error, while a link to a file outside still refuses (#17822).
+#[cfg(unix)]
+#[test]
+fn path_within_root_judges_a_file_obstacle_where_it_is() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ripr-file-obstacle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let ws = base.join("ws");
+    std::fs::create_dir_all(ws.join("cache")).map_err(|e| e.to_string())?;
+    std::fs::write(ws.join("cache/layer"), "not a directory").map_err(|e| e.to_string())?;
+    std::fs::write(base.join("outside-file"), "x").map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(base.join("outside-file"), ws.join("cache/linked"))
+        .map_err(|e| e.to_string())?;
+    let obstacle = super::ensure_path_within_root(&ws, &ws.join("cache/layer/0.4"), "x");
+    let linked = super::ensure_path_within_root(&ws, &ws.join("cache/linked/0.4"), "x");
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(obstacle, Ok(()));
+    assert!(linked.is_err_and(|e| e.contains("resolves outside")));
+    Ok(())
+}
+
 /// Containment is judged by where the path resolves, not how it is spelled:
 /// a lexically foreign spelling whose existing ancestor resolves inside the
 /// workspace is accepted, while an absent leaf under an outside ancestor

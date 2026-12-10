@@ -293,7 +293,9 @@ pub(crate) fn ensure_default_output_contained_with(
 /// committed directory link from redirecting `create_dir_all` and the write
 /// that follows. This resolves the deepest existing component of `target`
 /// (a dangling or looping link counts as unresolvable) and requires it to stay
-/// under the canonical workspace root, before anything is created.
+/// under the canonical workspace root, before anything is created. A regular
+/// file in the way is judged where it is and left for the caller's own
+/// create error.
 ///
 /// A `..` component is refused outright: a not-yet-created `new/../..` prefix
 /// has no existing ancestor to resolve, so the OS would only apply the
@@ -327,8 +329,19 @@ pub(crate) fn ensure_path_within_root(
         )
     })?;
     for ancestor in target.ancestors() {
+        // A path below a regular file reports `NotADirectory` on Unix (and
+        // `NotFound` on Windows). That is an obstacle the later
+        // `create_dir_all` reports in its own words, not a link, so keep
+        // walking up and judge the file itself.
         match std::fs::symlink_metadata(ancestor) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
             _ => {}
         }
         let problem = match ancestor.canonicalize() {
