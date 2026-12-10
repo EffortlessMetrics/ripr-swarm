@@ -151,6 +151,27 @@ Assertions in an example program's `main` run with
 `cargo run --example <example-name>`. `cargo test --examples` uses the test
 harness by default and does not run that `main`.
 
+## Assumed Cargo Test Invocation
+
+For Rust, RIPR credits only tests that a plain `cargo test --workspace` runs
+(RIPR-SPEC-0356). Under plain `cargo test`, Cargo does not run the unit tests of a
+`[lib]` or `[[bin]]` with `test = false`, the `#[test]` functions of an example
+(default `test = false`), or the tests of a bench (default `test = false`).
+RIPR therefore gives those tests no credit. The instant and
+`include_unchanged_tests = false` partial-index abstention (#5316) does not
+count them as unindexed tests that could still run.
+
+An explicit target selection runs them: `cargo test --lib` runs a
+`test = false` library's unit tests, `--bins` and `--bin <name>` run a
+`test = false` binary's tests, `--examples` and `--example <name>` run
+example tests, `--benches` runs bench, library and binary tests, and
+`--all-targets` runs all of them. `--test <name>` also runs a
+`[[test]] test = false` target, which `--all-targets` does not (checked with
+cargo 1.97). If CI runs one of those invocations, a finding can read `no_static_path` or withhold credit
+although a test that CI runs exercises the changed behavior. Check those
+targets' tests before adding a duplicate. A setting that selects the modeled
+invocation is tracked as #17280's follow-up.
+
 ## External-Language Related-Test Inventory
 
 Which related-test files count as external-language evidence is read from the

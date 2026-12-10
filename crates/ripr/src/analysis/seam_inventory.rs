@@ -294,6 +294,8 @@ fn disclose_seam_facts_cache_miss(compact: bool) {
 /// answer for its inputs, so a loaded entry carrying the stand-in is a miss and
 /// the walk recomputes (and overwrites it). Only the full classified family
 /// needs this: the compact family derives evidence without an `EvidencePass`.
+/// Evidence withdrawn because the tree moved during the pass (#4292) is the
+/// same kind of one-run fact, so an entry holding it is a miss too.
 fn reject_stand_in_entry(
     load: CacheLoad<(
         Vec<ClassifiedSeam>,
@@ -307,9 +309,10 @@ fn reject_stand_in_entry(
 )> {
     match load {
         CacheLoad::Hit((seams, ..))
-            if seams
-                .iter()
-                .any(|seam| test_grip_evidence::is_incomplete_stand_in(&seam.evidence)) =>
+            if seams.iter().any(|seam| {
+                test_grip_evidence::is_incomplete_stand_in(&seam.evidence)
+                    || test_grip_evidence::is_currentness_withdrawn(&seam.evidence)
+            }) =>
         {
             CacheLoad::Miss
         }
@@ -745,6 +748,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
+    let pre_read_fingerprint = fingerprint.clone();
     store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
@@ -866,8 +870,23 @@ fn inventory_classified_seams_report_collect(
     // the fail-closed stand-in. That is one run's transient fault, not a
     // property of the inputs the key names, so it is never stored: the next
     // run recomputes instead of replaying the stand-in as the cached result.
+    //
+    // The evidence pass reads the tree again after the hashing read (target
+    // digests, filesystem currentness), so an edit during the walk can shape
+    // the result while the key still names the bytes hashed before it. Such a
+    // result answers neither tree: store it only when the corpus still reads
+    // as hashed and no evidence was withdrawn for currentness; otherwise the
+    // next stable run recomputes instead of replaying this run's timing.
+    #[cfg(test)]
+    between_passes::run_before_store(root);
     let (store_status, classified_store_stored) = if !evidence_limitations.is_empty() {
         ("skipped_evidence_incomplete".to_owned(), false)
+    } else if classified
+        .iter()
+        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
+        || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
+    {
+        ("skipped_corpus_changed".to_owned(), false)
     } else {
         match cache.store_classified_seams_with_limit_and_fallback(
             &key,
@@ -3358,6 +3377,63 @@ fn narrow_second_stage(
     Ok(kept)
 }
 
+/// Wraps a stage's consumer and measures live payloads at the boundaries:
+/// records the evidence pass has issued since the stage began and the
+/// consumer has not yet observed, plus the consumer's retained set. A caller
+/// that buffers windows between `evidence_for` and `observe` shows up here
+/// whatever its own bookkeeping says (#4292).
+struct LivePayloadMeter<'a, 'p> {
+    pass: &'a test_grip_evidence::EvidencePass<'p>,
+    inner: &'a mut dyn ScopedEvidenceConsumer,
+    issued_at_start: usize,
+    observed: usize,
+    peak: usize,
+}
+
+impl<'a, 'p> LivePayloadMeter<'a, 'p> {
+    fn begin(
+        pass: &'a test_grip_evidence::EvidencePass<'p>,
+        inner: &'a mut dyn ScopedEvidenceConsumer,
+    ) -> Self {
+        let peak = inner.retained_payloads();
+        Self {
+            issued_at_start: pass.issued_evidence(),
+            pass,
+            inner,
+            observed: 0,
+            peak,
+        }
+    }
+
+    fn sample(&mut self) {
+        let issued = self
+            .pass
+            .issued_evidence()
+            .saturating_sub(self.issued_at_start);
+        let outstanding = issued.saturating_sub(self.observed);
+        self.peak = self
+            .peak
+            .max(outstanding.saturating_add(self.inner.retained_payloads()));
+    }
+
+    fn observe(&mut self, ordinal: usize, entry: ClassifiedSeam) -> Result<(), String> {
+        self.sample();
+        self.inner.observe(ordinal, entry)?;
+        self.observed = self.observed.saturating_add(1);
+        self.sample();
+        Ok(())
+    }
+
+    fn retained_payloads(&self) -> usize {
+        self.inner.retained_payloads()
+    }
+
+    fn finish(mut self) -> usize {
+        self.sample();
+        self.peak
+    }
+}
+
 fn classify_evidence_windows(
     seams: &[RepoSeam],
     ordinals: &[usize],
@@ -3376,7 +3452,7 @@ fn classify_evidence_windows(
     // this recapture; `finish_evidence_pass` then recaptures before the
     // partial selection is returned (#12940).
     let mut evaluated = 0usize;
-    let mut peak_live = consumer.retained_payloads();
+    let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
         let window_seams = window
@@ -3386,21 +3462,17 @@ fn classify_evidence_windows(
         let evidence = pass.evidence_for(&window_seams);
         pass.clear_window_memos();
         cancellation::checkpoint()?;
-        peak_live = peak_live.max(window.len() + consumer.retained_payloads());
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
             return Err(
                 "review evidence window is incomplete; no complete guidance is available".into(),
             );
         }
-        let mut unobserved = window.len();
         for (ordinal, entry) in window.iter().copied().zip(classified) {
             if entry.seam.id() != seams[ordinal].id() {
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
-            unobserved -= 1;
-            peak_live = peak_live.max(unobserved + consumer.retained_payloads());
             #[cfg(test)]
             evaluation_probe::after_observe();
         }
@@ -3426,8 +3498,10 @@ fn classify_evidence_windows(
     }
     // Its own phase: `review_evidence_window` lines report evaluated and
     // retained counts, and readers of that phase parse every line for them.
-    // The peak counts the current window's unobserved payloads plus the
-    // consumer's retained ones; nothing else is buffered across windows.
+    // The peak is measured at the producer/consumer boundary (see
+    // `LivePayloadMeter`), not from this loop's window counts, so buffering
+    // windows anywhere between the two raises it (#4292).
+    let peak_live = consumer.finish();
     trace_latency_phase(
         "review_evidence_live",
         &format!("peak_live_payloads_{peak_live}_width_{window_size}"),
@@ -4710,6 +4784,19 @@ impl OwnedWorkspaceState {
     /// same check here, over the same file set and hash, before it is
     /// accepted. A moved source is refused exactly as on the cold path.
     fn verify_corpus_unchanged(&self) -> Result<(), String> {
+        if self.corpus_bytes_match_hash()? {
+            Ok(())
+        } else {
+            Err(format!(
+                "workspace Rust sources under {} changed during analysis; retry the run",
+                self.workspace_root.display()
+            ))
+        }
+    }
+
+    /// Whether every corpus file still reads as the bytes `files_content_hash`
+    /// names. A file that cannot be read is an error, as for the hashing read.
+    fn corpus_bytes_match_hash(&self) -> Result<bool, String> {
         let mut builder = FilesContentHashBuilder::new();
         for path in &self.files {
             cancellation::checkpoint()?;
@@ -4717,13 +4804,32 @@ impl OwnedWorkspaceState {
                 .map_err(|err| format!("read {} failed: {err}", path.display()))?;
             builder.push(path, &bytes);
         }
-        if builder.finish() == self.files_content_hash {
-            Ok(())
-        } else {
-            Err(format!(
-                "workspace Rust sources under {} changed during analysis; retry the run",
-                self.workspace_root.display()
-            ))
+        Ok(builder.finish() == self.files_content_hash)
+    }
+
+    /// Whether the corpus is still the one hashed into this state's key, so a
+    /// result computed from it may be stored under that key. Where discovery
+    /// took a stat signature (Unix, #3848) the signature must be unchanged:
+    /// its ctime also catches an edit that was undone before the walk ended.
+    /// Elsewhere the files are read again and must hash as before. A file
+    /// that can no longer be read counts as changed.
+    fn corpus_still_reads_as_hashed(
+        &self,
+        pre_read_fingerprint: Option<&str>,
+    ) -> Result<bool, String> {
+        match pre_read_fingerprint {
+            Some(before) => {
+                let after = corpus_fingerprint(&self.workspace_root, &self.files);
+                cancellation::checkpoint()?;
+                Ok(after.as_deref() == Some(before))
+            }
+            None => match self.corpus_bytes_match_hash() {
+                Ok(matches) => Ok(matches),
+                Err(_) => {
+                    cancellation::checkpoint()?;
+                    Ok(false)
+                }
+            },
         }
     }
 
