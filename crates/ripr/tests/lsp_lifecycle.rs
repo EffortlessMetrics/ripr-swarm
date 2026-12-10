@@ -163,6 +163,10 @@ struct LspSession {
     stdin: Option<ChildStdin>,
     events: Receiver<WireEvent>,
     next_id: u64,
+    /// Reply `null` to every server-to-client request as it is read, the way
+    /// an editor acknowledges `client/registerCapability`. Off by default:
+    /// most cases model a client that never answers.
+    answer_server_requests: bool,
 }
 
 impl LspSession {
@@ -227,6 +231,7 @@ impl LspSession {
             stdin: Some(stdin),
             events,
             next_id: 1,
+            answer_server_requests: false,
         })
     }
 
@@ -324,7 +329,16 @@ impl LspSession {
             .checked_duration_since(Instant::now())
             .ok_or_else(|| format!("timed out waiting {RESPONSE_TIMEOUT:?} for {waiting_for}"))?;
         match self.events.recv_timeout(remaining) {
-            Ok(WireEvent::Message(message)) => Ok(message),
+            Ok(WireEvent::Message(message)) => {
+                if self.answer_server_requests
+                    && message.get("method").is_some()
+                    && let Some(id) = message.get("id")
+                {
+                    let reply = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": null});
+                    self.send_frame(reply.to_string().as_bytes())?;
+                }
+                Ok(message)
+            }
             Ok(WireEvent::Failed(err)) => Err(format!(
                 "stdout framing failed while awaiting {waiting_for}: {err}"
             )),

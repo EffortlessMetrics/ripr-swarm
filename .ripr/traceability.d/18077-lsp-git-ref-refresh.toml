@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0143"
+tests = [
+  "crates/ripr/src/lsp/backend/git_ref_watch_tests.rs::a_commit_with_base_head_refreshes_through_the_loose_ref",
+  "crates/ripr/src/lsp/backend/git_ref_watch_tests.rs::a_linked_worktree_watches_its_own_head_and_the_common_refs",
+  "crates/ripr/src/lsp/backend/git_ref_watch_tests.rs::a_real_reftable_linked_worktree_watches_both_stacks",
+  "crates/ripr/src/lsp/backend/git_ref_watch_tests.rs::a_subdirectory_root_watches_the_repository_ref_stores",
+  "crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch",
+]
