@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0250"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::ava_like_credit_needs_the_ava_runner_and_a_plain_receiver",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

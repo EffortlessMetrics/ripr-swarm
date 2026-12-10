@@ -20258,7 +20258,6 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::match_object_with_a_scalar_literal_reads_unknown_while_containers_keep_their_grade",
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::match_object_scalar_names_its_own_limitation_and_withholds_the_packet",
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::ava_like_pins_a_listed_returned_field_only_in_an_ava_file",
-  "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::ava_like_credit_needs_the_ava_runner_and_a_plain_receiver",
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::line_writes_object_key_reads_only_key_positions",
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::listed_field_outside_rule_one_names_its_limitation",
   "crates/ripr/src/analysis/language/typescript/tests/getter_matcher_key_tests.rs::literal_key_of_to_match_object_on_the_receiver_credits_the_getter",
