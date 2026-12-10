@@ -2084,9 +2084,7 @@ impl PythonAdapter {
                 workspace_read
                     .sources
                     .iter()
-                    .filter(|(_, source)| {
-                        environment_default::environment_only_monkeypatch(source)
-                    })
+                    .filter(|(_, source)| environment_default::environment_only_monkeypatch(source))
                     .map(|(file, _)| file.as_path())
                     .collect()
             });

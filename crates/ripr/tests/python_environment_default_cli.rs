@@ -136,7 +136,9 @@ fn setattr_beside_the_related_test_keeps_the_abstention() -> Result<(), String> 
     );
     let (class, text) = Repo::create(&test, &[])?.finding()?;
     if class == "exposed" || text.contains("environment_default:") {
-        return Err(format!("a setattr writer must keep the limit; got {class}: {text}"));
+        return Err(format!(
+            "a setattr writer must keep the limit; got {class}: {text}"
+        ));
     }
     Ok(())
 }
@@ -150,7 +152,9 @@ fn fixture_passed_to_a_writing_helper_keeps_the_abstention() -> Result<(), Strin
     );
     let (class, text) = Repo::create(ABSENT_TEST, &[helper])?.finding()?;
     if class == "exposed" || text.contains("environment_default:") {
-        return Err(format!("a writing helper must keep the limit; got {class}: {text}"));
+        return Err(format!(
+            "a writing helper must keep the limit; got {class}: {text}"
+        ));
     }
     Ok(())
 }
@@ -158,15 +162,16 @@ fn fixture_passed_to_a_writing_helper_keeps_the_abstention() -> Result<(), Strin
 /// A plain attribute assignment in a file that also sets environment keys
 /// still counts as a write of the owner's name.
 #[test]
-fn attribute_assignment_in_an_environment_only_file_keeps_the_abstention() -> Result<(), String>
-{
+fn attribute_assignment_in_an_environment_only_file_keeps_the_abstention() -> Result<(), String> {
     let other = (
         "tests/test_more.py",
         "from idioms import env_fallback\n\n\ndef test_y(monkeypatch):\n    monkeypatch.setenv(\"CACHE_DIR\", \"x\")\n    env_fallback.cache_dir = lambda: \"/tmp/cache\"\n",
     );
     let (class, text) = Repo::create(ABSENT_TEST, &[other])?.finding()?;
     if class == "exposed" || text.contains("environment_default:") {
-        return Err(format!("an attribute write must keep the limit; got {class}: {text}"));
+        return Err(format!(
+            "an attribute write must keep the limit; got {class}: {text}"
+        ));
     }
     Ok(())
 }
