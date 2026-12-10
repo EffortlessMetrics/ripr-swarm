@@ -542,3 +542,23 @@ fn deferred_and_unavailable_states_have_distinct_strings() {
         ComponentState::Limited.as_str()
     );
 }
+
+/// #18061: the seam warning has no recovery field, and a stale-delta notice
+/// with two commit ids outruns the 240-character cut. The recovery leads so
+/// the cut cannot drop it.
+#[test]
+fn seam_warning_keeps_the_recovery_before_long_identities() {
+    let commit = "a".repeat(40);
+    let warning = format!(
+        "canonical delta target/ripr/pr/canonical-delta.json ignored: it records head {commit} (base {commit}); this run analyzes head {commit}; regenerate it"
+    );
+    let bounded = super::bounded_message_with_recovery(
+        crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+        &warning,
+    );
+    assert!(bounded.chars().count() <= 240, "{bounded}");
+    assert!(
+        bounded.starts_with(crate::app::causal_projection::CANONICAL_DELTA_RECOVERY),
+        "{bounded}"
+    );
+}

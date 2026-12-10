@@ -129,13 +129,13 @@ pub(crate) fn canonical_delta_subject_mismatch(
         (Some(head), None) => format!("head {head} (no base commit)"),
         (None, _) => "no head commit".to_string(),
     };
-    // The repair leads: editor surfaces cut the message at 240 characters,
-    // and two commit ids alone are 80 of them.
+    // Identities lead; surfaces with a separate recovery field show the
+    // repair there, and the seam warning puts its recovery first.
     let ignored = format!("canonical delta {DEFAULT_CANONICAL_DELTA} ignored");
-    let short_repair = "regenerate it with `ripr pr-evidence --canonical-delta` (add `--base <rev>` if no default base resolves) or delete it";
+    let short_repair = "regenerate it with `ripr pr-evidence --canonical-delta` (add `--base <rev>` if no default base resolves), or delete it";
     let Some(subject) = subject else {
         return Some(format!(
-            "{ignored} ({short_repair}): it records {recorded}; this run's own base/head commit could not be resolved"
+            "{ignored}: it records {recorded}; this run's own base/head commit could not be resolved; {short_repair}"
         ));
     };
     let head_matches = recorded_head == Some(subject.head_commit.as_str());
@@ -150,13 +150,13 @@ pub(crate) fn canonical_delta_subject_mismatch(
     // compares against the default base and would be ignored again.
     let repair = match &subject.base_commit {
         Some(base) => format!(
-            "regenerate it with `ripr pr-evidence --canonical-delta --base {base} --head {}` or delete it",
+            "regenerate it with `ripr pr-evidence --canonical-delta --base {base} --head {}`, or delete it",
             subject.head_commit
         ),
         None => short_repair.to_string(),
     };
     Some(format!(
-        "{ignored} ({repair}): it records {recorded}; this run analyzes {}",
+        "{ignored}: it records {recorded}; this run analyzes {}; {repair}",
         subject.describe()
     ))
 }

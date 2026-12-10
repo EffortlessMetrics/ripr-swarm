@@ -8387,7 +8387,10 @@ impl Backend {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        super::component_outcome::bounded_message(&warning),
+                        super::component_outcome::bounded_message_with_recovery(
+                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+                            &warning,
+                        ),
                     )
                     .await;
             }
