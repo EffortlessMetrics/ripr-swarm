@@ -2587,7 +2587,23 @@ pub(crate) fn doctor_python_pytest_check_isolated() -> (DoctorStatus, String) {
     let _removed = std::fs::remove_dir(&dir);
     match (status, evidence.is_empty()) {
         (DoctorStatus::Pass, true) => (status, "pytest importable by `python -m pytest`".into()),
+        (DoctorStatus::Fail, _) => (status, pytest_probe_failure_evidence(evidence)),
         _ => (status, evidence),
+    }
+}
+
+/// Plain evidence for a failed pytest probe. The probe imports pytest rather
+/// than running `--version`, so the shared "`--version` failed" wording
+/// misleads; a missing module is the common first-run case and is named as
+/// such. Other failures keep the producer evidence.
+fn pytest_probe_failure_evidence(evidence: String) -> String {
+    if evidence.contains("No module named 'pytest'") || evidence.contains("No module named pytest")
+    {
+        "pytest is not installed for PATH `python`, so the printed verify command \
+         (`python -m pytest ...`) cannot run (No module named 'pytest')"
+            .to_string()
+    } else {
+        evidence
     }
 }
 
@@ -2912,7 +2928,14 @@ fn doctor_exit_failure_evidence(tool: &str, output: &std::process::Output) -> St
         .map(str::trim)
         .filter(|line| !line.is_empty());
     let first = lines.clone().next();
-    match lines.find(|line| line.starts_with("error:")).or(first) {
+    // A Python traceback's first line says nothing; its last line names the
+    // exception (`ModuleNotFoundError: No module named 'pytest'`).
+    let cause = if first.is_some_and(|line| line.starts_with("Traceback (most recent call last)")) {
+        lines.clone().next_back()
+    } else {
+        lines.find(|line| line.starts_with("error:")).or(first)
+    };
+    match cause {
         Some(line) => format!("{tool} --version failed ({}): {line}", output.status),
         None => format!("{tool} --version failed ({})", output.status),
     }
