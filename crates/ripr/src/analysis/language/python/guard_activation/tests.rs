@@ -148,7 +148,7 @@ fn walk_guards_never_bridges_unrelated_headers_into_a_chain() -> Result<(), Stri
     // directly with a parsed dummy owner instead of through the AST.
     let owner = quote_owner("def quote(total):\n    return total\n")?;
     let chain = |source: &str, else_index: usize| {
-        let lines: Vec<&str> = source.lines().collect();
+        let lines = super::super::line_index::line_index(source);
         else_chain_conditions(&lines, else_index, owner.start_line)
     };
     // Blank lines and comments between arms belong to the chain.
@@ -232,7 +232,7 @@ fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), Str
     let owner = quote_owner("def quote(total):\n    return total\n")?;
     // for/else after an `if`: the `for` header line is masked string text.
     let source = "def quote(total):\n    if total > 1:\n        y = 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        pass\n    else:\n        return 3\n";
-    let lines: Vec<&str> = source.lines().collect();
+    let lines = super::super::line_index::line_index(source);
     assert_eq!(else_chain_conditions(&lines, 6, owner.start_line), None);
     // Line 8 is the `return 3` inside the loop's `else`; line 7 is the
     // `else:` itself.
@@ -240,7 +240,7 @@ fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), Str
     // Control: a plain `if`/`else` chain is still read.
     let plain =
         "def quote(total):\n    if total > 1:\n        return 1\n    else:\n        return 3\n";
-    let lines: Vec<&str> = plain.lines().collect();
+    let lines = super::super::line_index::line_index(plain);
     assert!(else_chain_conditions(&lines, 3, owner.start_line).is_some());
     // A loop body under a string-opening header is not under the `if`.
     let body = "def quote(total):\n    if total > 1:\n        return 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        return 2\n";

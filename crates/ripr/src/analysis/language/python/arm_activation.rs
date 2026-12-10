@@ -190,32 +190,35 @@ fn observed_subject_values(subject: &str, rows: &[CallRow]) -> Vec<String> {
 /// before it. None when the line is not a direct arm body line, the subject
 /// is not a bare name, or the nesting cannot be read.
 fn match_arm(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Option<MatchArm> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
     let changed_index = changed_line.checked_sub(1)?;
-    let changed = lines.get(changed_index)?;
+    let changed = lines.line(changed_index)?;
     if owner.start_line == 0 || changed.trim().is_empty() {
         return None;
     }
-    let body_indent = leading_whitespace(changed);
+    let body_indent = lines.indent(changed_index)?;
     // The nearest preceding line that is less indented opens the changed
     // line's block; it must be the `case` header.
     let case_index = (owner.start_line..changed_index).rev().find(|index| {
-        let raw = lines[*index];
-        !raw.trim().is_empty()
-            && !raw.trim_start().starts_with('#')
-            && leading_whitespace(raw) < body_indent
+        lines.line(*index).is_some_and(|raw| {
+            !raw.trim().is_empty()
+                && !raw.trim_start().starts_with('#')
+                && lines
+                    .indent(*index)
+                    .is_some_and(|indent| indent < body_indent)
+        })
     })?;
-    let case_indent = leading_whitespace(lines[case_index]);
-    let pattern = case_pattern(lines[case_index])?;
+    let case_indent = lines.indent(case_index)?;
+    let pattern = case_pattern(lines.line(case_index)?)?;
     let mut earlier = Vec::new();
     let mut header_index = None;
     for index in (owner.start_line..case_index).rev() {
-        let raw = lines[index];
+        let raw = lines.line(index)?;
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
+        let indent = lines.indent(index)?;
         if indent > case_indent {
             continue;
         }
@@ -227,7 +230,8 @@ fn match_arm(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Op
         break;
     }
     let header_index = header_index?;
-    let subject = lines[header_index]
+    let subject = lines
+        .line(header_index)?
         .trim()
         .strip_prefix("match ")?
         .trim_end()
