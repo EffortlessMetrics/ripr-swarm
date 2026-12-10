@@ -644,10 +644,15 @@ fn validate_test_covered_by_recorded(
 ) -> Result<Vec<TestCoverageObservation>, String> {
     let host = FilePolicyHost::current()?;
     // Only local precommit supplies a resolver and a bounded build-job cap.
-    let envs = match in_source {
+    let cap: &[(&str, &str)] = match in_source {
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
+    // A partial lib-test build (#17707) would list only some areas' tests;
+    // an empty value is the ordinary build, whatever the caller exported.
+    let mut envs = cap.to_vec();
+    envs.push(("RIPR_LIB_TEST_AREAS", ""));
+    let envs = envs.as_slice();
     validate_test_covered_by_resolved_with(
         path,
         commands,

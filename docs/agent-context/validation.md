@@ -181,6 +181,56 @@ In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
+### Lib unit tests on a small host
+
+The `ripr` lib test target is one rustc unit that peaks near 14 GB, so a 15 GB
+container cannot build it whole without help (#12726, #17707). Two routes fit.
+
+**One area, no swap (fastest).** Name the area you changed in
+`RIPR_LIB_TEST_AREAS`. The build then compiles the library, the shared test
+helpers and only that area's test modules:
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib -- lsp::
+RIPR_LIB_TEST_AREAS=analysis::language::python,output CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+A value is a module path. It selects every area inside it (`analysis` selects
+all `analysis::..` areas, which may not fit) or the area containing it
+(`lsp::diagnostics` selects `lsp`). An area is a test file's module path cut to
+one segment, two under `analysis` and three under `analysis::language` and
+`analysis::classify`. `none` builds only the shared helpers. An unknown value
+is a build error. Cargo prints a `partial lib tests` warning on every such
+build: it is focused proof of the named areas, not the whole lib suite, which
+still runs unset in hosted CI and the merge queue. Changing the variable
+rebuilds only `ripr`, not its dependencies.
+
+**Whole suite, with swap.** For the full lib suite, or a step that builds it
+(`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
+first. It uses 8 GB of the session's disk allowance, and it does not survive a
+session restart (run `swapon /swapfile` again):
+
+```bash
+fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+Measured on a 4-core, 15 GB container at `-j1`, warm dependencies:
+
+| Build | rustc peak | Build time | Tests |
+| --- | --- | --- | --- |
+| whole target, no swap | stopped at 13.1 GB | (killed) | none |
+| whole target, 8 GB swap | 13.9 GB, about 2.3 GB swapped | about 7 min | 22,414 in about 3.5 min |
+| one area (`output`, the largest) | 10.1 GB | about 4 min | 3,428 in 8 s |
+| shared helpers only (`none`) | 8.8 GB | about 3.5 min | 1,963 |
+
+Give a new `#[cfg(test)]` module file its area gate as its first line. Without
+it the file still compiles, but in every partial build, so it adds memory to
+all of them. `cargo xtask check-architecture` prints a note with the exact line
+for each ungated file. It refuses a gate with the wrong area, and a gate on a
+file that is not a test module. A helper that other areas use goes in
+`policy/lib-test-area-shared.txt` instead.
+
 ### Local mirror of the required hosted gate
 
 Hosted CI is requested late (merge-ready), so the coding session carries the

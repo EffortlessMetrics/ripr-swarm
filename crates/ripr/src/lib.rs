@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    ripr_lib_tests,
+    allow(
+        unused_imports,
+        dead_code,
+        unused_macros,
+        reason = "a partial lib-test build (RIPR_LIB_TEST_AREAS, #17707) leaves out test modules, so test-only helpers they use look unused there"
+    )
+)]
 #![cfg_attr(not(test), deny(missing_docs))]
 //! `ripr` is a static RIPR mutation-exposure analyzer for Rust workspaces.
 //!
