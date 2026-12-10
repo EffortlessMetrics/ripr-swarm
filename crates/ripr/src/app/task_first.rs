@@ -4325,6 +4325,7 @@ pub(crate) fn non_rust_repair_guidance(
         // by-hand route that `check` cannot back. `root` is the real path:
         // `root_display` is shell-quoted for the message only.
         let mut names: Vec<&str> = Vec::new();
+        let mut build_steps = String::new();
         if crate::domain::rust_markers_at(root) {
             names.push("rust");
         }
@@ -4337,6 +4338,11 @@ pub(crate) fn non_rust_repair_guidance(
             };
             if !names.contains(&wire) {
                 names.push(wire);
+                if let Some(notice) = crate::domain::LanguageId::from_wire(wire)
+                    .and_then(crate::domain::LanguageId::unavailable_adapter_notice)
+                {
+                    build_steps.push_str(&format!("\nMissing adapter: {notice}"));
+                }
             }
         }
         let toml = crate::domain::format_languages_enabled_toml(&names);
@@ -4346,7 +4352,7 @@ pub(crate) fn non_rust_repair_guidance(
             .collect::<Vec<_>>()
             .join(" and ");
         return format!(
-            "the changed code under {root_display} is {languages}, and ripr did not analyze it: the adapter is not enabled here, so there is no gap to repair, and finding nothing is not a clean result. To analyze it, add this to ripr.toml and rerun `ripr check --root {root_display}`:\n\n[languages]\n{toml}"
+            "the changed code under {root_display} is {languages}, and ripr did not analyze it: the adapter is not enabled here, so there is no gap to repair, and finding nothing is not a clean result.{build_steps} To analyze it, add this to ripr.toml and rerun `ripr check --root {root_display}`:\n\n[languages]\n{toml}"
         );
     }
     let languages = changed
