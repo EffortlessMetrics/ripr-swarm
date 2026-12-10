@@ -1,0 +1,16 @@
+# A changed trait default gets no direct owner credit from a call that reaches
+# an override through an annotated `Box<Override>` or `Box<_>`, a std-path or
+# turbofish constructor, `Rc::new`, a block initializer, a moved or borrowed
+# local, `<dyn Trait>::method(&*s)`, `Trait::method(s.as_ref())` or
+# `Trait::method(&*v[0])`; the same spellings on a type that keeps the
+# default keep their credit (#15752).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::further_receiver_spellings_of_an_override_run_it",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::further_receiver_spellings_of_a_default_type_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs",
+]

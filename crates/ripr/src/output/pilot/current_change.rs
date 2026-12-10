@@ -1,7 +1,7 @@
 //! The current change, as pilot sees it.
 //!
-//! Pilot ranks seams across the whole repository. A developer who just ran
-//! `ripr check` on a branch reads pilot's top recommendation as the next step
+//! Pilot ranks seams across the disclosed repository scope. A developer who
+//! just ran `ripr check` on a branch reads pilot's top recommendation as the next step
 //! for that change, so pilot names whether the recommendation is part of it
 //! and ranks seams on changed lines first. The diff itself comes from the
 //! shared diff loaders (selected in the pilot CLI adapter: base against the
@@ -42,7 +42,7 @@ impl PilotScopeLimitation {
 pub(crate) enum PilotCurrentChange {
     /// The current-change diff is non-empty.
     Changed {
-        root: PathBuf,
+        root: Box<Path>,
         /// The base the diff was taken against, when the loader reported one.
         base: Option<String>,
         /// Root-relative path (slash separated) to changed new-side lines.
@@ -127,7 +127,7 @@ impl PilotCurrentChange {
             entry.extend(file.removed_lines.iter().map(|line| line.new_side_line));
         }
         Self::Changed {
-            root: root.to_path_buf(),
+            root: Box::from(root),
             base,
             lines,
             working_tree: false,

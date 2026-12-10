@@ -31,7 +31,7 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -43,11 +43,16 @@ def fixture(docs=False, extension=False):
                                           sha=SHA, ref=f"refs/heads/{branch}") for name in
                                      ("rust-gates.yml", "rust-test-shards.yml", "vscode-e2e.yml")])
     outcomes = {
-        "Route Ripr Rust Small": "success", "Detect Docs-Only Surface": "success",
-        "Admit PR Candidate": "success", "vscode surface": "success", RESULT: "success",
-        "Ripr Rust Small on CX43": "skipped", "Ripr Rust Small on CPX42": "skipped",
-        "Ripr Rust Small on CX53": "skipped", "Ripr Docs Gate": "success" if docs else "skipped",
+        "Detect Docs-Only Surface": "success", "Admit PR Candidate": "success",
+        "vscode surface": "success", RESULT: "success",
+        "Ripr Docs Gate": "success" if docs else "skipped",
     }
+    if failure_stops:
+        outcomes.update({"Stop the merge group after a hosted gate failure": "skipped",
+                         "Stop the merge group after a hosted test failure": "skipped"})
+    if legacy:
+        outcomes.update({"Route Ripr Rust Small": "success", "Ripr Rust Small on CX43": "skipped",
+                         "Ripr Rust Small on CPX42": "skipped", "Ripr Rust Small on CX53": "skipped"})
     outcomes["vscode extension e2e / vscode" if extension else "vscode extension e2e"] = "success" if extension else "skipped"
     if docs:
         outcomes.update({"Ripr Rust Small on GitHub Hosted": "skipped", PREFIX: "skipped"})
@@ -166,6 +171,62 @@ class MainQualificationTests(unittest.TestCase):
                     self.assertEqual("green", result["verdict"], result)
                     self.assertEqual((RUN, ATTEMPT, SHA), (result["run_id"], result["run_attempt"], result["sha"]))
                     self.assertEqual([MAIN, RUNS, RUN_PATH, JOBS, CHECKS, RUN_PATH, RUNS, MAIN], api.calls)
+
+    def test_green_failure_stops_must_be_the_complete_skipped_pair(self):
+        for docs in (False, True):
+            facts = fixture(docs=docs, failure_stops=True)
+            self.assertEqual(self.observe(facts)["verdict"], "green")
+        for name in ("Stop the merge group after a hosted gate failure",
+                     "Stop the merge group after a hosted test failure"):
+            for conclusion in ("success", "failure", "cancelled"):
+                with self.subTest(name=name, conclusion=conclusion):
+                    facts = fixture(failure_stops=True)
+                    job(facts, name)["conclusion"] = conclusion
+                    self.unknown(facts)
+            facts = fixture(failure_stops=True)
+            jobs = facts[JOBS]
+            jobs["jobs"].remove(job(facts, name))
+            jobs["total_count"] -= 1
+            self.unknown(facts)
+
+    def test_skipped_stops_do_not_admit_other_roster_changes(self):
+        for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
+            facts = fixture(failure_stops=True)
+            job(facts, "Stop the merge group after a hosted gate failure")["name"] = replacement
+            self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, f"{PREFIX} / Rust tests shard 2 of 2"))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
+
+    def test_complete_historical_layout_remains_observable(self):
+        for docs in (False, True):
+            for extension in (False, True):
+                with self.subTest(docs=docs, extension=extension):
+                    result = self.observe(fixture(docs, extension, legacy=True))
+                    self.assertEqual("green", result["verdict"], result)
+
+    def test_retired_private_route_cannot_coexist_with_hosted_failure_stops(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.unknown(fixture(docs=docs, legacy=True, failure_stops=True))
+
+    def test_partial_historical_layout_cannot_supply_current_proof(self):
+        retired = ("Route Ripr Rust Small", "Ripr Rust Small on CX43",
+                   "Ripr Rust Small on CPX42", "Ripr Rust Small on CX53")
+        for missing in retired:
+            with self.subTest(missing=missing):
+                facts = fixture(legacy=True)
+                facts[JOBS]["jobs"] = [row for row in facts[JOBS]["jobs"] if row["name"] != missing]
+                facts[JOBS]["total_count"] -= 1
+                self.unknown(facts)
+        for name in retired:
+            for conclusion in ("success", "skipped"):
+                if conclusion == ("success" if name == retired[0] else "skipped"):
+                    continue
+                facts = fixture(legacy=True)
+                job(facts, name)["conclusion"] = conclusion
+                self.unknown(facts)
 
     def test_no_landed_correspondence_never_selects_a_nearby_success_or_failure(self):
         facts = fixture()
@@ -289,7 +350,7 @@ class MainQualificationTests(unittest.TestCase):
         facts = fixture()
         job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["name"] = f"{PREFIX} / Rust tests shard 2 of 4"
         self.unknown(facts)
-        facts = fixture()
+        facts = fixture(legacy=True)
         job(facts, "Ripr Rust Small on CX43")["conclusion"] = "success"
         self.unknown(facts)
 

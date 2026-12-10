@@ -41,6 +41,9 @@ inputs:
     default: ''
 
 outputs:
+  native_admission_generation:
+    description: 'Protected-base capability for native H admission; absent on pre-cutover trusted bundles'
+    value: ${{ steps.admit.outputs.native_admission_generation }}
   status:
     description: 'admitted, not_applicable, self_test_pass, or refused'
     value: ${{ steps.admit.outputs.status }}
@@ -161,7 +164,7 @@ runs:
         python3 "$action_root/release_cut_admission.py" --self-test
         # Generated declarations must name data files only (see docs/CI.md).
         python3 "$action_root/candidate_admission.py" --check-attributes "${GITHUB_WORKSPACE}/.gitattributes" \
-          || refuse_early "generated_declaration_invalid" "a linguist-generated declaration in .gitattributes is outside the declarable generated shapes in candidate_admission.py"
+          || refuse_early "generated_declaration_invalid" "a linguist-generated declaration in .gitattributes is outside the declarable generated shapes in candidate_admission.py; remove it, or add the exact data-only family and producer there, then rerun candidate_admission.py --check-attributes on the updated file"
 
         validate_candidate_result() {
           local file="$1" rc="$2" allowed="$3"
@@ -411,6 +414,10 @@ runs:
           echo "history_sync_detail=$sync_detail"
           echo "history_sync_source=$sync_source"
           echo "history_sync_destination_base=$sync_base"
+          # #14500: only the hash-verified bundle from P's first parent (or
+          # G's base) advertises this generation. The enabling PR therefore
+          # retains full H qualification until this bundle lands on main.
+          echo "native_admission_generation=native-h-admission-v1"
         } >> "$GITHUB_OUTPUT"
         {
           echo "### PR candidate admission"

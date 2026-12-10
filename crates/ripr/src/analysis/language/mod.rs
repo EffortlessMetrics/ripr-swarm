@@ -36,14 +36,13 @@ pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape}
 #[cfg(feature = "lang-typescript")]
 mod typescript;
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::TypeScriptFileFactStore;
+pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
-    RepoFileAccounting,
 };
 #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) use adapter::{RepoCapFired, RepoLimitingStage};
+pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{

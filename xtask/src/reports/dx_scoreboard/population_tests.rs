@@ -66,6 +66,43 @@ fn report_config(
 }
 
 #[test]
+fn exact_rate_regression_is_visible_when_the_display_rates_match() -> Result<(), String> {
+    let mut config = config()?;
+    config.metric[0].regression_floor = 0.0;
+    let rate = |n| {
+        let mut p = cases(1, 0);
+        p.rate = "contradiction_rate".to_string();
+        p.cases[0].numerator = n;
+        p.cases[0].denominator = 100_000;
+        p
+    };
+    for n in [0, 1, 2] {
+        let report = report_config(config.clone(), rate(1), rate(n))?;
+        let regressions = report["gate"]["regressions"]
+            .as_array()
+            .ok_or("missing regressions")?;
+        if n < 2 {
+            assert!(regressions.is_empty());
+            assert_eq!(report["gate"]["status"], "pass");
+            continue;
+        }
+        assert_eq!(report["gate"]["status"], "fail");
+        assert_eq!(regressions.len(), 1);
+        let entry = &regressions[0];
+        assert!(entry.get("baseline").is_none() && entry.get("current").is_none());
+        assert_eq!(
+            entry["reason"],
+            "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
+        );
+        assert!(
+            render_markdown(&report)
+                .contains("1/100000 → 2/100000 **regressed** (allowed worsening 0.0)")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn added_abstentions_do_not_regress_unchanged_common_cases() -> Result<(), String> {
     let mut current = cases(8, 1);
     for case in &mut current.cases[4..] {
@@ -159,7 +196,9 @@ fn actual_recorded_retained_58_to_74_still_fails() -> Result<(), String> {
     assert_eq!(report["gate"]["regressions"][0]["current"], json!(0.3645));
     assert!(
         render_markdown(&report)
-            .contains("common 203 cases: 58/203 → 74/203 **regressed**; added 162 (55/162)")
+            .contains(
+                "common 203 cases: 58/203 → 74/203 **regressed** (allowed worsening 0.02); added 162 (55/162)"
+            )
     );
     assert!(gate_failure_message(&report).contains("baseline 0.2857 -> current 0.3645"));
     Ok(())
@@ -1680,6 +1719,32 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         assert_eq!(population.rate, "avoidable_abstention_rate");
         let (numerator, denominator) = population.totals()?;
         assert!(numerator > 0 && numerator < denominator);
+    }
+    // #16641 restored the hosted workload identity of the measured corpus rows
+    // after the witness snapshot. Admit those fields against the configured
+    // pins, then remove exactly them; id, sha, status and url still match the
+    // immutable #7552 witness byte for byte.
+    let config = load_config(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(DEFAULT_CONFIG),
+    )?;
+    workloads::check_committed_corpus(&live, &config)?;
+    let rows = live["corpus"].as_array_mut().ok_or("corpus missing")?;
+    let originals = witness["corpus"]
+        .as_array()
+        .ok_or("witness corpus missing")?;
+    assert_eq!(rows.len(), originals.len(), "corpus rows");
+    for (row, original) in rows.iter_mut().zip(originals) {
+        let id = row["id"].clone();
+        let row = row.as_object_mut().ok_or("corpus row is not an object")?;
+        for key in ["base", "expected_partial", "language"] {
+            assert!(
+                original.get(key).is_none(),
+                "witness {id} already has {key}"
+            );
+            assert!(row.remove(key).is_some(), "{id} lacks restored {key}");
+        }
     }
     assert_eq!(live, witness);
     assert_eq!(

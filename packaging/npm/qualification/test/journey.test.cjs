@@ -298,7 +298,7 @@ test("live journey installs the real ripr payload through the isolated registry"
   const checkNames = log.checks.map((item) => item.name);
   for (const required of ["typescript_check_nonzero_subject", "continuation_new_process_foreign_cwd_offline",
     "control_missing_optional_package", "control_wrong_native_version", "control_foreign_target_native",
-    "reinstall_from_lockfile_offline", "registry_teardown", "tool_identities"]) {
+    "control_empty_native_executable", "reinstall_from_lockfile_offline", "registry_teardown", "tool_identities"]) {
     assert.ok(checkNames.includes(required), `${required} must run`);
   }
 });

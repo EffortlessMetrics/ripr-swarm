@@ -74,7 +74,7 @@ impl Fixture {
         git_bytes(&fixture.source, &["init", "-q"])?;
         git_bytes(&fixture.source, &["config", "core.autocrlf", "false"])?;
         let args = ["generate-lockfile", "--offline"].map(str::to_string);
-        command("cargo", &args, &fixture.source, MANIFEST_BYTES)?;
+        command("cargo", &args, &fixture.source, MANIFEST_BYTES, &[])?;
         git_bytes(&fixture.source, &["add", "-A"])?;
         git_bytes(
             &fixture.source,
@@ -102,6 +102,11 @@ impl Fixture {
                 fixture.stage.to_str().ok_or("stage UTF-8")?,
             ],
         )?;
+        // `-c` before `clone` configures that one process only. The stage's own later
+        // `reset --hard` must keep committed bytes as well: under a host
+        // `core.autocrlf=true` (Git for Windows' default) it would rewrite every
+        // changed manifest with CRLF (#17052).
+        git_bytes(&fixture.stage, &["config", "core.autocrlf", "false"])?;
         let args = [
             "package",
             "--target-dir",
@@ -115,7 +120,7 @@ impl Fixture {
             "release-demo",
         ]
         .map(str::to_string);
-        command("cargo", &args, &fixture.stage, 4 * MANIFEST_BYTES)?;
+        command("cargo", &args, &fixture.stage, 4 * MANIFEST_BYTES, &[])?;
         std::fs::create_dir(&fixture.packages).map_err(|error| error.to_string())?;
         for name in ["protocol-wire", "release-demo"] {
             let filename = format!("{name}-0.7.3.crate");

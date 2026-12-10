@@ -28,9 +28,6 @@ impl Repo {
         repo.write("src/lib.rs", old_src)?;
         repo.write("tests/t.rs", test)?;
         repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
-        repo.git(&["config", "user.email", "t@example.com"])?;
-        repo.git(&["config", "user.name", "t"])?;
-        repo.git(&["config", "commit.gpgSign", "false"])?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "base"])?;
         repo.write("src/lib.rs", new_src)?;
@@ -45,6 +42,14 @@ impl Repo {
     fn git(&self, args: &[&str]) -> Result<(), String> {
         let output = Command::new("git")
             .current_dir(&self.0)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgSign=false",
+            ])
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
@@ -128,7 +133,7 @@ fn assert_repair_ready(case: &str, old_src: &str, new_src: &str, test: &str) -> 
     assert!(ok, "{case}: repair must start:\n{repair}");
     assert!(repair.contains("Ready to repair."), "{case}: {repair}");
     assert!(
-        repair.contains("edit one test file: tests/t.rs"),
+        repair.contains("to tests/t.rs; leave production code and existing tests unchanged"),
         "{case}: repair must name the test edit target:\n{repair}"
     );
     assert!(!repair.contains("producer-owned"), "{case}: {repair}");
@@ -178,7 +183,8 @@ fn err_variant_with_is_err_assert_reaches_repair() -> Result<(), String> {
     let (ok, repair) = repo.repair_text(&[&seam])?;
     assert!(ok, "{repair}");
     assert!(
-        repair.contains("Ready to repair.") && repair.contains("edit one test file: tests/t.rs"),
+        repair.contains("Ready to repair.")
+            && repair.contains("to tests/t.rs; leave production code and existing tests unchanged"),
         "{repair}"
     );
     Ok(())
@@ -1761,7 +1767,9 @@ fn long_literal_gap_round_trips_through_explain_repair_and_receipt() -> Result<(
         );
         let (ready, repair) = repo.repair_text(&[gap])?;
         assert!(
-            ready && repair.contains("edit one test file: tests/t.rs"),
+            ready
+                && repair
+                    .contains("to tests/t.rs; leave production code and existing tests unchanged"),
             "{repair}"
         );
         if literal.len() == 30_000 {

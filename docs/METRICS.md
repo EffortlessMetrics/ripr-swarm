@@ -186,9 +186,11 @@ stays off the bar even when the rounded value equals the target, and partially
 measured passes are counted and marked. Failed,
 incomplete and not-measured metrics are listed by board and never count as at
 the bar; an unreadable old receipt is skipped with a warning. The
-page is in the run's job summary and the `dx-trend` artifact; receipts
-accumulate in the `dx-trend-receipts` artifact (newest 120 kept). It adds no
-gate.
+Markdown page appears in the run's job summary. Maintainers have 14 days to
+retrieve that night's Markdown and JSON pages from the `dx-trend` artifact.
+If an investigation needs the original page for longer, retain it with its run
+identity before expiry. Each nightly reads the separate `dx-trend-receipts`
+artifact for history (newest 120 receipts kept). The trend adds no gate.
 
 ## Current Baseline
 
