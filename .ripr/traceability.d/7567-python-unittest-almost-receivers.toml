@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::assert_almost_equal_at_its_default_tolerance_pins_the_value",
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::almost_equal_requires_the_used_testcase_root_and_an_unrebound_instance",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/oracles.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0245"
+fixtures = [
+  "fixtures/python-verdict-corpus/cases/py-almost-instance-cls.json",
+  "fixtures/python-verdict-corpus/cases/py-almost-instance-super.json",
+  "fixtures/python-verdict-corpus/cases/py-almost-unbound-class.json",
+]

@@ -1226,9 +1226,27 @@ the rule; ripr still reports only what the static shape shows.
     Decision 6 accepts for `pytest.approx`, whose default relative
     tolerance of `1e-6` is coarser. A literal `None` in either position
     counts as absent, since `unittest` then uses the default. The
-    receiver must be `self`: `checks.assertAlmostEqual(...)` may be a
-    project helper with its own tolerance, so it stays unrecorded, and
-    `assertNotAlmostEqual` stays unrecorded.
+    call must use a bound instance method of a directly imported stock
+    `unittest.TestCase`. An undecorated test's instance argument can be
+    called `self` or `cls`; zero-argument `super()` on that instance also
+    binds the method. A classmethod receives the class and leaves the
+    inherited assertion unbound. An undefined receiver, an arbitrary helper,
+    a replaced method, or a class or function whose binding cannot be
+    established receives no rule-12 credit (#7567). The class may define
+    setup and teardown hooks, helper methods and plain class attributes,
+    which leave the bound assertion unchanged. Credit is withheld when the
+    class is not a top-level class whose single base is that stock
+    `TestCase`, when another local class subclasses it, when the test
+    method carries a decorator other than `unittest.skip`, `skipIf` or
+    `skipUnless` (whether such a test runs is read separately), for a test
+    inherited from a mixin, and when any
+    class statement defines or assigns `assertAlmostEqual`, `fail`,
+    `failureException`, `run`, `debug`, `__call__`, `__class__`,
+    `__getattr__`, `__getattribute__`, `__init_subclass__`, `__new__` or
+    `_callTestMethod`, writes through `setattr` or `__dict__`, or is a
+    statement other than a method, a plain name assignment, a constant
+    expression or `pass`. These limits withhold credit; they never award
+    it. `assertNotAlmostEqual` stays unrecorded.
 13. **The callable of an exception assertion is called.** In a call
     statement whose last segment is `assertRaises` or `assertRaisesRegex`,
     or `raises` read as `pytest.raises`, the positional argument right
