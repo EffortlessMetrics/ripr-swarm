@@ -563,9 +563,12 @@ unless stated. Output lists `file:line` in final order. "today" is main
   and `repair_ineligibility_reason_tokens_are_pinned`.
 - Added by #18941, `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_json_row_reads_configured_off_beside_a_null_command`,
-  `pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off` and
+  `pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off`,
   `pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap`
-  and `pilot_surfaces_rank_with_the_context_configuration`.
+  and `pilot_surfaces_rank_with_the_context_configuration`; and, through the
+  built binary, `crates/ripr/tests/pilot_configured_off_start.rs`:
+  `pilot_offers_no_repair_start_for_a_class_the_configuration_turns_off` and
+  `pilot_offers_no_repair_start_for_a_file_an_override_turns_off`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 
