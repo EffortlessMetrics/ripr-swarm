@@ -8,6 +8,54 @@ use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
+/// One owner source's tokens, each with its exclusive end and 0-based line,
+/// up to the first lexical error. Changed lines in one large function query
+/// the same source once per line; lexing it each time made those diffs
+/// quadratic in lexer work (#16443). The flag records that the lexer failed
+/// after the last kept token, so a query that reaches it still refuses.
+struct LexedSource {
+    source: String,
+    starts: Vec<usize>,
+    tokens: Vec<(Tok, usize, usize, usize)>,
+    lex_error: bool,
+}
+
+impl LexedSource {
+    fn new(source: &str) -> Self {
+        #[cfg(test)]
+        PREFIX_LEXES.with(|count| count.set(count.get() + 1));
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        let text = SourceText::new(source);
+        let mut tokens = Vec::new();
+        let mut lex_error = false;
+        for result in lex(source, Mode::Module) {
+            let Ok((token, range)) = result else {
+                lex_error = true;
+                break;
+            };
+            let start = usize::from(range.start());
+            let line = text.line_for_offset(start);
+            tokens.push((token, start, usize::from(range.end()), line));
+        }
+        Self {
+            source: source.to_owned(),
+            starts,
+            tokens,
+            lex_error,
+        }
+    }
+}
+
+// Keep only the last source's lexical tokens, never a per-line decision: each
+// query still applies its own prefix stop, blockers and parameter writes.
+thread_local! {
+    static LAST_LEXED: std::cell::RefCell<Option<LexedSource>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    pub(super) static PREFIX_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Last significant byte on each physical prefix line. Interior string lines
 /// and comment-only lines have no entry. Unknown execution/binding syntax
 /// refuses only the new guarded-write credit, leaving direct writes unchanged.
@@ -16,21 +64,34 @@ pub(super) fn safe_prefix_line_ends(
     source: &str,
     changed_index: usize,
 ) -> Option<Vec<Option<usize>>> {
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
-        .collect();
+    LAST_LEXED.with_borrow_mut(|last| {
+        let lexed = match last {
+            Some(lexed) if lexed.source == source => lexed,
+            _ => last.insert(LexedSource::new(source)),
+        };
+        prefix_line_ends(owner, lexed, changed_index)
+    })
+}
+
+fn prefix_line_ends(
+    owner: &PythonOwner,
+    lexed: &LexedSource,
+    changed_index: usize,
+) -> Option<Vec<Option<usize>>> {
+    let source = lexed.source.as_str();
+    let starts = &lexed.starts;
     // Below the whole `def` header: an annotated parameter on a continuation
     // line (`kind: str,`) is not a body statement that writes it (#15292).
     let body_start = *starts.get(super::guard_activation::owner_body_start(source, owner))?;
     let changed_start = *starts.get(changed_index)?;
-    let text = SourceText::new(source);
     let mut ends = vec![None; changed_index];
-    let mut tokens = Vec::new();
-    for result in lex(source, Mode::Module) {
-        let (token, range) = result.ok()?;
-        let start = usize::from(range.start());
+    let mut tokens: Vec<&Tok> = Vec::new();
+    let mut stopped = false;
+    for (token, start, end, line) in &lexed.tokens {
+        let (start, end, line) = (*start, *end, *line);
         if start >= changed_start {
-            if text.line_for_offset(start) > changed_index + 1 {
+            if line > changed_index + 1 {
+                stopped = true;
                 break;
             }
             // The effect parser admits the first assignment on a line. A
@@ -50,7 +111,7 @@ pub(super) fn safe_prefix_line_ends(
             tokens.push(token);
             continue;
         }
-        match &token {
+        match token {
             Tok::Return
             | Tok::Raise
             | Tok::Assert
@@ -69,20 +130,25 @@ pub(super) fn safe_prefix_line_ends(
             // Python normalizes identifiers with NFKC. Refuse unreadable
             // spellings instead of confusing a distinct spelling with a name.
             Tok::Name { name }
-                if !source.get(start..usize::from(range.end()))?.is_ascii()
+                if !source.get(start..end)?.is_ascii()
                     || matches!(name.as_str(), "exit" | "quit" | "_exit") =>
             {
                 return None;
             }
             _ => {}
         }
-        let line = text.line_for_offset(start).checked_sub(1)?;
+        let line = line.checked_sub(1)?;
         let line_end = starts.get(line + 1).copied().unwrap_or(source.len());
-        *ends.get_mut(line)? = Some(usize::from(range.end()).min(line_end));
+        *ends.get_mut(line)? = Some(end.min(line_end));
         tokens.push(token);
     }
+    // A lexical error the scan reached before its stop refuses, as the
+    // uncached lexer's first `Err` did; one after the stop is never read.
+    if lexed.lex_error && !stopped {
+        return None;
+    }
     for (index, token) in tokens.iter().enumerate() {
-        let Tok::Name { name } = token else { continue };
+        let Tok::Name { name } = *token else { continue };
         if !matches!(name.as_str(), "self" | "cls")
             && !owner
                 .parameters
@@ -259,10 +325,11 @@ impl Fold<TextRange> for FieldStores<'_> {
     }
 }
 
-fn target_is_written(tail: &[Tok]) -> bool {
+fn target_is_written(tail: &[&Tok]) -> bool {
     let next = tail
         .iter()
-        .find(|token| !matches!(token, Tok::Rpar | Tok::Rsqb));
+        .find(|token| !matches!(token, Tok::Rpar | Tok::Rsqb))
+        .copied();
     next.is_some_and(binding_operator)
         || matches!(next, Some(Tok::Comma))
             && tail
