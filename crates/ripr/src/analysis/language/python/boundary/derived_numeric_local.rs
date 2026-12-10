@@ -219,12 +219,13 @@ fn apply(literal: &str, steps: &[Step]) -> Option<String> {
     Some(value)
 }
 
-/// Whether the unsigned decimal integer `digits` converts to binary64 and
-/// back without change. An integer too large to read is not held.
+/// Whether binary64 holds the unsigned decimal integer `digits` exactly:
+/// its significant bits, after the trailing zero bits, fit the 53-bit
+/// mantissa. An integer too large to read is not held.
 fn float_holds_integer(digits: &str) -> bool {
-    digits.parse::<u128>().is_ok_and(|integer| {
-        (integer as f64) as u128 == integer && (integer as f64) < 2f64.powi(127)
-    })
+    digits
+        .parse::<u128>()
+        .is_ok_and(|integer| integer == 0 || (integer >> integer.trailing_zeros()) < (1u128 << 53))
 }
 
 #[cfg(test)]
