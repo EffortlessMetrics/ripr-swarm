@@ -108,6 +108,10 @@ pub(crate) struct LibraryExportSummary {
     pub(crate) modules: BTreeSet<String>,
     /// The `use ..;` text of every plain `pub use` in the owner's files.
     pub(crate) public_uses: Vec<String>,
+    /// The leading identifier run after every `const`/`static` (and `mut`)
+    /// in `masked_files`, built on the first per-name check so later names
+    /// read a set instead of rescanning every file (#11613).
+    pub(crate) value_names: OnceLock<BTreeSet<String>>,
 }
 
 /// Per-analysis cache of member-crate import names, keyed by the test file's
