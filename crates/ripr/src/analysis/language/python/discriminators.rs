@@ -207,18 +207,16 @@ fn python_missing_discriminator_reason(probe_family: &ProbeFamily, line: usize) 
 
 pub(super) fn python_boundary_discriminator(line_text: &str) -> Option<String> {
     let expression = strip_python_control_prefix(line_text);
-    for operator in [">=", "<=", ">", "<"] {
-        if let Some(idx) = expression.find(operator) {
-            let left = comparison_operand_before(&expression, idx)?;
-            let right = comparison_operand_after(&expression, idx + operator.len())?;
-            if is_simple_python_discriminator_operand(unsigned_operand(&left))
-                && is_simple_python_discriminator_operand(unsigned_operand(&right))
-            {
-                return Some(format!("{left} == {right}"));
-            }
-        }
-    }
-    None
+    // A line with several comparisons does not identify which boundary moved.
+    let operators = super::boundary::relational_operators(&expression);
+    let &[(start, len)] = operators.as_slice() else {
+        return None;
+    };
+    let left = comparison_operand_before(&expression, start)?;
+    let right = comparison_operand_after(&expression, start + len)?;
+    (is_simple_python_discriminator_operand(unsigned_operand(&left))
+        && is_simple_python_discriminator_operand(unsigned_operand(&right)))
+    .then(|| format!("{left} == {right}"))
 }
 
 fn python_return_value_discriminator(line_text: &str) -> Option<String> {
