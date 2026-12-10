@@ -336,7 +336,10 @@ existing rules and limits.
   a submodule. A target ending in `.git/worktrees/<id>` identifies a linked
   checkout even if a directory above the repository or the ID itself is named
   `modules`. For a separately stored Git directory, a matching worktree
-  backlink and `commondir` record can also establish that boundary.
+  backlink and `commondir` record can also identify a linked checkout. A
+  linked checkout can itself occupy a submodule path. When an enclosing
+  repository may track it, Git checks for a superproject, and the walk
+  continues on a registered gitlink or an inconclusive check.
 - The analysis root itself may be a symlink (it is the user's own checkout
   path and is canonicalized), but every directory below it, and the
   `__snapshots__` directory, must not be; the asymmetry is deliberate.

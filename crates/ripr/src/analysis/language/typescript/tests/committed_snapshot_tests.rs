@@ -1426,6 +1426,78 @@ fn separate_git_directory_requires_both_worktree_records() -> Result<(), String>
     Ok(())
 }
 
+/// Git preserves a previously linked checkout when adding it as a submodule.
+#[test]
+fn registered_worktree_reads_the_superproject_config_after_becoming_a_gitlink() -> Result<(), String>
+{
+    if git_selector_env_present() {
+        return Ok(());
+    }
+    let temp = ts_unique_tempdir("snap-registered-gitlink")?;
+    let source = temp.join("source");
+    let outer = temp.join("super");
+    let admin = temp.join("modules/admin");
+    let checkout = outer.join("packages/app");
+    for dir in [
+        &source,
+        &outer,
+        &temp.join("modules"),
+        &outer.join("packages"),
+    ] {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    fixture_git(
+        &source,
+        &[
+            "init",
+            "--separate-git-dir",
+            admin.to_str().ok_or("admin path")?,
+        ],
+    )?;
+    ts_write_file(&source.join("test/price.test.ts"), PRICE_TEST)?;
+    ts_write_file(&source.join(SNAP_PATH), &jest_snap(&[("price 1", "140")]))?;
+    fixture_git(&source, &["add", "."])?;
+    fixture_git(
+        &source,
+        &[
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "snapshot",
+        ],
+    )?;
+    fixture_git(&outer, &["init"])?;
+    ts_write_file(&outer.join("jest.config.js"), RESOLVER_CONFIG)?;
+    fixture_git(&outer, &["add", "jest.config.js"])?;
+    fixture_git(
+        &source,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            checkout.to_str().ok_or("checkout path")?,
+        ],
+    )?;
+    let standalone = strengths_at(&checkout);
+    fixture_git(
+        &outer,
+        &[
+            "submodule",
+            "add",
+            source.to_str().ok_or("source path")?,
+            "packages/app",
+        ],
+    )?;
+    let registered = strengths_at(&checkout);
+    let _ = std::fs::remove_dir_all(&temp);
+    assert_eq!(standalone, vec![OracleStrength::Strong]);
+    assert_eq!(registered, vec![OracleStrength::Medium]);
+    Ok(())
+}
+
 /// #8768 review: a comment between a key and its `:` / `=`, and the compound
 /// member assignments (`||=`, `??=`, `&&=`, `+=`), still name the key, so the
 /// config reads medium. Comparisons and unrelated keys keep the credit.

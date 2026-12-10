@@ -786,7 +786,20 @@ fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// [`probe_work_tree_root`]. `None` when Git finds no work tree, refuses the
 /// directory, or cannot run.
 pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Option<PathBuf> {
-    let args = ["rev-parse", "--show-toplevel"];
+    let bytes = discovered_git_location(dir, "--show-toplevel", timeout)?;
+    let top = String::from_utf8(bytes).ok()?;
+    std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// Whether the index of the enclosing work tree records this checkout as a
+/// submodule. A linked checkout can itself occupy a superproject gitlink.
+pub(crate) fn discovered_superproject(dir: &Path, timeout: Duration) -> Option<bool> {
+    discovered_git_location(dir, "--show-superproject-working-tree", timeout)
+        .map(|bytes| !bytes.is_empty())
+}
+
+fn discovered_git_location(dir: &Path, location: &str, timeout: Duration) -> Option<Vec<u8>> {
+    let args = ["rev-parse", location];
     let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
     let timeout = timeout.unwrap_or(Duration::ZERO);
     command
@@ -794,12 +807,18 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE");
-    let describe = format!("git top-level probe in {}", dir.display());
+    if location == "--show-superproject-working-tree" {
+        // A ceiling exported by a surrounding process could hide a tracked
+        // gitlink from this probe without Git reporting an error.
+        command
+            .env_remove("GIT_CEILING_DIRECTORIES")
+            .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1");
+    }
+    let describe = format!("git rev-parse {location} in {}", dir.display());
     let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
         .ok()
         .filter(|output| output.status.success())?;
-    let top = String::from_utf8(output.stdout).ok()?;
-    std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+    Some(output.stdout)
 }
 
 /// #16956: repository changes that lie outside an analysis root nested below

@@ -1131,30 +1131,54 @@ fn is_submodule_pointer(marker: &Path) -> bool {
         return false;
     };
     let target = target.trim();
-    let mut components = target.split(['/', '\\']).filter(|part| !part.is_empty());
-    // `.git/worktrees/<id>` belongs to the checkout's repository even if a
-    // directory above that repository (or the worktree ID) is named modules.
-    // `.git/modules/app/worktrees/w` is ambiguous: it may also be a nested
-    // submodule. Keep reading the superproject's configs for that shape.
+    let components = target.split(['/', '\\']).filter(|part| !part.is_empty());
+    let has_modules = components.clone().any(|part| part == "modules");
     let mut tail = components.clone().rev();
     if tail.next().is_some_and(|id| !matches!(id, "." | "..")) && tail.next() == Some("worktrees") {
-        if tail.next() == Some(".git") {
-            return false;
-        }
+        let canonical = tail.next() == Some(".git");
         let mut previous = "";
         let nested_module = components.clone().any(|part| {
             let is_module = previous == ".git" && part == "modules";
             previous = part;
             is_module
         });
-        if !nested_module
-            && components.clone().any(|part| part == "modules")
-            && registered_worktree_pointer(marker, Path::new(target))
+        if canonical
+            || !has_modules
+            || (!nested_module && registered_worktree_pointer(marker, Path::new(target)))
         {
-            return false;
+            return marker.parent().is_some_and(|checkout| {
+                run_cached_snapshot_superproject(checkout, || checkout_has_superproject(checkout))
+            });
         }
     }
-    components.any(|part| part == "modules")
+    has_modules
+}
+
+/// A linked worktree added with `git submodule add` keeps its original
+/// administrative directory. The enclosing repository's index decides whether
+/// its runner configs apply. No Git process is needed without a possible
+/// enclosing index. Read failures and the depth bound leave ownership open.
+fn checkout_has_superproject(checkout: &Path) -> bool {
+    let mut ancestors = checkout.ancestors().skip(1);
+    let possible_index = ancestors
+        .by_ref()
+        .take(ABOVE_ROOT_LIMIT)
+        .find_map(|dir| {
+            let marker = dir.join(".git");
+            match std::fs::symlink_metadata(&marker) {
+                Ok(metadata) if metadata.is_dir() => Some(
+                    marker.join("index").try_exists().unwrap_or(true)
+                        || dir.join(".gitmodules").try_exists().unwrap_or(true),
+                ),
+                Ok(_) => Some(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(true),
+            }
+        })
+        .unwrap_or_else(|| ancestors.next().is_some());
+    possible_index
+        && crate::git::discovered_superproject(checkout, std::time::Duration::from_secs(2))
+            .unwrap_or(true)
 }
 
 /// With `--separate-git-dir` or a bare common repository, the final three
