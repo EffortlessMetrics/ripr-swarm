@@ -1,0 +1,11 @@
+# Registers function-local assertion macro reading (#17763) under RIPR-SPEC-0120.
+[[extend]]
+id = "RIPR-SPEC-0120"
+tests = [
+  "crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::function_local_assertion_macro_earns_the_expanded_grade_in_its_own_body",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::function_local_macro_does_not_leak_into_a_sibling_test",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::same_named_function_local_macros_resolve_per_body",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::function_local_macro_without_an_assertion_grants_nothing",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::a_later_unread_function_local_definition_shadows_the_read_one",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::function_local_macro_in_a_nested_block_or_before_its_definition_grants_nothing",
+]
