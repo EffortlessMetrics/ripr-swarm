@@ -167,6 +167,13 @@ shows through its diagnostics and commands, are in the
 - Copied agent-loop commands must equal the server's rendering, and
   first-PR, gap-queue and agent-loop redirects must stay inside the workspace ([#4222](https://github.com/EffortlessMetrics/ripr-swarm/issues/4222), [#4236](https://github.com/EffortlessMetrics/ripr-swarm/issues/4236), [#4272](https://github.com/EffortlessMetrics/ripr-swarm/issues/4272)).
 
+- A `limited` run whose analysis components all completed, so the limit
+  comes from a finding that names a static limit, now says that some changed
+  behavior is beyond what ripr can trace statically and points at
+  `ripr: Show Main Analysis Limit`. Before, it said findings may be missing
+  and asked for a retry, which gives the same result
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
 ### Security
 
 - The server is not downloaded or started until the workspace is trusted, and
