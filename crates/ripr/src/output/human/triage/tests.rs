@@ -330,14 +330,15 @@ fn hand_written_step_checks_existing_tests_first_without_confirmed_reach() {
             format!("{}f", crate::domain::CALLEE_ONLY_REACH_PREFIX),
         ),
     ] {
-        finding.ripr.reach = StageEvidence::new(state, Confidence::Low, summary);
+        finding.ripr.reach = StageEvidence::new(state.clone(), Confidence::Low, summary);
         for no_route in [true, false] {
             let step = hand_written_test_step(&finding, reason, no_route);
             assert!(
                 step.starts_with("Check the existing tests first: ripr could not confirm")
                     && step
                         .contains("If none checks it, write this test by hand: call the function")
-                    && !step.contains("Write this test by hand"),
+                    && !step.contains("Write this test by hand")
+                    && !step.contains("add the test, then rerun"),
                 "{state:?} {no_route}: {step}"
             );
         }
@@ -346,6 +347,7 @@ fn hand_written_step_checks_existing_tests_first_without_confirmed_reach() {
     let confirmed = hand_written_test_step(&finding, reason, true);
     assert!(
         confirmed.starts_with("Write this test by hand: call the function")
+            && confirmed.contains("add the test, then rerun `ripr check`")
             && !confirmed.contains("Check the existing tests first"),
         "{confirmed}"
     );
