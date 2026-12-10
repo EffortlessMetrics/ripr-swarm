@@ -699,7 +699,10 @@ fn private_owner_refusal_names_the_in_crate_test_module_not_tests_dir() -> Resul
     if text.contains("by hand in a file in `tests/`") || text.contains("safely add to") {
         return Err(format!("private owner was sent to `tests/`\n{text}"));
     }
-    if !text.contains("`src/tests.rs`") || !text.contains("ripr agent stub") {
+    if !text.contains("`src/tests.rs`")
+        || !text.contains("ripr agent stub")
+        || !text.contains("cannot confirm that a file in `tests/` can import its owner")
+    {
         return Err(format!(
             "refusal names neither `src/tests.rs` nor the stub\n{text}"
         ));

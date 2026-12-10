@@ -2191,7 +2191,7 @@ pub(crate) fn no_test_route_refusal(
     let (why, place) = match inline.as_slice() {
         [] if in_crate_only && is_production_rust => (
             format!(
-                "`{file}` has no `#[cfg(test)]` test module and its owner is not public, so a file in `tests/` cannot reach it"
+                "`{file}` has no `#[cfg(test)]` test module and ripr cannot confirm that a file in `tests/` can import its owner"
             ),
             match crate_out_of_line_test_module_file(root, entry.seam.file()) {
                 Some(module_file) => format!(
