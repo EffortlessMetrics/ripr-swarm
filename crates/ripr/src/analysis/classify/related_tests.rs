@@ -6511,12 +6511,69 @@ pub(in crate::analysis) fn call_site_in_let_closure(masked: &str, at: usize) -> 
 /// Whether the call of `method` at byte `at` of `masked` sits inside an
 /// `async` block passed to `drop`, which never polls the future, so the call
 /// is not executed (#13041 review).
+///
+/// Only the innermost `async` block that encloses `at` decides: a completed
+/// `drop(async { .. });` before the call, or an identifier that contains
+/// `async`, does not make a later live call unexecuted (#13041 review).
 pub(in crate::analysis) fn call_site_in_dropped_future(masked: &str, at: usize) -> bool {
-    let before = &masked[..at];
-    let Some(async_at) = before.rfind("async") else {
-        return false;
-    };
-    before[..async_at].trim_end().ends_with("drop(")
+    let is_ident = |ch: char| ch == '_' || unicode_ident::is_xid_continue(ch);
+    let mut search_end = at.min(masked.len());
+    while let Some(async_at) = masked[..search_end].rfind("async") {
+        search_end = async_at;
+        let after_keyword = async_at + "async".len();
+        if masked[..async_at].chars().next_back().is_some_and(is_ident)
+            || masked[after_keyword..].chars().next().is_some_and(is_ident)
+        {
+            continue;
+        }
+        let mut rest = masked[after_keyword..].trim_start();
+        if let Some(after_move) = rest.strip_prefix("move")
+            && !after_move.chars().next().is_some_and(is_ident)
+        {
+            rest = after_move.trim_start();
+        }
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let open = masked.len() - rest.len();
+        let Some(close) = matching_close_brace(masked, open) else {
+            continue;
+        };
+        if close < at {
+            // This block ends before the call, so it does not contain it.
+            continue;
+        }
+        let head = masked[..async_at].trim_end();
+        let Some(callee) = head.strip_suffix('(') else {
+            return false;
+        };
+        let callee = callee.trim_end();
+        let passed_to_drop = callee.ends_with("drop")
+            && !callee[..callee.len() - "drop".len()]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident);
+        return passed_to_drop && masked[close + 1..].trim_start().starts_with(')');
+    }
+    false
+}
+
+/// The byte index of the `}` matching the `{` at `open` in masked text.
+fn matching_close_brace(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in masked.as_bytes()[open..].iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Keywords that can precede a `!` as an operator, not a macro name. A
@@ -6579,8 +6636,23 @@ fn enclosing_macro_names(masked: &str, at: usize) -> Vec<String> {
                         .find(|(_, ch)| !(*ch == '_' || unicode_ident::is_xid_continue(*ch)))
                         .map_or(0, |(i, ch)| i + ch.len_utf8());
                     let name = &head[start..];
-                    (!name.is_empty() && !NON_MACRO_KEYWORDS.contains(&name))
-                        .then(|| name.to_string())
+                    if name.is_empty() || NON_MACRO_KEYWORDS.contains(&name) {
+                        return None;
+                    }
+                    // A path-qualified macro resolves through its path, not
+                    // its last segment: `crate::dbg!` may be a repository
+                    // macro that discards its tokens. Only the standard
+                    // library's own paths keep the known name; any other
+                    // qualifier is unresolved and read as discarding
+                    // (#13041 review).
+                    let qualifier = macro_path_qualifier(&head[..start]);
+                    if qualifier.is_empty()
+                        || matches!(qualifier.as_str(), "std" | "core" | "alloc")
+                    {
+                        Some(name.to_string())
+                    } else {
+                        Some(format!("{qualifier}::{name}"))
+                    }
                 });
                 stack.push(name);
             }
@@ -6592,6 +6664,30 @@ fn enclosing_macro_names(masked: &str, at: usize) -> Vec<String> {
         index += 1;
     }
     stack.into_iter().rev().flatten().collect()
+}
+
+/// The `a::b` path written before a macro name whose text precedes `head`'s
+/// end, without a leading `::`; empty when the name is not qualified.
+fn macro_path_qualifier(head: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    let mut rest = head.trim_end();
+    while let Some(before) = rest.strip_suffix("::") {
+        let before = before.trim_end();
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(*ch == '_' || unicode_ident::is_xid_continue(*ch)))
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
+        let segment = &before[start..];
+        if segment.is_empty() {
+            // A leading `::std::dbg!` names the extern prelude path.
+            break;
+        }
+        segments.push(segment);
+        rest = &before[..start];
+    }
+    segments.reverse();
+    segments.join("::")
 }
 
 /// Whether `at` in a masked body sits in a statement or block that

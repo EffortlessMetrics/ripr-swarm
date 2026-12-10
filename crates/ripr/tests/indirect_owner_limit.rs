@@ -2237,3 +2237,100 @@ fn a_blanket_hop_on_a_specialized_owner_does_not_match_a_sibling_specialization(
     let after = "            return String::from(\"zero\");";
     keeps_gap(&lib, before, after, "sibling specialization")
 }
+
+#[test]
+fn only_a_future_that_encloses_the_self_call_and_is_dropped_removes_it() -> Result<(), String> {
+    // #13041 review: the innermost `async` block around the call decides. A
+    // completed `drop(async {})` before a live `self.render()`, or an
+    // identifier containing `async`, leaves the call live; a call inside the
+    // dropped future itself is not reach.
+    let lib_with = |entry_body: &str| {
+        blanket(BLANKET_PINNED_TEST)
+            .replacen("        self.render()\n", entry_body, 1)
+            .replacen(
+                "impl Render for f64 {",
+                "impl Render for u8 {\n    fn render(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n\nimpl Render for f64 {",
+                1,
+            )
+    };
+    for (label, body) in [
+        (
+            "dropped empty future before a live call",
+            "        drop(async {});\n        self.render()\n",
+        ),
+        (
+            "identifier containing async before a live call",
+            "        let async_ready = 0u8;\n        drop(async_ready);\n        self.render()\n",
+        ),
+        (
+            "awaited-style future passed elsewhere",
+            "        let _future = keep(async { self.render() });\n        self.render()\n",
+        ),
+    ] {
+        let lib = lib_with(body).replacen(
+            "#[cfg(test)]",
+            "fn keep<T>(value: T) -> T {\n    value\n}\n\n#[cfg(test)]",
+            1,
+        );
+        withheld(&lib, BLANKET_BEFORE, BLANKET_AFTER, label)?;
+    }
+    let dropped = lib_with("        drop(async { self.render() });\n        0u8.render()\n");
+    if !dropped.contains("drop(async { self.render() })") {
+        return Err("fixture did not build the dropped self-call".into());
+    }
+    not_withheld(&dropped, "self-call inside the dropped future")
+}
+
+#[test]
+fn a_direct_owner_call_inside_a_dropped_future_does_not_block_the_blanket_hop() -> Result<(), String>
+{
+    // #13041 review: the direct-owner check in the indirect-owner limit uses
+    // the same execution boundary as the reach hop, so a direct call the test
+    // drops unpolled does not hide the blanket test's reach.
+    let lib = blanket(
+        "    #[test]
+    fn negative_zero_keeps_its_sign() {
+        drop(async { assert!(!f64::render(&1.5).is_empty()); });
+        assert_eq!((-0.0f64).to_text(), \"-0.0\");
+    }
+",
+    );
+    withheld(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "dropped direct call beside blanket hop",
+    )
+}
+
+#[test]
+fn a_repository_macro_path_does_not_make_a_self_call_reach() -> Result<(), String> {
+    // #13041 review: `crate::dbg!` resolves through the crate, where a
+    // repository macro may discard its tokens; only a standard-library path
+    // keeps the known evaluating name.
+    let lib_with = |entry_body: &str| {
+        blanket(BLANKET_PINNED_TEST)
+            .replacen("        self.render()\n", entry_body, 1)
+            .replacen(
+                "impl Render for f64 {",
+                "impl Render for u8 {\n    fn render(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n\nimpl Render for f64 {",
+                1,
+            )
+            .replacen(
+                "pub trait Render {",
+                "#[macro_export]\nmacro_rules! dbg {\n    ($($tokens:tt)*) => {\n        ()\n    };\n}\n\npub trait Render {",
+                1,
+            )
+    };
+    let discarded = lib_with("        let _ = crate::dbg!(self.render());\n        0u8.render()\n");
+    if !discarded.contains("macro_rules! dbg") {
+        return Err("fixture did not declare the repository macro".into());
+    }
+    not_withheld(&discarded, "crate::dbg! self-call")?;
+    withheld(
+        &lib_with("        let _ = std::dbg!(self.render());\n        0u8.render()\n"),
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "std::dbg! keeps the self-call",
+    )
+}

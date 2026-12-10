@@ -297,9 +297,12 @@ fn reaches_owner_only_through_blanket_impl(
             .and_then(after_generic_arguments)
             .is_some_and(|rest| rest.trim_start().starts_with('('));
         (after.starts_with(['(', '!']) || turbofish)
-            // A call inside a discarded macro or a `let` closure the test
-            // never runs is not a direct owner call (#13041 review).
+            // A call inside a discarded macro, a dropped future or a `let`
+            // closure the test never runs is not a direct owner call, the
+            // same execution boundary the transitive-reach hop applies
+            // (#13041 review).
             && !super::related_tests::call_site_in_let_closure(code, at)
+            && !super::related_tests::call_site_in_dropped_future(code, at)
             && !super::related_tests::call_site_in_discarded_macro(code, at)
             && super::related_tests::method_call_site_resolves_to_impl_type_and_trait_in(
                 test,
