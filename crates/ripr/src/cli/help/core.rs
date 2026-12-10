@@ -16,9 +16,11 @@ Options:
                    `ripr` entry is kept unless --force; a symlink or a file
                    that is not a JSON object is refused. The file is rewritten
                    with sorted keys. Like --ci, --mcp keeps an existing
-                   ripr.toml and --force does not reset it. Codex config is
-                   user-global and is never written: init prints the
-                   `codex mcp add` command.
+                   ripr.toml and --force does not reset it. With codex,
+                   --mcp also writes .codex/config.toml, which Codex loads
+                   in a trusted project; an existing file is only appended
+                   to, and an existing `ripr` server is kept, even with
+                   --force.
   --agents TARGET  Also add a short ripr loop (find a gap, write a test, verify,
                    explicit done and stop rules) for your coding agent: claude
                    -> CLAUDE.md, codex -> AGENTS.md, cursor ->
@@ -93,12 +95,14 @@ configuration and 2 on invalid configuration or usage errors.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level; `--root .` pins this directory.
+  --base REV        Base for the current change, as `ripr check --base`
+                    takes it. Defaults to the detected default branch.
   --out PATH        Output directory for the pilot packet. Defaults to
                     target/ripr/pilot under the resolved root (`--root .` pins
                     this directory).
@@ -597,7 +601,12 @@ Examples:
   ripr check --base origin/main --json --suppression-policy policy/ripr-suppressions.toml
   ripr check --diff d.patch --write-artifact target/ripr/last-check.json
 "#;
-pub(super) const DIFF_HELP: &str = r#"Analyze the changed surface first and report full-repo context as an explicit bounded state.
+pub(super) const DIFF_HELP: &str = r#"Print the same changed-code analysis as `ripr check` as a smaller report.
+
+For everyday use run `ripr check` (or `ripr check --json` for scripts): it
+selects one finding to start from and prints the explain, context and repair
+commands. `ripr diff` lists every changed file and finding without that
+selection, in its own `ripr_diff` JSON schema.
 
 Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
 
@@ -616,8 +625,9 @@ Options:
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context
-status, and a receipt path hint. It does not run mutation testing, edit files,
-or turn the full-repo limitation into a success state.
+status, and a receipt status (`ripr diff` writes no receipt file). It does not
+run mutation testing, edit files, or turn the full-repo limitation into a
+success state.
 
 Exit status:
   Complete and partial_with_limitations reports exit 0, regardless of findings.
@@ -926,7 +936,6 @@ Start-here next step (analysis profile; not printed for --profile source-build):
   - to compose or refresh the packet, run
     `ripr first-pr --root . --base <ref> --head HEAD`
     or `ripr start-here --root . --base <ref> --head HEAD`
-    or this repo's `cargo xtask first-pr` wrapper
   - safe next action means repair one named gap, regenerate missing or malformed
     evidence, refresh stale evidence, fix wrong-root setup, or stop on no-action
   - treat missing artifact, stale evidence, wrong root, malformed artifact,
