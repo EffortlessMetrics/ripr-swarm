@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind, OracleStrength, RelatedTestMissSupport};
-use crate::output::perl_preview_card::tests::sample_perl_finding as sample_finding;
+use crate::output::perl_gap_record_projection::tests::complete_perl_finding as sample_finding;
 use std::path::PathBuf;
 
 #[test]
@@ -1218,7 +1218,7 @@ mod perl_packet {
                 ),
                 crate::domain::DiagnosticWitness::from_finding(finding),
                 crate::output::preview_actionability::preview_actionability_for(finding),
-                crate::output::perl_preview_card::perl_preview_card_json(finding),
+                crate::output::perl_gap_record_projection::perl_preview_projection_json(finding),
                 crate::output::next_step::reconcile_next_step(finding),
                 finding
                     .oracle_related_tests()

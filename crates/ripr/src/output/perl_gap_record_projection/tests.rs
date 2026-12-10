@@ -17,7 +17,7 @@ use std::path::PathBuf;
 // validator (ADR 0019 §77-81), not a parallel Perl-specific path.
 // ──────────────────────────────────────────────────────────────────────
 
-fn complete_perl_finding() -> Finding {
+pub(crate) fn complete_perl_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -193,7 +193,7 @@ fn validator_parity_missing_suggested_assertion_returns_none() {
 
 /// Dynamic boundary sentinel → projection returns None (P-dynamic).
 /// (Mirrors TS G-C dynamic-assertion gate; the Perl analog is the
-/// `perl_dynamic_boundary: true` sentinel from `perl_preview_card.rs`.)
+/// `perl_dynamic_boundary: true` sentinel from the retired preview-card contract.)
 #[test]
 fn validator_parity_dynamic_boundary_returns_none() {
     let mut finding = complete_perl_finding();
@@ -248,7 +248,7 @@ fn validator_parity_no_missing_discriminators_returns_none() {
 
 /// Partial packet sentinel → projection returns None (P-dynamic).
 /// (Mirrors TS G-F cross-language-bridge gate; the Perl analog is the
-/// `perl_packet_status: partial` sentinel from `perl_preview_card.rs`.)
+/// `perl_packet_status: partial` sentinel from the retired preview-card contract.)
 #[test]
 fn validator_parity_partial_packet_returns_none() {
     let mut finding = complete_perl_finding();
@@ -346,4 +346,161 @@ fn complete_perl_gap_record_uses_an_evidence_state_word() {
         EvidenceState::parse(&record.gap_state),
         Some(EvidenceState::Unknown)
     );
+}
+
+#[test]
+fn preview_projection_json_embeds_redacted_shared_gap_record() -> Result<(), String> {
+    let finding = complete_perl_finding();
+    let (card, record) = perl_preview_projection_for(&finding)
+        .ok_or_else(|| "expected Perl preview projection".to_string())?;
+    assert_eq!(card.gap_state, "actionable");
+    assert!(!card.public_repair_packet);
+    assert!(!card.repair_packet_ready);
+    assert!(!card.agent_packet_ready);
+    assert!(!card.gate_candidate);
+    assert!(!card.badge_candidate);
+    assert!(!card.baseline_candidate);
+    assert!(!card.ripr_zero_candidate);
+    assert!(!card.ripr_plus_candidate);
+    assert_eq!(record.gap_state, "actionable");
+    assert_eq!(record.policy_state, "not_policy_targeted");
+    assert_eq!(record.authority_boundary, "preview_advisory_only");
+    assert_eq!(record.receipt_command, None);
+    assert!(record.command_specs.is_none());
+    assert!(record.safe_gate_predicate.is_none());
+    assert_eq!(
+        record
+            .projection_eligibility
+            .get("markdown_advisory")
+            .map(|projection| projection.eligible),
+        Some(true)
+    );
+    for projection in [
+        "agent_packet",
+        "pr_comment",
+        "gate_candidate",
+        "ripr_zero_count",
+        "ripr_plus_count",
+    ] {
+        assert_eq!(
+            record
+                .projection_eligibility
+                .get(projection)
+                .map(|projection| projection.eligible),
+            Some(false),
+            "{projection}"
+        );
+    }
+
+    let value = perl_preview_projection_json(&finding)
+        .ok_or_else(|| "expected serialized Perl preview projection".to_string())?;
+    assert_eq!(value["verify"]["status"], "preview_fact_only_not_delegated");
+    assert_eq!(
+        value["receipt"]["status"],
+        "preview_available_not_delegated"
+    );
+    assert!(value["receipt"]["command"].is_null());
+    assert_eq!(
+        value.get("gap_record"),
+        Some(&serde_json::to_value(&record).map_err(|error| error.to_string())?)
+    );
+    assert!(value.get("allowed_edit_surface").is_none());
+    assert!(value.get("forbidden_files").is_none());
+    assert!(value.get("allowed_edit_boundaries").is_none());
+    assert!(value.get("forbidden_edit_boundaries").is_none());
+    assert!(value["receipt"].get("argv").is_none());
+    Ok(())
+}
+
+#[test]
+fn preview_projection_fails_closed_without_public_contract_inputs() {
+    let mut missing_receipt = complete_perl_finding();
+    missing_receipt
+        .evidence
+        .retain(|line| !line.starts_with("perl_receipt_command: "));
+    assert!(perl_preview_projection_for(&missing_receipt).is_none());
+
+    let mut missing_refs = complete_perl_finding();
+    missing_refs
+        .evidence
+        .retain(|line| !line.starts_with("raw_evidence_ref: "));
+    assert!(perl_preview_projection_for(&missing_refs).is_none());
+
+    let mut weak_oracle = complete_perl_finding();
+    weak_oracle.related_tests[0].oracle_strength = OracleStrength::None;
+    weak_oracle
+        .evidence
+        .retain(|line| !line.starts_with("perl_current_test_evidence: "));
+    assert!(perl_preview_projection_for(&weak_oracle).is_none());
+}
+
+#[test]
+fn preview_projection_rejects_unsafe_or_incomplete_raw_refs() {
+    for unsafe_file in [
+        format!("{}:/repo/lib/My/App.pm", "C"),
+        "lib\\My\\App.pm".to_string(),
+        "/repo/lib/My/App.pm".to_string(),
+        "../lib/My/App.pm".to_string(),
+        "lib//My/App.pm".to_string(),
+    ] {
+        let mut finding = complete_perl_finding();
+        finding.evidence = finding
+            .evidence
+            .into_iter()
+            .map(|line| {
+                if line.starts_with("raw_evidence_ref: leg=perl_change;") {
+                    format!(
+                        "raw_evidence_ref: leg=perl_change;file={unsafe_file};line=8;kind=perl_change;source_id=change:lib/My/App.pm:8:return;owner=perl:lib/My/App.pm::My::App::discount;sample=return $discounted"
+                    )
+                } else {
+                    line
+                }
+            })
+            .collect();
+        assert!(
+            perl_preview_projection_for(&finding).is_none(),
+            "expected unsafe file path {unsafe_file} to fail closed"
+        );
+    }
+
+    let mut missing_provenance = complete_perl_finding();
+    missing_provenance.evidence = missing_provenance
+        .evidence
+        .into_iter()
+        .map(|line| {
+            if line.starts_with("raw_evidence_ref: leg=perl_change;") {
+                "raw_evidence_ref: leg=perl_change;file=lib/My/App.pm;line=8;kind=perl_change"
+                    .to_string()
+            } else {
+                line
+            }
+        })
+        .collect();
+    assert!(perl_preview_projection_for(&missing_provenance).is_none());
+}
+
+#[test]
+fn preview_projection_preserves_csv_stop_and_boundary_lists() -> Result<(), String> {
+    let mut finding = complete_perl_finding();
+    finding.evidence.retain(|line| {
+        !line.starts_with("perl_stop_if: ") && !line.starts_with("perl_must_not_change: ")
+    });
+    finding.evidence.extend([
+        "perl_stop_if: packet status changes, owner relation disappears".to_string(),
+        "perl_must_not_change: production code, suppressions".to_string(),
+    ]);
+    let (card, _) = perl_preview_projection_for(&finding)
+        .ok_or_else(|| "expected complete CSV projection".to_string())?;
+    assert_eq!(
+        card.stop_if,
+        [
+            "packet status changes".to_string(),
+            "owner relation disappears".to_string()
+        ]
+    );
+    assert_eq!(
+        card.must_not_change,
+        ["production code".to_string(), "suppressions".to_string()]
+    );
+    Ok(())
 }
