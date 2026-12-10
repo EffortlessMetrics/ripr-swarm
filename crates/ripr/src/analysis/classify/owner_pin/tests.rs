@@ -1050,9 +1050,28 @@ impl T2 for V {
 "#;
 const ROOT_GLOB_TRAIT_CHANGED: &str = "(self.0 & o) - ((self.0 ^ o) >> 1)";
 
+/// The pin for `impl T2 for W::a` in `lib`, as admitted in `tests`. The
+/// owner is picked by its impl: the bodyless `T2::a` declaration is indexed
+/// first, and is no owner a return pin can establish.
 fn root_glob_admitted(lib: &str, tests: &str) -> Vec<String> {
     let index = index(&[(LIB, lib), (TESTS, tests)]);
-    establish(&index, "a", ROOT_GLOB_TRAIT_CHANGED)
+    let owner = index.functions().iter().find(|function| {
+        function.name == "a"
+            && function.file == Path::new(LIB)
+            && matches!(
+                &function.item.container,
+                FunctionContainer::TraitImpl { self_ty, .. } if self_ty == "W"
+            )
+    });
+    assert!(owner.is_some(), "premise: `impl T2 for W::a` is indexed");
+    owner
+        .and_then(|owner| {
+            OwnerReturnPin::establish(
+                &return_probe(owner, ROOT_GLOB_TRAIT_CHANGED),
+                owner,
+                &index,
+            )
+        })
         .map(|pin| admitted_texts(&index, &pin))
         .unwrap_or_default()
 }
