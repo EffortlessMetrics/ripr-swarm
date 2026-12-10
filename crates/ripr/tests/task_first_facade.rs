@@ -751,6 +751,19 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
                 "value == maximum"
             );
             assert!(finding.get("python_repair_card").is_some(), "{finding}");
+            let gap = finding["canonical_gap_id"]
+                .as_str()
+                .ok_or("missing gap id")?;
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(
+                human
+                    .lines()
+                    .any(|line| line.contains("ripr agent repair --gap-id") && line.contains(gap)),
+                "{human}"
+            );
         } else if name == "computed" {
             assert!(finding.get("python_repair_card").is_none());
             assert!(
