@@ -295,8 +295,25 @@ fn subject_resolution_reads_the_checkout() -> Result<(), String> {
     fs::write(&gitfile, "not a gitfile").map_err(|error| format!("write gitfile: {error}"))?;
     let outside = CausalDeltaSubject::checkout_head(&repo);
     fs::remove_file(&gitfile).map_err(|error| format!("remove gitfile: {error}"))?;
-    let git = |args: &[&str]| -> Result<String, String> {
-        crate::git::run_git(&repo, args).map_err(|error| error.to_string())
+    // The fixture writes through the isolated helper, which drops inherited
+    // repository selectors, so a hook-exported `GIT_DIR` cannot redirect
+    // this `init`/`commit` into another repository.
+    let git = |args: &[&str]| -> Result<(), String> {
+        let output = crate::git::run_git_output_with_deadline_and_limit_isolated(
+            &repo,
+            args,
+            std::time::Duration::from_secs(60),
+            64 * 1024,
+        )
+        .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
     };
     git(&["init", "--quiet"])?;
     git(&[
