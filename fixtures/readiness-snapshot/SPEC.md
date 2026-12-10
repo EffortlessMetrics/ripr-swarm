@@ -67,8 +67,12 @@ controls and Git test instrumentation are removed before the first probe. Explic
 prevent configuration-based trace output. Before status, source inspection rejects
 configured clean/process filters, index flags that can mask changes, and gitlinks
 whose recursive status might invoke an unchecked nested helper. This deliberately
-refuses filter-enabled workspaces (including global Git LFS configuration), sparse
-or assume-unchanged indexes and submodules. The shared snapshot cleanliness probe
+refuses filter-enabled workspaces, sparse or assume-unchanged indexes and
+submodules. The filter refusal applies to a configured clean or process filter
+driver that a tracked path selects, because only then can status run it. A
+globally configured driver that no tracked path selects, such as a system-wide
+Git LFS install in a repository without LFS paths, is accepted: it never runs
+here. The shared snapshot cleanliness probe
 has the same conservative limitation; receipt schema 1.0 parsing remains supported.
 The index inventory runs explicitly at the repository root without pathspecs,
 so member-directory calls and inherited literal/glob pathspec modes cannot hide
