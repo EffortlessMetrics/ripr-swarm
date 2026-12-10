@@ -1,0 +1,13 @@
+# Registers the test target of #17711 (owner-value masking residuals: primitive
+# module consts and test-body bindings) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/owner_value_masked_helper_and_if_condition.rs::a_helper_that_never_reads_its_argument_masks_the_owner_value_in_diff_scope",
+  "crates/ripr/tests/owner_value_masked_helper_and_if_condition.rs::a_masked_assertion_cannot_strongly_grip_an_if_condition_predicate",
+  "crates/ripr/tests/owner_value_masked_helper_and_if_condition.rs::a_masked_assertion_keeps_a_strong_grip_when_the_selected_branch_can_panic",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence.rs",
+  "crates/ripr/src/analysis/classify/owner_value_sink.rs",
+]

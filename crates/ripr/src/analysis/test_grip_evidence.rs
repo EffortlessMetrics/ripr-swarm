@@ -6451,15 +6451,15 @@ fn owner_value_is_masked(
 
 /// #17066: `seam` is a predicate of `owner`, a `bool` function whose whole
 /// body is one `if` / `else if` / `else` chain, every branch a statement-free
-/// block, and no call, method call, macro or assignment anywhere in the
-/// chain (`if qty > 10 { true } else { false }`,
+/// block, and no call, method call, macro, assignment or `let` anywhere in
+/// the chain (`if qty > 10 { true } else { false }`,
 /// `if qty > 10 { qty % 2 == 0 } else { false }`). The changed condition then
 /// only selects which side-effect-free branch value is returned, so the
 /// returned value is the one place a test can observe it, as for the
 /// unconditional boolean tail the boundary pin reads.
 ///
-/// Read from the owner's own syntax only; any statement, call or macro, a
-/// missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
+/// Read from the owner's own syntax only; any statement, call, macro or `let`,
+/// a missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
 /// `x: &mut T`: a channel besides the returned value), a seam that is not one
 /// of the chain's conditions, or, outside the changed condition, any
 /// expression that may panic ([`panic_free_chain_expr`]) answers `false`, and
@@ -6523,6 +6523,18 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &Rus
             })
     });
     if effectful {
+        return false;
+    }
+    // #17711 review: a `let` binds a name inside the chain, and that binding
+    // can shadow a parameter or a module `const` the panic walk reads by
+    // name (`if let Some(LIMIT) = WRAP { LIMIT / 2 > 1 }`, a nested block's
+    // `{ let LIMIT = Loud; LIMIT == 1 }`). The walk resolves no bindings, so
+    // a chain that holds any `let` is refused.
+    if branch
+        .syntax()
+        .descendants()
+        .any(|node| ast::LetExpr::can_cast(node.kind()) || ast::LetStmt::can_cast(node.kind()))
+    {
         return false;
     }
     let value_block = |block: Option<ast::BlockExpr>| {

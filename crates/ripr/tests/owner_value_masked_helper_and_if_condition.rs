@@ -85,7 +85,7 @@ const IF_CALLING_BRANCH: (&str, &str) = (
 /// #17066 review: branches whose value can panic when the mutant selects
 /// them. A masked assertion still goes red on such a mutant, so these keep
 /// their strong grip. Each pairs the owner with its changed condition.
-const PANICKING_BRANCHES: [(&str, &str); 12] = [
+const PANICKING_BRANCHES: [(&str, &str); 14] = [
     (
         "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
         "i < 10",
@@ -140,6 +140,18 @@ const PANICKING_BRANCHES: [(&str, &str); 12] = [
     // #17711: a const read as primitive only when its declared type is.
     (
         "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\npub const LIMIT: Loud = Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17711 review: a `let` condition binds `LIMIT` to a user value, and the
+    // branch divides that binding; the file's `u32` `LIMIT` must not lend its
+    // type to the name.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if let Some(LIMIT) = WRAP { LIMIT / 2 > 1 } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\npub const WRAP: Option<Loud> = Some(Loud);\nimpl std::ops::Div<u32> for Loud {\n    type Output = u32;\n    fn div(self, _: u32) -> u32 {\n        panic!(\"loud\")\n    }\n}\n",
+        "let Some(LIMIT) = WRAP",
+    ),
+    // a nested block's `let` shadows the file's `u32` `LIMIT`.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { let LIMIT = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
         "qty > 10",
     ),
 ];
@@ -461,6 +473,9 @@ fn a_masked_assertion_cannot_strongly_grip_an_if_condition_predicate() -> Result
 #[test]
 fn a_masked_assertion_keeps_a_strong_grip_when_the_selected_branch_can_panic() -> Result<(), String>
 {
+    // Every row is read before the assertion, so a reading that moved names
+    // each row it moved.
+    let mut weakened = Vec::new();
     for (source, condition) in PANICKING_BRANCHES {
         // The diff is not read at repo scope; only the source matters.
         let grips = repo_grips(
@@ -471,12 +486,11 @@ fn a_masked_assertion_keeps_a_strong_grip_when_the_selected_branch_can_panic() -
             .iter()
             .find(|(seam, _, _)| seam == &format!("predicate_boundary {condition}"))
             .ok_or_else(|| format!("no `{condition}` seam: {grips:?}"))?;
-        assert_eq!(
-            (changed.1.as_str(), changed.2.as_str()),
-            ("strongly_gripped", "strong"),
-            "{source}: {grips:?}"
-        );
+        if (changed.1.as_str(), changed.2.as_str()) != ("strongly_gripped", "strong") {
+            weakened.push(format!("{source}: read `{} {}`", changed.1, changed.2));
+        }
     }
+    assert!(weakened.is_empty(), "{}", weakened.join("\n"));
     Ok(())
 }
 
