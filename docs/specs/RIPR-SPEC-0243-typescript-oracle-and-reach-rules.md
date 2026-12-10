@@ -1011,10 +1011,10 @@ Candidates come from the first non-empty tier:
    destructuring-assignment target, `Reflect.set`/`Reflect.deleteProperty`/
    `Reflect.defineProperty`/`Object.defineProperty`/`Object.assign` first
    argument, or a navigated call result (`X.get(k).p = 1`) of the name
-   anywhere in the module leaves no edge. Module-wide, every mention of the
+   anywhere in the module leaves no value-read edge. Module-wide, every mention of the
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
-   also leave no edge, and an `export const` value is never followed because
+   also leave no value-read edge, and an `export const` value is never followed because
    another module may mutate it. Such an exported, non-call-built `const`
    that a same-module node references (in its body or a default parameter,
    `small = SMALL` or `{ small = SMALL } = options`) is instead a closure
@@ -1033,7 +1033,9 @@ Candidates come from the first non-empty tier:
    of a value the module mutates. Its readers reach it as closure entries
    only, so the change reads `static_unknown`, never a credit; the
    allowlisted read keeps its value-read edge, and a bare rebinding of the
-   name still removes the edge. Limits: an exported value (a closure target at most), a value mutated
+   name still removes the edge. A const read this way by more than the
+   per-owner closure-entry cap keeps only its value-read entries, so it may
+   still read `no_static_path`. Limits: an exported value (a closure target at most), a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1042,7 +1044,7 @@ Candidates come from the first non-empty tier:
    while plain member reads of `X` keep their edge. The resulting relation
    is advisory (`static_unknown` or non-actionable `weakly_exposed`), so this
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
-   (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
+   (no value-read edge; a closure entry since #18675): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
    optional-chained call results and template-literal interpolation
    (`${X}`).
