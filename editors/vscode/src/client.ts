@@ -2923,7 +2923,7 @@ export class RiprClientController {
   async openReport(): Promise<void> {
     const workspaceRoot = this.workspaceRoot;
     if (!workspaceRoot) {
-      this.runtime.showInformationMessage('Open a workspace before using ripr: Open Report.');
+      this.runtime.showInformationMessage('Open a workspace before opening the ripr report.');
       return;
     }
     const reportsDir = riprReportsDir(workspaceRoot);
@@ -3954,7 +3954,7 @@ function actionableGapQueueTopLines(queue: RiprActionableGapQueueStatus): string
   if (queue.confidenceBasis) {
     lines.push(`Confidence basis: ${queue.confidenceBasis}`);
   }
-  lines.push('Next safe queue action: inspect the related test or matching diagnostic; Copy Current Repair Packet is a later queue action.');
+  lines.push('Next safe queue action: inspect the related test or matching diagnostic; copying the repair packet is a later queue action.');
   lines.push('Actionable gap queue is advisory static evidence only; it does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.');
   return lines;
 }

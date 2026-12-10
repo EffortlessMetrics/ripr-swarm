@@ -15,7 +15,7 @@ Related test: tests/pricing.rs::premium_customer_gets_discount
 Verify: cargo xtask evidence-quality-audit
 
 Safe next commands
-- Use ripr: Copy Current Repair Packet only for this validated top actionable gap.
+- Use ripr: Start or Continue Repair only for this validated top actionable gap.
 - Refresh saved-workspace evidence after repair.
 
 Non-claims

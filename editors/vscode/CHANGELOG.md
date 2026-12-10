@@ -78,6 +78,13 @@ shows through its diagnostics and commands, are in the
   text names a palette-hidden command
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 
+- The copied repo gap map tells you to use `ripr: Start or Continue Repair`
+  instead of the palette-hidden Copy Current Repair Packet. The "open a
+  workspace" message for the report and the queue's next-step line no longer
+  name hidden commands either. The manifest test now checks every
+  `ripr: <title>` mention in the extension source, whatever word comes before
+  it ([#18812](https://github.com/EffortlessMetrics/ripr-swarm/issues/18812)).
+
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
   were validated against the POSIX single-quote form only and showed "No ripr

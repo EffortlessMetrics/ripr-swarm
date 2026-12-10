@@ -259,7 +259,7 @@ function repoGapMap(
   lines.push('Safe next commands');
   lines.push('- Refresh saved-workspace evidence before acting on stale queue state.');
   lines.push('- Regenerate actionable-gaps artifacts with the tooling that produced them.');
-  lines.push('- Use ripr: Copy Current Repair Packet only for a validated top actionable gap.');
+  lines.push('- Use ripr: Start or Continue Repair only for a validated top actionable gap.');
   lines.push('');
   lines.push('Non-claims');
   lines.push('- This map is read-only orientation.');
