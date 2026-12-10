@@ -451,7 +451,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         .filter(|import| import.imported == "*")
         .map(|import| import.source_module.as_str())
         .collect();
-    let star_sources_read = input
+    let star_source_paths: Vec<PathBuf> = input
         .production_files
         .iter()
         .filter(|relative| {
@@ -465,6 +465,12 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                 .chain(project_relative)
                 .any(|path| star_sources.contains(&path.as_str()))
         })
+        .cloned()
+        .collect();
+    // A star source that fails to read or parse stays named (`known_files`
+    // below), so its unknown bindings withhold a re-export it might replace.
+    let star_sources_read = star_source_paths
+        .iter()
         .filter_map(|relative| {
             load_facts_with_source(root, relative)
                 .ok()
@@ -544,6 +550,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                         })
                 },
                 project_names.as_ref(),
+                &star_source_paths,
             );
             src_module_index.apply(&mut facts.owners);
             // Project-relative names follow the re-export pass, as in diff

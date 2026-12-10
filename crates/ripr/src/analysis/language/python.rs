@@ -1784,6 +1784,7 @@ impl PythonAdapter {
             |file| workspace_read.sources.get(file).map(String::as_str),
             &|file| star_facts_by_file.get(file),
             inventory_complete.then_some(&project_names),
+            &workspace_files,
         );
         bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
             workspace_read.sources.get(file).map(String::as_str)

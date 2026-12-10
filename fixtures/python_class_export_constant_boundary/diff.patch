@@ -1,0 +1,11 @@
+diff --git a/svc/a/pkg/core.py b/svc/a/pkg/core.py
+--- a/svc/a/pkg/core.py
++++ b/svc/a/pkg/core.py
+@@ -3,6 +3,6 @@ LIMIT = 10_000
+ 
+ class Pricing:
+     def discount(self, amount):
+-        if amount > LIMIT:
++        if amount >= LIMIT:
+             return amount - amount // 10
+         return amount

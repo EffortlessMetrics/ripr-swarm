@@ -104,13 +104,15 @@ pub(super) fn apply_package_reexports<'s>(
     source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
     project: Option<&ProjectNameIndex>,
+    known_files: &[PathBuf],
 ) {
     let init_owners: Vec<PythonOwner> = owners
         .iter()
         .filter(|owner| owner.is_module_owner() && is_package_init(&owner.file))
         .cloned()
         .collect();
-    let definitions = TopLevelDefinitions::from_owners(owners.iter(), project);
+    let definitions =
+        TopLevelDefinitions::from_owners(owners.iter(), project).with_files(known_files, project);
     apply_with(
         owners,
         &init_owners,
@@ -132,11 +134,13 @@ pub(super) fn apply_package_reexports_from<'s>(
     definition_owners: &[PythonOwner],
     source_of: impl Fn(&Path) -> Option<&'s str>,
     project: Option<&ProjectNameIndex>,
+    known_files: &[PathBuf],
 ) {
     let definitions = TopLevelDefinitions::from_owners(
         owners.iter().chain(init_owners).chain(definition_owners),
         project,
-    );
+    )
+    .with_files(known_files, project);
     apply_with(
         owners,
         init_owners,
@@ -332,6 +336,25 @@ impl TopLevelDefinitions {
             by_name,
             files_by_module,
         }
+    }
+
+    /// Also names `files`, workspace files that may have no owner (a source
+    /// that failed to read or parse), so a rival star import of one is read
+    /// for its bindings, and fails closed when it cannot be.
+    fn with_files(mut self, files: &[PathBuf], project: Option<&ProjectNameIndex>) -> Self {
+        for file in files {
+            let mut paths = owner_module_paths(file);
+            if let Some(project) = project {
+                paths.extend(project.project_names_of(file).iter().cloned());
+            }
+            for path in paths {
+                let known = self.files_by_module.entry(path).or_default();
+                if !known.contains(file) {
+                    known.push(file.clone());
+                }
+            }
+        }
+        self
     }
 
     /// The workspace files a dotted module name may stand for.

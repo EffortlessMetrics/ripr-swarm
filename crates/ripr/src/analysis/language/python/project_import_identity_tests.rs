@@ -399,3 +399,20 @@ fn a_class_export_package_constant_does_not_bind_the_boundary_value() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn an_unparsable_rival_star_source_withholds_the_reexport() -> Result<(), String> {
+    // `pkg/other.py` fails to parse, so no owner records what it binds; the
+    // star import of it may still replace `limit`, in both modes.
+    let files = [
+        ("svc/a/pyproject.toml", PROJECT),
+        (
+            "svc/a/pkg/__init__.py",
+            "from .core import limit\nfrom .other import *\n",
+        ),
+        (OWNER, CORE_PY),
+        ("svc/a/pkg/other.py", "def limit(n:\n    return n >= 0\n"),
+        ("svc/a/tests/test_core.py", PKG_TEST),
+    ];
+    expect_not_exposed("star-unparsable-rival", &files, OWNER)
+}
