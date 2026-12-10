@@ -63,14 +63,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # rust-toolchain.toml selects the build compiler. Installing it from that
-      # file, instead of another setup action, keeps this manual lane out of the
-      # repository's owned-build setup inventory, so it never has to edit the
-      # same pin count as an unrelated PR (#17611).
-      - name: Install the repository toolchain
+      # The same exact build compiler and components as the shards' pinned setup
+      # action, installed with rustup directly so this manual lane adds no
+      # setup to the repository's owned-build inventory and never edits the same
+      # pin count as an unrelated PR (#17611). It exports the same environment
+      # that action does (the cache action hashes CARGO_* and RUST* variables).
+      - name: Install Rust 1.100.0
+        id: rust_toolchain
         run: |
-          rustup toolchain install
-          rustc -vV
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
+          cd -- "$RUNNER_TEMP"
+          rustup toolchain install 1.100.0 --component llvm-tools-preview --profile minimal --no-self-update
+          rustup default 1.100.0
+          [ -n "${CARGO_INCREMENTAL+set}" ] || echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+          [ -n "${CARGO_TERM_COLOR+set}" ] || echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
+          echo name=1.100.0 >> "$GITHUB_OUTPUT"
+
+      # Exact-version check, and pins RUSTUP_TOOLCHAIN for every later step.
+      - name: Verify hosted Rust toolchain
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
 
       - name: Install CI tools
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -86,6 +99,7 @@ jobs:
       - name: Prepare locked owner-return fixture dependencies
         env:
           CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
         run: |
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
@@ -111,6 +125,7 @@ jobs:
         timeout-minutes: 50
         env:
           CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
           PACKAGES: ${{ inputs.packages }}
           FILTER: ${{ inputs.filter }}
         run: |
