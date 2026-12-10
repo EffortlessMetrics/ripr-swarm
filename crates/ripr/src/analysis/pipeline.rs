@@ -3576,7 +3576,7 @@ fn excluded_path_skip_kinds(language: LanguageId) -> &'static str {
         }
         LanguageId::Python => {
             "generated files, vendored, dependency, build-output and cache directories, \
-             Sphinx `docs/conf.py`, type-check examples (`typing_tests/`) and build scripts \
+             Sphinx `docs/conf.py`, type-check examples (`typing_tests/`) and root build scripts \
              (`setup.py`, `noxfile.py`)"
         }
         _ => "generated files and vendored, dependency, build-output and cache directories",

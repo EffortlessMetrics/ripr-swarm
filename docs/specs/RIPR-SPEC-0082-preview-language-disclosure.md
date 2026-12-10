@@ -113,7 +113,8 @@ An enabled preview adapter skips changed files under its excluded directories
 analysis (the workspace walk still reads them; #15947); for
 Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`, and for diff analysis only
 a Sphinx `conf.py` under `docs/` or `doc/`, files under `typing_tests/` and the
-`setup.py`/`noxfile.py` build scripts, #17404) and generated names
+repository-root `setup.py`/`noxfile.py` build scripts, #17404; a nested
+`setup.py` may be a package module and stays a finding subject) and generated names
 (`*.generated.*`, generated Python such as `*_pb2.py`). Those files are not
 counted in `file_count` and are never presented as analyzed. They are still
 changed files in scope, so the diff pipeline records one typed limitation per

@@ -6822,17 +6822,19 @@ fn changed_python_line_count_ignores_non_product_paths_unless_declared() -> Resu
         changed_line_file("docs/conf.py", 2_001, 0),
         changed_line_file("typing_tests/strict_test.py", 2_001, 0),
         changed_line_file("setup.py", 7, 0),
+        // A package module named `setup.py` is product code and counts.
+        changed_line_file("homeassistant/setup.py", 4, 0),
     ];
     let plain = changed_language_line_count(&files, LanguageId::Python, &Default::default());
-    if plain != 3 {
+    if plain != 7 {
         return Err(format!(
-            "expected only src/attr/_make.py to count, got {plain}"
+            "expected only src/attr/_make.py and homeassistant/setup.py to count, got {plain}"
         ));
     }
     let mut declared = crate::config::LanguagesConfig::default();
     declared.python.handwritten_files = vec!["setup.py".to_string()];
     let count = changed_language_line_count(&files, LanguageId::Python, &declared);
-    if count != 10 {
+    if count != 14 {
         return Err(format!(
             "expected the declared setup.py to count again, got {count}"
         ));

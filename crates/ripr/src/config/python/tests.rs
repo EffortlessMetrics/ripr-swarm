@@ -317,7 +317,7 @@ fn non_product_rule_names_docs_config_type_check_examples_and_build_scripts() {
         "typing_tests/strict_test.py",
         "tests/typing_tests/check.py",
         "setup.py",
-        "pkg/setup.py",
+        "./setup.py",
         "noxfile.py",
     ] {
         assert!(
@@ -336,6 +336,12 @@ fn non_product_rule_names_docs_config_type_check_examples_and_build_scripts() {
         "my_setup.py",
         "setup_tools.py",
         "src/pkg/noxfile_helpers.py",
+        // Packages ship runtime modules named like build scripts; only the
+        // repository-root file is a build script.
+        "homeassistant/setup.py",
+        "src/pkg/setup.py",
+        "pkg/setup.py",
+        "packages/tool/noxfile.py",
     ] {
         assert!(
             !is_python_non_product_path(Path::new(path)),
