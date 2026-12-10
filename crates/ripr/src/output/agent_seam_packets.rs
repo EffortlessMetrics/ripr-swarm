@@ -647,7 +647,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
 /// cannot score (#7204): the rendered document discloses it and the plain
 /// summary replaces the after-edit directive with the ambiguity warning
 /// and the clean-state restart route.
-pub(crate) const TYPESCRIPT_TEST_CACHE_GUIDANCE: &str = "Some TypeScript test runners write ignored cache files that the edit cage still observes. To avoid a terminal cache-only refusal, run the focused test after continue succeeds and record its result separately; the receipt reports static evidence and does not record a test run. Vitest cache files written after continue do not make the receipt stale in agent status.";
+pub(crate) const TYPESCRIPT_TEST_CACHE_GUIDANCE: &str = "Vitest cache files under a Git-ignored node_modules (node_modules/.vite, node_modules/.vitest-cache) are not an attempt edit, so the focused test may run before continue. Other ignored output, or a node_modules that Git does not ignore, still ends the attempt: add node_modules/ to .gitignore first. Run the focused test and record its result separately; the receipt reports static evidence and does not record a test run. Vitest cache files written after continue do not make the receipt stale in agent status.";
 
 pub(crate) struct BeforePhaseAttemptContinuation {
     pub(crate) attempt_id: String,
