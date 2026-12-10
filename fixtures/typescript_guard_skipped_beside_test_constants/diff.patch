@@ -1,0 +1,10 @@
+diff --git a/src/price.ts b/src/price.ts
+--- a/src/price.ts
++++ b/src/price.ts
+@@ -3,5 +3,5 @@ export function price(qty: number, coupon?: string): number {
+   if (coupon === 'HALF') {
+-    return total / 3;
++    return total / 2;
+   }
+   return total;
+ }

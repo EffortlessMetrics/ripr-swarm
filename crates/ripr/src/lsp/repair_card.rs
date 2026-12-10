@@ -94,6 +94,8 @@ pub(super) fn seam_repair_card(
         workspace_identity: &workspace_identity,
         currentness,
         next_command: Some(next_command),
+        // The editor snapshot carries no explicit analysis base.
+        analysis_base: None,
     })
     .ok()
 }

@@ -170,3 +170,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_macro_table_arrow_for_pattern (15)
+
+Reason:
+RIPR-SPEC-0117: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless rust_macro_table_arrow_for_pattern --reason "..."`
+
+Updated:
+- `expected/human.txt`

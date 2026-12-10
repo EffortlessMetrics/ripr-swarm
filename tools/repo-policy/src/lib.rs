@@ -13,6 +13,7 @@ pub mod docs_gate;
 pub mod executable_files;
 mod identity;
 pub mod markdown_headings;
+pub mod positioning_language;
 pub mod product_gate_plan;
 pub mod python_wheel;
 pub mod qualification_scope;

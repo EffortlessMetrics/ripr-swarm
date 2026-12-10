@@ -148,6 +148,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
             "ready",
             line,
             line,
+            || None,
         ))
     };
     let plain = "pub fn ready() -> i32 {\n    2\n}\n";
@@ -172,12 +173,76 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     let changed_file = changed(plain, plain)?;
     let modules = ModuleDeclarations::read([(lib, parent)], [(&changed_file, Some(plain))]);
     assert!(
-        owner_may_be_swapped(plain, Path::new("src/real.rs"), &modules, "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            Path::new("src/real.rs"),
+            &modules,
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "gated module declaration on the chain"
     );
     assert!(
-        owner_may_be_swapped(plain, lib, &ModuleDeclarations::unread(), "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            lib,
+            &ModuleDeclarations::unread(),
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "unread declarations"
+    );
+    Ok(())
+}
+
+/// #17464: a feature that nothing may enable settles a `not(feature)` twin;
+/// a feature that may be on, an unknown feature set, `test`, target atoms
+/// and `cfg_attr` keep the owner swapped.
+#[test]
+fn owner_may_be_swapped_reads_features_that_cannot_be_on() -> Result<(), String> {
+    const DEFAULT_ONLY: &[&str] = &["default"];
+    const EXTRA_ON: &[&str] = &["default", "extra"];
+    let lib = Path::new("src/lib.rs");
+    let swapped = |source: &str, line: usize, enabled: Option<&[&str]>| -> Result<bool, String> {
+        let changed_file = changed(source, source)?;
+        let modules = ModuleDeclarations::read([(lib, source)], [(&changed_file, Some(source))]);
+        let enabled: Option<std::collections::BTreeSet<String>> =
+            enabled.map(|names| names.iter().map(|name| (*name).to_string()).collect());
+        Ok(owner_may_be_swapped(
+            source,
+            lib,
+            &modules,
+            "ready",
+            line,
+            line,
+            || enabled,
+        ))
+    };
+    let twins = "#[cfg(feature = \"extra\")]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(twins, 6, Some(DEFAULT_ONLY))?,
+        "default build twin"
+    );
+    assert!(
+        swapped(twins, 2, Some(DEFAULT_ONLY))?,
+        "the feature-on twin"
+    );
+    assert!(swapped(twins, 6, Some(EXTRA_ON))?, "extra may be on");
+    assert!(swapped(twins, 6, None)?, "features not established");
+    let any_twins = "#[cfg(any(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(any(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(any_twins, 6, Some(DEFAULT_ONLY))?, "target atom");
+    let test_twins = "#[cfg(test)]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(test))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(test_twins, 6, Some(DEFAULT_ONLY))?, "test atom");
+    let attr_twins = "#[cfg_attr(feature = \"extra\", cfg(any()))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(attr_twins, 6, Some(DEFAULT_ONLY))?, "cfg_attr twin");
+    let all_twins = "#[cfg(all(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(all(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(all_twins, 6, Some(DEFAULT_ONLY))?,
+        "all() with an off feature"
     );
     Ok(())
 }
@@ -222,6 +287,7 @@ fn path_declarations_gate_only_the_files_they_may_move() -> Result<(), String> {
             "ready",
             2,
             2,
+            || None,
         ))
     };
     let test_support = "#[cfg(test)]\n#[path = \"test_support.rs\"]\nmod tests;\n";
@@ -1209,5 +1275,86 @@ fn the_outside_gate_prefilter_is_a_superset_of_the_scanner() -> Result<(), Strin
             "{source}"
         );
     }
+    Ok(())
+}
+
+/// Reading the declaring files on a worker pool gives the reading of the
+/// serial loop, for a mix of gated, `#[path]`, `include!`, macro, `concat`,
+/// sysroot-binding and unparseable files, the changed-file pass included.
+#[test]
+fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
+    let files: Vec<(PathBuf, String)> = vec![
+        ("src/lib.rs", "mod plain;\n#[cfg(unix)]\nmod gated;\n"),
+        (
+            "src/a.rs",
+            "#[path = \"x/y.rs\"]\nmod moved;\nmod inline { mod inner; }\n",
+        ),
+        ("src/b.rs", "include!(\"gen/out.rs\");\n"),
+        ("src/c.rs", "macro_rules! m { () => { mod emitted; }; }\n"),
+        (
+            "src/d.rs",
+            "macro_rules! concat { () => {}; }\ninclude!(concat!(\"a\", \"b\"));\n",
+        ),
+        (
+            "src/e.rs",
+            "extern crate other as core;\n#[cfg(unix)]\nuse core::thing;\n",
+        ),
+        ("pkg/src/f.rs", "mod f1;\nmod f2;\n#[cfg(test)]\nmod f3;\n"),
+        ("src/g.rs", "mod broken {\n"),
+        ("src/h.rs", "pub fn nothing() {}\n"),
+        // A `use` rename to `core` binds a sysroot name; the `extern crate`
+        // rename in `src/e.rs` only shadows one.
+        ("src/i.rs", "use crate::paths as core;\n"),
+    ]
+    .into_iter()
+    .map(|(path, source)| (PathBuf::from(path), source.to_string()))
+    .collect();
+    let touched = changed("mod plain;\n", "mod plain;\nmod added;\n")?;
+    let declaring = || {
+        files
+            .iter()
+            .map(|(path, source)| (path.as_path(), source.as_str()))
+    };
+    let changed_files = || [(&touched, Some("mod plain;\nmod added;\n"))];
+    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), false);
+    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), true);
+    assert!(
+        serial.unreadable,
+        "fixture premise: the broken file is read"
+    );
+    assert!(serial.retargeted, "fixture premise: a #[path] retargets");
+    assert!(serial.binds_sysroot, "fixture premise: a use binds core");
+    assert!(
+        serial.sysroot_shadowed,
+        "fixture premise: a crate renamed to core"
+    );
+    assert!(!serial.gated.is_empty(), "fixture premise: a gated mod");
+    assert!(
+        !serial.macro_scopes.is_empty(),
+        "fixture premise: a module macro"
+    );
+    assert!(
+        !serial.gated_files.is_empty(),
+        "fixture premise: an include! file"
+    );
+    assert!(
+        !serial.concat_shadowed.is_empty(),
+        "fixture premise: concat defined"
+    );
+    // Fields from several files at once, so dropping one of these fields from
+    // the merge fails here even though serial and parallel share the merge.
+    // The exhaustive destructure in `merge_declaring` guards the rest.
+    for name in ["plain", "gated", "moved", "inner", "f1", "f2", "f3"] {
+        assert!(serial.declared.contains(name), "declared {name}");
+    }
+    assert!(serial.modules.contains("inline") && serial.modules.contains("f3"));
+    assert!(!serial.retarget_targets.is_empty() || serial.retarget_opaque);
+    assert_eq!(serial, parallel);
+    // Reordering the inputs does not change the reading either.
+    let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
+    assert_eq!(
+        ModuleDeclarations::read_with(reversed, changed_files(), true),
+        serial
+    );
     Ok(())
 }

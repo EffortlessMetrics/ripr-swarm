@@ -42,6 +42,7 @@ use super::table_reads::{
     unsafe_table_uses_lexed,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -1309,7 +1310,7 @@ pub(super) fn compiled_package_shadow(
         // has no `__init__.py`, so a package directory below the workspace
         // root is never an import root of its own for the prefix rule.
         let package_base =
-            !base.as_os_str().is_empty() && root.join(base).join("__init__.py").is_file();
+            !base.as_os_str().is_empty() && is_file_exactly(&root.join(base).join("__init__.py"));
         (0..parts.len()).any(|start| {
             let mut directory = root.join(base);
             for (depth, name) in parts[start..].iter().enumerate() {
@@ -1322,13 +1323,22 @@ pub(super) fn compiled_package_shadow(
                 {
                     let path = directory.join(name);
                     if !own_ancestors.contains(&path)
-                        && (path.with_extension("py").is_file() || initializer_in_package(&path))
+                        && (is_file_exactly(&path.with_extension("py"))
+                            || initializer_in_package(&path))
                     {
                         return true;
                     }
                 }
                 directory.push(name);
-                if !directory.is_dir() {
+                // The owner's own directories are spelled exactly already;
+                // another root's are candidates read in Python's
+                // letter-case rules (#16385).
+                let present = if own_ancestors.contains(&directory) {
+                    directory.is_dir()
+                } else {
+                    is_dir_exactly(&directory)
+                };
+                if !present {
                     return false;
                 }
             }
@@ -1340,7 +1350,7 @@ pub(super) fn compiled_package_shadow(
 /// Whether `directory` is a directory holding a package initializer of any
 /// kind; a path that is not a directory holds none.
 fn initializer_in_package(directory: &Path) -> bool {
-    directory.is_dir() && initializer_in(directory)
+    is_dir_exactly(directory) && initializer_in(directory)
 }
 
 /// Whether `directory` holds a package initializer of any kind (`__init__`

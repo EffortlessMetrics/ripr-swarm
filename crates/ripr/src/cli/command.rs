@@ -325,14 +325,34 @@ pub(super) fn strict_route_usage(route: &str, extras: &[String]) -> String {
 
 fn unknown_command_error(command: &str, command_typed: bool) -> String {
     let message = unknown_command_message(command, command_typed);
-    // #11584: typed code and token for a JSON-requested boundary.
-    crate::cli::usage_refusal::note_unknown_command(command, &message);
+    // #11584: typed code and token for a JSON-requested boundary. A stray
+    // option with no command typed (`ripr --bogus`, `ripr help --bogus`) is an
+    // unknown argument, not an unknown command: the prose already says
+    // "unknown option", so the typed code must agree with it.
+    if is_unplaced_unknown_option(command, command_typed) {
+        crate::cli::usage_refusal::note_unknown_argument(command, &message, "ripr --help");
+    } else {
+        crate::cli::usage_refusal::note_unknown_command(command, &message);
+    }
     message
+}
+
+/// The `unknown option` branch of [`unknown_command_message`]: a flag in
+/// command position that is no top-level flag slip, no option `check` takes,
+/// and is not followed by a typed command.
+fn is_unplaced_unknown_option(command: &str, command_typed: bool) -> bool {
+    !command_typed
+        && command.starts_with('-')
+        && closest_flag(command).is_none()
+        && matches!(
+            crate::cli::suggest::flag_placement("check", command),
+            crate::cli::suggest::FlagPlacement::Unknown
+        )
 }
 
 /// `ripr help <topic>` where the topic is a plain word that is neither a
 /// command nor a near miss the command-position message already answers
-/// (`version`, a nested subcommand, the workflow route). The request was for
+/// (`version`, the workflow route). The request was for
 /// help, so the refusal says so instead of claiming the user ran an unknown
 /// command (#16374). `ripr help` with no topic prints the same overview as
 /// `ripr --help`, and `ripr help workflow` lists workflows.
@@ -341,12 +361,13 @@ fn unknown_help_topic_error(topic: &str) -> Option<String> {
         || topic.starts_with('-')
         || topic == "version"
         || crate::cli::command_catalog::resolve_top_level(topic).is_some()
-        || crate::cli::command_catalog::nested_route_for_subcommand(topic).is_some()
         || closest_of(topic, &["workflow"]).is_some()
     {
         return None;
     }
-    let hint = match closest_command(topic) {
+    let suggestion = crate::cli::command_catalog::nested_route_for_subcommand(topic)
+        .or_else(|| closest_command(topic));
+    let hint = match suggestion {
         Some(suggestion) => format!(" Did you mean `ripr help {suggestion}`?"),
         None => String::new(),
     };
@@ -391,6 +412,7 @@ fn unknown_command_message(command: &str, command_typed: bool) -> String {
             ),
             // No command was typed, so naming `ripr check` would claim a
             // command the user never ran (#15257).
+            // Keep in step with `is_unplaced_unknown_option`.
             FlagPlacement::Unknown if !command_typed => {
                 format!("unknown option {command}; run `ripr --help` to list commands and options")
             }

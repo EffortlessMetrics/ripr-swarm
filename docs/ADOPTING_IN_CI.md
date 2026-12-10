@@ -29,6 +29,16 @@ the job log and summary, and fails only when ripr could not complete. Details:
 
 ## 1. Generate the workflow
 
+Preview the workflow first; this prints it without writing anything:
+
+```bash
+ripr init --ci github --dry-run
+```
+
+If the preview pins ripr 0.10.0, stop: 0.10.0 has no `ripr reports ci-packet`,
+so that workflow fails; see [CI first hour](QUICKSTART.md#ci-first-hour).
+With a newer pin, write it:
+
 ```bash
 ripr init --ci github
 ```
@@ -39,7 +49,7 @@ analyzes the checkout root, so `ripr init --ci <provider> --root <subdir>`
 with a subdirectory of the repository refuses (exit 2) and names the command
 to run at the root (`--ci gitlab` has the same rule for `.gitlab-ci.yml`).
 
-Add `--dry-run` to print the workflow without writing it. The generated
+The generated
 workflow reads two gate repository variables and leaves both unset, so it is
 advisory only: it summarizes findings and uploads reports, and the job never
 fails.
@@ -71,7 +81,11 @@ Other `RIPR_GATE_MODE` values are `acknowledgeable`, `baseline-check` and
 [blocking readiness](BLOCKING_READINESS.md).
 
 Optional: `RIPR_COMMENT_MODE` is `off` (default), `plan` or `inline` and only
-controls PR review comments; it does not change gate behavior.
+controls ripr's own PR review comments; it does not change gate behavior. The
+workflow also uploads SARIF (`RIPR_UPLOAD_SARIF: "true"` in the file), and
+GitHub code scanning then shows each diff finding on a changed line as a review
+comment from `github-advanced-security[bot]` whatever `RIPR_COMMENT_MODE` says.
+Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow to stop those.
 
 ## 3. Create a baseline
 

@@ -99,6 +99,7 @@ mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
+mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -1157,6 +1158,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     };
@@ -5441,11 +5443,11 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     snapshot.classified_seams = vec![seam.clone()];
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let command_root = crate::agent::loop_commands::bound_root(&workspace);
-    let actions = code_action_response(
-        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -6327,7 +6329,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         eligible.seam.id().as_str()
     );
 
-    let eligible_commands = seam_code_action_commands_for(&eligible)?;
+    let eligible_commands = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_code_action_commands_for(&eligible)
+    })?;
     let repair_actions = eligible_commands
         .iter()
         .filter(|(_, command, _)| command == COPY_AGENT_REPAIR_COMMAND)
@@ -6356,7 +6360,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         "the repair start leads the agent loop"
     );
 
-    let eligible_hover = seam_hover_markdown_for(&eligible)?;
+    let eligible_hover = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_hover_markdown_for(&eligible)
+    })?;
     assert!(
         eligible_hover.contains(&format!("- repair (start here): `{expected}`")),
         "{eligible_hover}"
@@ -9581,11 +9587,11 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
         vec![sample_finding()],
     );
     snapshot.classified_seams = vec![seam.clone()];
-    let actions = code_action_response(
-        &code_action_params(vec![seam_diagnostic, finding_diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params(vec![seam_diagnostic, finding_diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -18667,6 +18673,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -23135,6 +23142,7 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
                     && reason.contains("`ripr check --root .`")
+                    && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
                     && reason.contains("`ripr repair <id> --root .` for Rust")
                     && !reason.contains("ripr pilot")
@@ -28651,7 +28659,15 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
             ));
         }
 
-        // hover responds — content or an honest status payload.
+        // hover on the saved-state diagnostic answers with its evidence.
+        let evidence_character = saved_items
+            .iter()
+            .find(|item| {
+                item.get("source").and_then(serde_json::Value::as_str) == Some("ripr")
+                    && item["range"]["start"]["line"].as_u64() == Some(1)
+            })
+            .and_then(|item| item["range"]["start"]["character"].as_u64())
+            .ok_or_else(|| format!("line 1 diagnostic carried no start character: {re_served}"))?;
         write_lsp_message(
             &mut client_write,
             serde_json::json!({
@@ -28660,7 +28676,7 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
                 "method": "textDocument/hover",
                 "params": {
                     "textDocument": { "uri": text_uri },
-                    "position": { "line": 1, "character": 4 }
+                    "position": { "line": 1, "character": evidence_character }
                 }
             }),
         )
@@ -28671,7 +28687,34 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
             .as_str()
             .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
         if hover_value.is_empty() {
-            return Err("hover must answer with content or an honest status".to_string());
+            return Err("hover on the saved-state diagnostic must carry its evidence".to_string());
+        }
+
+        // Paired control (#17338): the `if` keyword sits before the
+        // diagnostic's range on the same analyzed line, so it has no
+        // evidence; the server answers null rather than the generic
+        // "ripr estimates static RIPR exposure" pointer.
+        if evidence_character > 4 {
+            write_lsp_message(
+                &mut client_write,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": next_id,
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": { "uri": text_uri },
+                        "position": { "line": 1, "character": 4 }
+                    }
+                }),
+            )
+            .await?;
+            let quiet = read_lsp_response(&mut client_read, next_id).await?;
+            next_id += 1;
+            if !quiet["result"].is_null() {
+                return Err(format!(
+                    "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
+                ));
+            }
         }
 
         // Explicit refresh: the full scope runs the deferred seam inventory
@@ -30076,18 +30119,39 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
     scope_marker_count(params, "incomplete_analysis")
 }
 
-/// A fixture whose only change is a file-mode flip on `src/lib.rs`: a
+/// A fixture whose only change is new bytes in a tracked binary asset: a
 /// well-formed diff with nothing ripr analyzes, so the committed snapshot is
 /// `unsupported_input` with no row and serves the incomplete-analysis scope
-/// marker (#13562) rather than the empty-scope one.
-#[cfg(unix)]
-fn incomplete_mode_only_push_root(name: &str) -> Result<TempLspRoot, String> {
-    use std::os::unix::fs::PermissionsExt;
+/// marker (#13562) rather than the empty-scope one. A file-mode flip is no
+/// longer such a fixture: it changes no byte and is an empty scope (#17359).
+fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
-    let lib = temp.path().join("src/lib.rs");
-    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("chmod failed: {err}"))?;
+    commit_and_edit_binary_asset(temp.path())?;
     Ok(temp)
+}
+
+/// Commit a binary asset, then change its bytes in the working tree, so the
+/// tracked diff against `HEAD` holds only a binary section.
+fn commit_and_edit_binary_asset(root: &Path) -> Result<(), String> {
+    let asset = root.join("logo.bin");
+    std::fs::write(&asset, b"\x89PNG\0\0\x01")
+        .map_err(|err| format!("write logo.bin failed: {err}"))?;
+    run_lsp_scope_git(root, &["add", "logo.bin"])?;
+    run_lsp_scope_git(
+        root,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "binary asset",
+        ],
+    )?;
+    std::fs::write(&asset, b"\x89PNG\0\0\x02").map_err(|err| format!("edit logo.bin failed: {err}"))
 }
 
 #[test]
@@ -30317,7 +30381,7 @@ fn framed_push_client_late_open_and_close_follow_the_incomplete_snapshot_marker(
     // incomplete marker (not the empty-scope one, not stacked), and closing it
     // retracts the marker.
     work_done_progress_runtime()?.block_on(async {
-        let temp = incomplete_mode_only_push_root("push-incomplete-late-open-close")?;
+        let temp = incomplete_binary_only_push_root("push-incomplete-late-open-close")?;
         let root = temp.path().to_path_buf();
         let (mut client_read, mut client_write, mut server_task) =
             framed_incomplete_push_session(&root).await?;
@@ -30386,7 +30450,7 @@ fn framed_push_client_shutdown_retracts_the_served_incomplete_marker() -> Result
     // #13562: the incomplete marker is served, not tracked, so shutdown must
     // still retract it from the open document.
     work_done_progress_runtime()?.block_on(async {
-        let temp = incomplete_mode_only_push_root("push-incomplete-shutdown")?;
+        let temp = incomplete_binary_only_push_root("push-incomplete-shutdown")?;
         let root = temp.path().to_path_buf();
         let lib_uri = file_uri_for_path(&root.join("src/lib.rs"))?
             .as_str()
@@ -30421,7 +30485,7 @@ fn framed_push_client_root_change_retracts_the_served_incomplete_marker() -> Res
     // #13562: a root change drops the snapshot that justified the marker, so
     // the push client must see the open document's marker retracted.
     work_done_progress_runtime()?.block_on(async {
-        let temp = incomplete_mode_only_push_root("push-incomplete-root-change")?;
+        let temp = incomplete_binary_only_push_root("push-incomplete-root-change")?;
         let other = boundary_gap_git_fixture_root("push-incomplete-root-change-other")?;
         let root = temp.path().to_path_buf();
         let lib_uri = file_uri_for_path(&root.join("src/lib.rs"))?
@@ -37496,6 +37560,7 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,
@@ -37866,20 +37931,18 @@ fn incomplete_outcome_with_no_rows_serves_a_passive_marker_and_nothing_else_does
     Ok(())
 }
 
-/// #13562 through the real workspace entry point: a file-mode-only change is a
-/// well-formed diff with nothing ripr analyzes, so the run is `unsupported_input`
-/// with a `malformed_diff` limitation and no row. The real snapshot serves the
-/// incomplete marker, not the empty-scope one, and a real text edit serves none.
-#[cfg(unix)]
+/// #13562 through the real workspace entry point: a change to a tracked binary
+/// asset is a well-formed diff with nothing ripr analyzes, so the run is
+/// `unsupported_input` with a `malformed_diff` limitation and no row. The real
+/// snapshot serves the incomplete marker, not the empty-scope one, and a real
+/// text edit serves none.
 #[test]
-fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer()
--> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let root = untested_rust_edit_fixture("incomplete-mode-only")?;
+fn binary_only_change_serves_the_incomplete_marker_through_the_real_producer() -> Result<(), String>
+{
+    let root = untested_rust_edit_fixture("incomplete-binary-only")?;
     run_lsp_scope_git(root.path(), &["checkout", "--", "src/lib.rs"])?;
+    commit_and_edit_binary_asset(root.path())?;
     let lib = root.path().join("src/lib.rs");
-    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("chmod failed: {err}"))?;
     let config = LspAnalysisConfig {
         base_ref: Some("HEAD".to_string()),
         mode: Mode::Instant,
@@ -37895,7 +37958,7 @@ fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer(
         || !result.batches.is_empty()
     {
         return Err(format!(
-            "mode-only change must be unsupported_input with no rows: {outcome:?}"
+            "binary-only change must be unsupported_input with no rows: {outcome:?}"
         ));
     }
     let uri = file_uri_for_path(&lib).map_err(|err| format!("uri failed: {err}"))?;
@@ -37920,6 +37983,45 @@ fn file_mode_only_change_serves_the_incomplete_marker_through_the_real_producer(
         || super::diagnostics::empty_scope_marker_payload(&edited.snapshot).is_some()
     {
         return Err("a text edit must serve rows and no scope marker".to_string());
+    }
+    Ok(())
+}
+
+/// #17359: a file-mode-only change (`chmod +x`) changes no byte, so the run
+/// is a complete empty scope: the editor serves the empty-scope marker, never
+/// the incomplete-analysis one that says something went unread.
+#[cfg(unix)]
+#[test]
+fn file_mode_only_change_is_an_empty_scope_not_incomplete() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = untested_rust_edit_fixture("empty-scope-mode-only")?;
+    run_lsp_scope_git(root.path(), &["checkout", "--", "src/lib.rs"])?;
+    let lib = root.path().join("src/lib.rs");
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod failed: {err}"))?;
+    let config = LspAnalysisConfig {
+        base_ref: Some("HEAD".to_string()),
+        mode: Mode::Instant,
+        ..LspAnalysisConfig::default()
+    };
+    let result = workspace_diagnostics_with_config(root.path(), &config, true)?;
+    let outcome = result
+        .snapshot
+        .analysis_outcome
+        .as_ref()
+        .ok_or("real snapshot carries a typed outcome")?;
+    if !outcome.kind.is_complete() || !outcome.limitations.is_empty() {
+        return Err(format!(
+            "mode-only change must be a complete outcome: {outcome:?}"
+        ));
+    }
+    if !outcome.kind.is_empty_scope() || !result.batches.is_empty() {
+        return Err(format!(
+            "mode-only change must be an empty scope with no rows: {outcome:?}"
+        ));
+    }
+    if super::diagnostics::empty_scope_marker_payload(&result.snapshot).is_none() {
+        return Err("mode-only change must serve the empty-scope marker".to_string());
     }
     Ok(())
 }
