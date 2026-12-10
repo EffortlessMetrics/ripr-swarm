@@ -4338,14 +4338,22 @@ fn test_calls_method_on_bound_receiver(
     class: &str,
     method: &str,
 ) -> bool {
-    owner_class_locals(test, owner, class)
+    let locals = owner_class_locals(test, owner, class);
+    // A class name the test module binds again (`Stats = Other` after the
+    // import, or `mod = ...` for `mod.Stats`), or a module whose bindings
+    // cannot be enumerated (a star import, `globals()[...] = ...`), may
+    // construct another class at run time. That holds for a local built in
+    // the body and for a `setUp` or fixture receiver alike (#18806 review).
+    let rebinding = &test.constant_rebinding;
+    if rebinding.module_opaque
+        || locals
+            .iter()
+            .any(|local| rebinding.module_rebinds(local.split('.').next().unwrap_or(local)))
+    {
+        return false;
+    }
+    locals
         .iter()
-        // A class name the test module binds again (`Stats = Other` after the
-        // import) may construct another class at run time (#18806 review).
-        .filter(|local| {
-            let root = local.split('.').next().unwrap_or(local);
-            !test.constant_rebinding.module_rebinds(root)
-        })
         .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, method))
         || !instance_bound_receivers(test, owner, class, method).is_empty()
 }
