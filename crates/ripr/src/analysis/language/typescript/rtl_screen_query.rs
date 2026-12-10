@@ -27,7 +27,25 @@
 //!   owner source; the test body names it on no JSX line and quotes it exactly only inside
 //!   `expect(` lines. A literal for
 //!   another arm (`"3"` while the edit moves the
-//!   `"9+"` arm) is not credited.
+//!   `"9+"` arm) is not credited;
+//! - the edit changes rendered text only: both lines are readable, they are
+//!   the same once every rendered text is blanked, and every occurrence of the
+//!   literal on each line is rendered text, never an attribute value such as
+//!   `aria-label="Save"`, which names a `ByRole` element without rendering
+//!   text;
+//! - nothing but the owner can render text into the queried document: every
+//!   `render(`/`rerender(` call in the test body renders one JSX tree made of
+//!   the owner element (props only string, number, boolean, `null` or
+//!   `undefined` literals) and attribute-free lowercase DOM wrappers with no
+//!   text or expression children; any other render-like call in the body
+//!   (`renderWithProviders(`, a `wrapper` option) and any render outside the
+//!   file's test bodies (a setup hook, a helper) withholds the credit;
+//! - the owner source opens no JSX element of another component (`<Legend />`,
+//!   `<motion.div>`): a child can render the literal while the test's props
+//!   skip the changed arm.
+//!
+//! Residual limit: an owner expression that computes the literal from inert
+//! props on another line (`<>{n}+</>`) is not modelled.
 //!
 //! `toHaveTextContent` alone, a regex query and every other shape keep their
 //! existing reading.
@@ -57,8 +75,21 @@ pub(crate) fn ts_rtl_screen_query_facts(
     let Some(owner_source) = owner.source_text.as_deref() else {
         return facts;
     };
-    let old_texts = rendered_texts(old_line_text);
-    let new_texts = rendered_texts(line_text);
+    // A child component can render the literal while the test's props skip
+    // the changed arm; its text is not in the owner source.
+    if renders_other_component(owner_source, &owner.name) {
+        return facts;
+    }
+    // An unreadable literal on either line leaves its texts unknown, and an
+    // edit that changes more than rendered text (an added attribute or
+    // expression) can supply the literal some other way.
+    let (Some(old_scan), Some(new_scan)) = (scan_line(old_line_text), scan_line(line_text)) else {
+        return facts;
+    };
+    if old_scan.skeleton != new_scan.skeleton {
+        return facts;
+    }
+    let (old_texts, new_texts) = (old_scan.texts, new_scan.texts);
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -66,6 +97,8 @@ pub(crate) fn ts_rtl_screen_query_facts(
         let test = candidate.test;
         if !super::jsx_render::contains_jsx_element_name(&test.file, &test.body_text, &owner.name)
             || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+            || test.renders_outside_tests_in_file
+            || !render_trees_are_owner_only(&test.body_text, &owner.name)
         {
             continue;
         }
@@ -104,6 +137,14 @@ pub(crate) fn ts_rtl_screen_query_facts(
             if old_count == new_count || old_count.min(new_count) != 0 {
                 continue;
             }
+            // Every spelling of the literal on either line must be rendered
+            // text: an attribute value (`aria-label="Save"`) names the element
+            // for a `ByRole` query without counting as rendered text.
+            if old_line_text.matches(query.text.as_str()).count() != old_count
+                || line_text.matches(query.text.as_str()).count() != new_count
+            {
+                continue;
+            }
             // The literal must be rendered only by the changed line: any other
             // occurrence in the owner could still render it after the edit.
             if owner_source.matches(query.text.as_str()).count()
@@ -139,8 +180,8 @@ pub(crate) fn ts_component_text_recommendation(
     if !returned.starts_with('<') {
         return None;
     }
-    let new_texts = rendered_texts(line_text);
-    let old_texts = old_line_text.map(rendered_texts).unwrap_or_default();
+    let new_texts = rendered_texts(line_text).unwrap_or_default();
+    let old_texts = old_line_text.and_then(rendered_texts).unwrap_or_default();
     let changed = new_texts
         .iter()
         .find(|text| count_of(&new_texts, text) != count_of(&old_texts, text))
@@ -302,27 +343,41 @@ fn destructured_from_render(body: &str, query: &str) -> bool {
 /// The texts a JSX line can render: quoted string literals that are not an
 /// attribute value (`className="x"`), and JSX text children (`>9+<`), each
 /// trimmed and whitespace-collapsed as Testing Library's default normalizer
-/// does.
-fn rendered_texts(line: &str) -> Vec<String> {
+/// does. `None` when a literal on the line is unreadable (an escape, a
+/// template substitution, an unpaired quote such as `Don't` in JSX text):
+/// the line's texts are then unknown, not empty.
+fn rendered_texts(line: &str) -> Option<Vec<String>> {
+    scan_line(line).map(|scan| scan.texts)
+}
+
+/// A JSX line's rendered texts and its skeleton: the line with each
+/// rendered text replaced by a placeholder, so two lines that differ only in
+/// the text they render have equal skeletons.
+struct LineScan {
+    texts: Vec<String>,
+    skeleton: String,
+}
+
+fn scan_line(line: &str) -> Option<LineScan> {
+    const PLACEHOLDER: char = '\u{1}';
     let mut texts = Vec::new();
+    let mut skeleton = String::with_capacity(line.len());
     let bytes = line.as_bytes();
     let mut idx = 0;
     while idx < bytes.len() {
         let ch = bytes[idx];
         if matches!(ch, b'"' | b'\'' | b'`') {
-            // An unreadable literal (escape or template substitution) leaves
-            // the line's texts unknown, so nothing on it is credited.
-            let Some((value, rest)) = string_literal_prefix(&line[idx..]) else {
-                return Vec::new();
-            };
+            let (value, rest) = string_literal_prefix(&line[idx..])?;
+            let end = line.len() - rest.len();
             let attribute = line[..idx].trim_end().ends_with('=');
-            if !attribute {
-                let value = collapse_whitespace(&value);
-                if !value.is_empty() {
-                    texts.push(value);
-                }
+            let value = collapse_whitespace(&value);
+            if attribute || value.is_empty() {
+                skeleton.push_str(&line[idx..end]);
+            } else {
+                texts.push(value);
+                skeleton.push(PLACEHOLDER);
             }
-            idx = line.len() - rest.len();
+            idx = end;
             continue;
         }
         if ch == b'>'
@@ -333,11 +388,226 @@ fn rendered_texts(line: &str) -> Vec<String> {
                 && !segment.contains(['"', '\'', '`', '}', ';', '(', ')', '?', ':', '='])
             {
                 texts.push(segment);
+                skeleton.push('>');
+                skeleton.push(PLACEHOLDER);
+                idx += 1 + close;
+                continue;
             }
         }
-        idx += 1;
+        // Copy one whole character so a multi-byte character never splits.
+        let width = line[idx..].chars().next().map_or(1, char::len_utf8);
+        skeleton.push_str(&line[idx..idx + width]);
+        idx += width;
     }
-    texts
+    Some(LineScan { texts, skeleton })
+}
+
+/// Each call of a render-like function in `text`: an identifier containing
+/// `render` (any case) followed by `(`, with the index of that `(`.
+fn render_like_calls(text: &str) -> Vec<(&str, usize)> {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let mut calls = Vec::new();
+    let mut idx = 0;
+    while idx < text.len() {
+        let Some(ch) = text[idx..].chars().next() else {
+            break;
+        };
+        if !is_ident(ch) {
+            idx += ch.len_utf8();
+            continue;
+        }
+        let end = text[idx..]
+            .find(|ch: char| !is_ident(ch))
+            .map_or(text.len(), |len| idx + len);
+        let ident = &text[idx..end];
+        if ident.to_ascii_lowercase().contains("render") {
+            let after = text[end..].trim_start();
+            if after.starts_with('(') {
+                calls.push((ident, text.len() - after.len()));
+            }
+        }
+        idx = end;
+    }
+    calls
+}
+
+/// Whether the file calls a render-like function outside every test body
+/// (a setup hook, a helper, module scope). `true` when a test body cannot be
+/// located in `source`, so an unlocated body never hides a render.
+pub(crate) fn renders_outside_test_bodies(source: &str, tests: &[TypeScriptTest]) -> bool {
+    if render_like_calls(source).is_empty() {
+        return false;
+    }
+    let mut bodies: Vec<&str> = tests
+        .iter()
+        .map(|test| test.body_text.as_str())
+        .filter(|body| !body.trim().is_empty())
+        .collect();
+    bodies.sort_by_key(|body| std::cmp::Reverse(body.len()));
+    bodies.dedup();
+    let mut rest = source.to_string();
+    for body in bodies {
+        if !rest.contains(body) {
+            return true;
+        }
+        rest = rest.replace(body, " ");
+    }
+    !render_like_calls(&rest).is_empty()
+}
+
+/// Whether `source` opens a JSX element of a component other than `owner`:
+/// a capitalized or dotted tag name (`<Legend`, `<motion.div`) after a
+/// character that cannot end an identifier, so a generic (`useState<Foo>`)
+/// is not read as an element.
+fn renders_other_component(source: &str, owner: &str) -> bool {
+    source.match_indices('<').any(|(idx, _)| {
+        let before = source[..idx].chars().next_back();
+        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')) {
+            return false;
+        }
+        let rest = &source[idx + 1..];
+        let end = rest
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        name != owner
+            && (name.starts_with(|ch: char| ch.is_ascii_uppercase())
+                || (name.contains('.') && name.starts_with(|ch: char| ch.is_ascii_alphabetic())))
+    })
+}
+
+/// Whether every render-like call in the test body is a plain `render(` or
+/// `rerender(` of an owner-only JSX tree, and there is at least one.
+fn render_trees_are_owner_only(body: &str, owner: &str) -> bool {
+    let calls = render_like_calls(body);
+    !calls.is_empty()
+        && calls.iter().all(|(ident, open)| {
+            matches!(*ident, "render" | "rerender")
+                && call_arguments(body, *open)
+                    .is_some_and(|args| jsx_tree_is_owner_only(args, owner))
+        })
+}
+
+/// The text between the `(` at `open` and its matching `)`. `None` when a
+/// string is unterminated or the parentheses never balance.
+fn call_arguments(text: &str, open: usize) -> Option<&str> {
+    let start = open + 1;
+    let mut depth = 0usize;
+    let mut idx = start;
+    while idx < text.len() {
+        let ch = text[idx..].chars().next()?;
+        match ch {
+            '"' | '\'' | '`' => {
+                let rest = &text[idx + 1..];
+                idx = idx + 1 + rest.find(ch)? + 1;
+                continue;
+            }
+            '(' | '{' | '[' => depth += 1,
+            ')' if depth == 0 => return Some(&text[start..idx]),
+            ')' | '}' | ']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        idx += ch.len_utf8();
+    }
+    None
+}
+
+/// One JSX tree of the owner element and attribute-free lowercase DOM
+/// wrappers, with no text or expression children and no second argument.
+fn jsx_tree_is_owner_only(args: &str, owner: &str) -> bool {
+    // A trailing comma after the only argument is formatting (Prettier's
+    // `trailingComma: "all"`), not a second argument.
+    let args = args.trim();
+    let mut rest = args.strip_suffix(',').unwrap_or(args).trim_end();
+    if !rest.starts_with('<') {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some(after) = rest
+            .strip_prefix('<')
+            .and_then(|after| owner_only_tag(after, owner))
+        else {
+            return false;
+        };
+        rest = after.trim_start();
+    }
+    true
+}
+
+/// Reads one tag after its `<`; the text after its `>`. `None` for a tag
+/// that is neither the owner nor an attribute-free lowercase DOM element, or
+/// an owner prop that is not an inert literal.
+fn owner_only_tag<'a>(after_lt: &'a str, owner: &str) -> Option<&'a str> {
+    let is_name = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '-' | '.');
+    if let Some(rest) = after_lt.strip_prefix('>') {
+        return Some(rest);
+    }
+    if let Some(rest) = after_lt.strip_prefix('/') {
+        let rest = rest.trim_start();
+        let end = rest.find('>')?;
+        return rest[..end]
+            .trim()
+            .chars()
+            .all(is_name)
+            .then_some(&rest[end + 1..]);
+    }
+    let name_end = after_lt
+        .find(|ch: char| !is_name(ch))
+        .unwrap_or(after_lt.len());
+    let name = &after_lt[..name_end];
+    let is_owner = name == owner;
+    let dom_tag = name.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-');
+    if !is_owner && !dom_tag {
+        return None;
+    }
+    let mut rest = &after_lt[name_end..];
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("/>") {
+            return Some(after);
+        }
+        if let Some(after) = rest.strip_prefix('>') {
+            return Some(after);
+        }
+        if !is_owner {
+            return None;
+        }
+        let attr_end = rest
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':')))
+            .unwrap_or(rest.len());
+        if attr_end == 0 {
+            return None;
+        }
+        rest = rest[attr_end..].trim_start();
+        if let Some(value) = rest.strip_prefix('=') {
+            let value = value.trim_start();
+            if value.starts_with(['"', '\'', '`']) {
+                rest = string_literal_prefix(value)?.1;
+            } else {
+                let inner = value.strip_prefix('{')?;
+                let close = inner.find('}')?;
+                if !inert_literal(inner[..close].trim()) {
+                    return None;
+                }
+                rest = &inner[close + 1..];
+            }
+        }
+    }
+}
+
+/// A prop value that cannot carry text or JSX from elsewhere: a number,
+/// boolean, `null`, `undefined` or a plain string literal.
+fn inert_literal(value: &str) -> bool {
+    matches!(value, "true" | "false" | "null" | "undefined")
+        || value
+            .strip_prefix('-')
+            .unwrap_or(value)
+            .parse::<f64>()
+            .is_ok_and(f64::is_finite)
+        || string_literal_prefix(value).is_some_and(|(_, rest)| rest.trim().is_empty())
 }
 
 fn count_of(texts: &[String], text: &str) -> usize {

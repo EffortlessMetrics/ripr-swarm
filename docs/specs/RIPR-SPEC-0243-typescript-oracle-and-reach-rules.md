@@ -1623,9 +1623,32 @@ one of the old and new lines renders and the other does not; and the literal app
 nowhere else in the owner source; the test body names it on no JSX line
 and quotes it exactly only on `expect(` lines. The query throws
 unless one element's whole text is the literal, so it fails on one side of
-the diff. Child components the owner renders and module-scope values of the
-test file are not read: either one supplying the same literal is a known
-residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`
+the diff.
+
+Because the query searches the whole document, the credit also requires
+that nothing else can put the literal there or name an element with it
+(review of #18212, each shape confirmed by a real vitest run that passes on
+the old source, the new source and a mutant of the changed line):
+
+- both lines are readable (an escape, a template substitution or an
+  unpaired quote such as `Don't` leaves a line's texts unknown, not empty),
+  they are equal once every rendered text is blanked (the edit changes
+  rendered text only, never an attribute or expression), and every spelling
+  of the literal on each line is rendered text: `aria-label="Save"` names a
+  `ByRole` element without rendering text;
+- every `render(` or `rerender(` call in the test body renders one JSX tree
+  of the owner element (props only string, number, boolean, `null` or
+  `undefined` literals; a trailing comma is formatting) and attribute-free
+  lowercase DOM wrappers with no text or expression children. A sibling
+  component, a `wrapper` option, any other render-like call
+  (`renderWithProviders(`) and any render-like call outside the file's test
+  bodies (a setup hook, a helper) withhold the credit;
+- the owner source opens no JSX element of another component (`<Legend />`,
+  `<motion.div>`): a child can render the literal while the test's props skip
+  the changed arm.
+
+An owner expression on another line that computes the literal from inert
+props (`<>{n}+</>`) is a known residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`
 (whose meaning depends on a negation the assertion record does not carry),
 `getAllBy*`, and a literal another arm renders keep their reading. A weak
 finding on a component's returned JSX names a rendered-text query as its
@@ -3200,8 +3223,10 @@ keys); do not take the next number.
 
 - #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
   `typescript_rtl_screen_query_changed_text` (`exposed`) and
-  `typescript_rtl_screen_query_other_arm` (`weakly_exposed`, honesty corpus
-  `must_not_promote`).
+  `typescript_rtl_screen_query_other_arm`,
+  `typescript_rtl_screen_query_aria_label_name` and
+  `typescript_rtl_screen_query_sibling_component` (each `weakly_exposed`,
+  honesty corpus `must_not_promote`).
 
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
   `|| d` or `?? d` changes behavior only on a falsy or nullish input, so an
