@@ -1340,11 +1340,59 @@ pub(super) fn owner_binding_lines<'a>(
                 .iter()
                 .any(|keyword| line.starts_with(keyword));
             if condition && !line.contains(":=") {
-                return inline_suite(line).is_none_or(|suite| line_rebinds_parameter(suite, name));
+                return inline_suite(line).is_none_or(|suite| {
+                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                });
             }
-            line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
+            line_rebinds_parameter(line, name)
+                || for_target_rebinds(line, name)
+                || import_binds(line, name)
+                || inline_suite(line).is_some_and(|suite| import_binds(suite, name))
         })
         .collect()
+}
+
+/// Whether an `import` statement in `text` binds `name`: `import a.b` binds
+/// `a`, `import a as n` and `from m import x as n` bind `n`, and
+/// `from m import n` binds `n` (review on #18214). A star import, or a
+/// parenthesized name list that continues on later lines, may bind any name
+/// and counts as a binding (fail closed). `;`-separated statements are read
+/// one by one.
+fn import_binds(text: &str, name: &str) -> bool {
+    text.split(';').any(|statement| {
+        let statement = statement.trim();
+        if let Some(names) = statement.strip_prefix("import ") {
+            return names.split(',').any(|item| {
+                let item = item.trim();
+                let bound = match item.split_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.split('.').next().unwrap_or(item).trim(),
+                };
+                bound == name
+            });
+        }
+        let Some(names) = statement
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import "))
+            .map(|(_, names)| names.trim())
+        else {
+            return false;
+        };
+        if names == "*" || (names.contains('(') && !names.contains(')')) {
+            return true;
+        }
+        names
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .any(|item| {
+                let item = item.trim();
+                let bound = item
+                    .split_once(" as ")
+                    .map_or(item, |(_, alias)| alias.trim());
+                bound == name
+            })
+    })
 }
 
 /// The text after a compound header's `:` on the same line, trimmed:

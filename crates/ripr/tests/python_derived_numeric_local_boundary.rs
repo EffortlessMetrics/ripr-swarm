@@ -113,7 +113,7 @@ fn verdict(header: &str, setup: &[&str], test: &str) -> Result<(String, bool), S
 
 #[test]
 fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), String> {
-    let cases: [(&str, &[&str], &str); 7] = [
+    let cases: [(&str, &[&str], &str); 8] = [
         ("abs over float", &["n = abs(float(value))"], ON_BOUNDARY),
         ("the bare parameter", &["n = value"], ON_BOUNDARY),
         (
@@ -141,6 +141,11 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
             &["n = abs(float(value))", "if gnu: m = 0"],
             ON_BOUNDARY,
         ),
+        (
+            "an import that binds another name",
+            &["n = value", "from math import pi as m"],
+            ON_BOUNDARY,
+        ),
     ];
     for (name, setup, test) in cases {
         assert_eq!(
@@ -154,7 +159,7 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
 
 #[test]
 fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(), String> {
-    let cases: [(&str, &str, &[&str], &str); 14] = [
+    let cases: [(&str, &str, &[&str], &str); 18] = [
         (
             "the input is off the boundary",
             HEADER,
@@ -191,6 +196,31 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             "a one-line while rebinding",
             HEADER,
             &["n = abs(float(value))", "while n > 5: n = n - 1"],
+            ON_BOUNDARY,
+        ),
+        // Review on #18214: an import rebinds the local like an assignment.
+        (
+            "a from-import alias rebinding",
+            HEADER,
+            &["n = value", "from math import pi as n"],
+            ON_BOUNDARY,
+        ),
+        (
+            "an import alias rebinding",
+            HEADER,
+            &["n = value", "import math as n"],
+            ON_BOUNDARY,
+        ),
+        (
+            "a one-line if import rebinding",
+            HEADER,
+            &["n = value", "if gnu: from math import pi as n"],
+            ON_BOUNDARY,
+        ),
+        (
+            "a parenthesized from-import rebinding",
+            HEADER,
+            &["n = value", "from math import (e, pi as n)"],
             ON_BOUNDARY,
         ),
         (
