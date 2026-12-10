@@ -2227,6 +2227,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
 
+35. **A changed literal argument of a short-circuiting local closure needs a
+    call that reads it** (#18096). The rule only withholds `exposed`; it never
+    credits. It engages on a one-token edit that changes one scalar literal
+    passed as the sole argument of `name(<literal>)`, where the owner holds
+    one top-level `def name(p)` whose body is a single `return <guard> or ...`
+    (or `and`), the guard is `Z`, `not Z`, `Z is None` or `Z is not None`, `Z`
+    is an owner parameter that is never rebound (no assignment, loop target,
+    `with`/`except` alias, walrus, `global` or `nonlocal`), and `p` does not
+    appear in the guard. Every strong related call must bind `Z` (by argument
+    or default) to a literal that settles the connective: a true guard for
+    `or`, a false one for `and`. The closure then returns before it reads its
+    argument, so old and new calls give those calls one result, and the change
+    reads `weakly_exposed` naming the unsettled guard (`not (user is None)`).
+    A call that binds `Z` to a name or object, a call no row reads, a guard
+    over the closure's own argument, a longer closure body, a module-level
+    callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
+    whose `user` object tells the two arguments apart still reads `exposed`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only
@@ -3117,6 +3135,8 @@ strong assertions is retained.
   (rule 16), and the strong owner calls rule 20 reads.
 - `crates/ripr/src/analysis/language/python/term_activation.rs`: the
   changed call term and the guarded-return callee (rule 20).
+- `crates/ripr/src/analysis/language/python/closure_argument.rs`: the
+  short-circuiting local closure and its settled guard (rule 35).
 - `crates/ripr/src/analysis/language/python/effect_alignment.rs`: effect
   channels (rule 17), including the called-parameter form and the
   argument-rewrite gate, and self-computed expected values (rule 18).

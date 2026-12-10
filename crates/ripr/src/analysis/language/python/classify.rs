@@ -1530,6 +1530,21 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
+                // A changed literal argument of a short-circuiting local
+                // closure (#18096) is never read when every strong related
+                // call settles the closure's guard.
+                .or_else(|| {
+                    owner_source.and_then(|source| {
+                        super::closure_argument::python_inactive_closure_argument_evidence(
+                            old,
+                            line_text,
+                            owner,
+                            source,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                })
             })
         })
         .flatten();
@@ -2586,7 +2601,10 @@ fn classify_change_for_owner_inner<'a>(
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
-            "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string()
+            inactive_term
+                .as_ref()
+                .map(|term| term.infection.clone())
+                .unwrap_or_default()
         } else if imported_literal_gap {
             "Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate.".to_string()
         } else if band_downgraded {
