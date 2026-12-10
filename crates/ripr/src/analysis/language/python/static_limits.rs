@@ -40,6 +40,25 @@ pub(super) struct PythonStaticLimit {
     pub(super) missing: String,
 }
 
+/// Collection controls share the activation limit kind with decorators. Keep
+/// their own diagnosis so the detailed report can recommend checking discovery.
+fn collection_control_missing(test: &str, control: &str) -> Option<String> {
+    control
+        .strip_prefix("pytest.collection(")?
+        .strip_suffix(')')?;
+    let (cause, next) = PYTHON_PYTEST_COLLECTION_LIMIT;
+    let detail = match control {
+        UNEVALUATED_CONFTEST => format!(
+            "A `conftest.py` above `{test}` sets an ignore list or collection hook in a form the adapter cannot evaluate. Inspect that conftest to see which tests it excludes."
+        ),
+        COLLECT_IGNORE => format!(
+            "A `collect_ignore` or `collect_ignore_glob` entry in `conftest.py` may exclude `{test}`. Inspect that entry or add an independent collected test."
+        ),
+        _ => format!("The collection control `{control}` applies to `{test}`. {next}"),
+    };
+    Some(format!("{cause} {detail}"))
+}
+
 /// The static limit for a changed line without its old text. Callers that
 /// have the finding's assertion focus use [`static_limit_for_focused_change`]
 /// so a changed dict key is localized the same way the rows are.
@@ -302,29 +321,12 @@ pub(super) fn static_limit_for_focused_change(
                 "static_limit decorator_indirection: test activation for `{}` is controlled by `{decorator}`",
                 test.qualified_name
             ),
-            missing: if decorator == UNEVALUATED_CONFTEST {
-                format!(
-                    "{} A `conftest.py` above `{}` sets an ignore list or collection hook in a form the adapter cannot evaluate. Inspect that conftest to see which tests it excludes.",
-                    PYTHON_PYTEST_COLLECTION_LIMIT.0, test.qualified_name
-                )
-            } else if decorator == COLLECT_IGNORE {
-                format!(
-                    "{} A `collect_ignore` or `collect_ignore_glob` entry in `conftest.py` may exclude `{}`. Inspect that entry or add an independent collected test.",
-                    PYTHON_PYTEST_COLLECTION_LIMIT.0, test.qualified_name
-                )
-            } else if decorator.starts_with("pytest.collection(") {
-                format!(
-                    "{} The collection control `{decorator}` applies to `{}`. {}",
-                    PYTHON_PYTEST_COLLECTION_LIMIT.0,
-                    test.qualified_name,
-                    PYTHON_PYTEST_COLLECTION_LIMIT.1
-                )
-            } else {
+            missing: collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
                 format!(
                     "Static limit `decorator_indirection`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
                     test.qualified_name
                 )
-            },
+            }),
         });
     }
     // A mocked test keeps the limit unless its substitutions are literal
