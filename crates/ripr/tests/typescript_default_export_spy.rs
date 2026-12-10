@@ -9,6 +9,8 @@ const OBJECT: &str = "export default { default() { return 5; } };";
 const NAMESPACE: &str = "import * as other from '../other/lib';";
 const DEFAULT: &str = "import other from '../other/lib';";
 const SPY: &str = "jest.spyOn(other, 'default').mockReturnValue(0);";
+const VITEST: &str = "import {vi} from 'vitest';\nimport * as other from '../other/lib';";
+const VI_SPY: &str = "vi.spyOn(other, 'default').mockReturnValue(0);";
 
 fn check(other: &str, imports: &str, setup: &str) -> Result<Value, Box<dyn std::error::Error>> {
     check_with(other, imports, setup, "expect(price(150)).toBe(130)", &[])
@@ -93,6 +95,7 @@ fn unrelated_default_spies_keep_the_owner_oracle() -> Result<(), Box<dyn std::er
         (FUNCTION, "", ""),
         (FUNCTION, NAMESPACE, SPY),
         (OBJECT, DEFAULT, SPY),
+        (FUNCTION, VITEST, VI_SPY),
         (
             FUNCTION,
             NAMESPACE,
@@ -112,6 +115,7 @@ fn unrelated_spy_preserves_the_non_crossing_input() -> Result<(), Box<dyn std::e
     for (module, import, setup) in [
         (FUNCTION, NAMESPACE, SPY),
         (OBJECT, DEFAULT, SPY),
+        (FUNCTION, VITEST, VI_SPY),
         (
             FUNCTION,
             NAMESPACE,
