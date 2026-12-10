@@ -3188,7 +3188,7 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 /// directories and `MERGE_HEAD` is a file under both ref backends, but under
 /// reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref table
 /// (#18030, #16653). In a reftable repository those two are therefore also
-/// resolved as refs with `rev-parse --verify`. A ref probe that cannot answer
+/// probed as exact root refs with `show-ref --exists`. A ref probe that cannot answer
 /// reads as "not in progress", like the marker probe, so this advisory fails
 /// open. The marker files are read under both backends.
 ///
