@@ -96,7 +96,7 @@ fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
 /// passing on the new one; each `weakly_exposed` row's test passes on both.
 #[test]
 fn a_moved_constant_is_noticed_only_between_the_old_and_the_new_bound() -> Result<(), String> {
-    let rows: [Row; 20] = [
+    let rows: [Row; 23] = [
         (
             "inclusive-lower-at-old-bound",
             "score >= 70",
