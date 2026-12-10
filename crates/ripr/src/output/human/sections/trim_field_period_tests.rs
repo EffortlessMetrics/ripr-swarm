@@ -18,3 +18,16 @@ fn keeps_ellipsis_and_abbreviation_dots() {
     assert_eq!(trim_field_period("ends with two.."), "ends with two..");
     assert_eq!(trim_field_period("no period"), "no period");
 }
+
+#[test]
+fn keeps_a_dot_path_value() {
+    // A repository-root package path renders as `.`; trimming it printed
+    // `typescript_package_root: ` with a trailing space, which fails
+    // `git diff --check` on every golden that carries it.
+    assert_eq!(
+        trim_field_period("typescript_package_root: ."),
+        "typescript_package_root: ."
+    );
+    assert_eq!(trim_field_period("."), ".");
+    assert_eq!(trim_field_period("root: src/."), "root: src/.");
+}
