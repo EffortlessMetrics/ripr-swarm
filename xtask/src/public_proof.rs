@@ -1389,28 +1389,46 @@ fn origin_rate(verdicts: &Value, origin: &str, key: &str) -> Result<Rate, String
     req_rate(field(by_origin, origin), key, &ctx)
 }
 
-/// The scoreboard can carry a measure observed at a different revision than
-/// the receipt a shortfall line reads (#17363): the row then shows one rate
-/// and the line another, for the same measure. Name the difference instead of
-/// leaving two numbers that look contradictory.
-fn separate_scoreboard_observation(dx: &Value, id: &str, current: &Rate) -> Option<String> {
+/// The scoreboard can carry a measure recorded from a different snapshot of
+/// the corpus than the receipt a shortfall line reads (#17363): the row then
+/// shows one rate and the line another, for the same measure. Give both sets
+/// of counts and both corpus sizes instead of leaving two numbers that look
+/// contradictory. The note says what differs, not why the counts moved.
+fn separate_scoreboard_observation(
+    dx: &Value,
+    id: &str,
+    current: &Rate,
+    current_cases: u64,
+) -> Option<String> {
     let metric = items(dx, "metrics")
         .iter()
         .find(|metric| field(metric, "id").as_str() == Some(id))?;
     let value = field(metric, "value").as_f64()?;
-    let revision = items(metric, "samples")
-        .first()
-        .and_then(|sample| sample.get("population_provenance"))
-        .and_then(|provenance| provenance.get("revision"))
-        .and_then(Value::as_str)
+    let sample = items(metric, "samples").first()?;
+    let revision = field(field(sample, "population_provenance"), "revision")
+        .as_str()
         .filter(|revision| !revision.is_empty())?;
-    if percent(value) == current.display_percent() {
+    let cases = items(field(sample, "population"), "cases");
+    if cases.is_empty() {
+        return None;
+    }
+    let mut numerator = 0u64;
+    let mut denominator = 0u64;
+    for case in cases {
+        numerator = numerator.checked_add(field(case, "numerator").as_u64()?)?;
+        denominator = denominator.checked_add(field(case, "denominator").as_u64()?)?;
+    }
+    if numerator == current.numerator && denominator == current.denominator {
         return None;
     }
     Some(format!(
-        "  The scoreboard row for this measure reads {} from a separate observation of the corpus at {}; the counts on this line come from the verdict-corpus receipt ({} of {} over all cases).",
+        "  The scoreboard row for this measure reads {} ({} of {}) from a snapshot of the corpus recorded at {}, which held {} cases; the counts on this line come from the current verdict-corpus receipt, which holds {} cases ({} of {} over all of them).",
         percent(value),
+        numerator,
+        denominator,
         short(revision, 7),
+        cases.len(),
+        current_cases,
         current.numerator,
         current.denominator
     ))
@@ -1451,6 +1469,7 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         &r.dx,
         "trust.verdict_corpus_false_actionable",
         &corpus_false_actionable,
+        req_u64(&r.verdicts, "cases_total", "verdict-corpus")?,
     ) {
         page.line(note);
     }
@@ -2443,38 +2462,68 @@ mod tests {
 
     #[test]
     fn a_separate_scoreboard_observation_is_named_only_when_it_differs() {
-        let dx = |value: f64, revision: &str| {
-            serde_json::json!({"metrics": [{
-                "id": "trust.verdict_corpus_false_actionable",
-                "value": value,
-                "samples": [{"population_provenance": {"revision": revision}}],
-            }]})
+        let id = "trust.verdict_corpus_false_actionable";
+        let sample = |counts: &[(u64, u64)], revision: &str| {
+            let cases: Vec<Value> = counts
+                .iter()
+                .map(|(numerator, denominator)| {
+                    serde_json::json!({"numerator": numerator, "denominator": denominator})
+                })
+                .collect();
+            serde_json::json!({
+                "population": {"cases": cases},
+                "population_provenance": {"revision": revision},
+            })
         };
+        let dx = |samples: Vec<Value>| serde_json::json!({"metrics": [{"id": id, "value": 0.1102, "samples": samples}]});
         let current = Rate {
             numerator: 0,
             denominator: 447,
             rate: 0.0,
         };
-        let id = "trust.verdict_corpus_false_actionable";
-        let note = separate_scoreboard_observation(&dx(0.1102, "2af3f38a1de7"), id, &current);
+        let older = [(20, 200), (6, 36), (0, 0)];
+        let note = separate_scoreboard_observation(
+            &dx(vec![sample(&older, "2af3f38a1de7")]),
+            id,
+            &current,
+            878,
+        );
         assert_eq!(
             note.as_deref(),
             Some(
-                "  The scoreboard row for this measure reads 11.0% from a separate observation of the corpus at 2af3f38; the counts on this line come from the verdict-corpus receipt (0 of 447 over all cases)."
+                "  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 3 cases; the counts on this line come from the current verdict-corpus receipt, which holds 878 cases (0 of 447 over all of them)."
             )
         );
-        // The same rate needs no note, and neither does a row without a
-        // recorded observation revision or a measure the scoreboard lacks.
+        // The same counts need no note. Neither does a row without a recorded
+        // revision, without samples, without per-case counts, with a count
+        // that is not a number, or a measure the scoreboard lacks.
+        let silent = [
+            dx(vec![sample(&[(0, 400), (0, 47)], "2af3f38a1de7")]),
+            dx(vec![sample(&older, "")]),
+            dx(Vec::new()),
+            dx(vec![sample(&[], "2af3f38a1de7")]),
+            dx(vec![serde_json::json!({
+                "population": {"cases": [{"numerator": "26", "denominator": 236}]},
+                "population_provenance": {"revision": "2af3f38a1de7"},
+            })]),
+            dx(vec![
+                serde_json::json!({"population": {"cases": [{"numerator": 26, "denominator": 236}]}}),
+            ]),
+        ];
+        for (index, dx) in silent.iter().enumerate() {
+            assert_eq!(
+                separate_scoreboard_observation(dx, id, &current, 878),
+                None,
+                "silent case {index}"
+            );
+        }
         assert_eq!(
-            separate_scoreboard_observation(&dx(0.0, "2af3f38a1de7"), id, &current),
-            None
-        );
-        assert_eq!(
-            separate_scoreboard_observation(&dx(0.1102, ""), id, &current),
-            None
-        );
-        assert_eq!(
-            separate_scoreboard_observation(&dx(0.1102, "2af3f38a1de7"), "trust.other", &current),
+            separate_scoreboard_observation(
+                &dx(vec![sample(&older, "2af3f38a1de7")]),
+                "trust.other",
+                &current,
+                878
+            ),
             None
         );
     }
