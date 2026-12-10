@@ -612,7 +612,11 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
         let observations = lifecycle::observations(run, &duplicate_jobs);
         if conclusion == "failure" {
             let log_class = classify_failure(&run.failed_log);
-            let class = if log_class == "product"
+            // A runtime disk-guard signal is a specific infrastructure cause and
+            // keeps precedence; lifecycle evidence refines only the other classes.
+            let class = if log_class == "infra_disk_guard" {
+                log_class
+            } else if log_class == "product"
                 || observations.iter().any(|r| r.category == "product_failed")
             {
                 "product"

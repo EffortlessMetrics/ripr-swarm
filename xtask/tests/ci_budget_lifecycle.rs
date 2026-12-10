@@ -271,6 +271,62 @@ fn duplicate_job_records_withhold_attribution() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+#[test]
+fn disk_guard_log_keeps_precedence_over_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+    // A disk guard can stop a product step or the runner. Both still count as disk guard.
+    let failed_step = json!([{"name":"Required Rust tests", "number":4, "status":"completed","conclusion":"failure"}]);
+    let mut product = sample(140, "failure", &[], failed_step);
+    product["failed_log"] = json!("disk guard: 0.4 GB free\nProcess completed with exit code 75.");
+    let mut interrupted = sample(141, "failure", &[LOST], json!([]));
+    interrupted["failed_log"] =
+        json!("disk guard: 0.3 GB free\nProcess completed with exit code 75.");
+    let dir = std::env::temp_dir().join(format!("ripr-ci-budget-disk-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("runs.json"),
+        json!([product, interrupted]).to_string(),
+    )?;
+    let output = xtask_bin::output(|cmd| {
+        cmd.current_dir(&dir)
+            .args(["ci-budget", "--input", "runs.json"]);
+    })?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body: Value =
+        serde_json::from_slice(&fs::read(dir.join("target/ripr/reports/ci-budget.json"))?)?;
+    let classes = &body["failure_classification"];
+    assert_eq!(classes["infra_disk_guard"], 2, "{classes}");
+    assert_eq!(classes["product"], 0, "{classes}");
+    assert_eq!(classes["runner_interruption_reported"], 0, "{classes}");
+    assert_eq!(
+        body["disk_guard_events"].as_array().map(Vec::len),
+        Some(2),
+        "{body}"
+    );
+    // The lifecycle rows still show what the native job reported.
+    let categories: Vec<_> = body["lifecycle"]
+        .as_array()
+        .ok_or("missing lifecycle rows")?
+        .iter()
+        .map(|r| r["category"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(
+        categories.iter().any(|c| c == "product_failed"),
+        "{categories:?}"
+    );
+    assert!(
+        categories
+            .iter()
+            .any(|c| c == "runner_interruption_reported"),
+        "{categories:?}"
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn live_collector_reads_the_selected_attempt_and_its_check()
