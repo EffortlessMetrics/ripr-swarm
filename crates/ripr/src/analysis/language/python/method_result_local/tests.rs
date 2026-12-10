@@ -128,12 +128,11 @@ fn a_wide_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
         3,
         line,
         Some("        return {9223372036854775808: 10, \"9223372036854775808\": 7}"),
-    )
-    .unwrap_or_default();
-    assert!(
-        !selectors.iter().any(|key| key == "9223372036854775808"),
-        "{selectors:?}"
     );
+    // The dict-literal reader reads only quoted keys, so the changed integer
+    // key selects nothing and the unchanged string key is not a change: no
+    // selector at all, which withholds credit.
+    assert_eq!(selectors, None);
     Ok(())
 }
 
@@ -154,9 +153,11 @@ fn a_hex_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
         3,
         line,
         Some("        return {0x10: 10, \"0x10\": 7}"),
-    )
-    .unwrap_or_default();
-    assert!(!selectors.iter().any(|key| key == "0x10"), "{selectors:?}");
+    );
+    // The dict-literal reader reads only quoted keys, so the changed integer
+    // key selects nothing and the unchanged string key is not a change: no
+    // selector at all, which withholds credit.
+    assert_eq!(selectors, None);
     Ok(())
 }
 
