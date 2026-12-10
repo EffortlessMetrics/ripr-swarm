@@ -1331,8 +1331,8 @@ fn resolve_ripr_binary(explicit: Option<&str>) -> Result<PathBuf, String> {
 /// checkout.
 fn scratch_base(root: &Path) -> Result<PathBuf, String> {
     let name = format!("ripr-user-text-{}", std::process::id());
-    if let Some(explicit) = std::env::var_os("RIPR_USER_TEXT_SCRATCH") {
-        let Ok(absolute) = std::path::absolute(PathBuf::from(explicit)) else {
+    if let Some(explicit) = explicit_scratch(std::env::var_os("RIPR_USER_TEXT_SCRATCH")) {
+        let Ok(absolute) = std::path::absolute(explicit) else {
             return Err(
                 "no scratch directory outside the checkout; set RIPR_USER_TEXT_SCRATCH".to_string(),
             );
@@ -1371,6 +1371,16 @@ fn scratch_base(root: &Path) -> Result<PathBuf, String> {
 fn inside_git_work_tree(path: &Path) -> bool {
     path.ancestors()
         .any(|ancestor| ancestor.join(".git").exists())
+}
+
+/// The explicitly named scratch directory, if there is one. An empty value
+/// names no directory at all, so it leaves the automatic candidates in
+/// charge instead of refusing the run.
+fn explicit_scratch(explicit: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match explicit {
+        Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
+        _ => None,
+    }
 }
 
 fn scan_live(bin: &Path, root: &Path, counts: &mut Counts) -> Result<Vec<String>, String> {
@@ -2050,6 +2060,19 @@ mod tests {
         let mut counts = Counts::new();
         scan_text(surface, "seed", text, &mut counts);
         counts
+    }
+
+    /// An explicitly named scratch directory that is empty names no directory,
+    /// so the automatic candidates stay in charge instead of the run being
+    /// refused.
+    #[test]
+    fn an_empty_explicit_scratch_names_no_directory() {
+        assert_eq!(explicit_scratch(None), None);
+        assert_eq!(explicit_scratch(Some(std::ffi::OsString::new())), None);
+        assert_eq!(
+            explicit_scratch(Some(std::ffi::OsString::from("scratch"))),
+            Some(PathBuf::from("scratch"))
+        );
     }
 
     /// The scratch directory has to sit outside the checkout, because `ripr`
