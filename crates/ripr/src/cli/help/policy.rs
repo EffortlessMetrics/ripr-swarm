@@ -167,10 +167,17 @@ found.
 pub(super) const BASELINE_HELP: &str = r#"Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline create (--from PATH | --from-check PATH) [--root PATH] [--out PATH] [--dry-run] [--force]
+  ripr baseline diff --baseline PATH --current PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--root PATH] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--root PATH] [--out PATH]
+
+Shared option:
+  --root PATH    Workspace root. Defaults to the current
+                 directory, then walks up to the enclosing workspace or package, or the
+                 Git top level, and names the resolved root on stderr; `--root .` pins
+                 this directory. Default and relative output paths resolve against it;
+                 other input paths are read as typed from the current directory.
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate`.
@@ -198,7 +205,9 @@ Update options:
                                 unambiguously joined current canonical gap id. One of
                                 --remove-resolved or --migrate-legacy-identities is
                                 required; adopting new debt is never supported.
-  --out PATH                    Updated baseline path. Defaults to --baseline.
+  --out PATH                    Updated baseline path. Defaults to --baseline. A
+                                relative --baseline resolves against the root,
+                                like --out, because this command rewrites it.
 
 The baseline create command writes a stable reviewed historical-debt ledger
 from existing gate-decision evidence. It includes advisory, acknowledged, and
@@ -234,9 +243,14 @@ writing a file.
 "#;
 pub(super) const ZERO_HELP: &str = r#"Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
-Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--root PATH] [--out PATH] [--out-md PATH]
 
 Status options:
+  --root PATH                           Workspace root. Defaults to the current
+                                        directory, then walks up to the enclosing workspace or package, or the
+                                        Git top level, and names the resolved root on stderr; `--root .` pins
+                                        this directory. Default and relative output paths resolve against it;
+                                        other input paths are read as typed from the current directory.
   --baseline PATH                       Optional reviewed gate baseline ledger.
   --delta PATH                          Required baseline-debt-delta JSON from `ripr baseline diff`.
   --gap-ledger PATH                     Optional gap decision ledger JSON whose ripr_zero_count targets define the visible target count.

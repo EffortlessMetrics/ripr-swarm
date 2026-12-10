@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `baseline create|diff|update`, `zero status`, `pr-ledger record` and `plus` accept `--root`, resolve the workspace root the way `check` does, and write default and relative output paths under it instead of the current directory. Inputs are still read as typed, except `baseline update --baseline` and `pr-ledger record --history`, which name the files these commands rewrite or append (#18180).

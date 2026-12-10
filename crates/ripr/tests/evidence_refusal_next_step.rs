@@ -188,6 +188,8 @@ fn baseline_update_refusals_name_the_command_that_writes_each_input() -> Result<
     let update = [
         "baseline",
         "update",
+        "--root",
+        ".",
         "--baseline",
         "baseline.json",
         "--current",
@@ -228,6 +230,8 @@ fn baseline_update_refusals_name_the_command_that_writes_each_input() -> Result<
         &[
             "baseline",
             "create",
+            "--root",
+            ".",
             "--from",
             "current.json",
             "--out",

@@ -546,3 +546,132 @@ fn report_root_label_matches_what_check_reports() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #18180: the policy-artifact commands (`baseline`, `zero status`,
+/// `pr-ledger record`, `plus`) resolve `--root` like `check` and write their
+/// default and relative outputs under it, never under the invocation
+/// directory. Inputs are absolute here so the invocation directory stays empty.
+#[test]
+fn policy_artifact_commands_anchor_outputs_to_the_resolved_root() -> Result<(), String> {
+    let fixture = Fixture::new("root-policy-artifacts")?;
+    let root = fixture.root_text()?.to_string();
+    let inputs = fixture.base.join("inputs");
+    let gate = inputs.join("gate.json");
+    write(&gate, r#"{"schema_version":"0.1","decisions":[]}"#)?;
+    let ledger = inputs.join("missing-gap-ledger.json");
+    let text = |path: &Path| -> Result<String, String> {
+        path.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    };
+    let gate = text(&gate)?;
+    let foreign = fixture.foreign.clone();
+
+    fixture.run_ok(
+        &foreign,
+        &["baseline", "create", "--root", &root, "--from", &gate],
+    )?;
+    fixture.assert_file(".ripr/gate-baseline.json")?;
+    let baseline = text(&fixture.root.join(".ripr/gate-baseline.json"))?;
+
+    fixture.run_ok(
+        &foreign,
+        &[
+            "baseline", "diff", "--root", &root, "--baseline", &baseline, "--current", &gate,
+        ],
+    )?;
+    fixture.assert_file("target/ripr/reports/baseline-debt-delta.json")?;
+    fixture.assert_file("target/ripr/reports/baseline-debt-delta.md")?;
+    let delta = text(&fixture.root.join("target/ripr/reports/baseline-debt-delta.json"))?;
+
+    // A relative `--out` is root-relative too.
+    fixture.run_ok(
+        &foreign,
+        &[
+            "baseline", "diff", "--root", &root, "--baseline", &baseline, "--current", &gate,
+            "--out", "out/delta.json", "--out-md", "out/delta.md",
+        ],
+    )?;
+    fixture.assert_file("out/delta.json")?;
+    fixture.assert_file("out/delta.md")?;
+
+    // `baseline update` rewrites the ledger in place: a relative `--baseline`
+    // names the root's file, the one `baseline create` wrote.
+    fixture.run_ok(
+        &foreign,
+        &[
+            "baseline",
+            "update",
+            "--root",
+            &root,
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+            "--remove-resolved",
+        ],
+    )?;
+
+    fixture.run_ok(
+        &foreign,
+        &["zero", "status", "--root", &root, "--delta", &delta],
+    )?;
+    fixture.assert_file("target/ripr/reports/ripr-zero-status.json")?;
+    fixture.assert_file("target/ripr/reports/ripr-zero-status.md")?;
+
+    fixture.run_ok(
+        &foreign,
+        &[
+            "pr-ledger",
+            "record",
+            "--root",
+            &root,
+            "--pr-number",
+            "1",
+            "--base",
+            "aaaa",
+            "--head",
+            "bbbb",
+            "--gate",
+            &gate,
+            "--out-jsonl",
+            "target/ripr/reports/pr-ledger.jsonl",
+        ],
+    )?;
+    fixture.assert_file("target/ripr/reports/pr-evidence-ledger.json")?;
+    fixture.assert_file("target/ripr/reports/pr-evidence-ledger.md")?;
+    fixture.assert_file("target/ripr/reports/pr-ledger.jsonl")?;
+
+    // A missing artifact still writes the indeterminate receipt; it must land
+    // under the root.
+    let plus = fixture.run(
+        &foreign,
+        &["plus", "--root", &root, "--gap-ledger", &text(&ledger)?],
+    )?;
+    assert_eq!(plus.status.code(), Some(2), "plus on a missing ledger exits 2");
+    fixture.assert_file("target/ripr/reports/ripr-plus.json")?;
+    let plus_stdout = String::from_utf8_lossy(&plus.stdout);
+    assert!(
+        plus_stdout.contains(&root.replace('\\', "/")) || plus_stdout.contains(&root),
+        "plus names the receipt under the root, got: {plus_stdout}"
+    );
+    fixture.assert_untouched(&foreign, "policy artifact commands with --root")?;
+
+    // From a subdirectory without `--root`, the workspace root is resolved
+    // and named on stderr.
+    std::fs::remove_file(fixture.root.join("target/ripr/reports/ripr-zero-status.json"))
+        .map_err(|error| format!("clear zero status: {error}"))?;
+    let from_subdir = fixture.run(&fixture.subdir, &["zero", "status", "--delta", &delta])?;
+    let stderr = String::from_utf8_lossy(&from_subdir.stderr);
+    assert!(
+        from_subdir.status.success(),
+        "zero status from a subdirectory failed: {stderr}"
+    );
+    assert!(
+        stderr.contains("resolved workspace root to"),
+        "the resolved root is disclosed on stderr, got: {stderr}"
+    );
+    fixture.assert_file("target/ripr/reports/ripr-zero-status.json")?;
+    fixture.assert_untouched(&fixture.subdir, "zero status from a subdirectory")?;
+    Ok(())
+}

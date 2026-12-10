@@ -744,6 +744,8 @@ fn zero_status_keeps_the_wall_clock_under_a_pinned_generated_at() -> Result<(), 
     let args = [
         "zero",
         "status",
+        "--root",
+        ".",
         "--baseline",
         baseline,
         "--delta",
