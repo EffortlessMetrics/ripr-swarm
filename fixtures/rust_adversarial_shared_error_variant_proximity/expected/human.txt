@@ -11,17 +11,17 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:17
-  Static exposure: weak (severity: warning, confidence 0.92)
+  Static exposure: weak (severity: warning, confidence 0.84)
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:rust:src/lib.rs:deposit_cap:error_variant:error_path:err<i64_payerror>payerror_limit
   Changed behavior: return Err::<i64, PayError>(PayError::Limit);
   Missing check: No exact error variant discriminator was detected
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step: Assert the exact error variant or payload instead of only is_err()
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach deposit_cap: a_small_deposit_is_accepted
-    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - infection weak: Every related test that can run the owner calls it with arguments that select another branch than the changed line
     - 10 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

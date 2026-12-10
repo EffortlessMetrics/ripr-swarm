@@ -36,7 +36,7 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach origin_shift: shift_left"},
-        "infect": {"state":"weak","confidence":"medium","summary":"Every related test calls the owner with arguments that skip the changed field initializer"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Every related test that can run the owner calls it with arguments that skip the changed field initializer"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: y: 1"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_left", "infection weak: Every related test calls the owner with arguments that skip the changed field initializer", "propagation yes: Complete propagation witness reaches constructed field: y: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches constructed field: y: 1 (line 8)", "related test src/lib.rs:16 shift_left uses strong exact value oracle: assert_eq!(origin_shift(-1).y, 9);", "source assertion argument value 9 at line 17", "source function argument value dx = -1 at line 17"],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_left", "infection weak: Every related test that can run the owner calls it with arguments that skip the changed field initializer", "propagation yes: Complete propagation witness reaches constructed field: y: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches constructed field: y: 1 (line 8)", "related test src/lib.rs:16 shift_left uses strong exact value oracle: assert_eq!(origin_shift(-1).y, 9);", "source assertion argument value 9 at line 17", "source function argument value dx = -1 at line 17"],
       "flow_sinks": [
         {"kind":"struct_field","text":"y: 1","line":8}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: y: 1", "Every related test calls the owner with arguments that skip the changed field initializer", "Related tests appear to reach origin_shift: shift_left", "Strong oracle found: exact value or pattern assertion", "static limitation: exact oracle established; no assertion repair is indicated"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: y: 1", "Every related test that can run the owner calls it with arguments that skip the changed field initializer", "Related tests appear to reach origin_shift: shift_left", "Strong oracle found: exact value or pattern assertion", "static limitation: exact oracle established; no assertion repair is indicated"],
       "missing": [],
       "assertion_texts": {
         "17": "assert_eq!(origin_shift(-1).y, 9);"

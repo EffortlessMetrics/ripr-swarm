@@ -776,6 +776,15 @@ impl ClassifiedProbeEvidence {
             }
             _ => infect,
         };
+        // #18328: a related test linked only by file or name, which never
+        // names the owner, cannot run it once no other function or macro
+        // body holds the owner, so it cannot block the skip readings below.
+        let owner_reaching_tests = owner_reaching_related_tests(
+            &context.related_tests,
+            context.owner_fn,
+            context.index,
+            owner_has_other_callers,
+        );
         // #15770: every related call must skip this exact edit. Confirm that
         // replacing the expression did not also move the guard.
         let infect = if infect.state == StageState::Yes
@@ -795,8 +804,8 @@ impl ClassifiedProbeEvidence {
                 .and_then(|line| owner.body.lines().nth(line))
                 .map(str::trim)
                 == Some(context.probe.expression.trim())
-            && !context.related_tests.is_empty()
-            && context.related_tests.iter().all(|(test, reason)| {
+            && !owner_reaching_tests.is_empty()
+            && owner_reaching_tests.iter().all(|(test, reason)| {
                 *reason == RelationReason::DirectOwnerCall
                     && crate::analysis::test_grip_evidence::tuple_branch_reached(
                         owner,
@@ -810,7 +819,7 @@ impl ClassifiedProbeEvidence {
             StageEvidence::new(
                 StageState::Weak,
                 Confidence::Medium,
-                "Every related test selects the other branch of the tuple-field guard",
+                "Every related test that can run the owner selects the other branch of the tuple-field guard",
             )
         } else {
             infect
@@ -829,7 +838,7 @@ impl ClassifiedProbeEvidence {
                 owner,
                 context.probe,
                 old,
-                &context.related_tests,
+                &owner_reaching_tests,
                 context.index,
             ) {
             StageEvidence::new(StageState::Weak, Confidence::Medium, reason)
@@ -4176,6 +4185,102 @@ fn whole_body_text(function: &str) -> Option<String> {
     }
     let inner = inner.trim();
     (!inner.is_empty() && !inner.contains([';', '{', '}'])).then(|| inner.to_string())
+}
+
+/// #18328: the related tests that may run the owner. A test linked only by
+/// file or by name (not a direct owner call), whose body and attributes never
+/// spell the owner's name, is dropped when the owner has no other holder: no
+/// other function names it, and every spelling of the owner outside its own
+/// header and plain `use` paths sits in a kept test (the RIPR-SPEC-0263
+/// mention rule), so no alias, table, field or macro body can hold it.
+/// A spelling in a comment or string keeps the test (fail closed), and a
+/// macro-generated test is always kept. Every related test is kept without
+/// an owner, for a trait or unestablished owner (implicit dispatch), when
+/// another holder exists, when a `#[path]` module may sit outside the index,
+/// or when a dropped test calls a helper or unread macro that may reach it.
+fn owner_reaching_related_tests<'a>(
+    related: &[(&'a TestSummary, RelationReason)],
+    owner: Option<&FunctionSummary>,
+    index: &RustIndex,
+    owner_has_other_callers: bool,
+) -> Vec<(&'a TestSummary, RelationReason)> {
+    let Some(owner) = owner.filter(|owner| !owner.name.is_empty()) else {
+        return related.to_vec();
+    };
+    let name = owner.name.as_str();
+    let spells_owner = |test: &TestSummary| {
+        test.generated.is_some()
+            || identifier_spellings(test.body.as_str(), name)
+                .next()
+                .is_some()
+            || test
+                .attrs
+                .iter()
+                .any(|attr| identifier_spellings(attr, name).next().is_some())
+    };
+    let keeps = |(test, reason): &(&TestSummary, RelationReason)| {
+        *reason == RelationReason::DirectOwnerCall || spells_owner(test)
+    };
+    // A trait method runs from calls that never spell it (`+` reaching
+    // `add` inside a generic helper, `.into()` reaching `from`, `{}`
+    // reaching `fmt`), so only a known non-trait owner drops a test
+    // (#18328 review, as in the RIPR-SPEC-0263 reading).
+    let non_trait_owner = matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+            | crate::analysis::facts::FunctionContainer::Local
+            | crate::analysis::facts::FunctionContainer::Inherent { .. }
+    );
+    if owner_has_other_callers
+        || !non_trait_owner
+        || related.iter().all(keeps)
+        || crate::analysis::classify::mounts_path_module(index)
+    {
+        return related.to_vec();
+    }
+    // A dropped test that calls a helper reaching the owner, or invokes a
+    // macro whose expansion is not read (`paste!` can build the owner's
+    // name), may run it without spelling it: keep every test.
+    if crate::analysis::classify::tests_may_reach_owner_unread(
+        related
+            .iter()
+            .filter(|row| !keeps(row))
+            .map(|(test, _)| *test),
+        name,
+        index,
+    ) {
+        return related.to_vec();
+    }
+    let kept = related
+        .iter()
+        .filter(|row| keeps(row))
+        .copied()
+        .collect::<Vec<_>>();
+    // Every spelling of the owner outside its own header and plain `use`
+    // paths must sit in a kept test: an alias, a `const`/`static` table or
+    // struct field holding it, or a `macro_rules!` body naming it lets a
+    // dropped test call it without spelling it (#18328 review).
+    let kept_tests = kept.iter().map(|(test, _)| *test).collect::<Vec<_>>();
+    if crate::analysis::classify::owner_named_outside_related_tests(index, name, &kept_tests) {
+        return related.to_vec();
+    }
+    kept
+}
+
+/// Byte ranges where `name` occurs in `text` bounded by non-identifier
+/// characters (Unicode-aware, so a non-ASCII name is matched whole). Comments
+/// and strings are not masked: a spelling there counts, which only keeps
+/// more tests (#18328).
+fn identifier_spellings<'t>(
+    text: &'t str,
+    name: &'t str,
+) -> impl Iterator<Item = (usize, usize)> + 't {
+    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    text.match_indices(name).filter_map(move |(at, _)| {
+        let end = at + name.len();
+        (!part(text[..at].chars().next_back()) && !part(text[end..].chars().next()))
+            .then_some((at, end))
+    })
 }
 
 /// True when `name` occurs as a whole identifier in the code of `text`,

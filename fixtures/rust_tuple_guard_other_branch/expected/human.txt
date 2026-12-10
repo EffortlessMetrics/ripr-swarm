@@ -23,7 +23,7 @@ Start here:
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach f: observes
-    - infection weak: Every related test selects the other branch of the tuple-field guard
+    - infection weak: Every related test that can run the owner selects the other branch of the tuple-field guard
     - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
