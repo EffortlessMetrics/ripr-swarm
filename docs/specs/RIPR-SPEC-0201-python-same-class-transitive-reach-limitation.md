@@ -66,7 +66,9 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    - calls a class method that itself BFS-reaches the owner.
 
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
-non-receiver attributes are not edges.
+non-receiver attributes are not edges. A same-named class imported from
+another module does not fire. A cross-module function façade that never
+constructs the owner class does not fire.
 
 ### Enclosing-factory route (#17437)
 
@@ -85,9 +87,11 @@ same limitation through the function that defines it, when:
 The witness names the enclosing function as the entry, the first unresolved
 edge reads `the function value the enclosing function returns`, and the
 analyzer route is `analysis/python-enclosing-factory-reach`. The class stays
-`no_static_path` and the witness is not a related test. A same-named class imported from another
-module does not fire. A cross-module function façade that never constructs the
-owner class does not fire.
+`no_static_path` and the witness is not a related test. The missing line and
+the Static limitation block name the cause (a test may call the nested function
+through the value its enclosing function returns, which ripr does not trace)
+and the next step: call the enclosing function in a test, call the function it
+returns, and assert on that call's result or the exception it raises.
 
 ### When found
 
