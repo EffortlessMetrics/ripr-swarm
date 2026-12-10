@@ -465,6 +465,7 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
+    let edge_stop = unresolved_edge_stop(finding);
     let (terminal, test) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
@@ -519,9 +520,13 @@ pub(super) fn render_finding(
     } else {
         (
             // #13238: same vocabulary as the check surface's terminal line —
-            // a static limit is not "nothing more is fixable"; the human
-            // surface names the co-located-test route for this finding.
-            "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
+            // a static limit is not "nothing more is fixable". #17221: a
+            // named unresolved edge takes the shared human action (tests
+            // cannot close it); only without that evidence does the generic
+            // co-located-test route apply.
+            edge_stop.as_deref().unwrap_or(
+                "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
+            ),
             finding.headline_related_test(),
         )
     };
@@ -1030,12 +1035,16 @@ fn terminal_line(
             }
         }
         NextActionCheckCase::StaticLimited => {
-            // #13238: the human surface's own Next step for this finding
-            // recommends adding a co-located test, so the terminal line must
-            // not claim nothing more is fixable; it names the documented
-            // route. The bounded records above carry the locations.
-            "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
-                .to_string()
+            // #13238: the terminal line must not claim nothing more is
+            // fixable. #17221: for a named unresolved edge it carries the
+            // shared human action (tests cannot close that limitation);
+            // otherwise it names the documented co-located-test route. The
+            // bounded records above carry the locations.
+            match triage.selected.and_then(unresolved_edge_stop) {
+                Some(stop) => format!("{stop}\n"),
+                None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
+                    .to_string(),
+            }
         }
         NextActionCheckCase::PreviewAdvisory => {
             // #13277/#13599: whether a guided repair can start is the shared
@@ -1436,6 +1445,22 @@ fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missin
         test,
         finding.id
     )
+}
+
+/// The agent `stop=` line for a static limit whose producer named the
+/// unresolved edge: the shared human-surface action from
+/// [`crate::output::next_step::unresolved_edge_guidance`], collapsed to one
+/// field (#17221). `None` keeps the generic co-located-test route. A
+/// base-side finding never takes it; it is not a current edit target.
+fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
+    if finding.source_currentness.is_base_side() {
+        return None;
+    }
+    let guidance = crate::output::next_step::unresolved_edge_guidance(finding)?;
+    Some(format!(
+        "stop={}; static advisory, not runtime proof",
+        field(guidance.trim_end_matches('.'))
+    ))
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is
