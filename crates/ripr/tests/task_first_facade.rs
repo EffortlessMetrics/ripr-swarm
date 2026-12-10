@@ -844,9 +844,9 @@ fn python_two_boundary_fixture(label: &str) -> Result<Fixture, String> {
     Ok(fixture)
 }
 
-/// #13790: when the shared readiness owner refuses a Python gap whose
+/// #13790/#14345: when the shared readiness owner refuses a Python gap whose
 /// predicate holds several comparisons, the refusal names that reason and the
-/// by-hand shape (one row per boundary), and `ripr check` still offers no
+/// conditional inspect-and-run step, and `ripr check` still offers no
 /// start for it (fail-closed). Control: the single-boundary gap in the same
 /// file keeps its start and its refusal-free check route.
 #[test]
@@ -882,14 +882,19 @@ fn agent_repair_refusal_names_a_multi_comparison_predicate() -> Result<(), Strin
     )?;
     assert_exit(&refused, 2, "agent repair on a multi-comparison gap");
     let stderr = stderr_text(&refused);
+    // #14345: the producer cannot tell which comparison a test call places,
+    // so the refusal names the compound predicate and the conditional
+    // inspect-and-run step, and no longer proposes a row per boundary (that
+    // shape named the unchanged arm too, e.g. `mask == 32`).
     assert!(
         stderr.contains("not_repairable")
             && stderr.contains(
-                "the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins"
+                "The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins"
             )
-            && stderr.contains("By hand: add one test row per boundary (`rate == 0`, `rate == 1`)")
+            && stderr.contains("By hand: inspect the related test inputs and run the focused test.")
+            && !stderr.contains("row per boundary")
             && stderr.contains("no repair attempt was started"),
-        "the refusal must name the reason and the by-hand shape:\n{stderr}"
+        "the refusal must name the reason and the conditional by-hand step:\n{stderr}"
     );
     Ok(())
 }
