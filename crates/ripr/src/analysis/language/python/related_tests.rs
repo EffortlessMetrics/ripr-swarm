@@ -4068,6 +4068,55 @@ pub(super) fn owner_class_locals(
     locals
 }
 
+/// Spellings with which `test` calls the module-level function `name` of the
+/// method owner's own file (#18216), by the same module identity as
+/// [`owner_class_locals`]: `from <owner module> import name [as alias]`, or
+/// `receiver.name` for a receiver that reaches the owner's module. Package
+/// re-exports are not followed. A spelling the test or its module rebinds, or
+/// whose attribute the file assigns, is not a spelling.
+pub(super) fn owner_module_function_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    name: &str,
+) -> Vec<String> {
+    let rebinding = &test.constant_rebinding;
+    if rebinding.opaque || rebinding.assigns_attribute(name) {
+        return Vec::new();
+    }
+    let mut locals: Vec<String> = Vec::new();
+    for import in &test.imports {
+        if import.alias.is_empty()
+            || import.imported == "*"
+            || test_rebinds_import_alias(test, &import.alias)
+            || rebinding.rebinds(&import.alias)
+            // A second import of the same name rebinds it at module level.
+            || test
+                .imports
+                .iter()
+                .filter(|other| other.alias == import.alias)
+                .count()
+                != 1
+        {
+            continue;
+        }
+        if import.imported == name
+            && !import.source_module.is_empty()
+            && import_module_may_be_owners(import, owner, &test.file)
+            && import_source_module_matches_owner(import, owner, &test.file)
+            && !locals.contains(&import.alias)
+        {
+            locals.push(import.alias.clone());
+        }
+        for receiver in submodule_receivers(import, owner, &test.file) {
+            let qualified = format!("{receiver}.{name}");
+            if !locals.contains(&qualified) {
+                locals.push(qualified);
+            }
+        }
+    }
+    locals
+}
+
 /// The name an import binds to a package that re-exports the method owner's
 /// top-level `class` (`reexports.rs`): a plain `import` whose dotted path is
 /// one of the owner's `class_reexport_modules` and identifies the owner for

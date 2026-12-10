@@ -61,6 +61,17 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) constructs_own_class: bool,
+    /// For a plain module-level function: the one bare class name every
+    /// `return` of its own scope constructs directly, with a final `return`
+    /// statement (#18216). `None` for every other shape. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) returns_only_class: Option<String>,
+    /// For a method of a top-level class: the undecorated module-level
+    /// functions of the same file that are the file's only binding of their
+    /// name and return only that class ([`Self::returns_only_class`]),
+    /// shared by every method of the class (#18216). Empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) module_factories: std::sync::Arc<Vec<String>>,
     /// The [`Self::constructs_own_class`] methods of the owner's class,
     /// shared by every method of the class. Empty when unknown.
     #[serde(default)]
@@ -246,7 +257,13 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
         )
         .collect();
     let reached = dunder_entries_by_method(owners);
+    let module_factories = module_factories_by_class(owners);
     for owner in owners.iter_mut() {
+        if let Some(factories) =
+            module_factories.get(&(owner.file.clone(), owner.class_path.clone()))
+        {
+            owner.class_facts.module_factories = std::sync::Arc::clone(factories);
+        }
         if let Some((methods, enter_returns_self, factories)) =
             grouped.get(&(owner.file.clone(), owner.class_path.clone()))
         {
@@ -262,6 +279,66 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
             owner.class_facts.dunder_entries = entries.clone();
         }
     }
+}
+
+/// The module-level factory functions of each top-level plain class, keyed by
+/// (file, class) (#18216): an undecorated function of the same file that is
+/// the file's only top-level function of its name and not rebound at module
+/// scope, whose every return constructs exactly that class
+/// ([`PythonClassFacts::returns_only_class`]), where the class is the file's
+/// only definition of its name and is not rebound either. A function of
+/// another file, a decorated one, a nested one or one in a conditional block
+/// binds nothing here: the receiver then stays unidentified.
+fn module_factories_by_class(
+    owners: &[PythonOwner],
+) -> HashMap<(std::path::PathBuf, String), std::sync::Arc<Vec<String>>> {
+    let mut by_file: HashMap<&std::path::Path, Vec<&PythonOwner>> = HashMap::new();
+    for owner in owners {
+        if owner.class_path.is_empty()
+            && owner.owner_kind == Some(OwnerKind::Function)
+            && owner.qualified_name == owner.name
+        {
+            by_file.entry(owner.file.as_path()).or_default().push(owner);
+        }
+    }
+    let mut out: HashMap<(std::path::PathBuf, String), Vec<String>> = HashMap::new();
+    for owner in owners {
+        let Some(class) = owner.class_facts.returns_only_class.as_deref() else {
+            continue;
+        };
+        let rebound = |name: &str| {
+            owner
+                .class_facts
+                .module_rebound_names
+                .iter()
+                .any(|bound| bound == "*" || bound == name)
+        };
+        let siblings = by_file.get(owner.file.as_path());
+        let unique = siblings
+            .is_some_and(|same| same.iter().filter(|other| other.name == owner.name).count() == 1);
+        let class_is_plain = owners.iter().any(|method| {
+            method.file == owner.file && method.class_path == class && method.class_facts.plain
+        });
+        if owner.class_path.is_empty()
+            && owner.owner_kind == Some(OwnerKind::Function)
+            && owner.qualified_name == owner.name
+            && owner.decorators.is_empty()
+            && unique
+            && class_is_plain
+            && !rebound(&owner.name)
+            && !rebound(class)
+        {
+            let entry = out
+                .entry((owner.file.clone(), class.to_string()))
+                .or_default();
+            if !entry.contains(&owner.name) {
+                entry.push(owner.name.clone());
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(key, names)| (key, std::sync::Arc::new(names)))
+        .collect()
 }
 
 /// The Python operators that run a binary dunder on their left operand, with
