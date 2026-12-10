@@ -261,13 +261,17 @@ can only hint that a caller "may lead here" without changing anything.
   (`tests_call_function`). Bare unresolved `parse(...)` still enters
   (#7268 / #7080).
   When the uniqueness-stop name is the changed owner's own name, so no
-  hop is resolved (a free `fn kb` beside `ByteSize::kb`), the owner is
-  bound the same way: `ByteSize::kb(..)` never targets the free function
-  and `Other::kb(..)` never targets `ByteSize::kb`, so a suite that calls
-  only the sibling leaves the owner `no_static_path`. A bare `kb(...)`
-  still enters, and an owner whose impl context is unknown (a trait
-  default method, a blanket impl) competes for every type path, as before
-  (#18921).
+  hop is resolved (a free `fn kb` beside `ByteSize::kb`), a call spelled
+  through another same-named function's own self type does not enter the
+  owner: `ByteSize::kb(..)` never targets the free function and
+  `Other::kb(..)` never targets `ByteSize::kb`, so a suite that calls
+  only the sibling leaves the owner `no_static_path`. Only that positive
+  identification removes an entry. A qualifier that is no same-named
+  impl's self type (a module path such as `units::kb(..)`, a type alias,
+  a renamed import) is not resolved and enters exactly as the name-only
+  rule above decides, a bare `kb(...)` still enters, and an owner whose
+  impl context is unknown (a trait default method, a blanket impl)
+  competes for every type path (#18921).
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
@@ -906,7 +910,7 @@ narrow/generic type, non-literal input, two-call and macro refusals) and
 `shared_name_owner_keeps_its_reach_when_the_test_call_targets_it`) and
 `helper_transfer.rs::tests::uniqueness_stop_on_the_owner_does_not_credit_a_qualified_sibling`
 (#18921: the uniqueness stop on the changed owner's own name, with its bare-call,
-targeting-call, sibling-type, unknown-context and receiver controls).
+targeting-call, sibling-type, unknown-context, receiver, module-path and type-alias controls).
 
 ## Non-Goals
 

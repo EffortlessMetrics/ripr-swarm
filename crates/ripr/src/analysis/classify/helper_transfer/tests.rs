@@ -751,6 +751,29 @@ fn uniqueness_stop_on_the_owner_does_not_credit_a_qualified_sibling() {
     // A receiver call shares only the bare name, for any owner.
     let (bound, _) = entry(&free_kb, both(), "size.kb()");
     assert_eq!(bound, None);
+
+    // Only a qualifier that is a sibling's own self type removes an entry.
+    // A module path or a type alias is no impl's self type, so it keeps
+    // whatever the name-only rule decided (here a trait default method
+    // makes every type path a possible entry).
+    let with_default = || vec![free_kb.clone(), assoc_kb.clone(), unknown_kb.clone()];
+    let (bound, unbound) = entry(&free_kb, with_default(), "units::kb(2)");
+    assert_eq!(unbound.as_deref(), Some("kb"));
+    assert_eq!(
+        bound, unbound,
+        "a module-qualified call may be the free owner"
+    );
+    let (bound, unbound) = entry(&assoc_kb, with_default(), "Alias::kb(2)");
+    assert_eq!(unbound.as_deref(), Some("kb"));
+    assert_eq!(
+        bound, unbound,
+        "an alias of the owner's type is not a sibling type"
+    );
+    let (bound, _) = entry(&free_kb, with_default(), "ByteSize::kb(2)");
+    assert_eq!(
+        bound, None,
+        "the sibling's own self type still does not enter the free owner"
+    );
 }
 
 // #7268: the uniqueness-stop name is `parse`, but the hop is `A::parse`.

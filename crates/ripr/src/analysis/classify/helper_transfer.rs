@@ -320,10 +320,11 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests<'a>(
 
 /// [`ambiguous_helper_entry_called_by_tests`] for a chain resolved from
 /// `owner`, the changed function. When the uniqueness stop is the owner's
-/// own name (no hop was resolved), a type-qualified test call enters only
-/// if it could target that owner: `ByteSize::kb(..)` is never the free
-/// `fn kb`, so a test suite that calls only the associated function leaves
-/// the free one with no test path instead of an identity unknown (#18921).
+/// own name (no hop was resolved), a test call spelled through another
+/// same-named function's self type does not enter: `ByteSize::kb(..)` is
+/// never the free `fn kb`, so a test suite that calls only the associated
+/// function leaves the free one with no test path instead of an identity
+/// unknown (#18921).
 pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     chain: &'a HelperChain,
     index: &'a RustIndex,
@@ -362,16 +363,45 @@ fn tests_enter_uniqueness_stop(
     stop_name: &str,
     owner: Option<&FunctionSummary>,
 ) -> bool {
-    // With no hop resolved, the stop is the chain's own root. When that root
-    // is the changed owner, bind it like a hop: a qualified sibling
-    // (`ByteSize::kb` beside a free `kb`) is not the owner (#18921).
-    let owner_is_stop = owner.filter(|owner| chain.hops.is_empty() && owner.name == stop_name);
-    match uniqueness_stop_hop(chain, stop_name).or(owner_is_stop) {
+    match uniqueness_stop_hop(chain, stop_name) {
         Some(function) => {
             tests_call_function(index, function) || tests_call_unresolved_name(index, stop_name)
         }
-        None => tests_call_name(index, stop_name),
+        // With no hop resolved, the stop is the chain's own root. When that
+        // root is the changed owner, a call spelled through a sibling's own
+        // type (`ByteSize::kb` beside a free `kb`) is not the owner (#18921).
+        None => match owner.filter(|owner| chain.hops.is_empty() && owner.name == stop_name) {
+            Some(owner) => tests_call_matching(index, stop_name, |kind| {
+                kind_is_workspace_entry(index, stop_name, kind)
+                    && !kind_names_a_sibling_type(index, owner, kind)
+            }),
+            None => tests_call_name(index, stop_name),
+        },
     }
+}
+
+/// `T::name(` where `T` is the self type of another workspace `name` and
+/// cannot be `owner`'s. Only that positive identification removes an entry:
+/// a qualifier that is no impl's self type (a module path such as
+/// `units::kb`, a type alias, a renamed import) stays whatever
+/// [`kind_is_workspace_entry`] made of it, so the owner-bound rule never
+/// turns an unresolved qualifier into "no test calls the owner" (#18921).
+fn kind_names_a_sibling_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    kind: &NamedEntryKind,
+) -> bool {
+    let NamedEntryKind::TypePath(self_type) = kind else {
+        return false;
+    };
+    !owner.impl_context.may_be_target_of_type_path(self_type)
+        && index.functions().iter().any(|function| {
+            function.name == owner.name
+                && matches!(
+                    &function.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type
+                )
+        })
 }
 
 fn tests_call_name(index: &RustIndex, name: &str) -> bool {
