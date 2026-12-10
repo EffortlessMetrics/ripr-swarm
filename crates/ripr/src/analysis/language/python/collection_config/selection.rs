@@ -446,14 +446,7 @@ pub(super) struct ModifyItems {
 /// none of them only reorders or adds ordinary marks; an added mark matters
 /// only to a `-m` expression, which `conftest_added_marks` already reads.
 const ITEM_MUTATIONS: [&str; 8] = [
-    "xfail",
-    "deselect",
-    "items[",
-    ".remove(",
-    ".pop(",
-    ".clear(",
-    "del ",
-    "skip",
+    "xfail", "deselect", "items[", ".remove(", ".pop(", ".clear(", "del ", "skip",
 ];
 
 impl ModifyItems {
@@ -482,9 +475,10 @@ impl ModifyItems {
             // Named outside comments but not a plain top-level def (an
             // alias, a hookimpl `specname=`, a nested def): not read. A name
             // only in a comment between statements is no hook.
-            let named_in_code = module.body.iter().any(|stmt| {
-                slice(source, stmt.range()).contains("pytest_collection_modifyitems")
-            });
+            let named_in_code = module
+                .body
+                .iter()
+                .any(|stmt| slice(source, stmt.range()).contains("pytest_collection_modifyitems"));
             return named_in_code.then(|| Self {
                 selectors: Vec::new(),
             });

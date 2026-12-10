@@ -195,7 +195,12 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
         // A hook that only adds an ordinary mark deselects nothing when no
         // `-m` reads that mark.
         case("auto-mark-hook", None, PLAIN, Some(AUTO_MARK_HOOK)),
-        case("directory-mark-hook", None, PLAIN, Some(DIRECTORY_MARK_HOOK)),
+        case(
+            "directory-mark-hook",
+            None,
+            PLAIN,
+            Some(DIRECTORY_MARK_HOOK),
+        ),
         // A conftest that names the hook only in a comment has no hook.
         case("comment-only-hook", None, PLAIN, Some(COMMENT_ONLY_HOOK)),
     ];
