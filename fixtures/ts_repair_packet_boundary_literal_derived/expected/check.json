@@ -144,7 +144,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "shipping",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:04ac84fc --verify-command 'npx --no-install jest --coverage=false tests/shipping.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-04ac84fc.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:04ac84fc --verify-command 'npx --no-install jest --coverage=false tests/shipping.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A04ac84fc.json'",
         "repair_kind": "AddBoundaryAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",
