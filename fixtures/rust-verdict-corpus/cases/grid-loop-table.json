@@ -9,7 +9,7 @@
   "edit_kind": "behavior_preserving_rewrite",
   "behavior_family": "loop_accumulator",
   "test_shape": "table_driven_loop",
-  "hard_case": "The loop assert_eq! is admitted, but before #8027 the accumulator line read as call_deletion and stayed observation_unverified because no assertion text names the changed expression (#5328). Since #8027 a bare local accumulator update reads static_unknown like its call-free siblings; crediting it needs loop-count reasoning RIPR-SPEC-0197 leaves out.",
+  "hard_case": "Before #8027 the accumulator line read as call_deletion and stayed observation_unverified because no assertion text names the changed expression (#5328); after #8027 the bare local update read static_unknown. RIPR-SPEC-0360 example 10 now admits the `count += line.split_whitespace().count()` term over a real `&[&str]` walk, so the table's non-empty rows with nonzero counts credit the update; a look-alike parameter type keeps static_unknown.",
   "truth": {
     "state": "discriminated",
     "method": "runtime_mutant_kill",
@@ -47,7 +47,7 @@
       "silent"
     ]
   },
-  "reasoning": "Grid cell: loop accumulator (rewritten as `+=`; mutants change the operator or delete the statement) x table_driven_loop. The test loops over a table of (input, expected) rows and assert_eqs each; 3 of 3 listed mutants fail cargo test. Spec cells: RIPR-SPEC-0197.",
+  "reasoning": "Grid cell: loop accumulator (rewritten as `+=`; mutants change the operator or delete the statement) x table_driven_loop. The test loops over a table of (input, expected) rows and assert_eqs each; 3 of 3 listed mutants fail cargo test. Spec cells: RIPR-SPEC-0197, RIPR-SPEC-0360 example 10.",
   "labeling_observation": {
     "ripr_commit": "1273096",
     "full_checkout_verdict": "gap",
