@@ -1496,3 +1496,75 @@ fn range_tails_refuse_wrapped_literals_and_keep_in_range_agreement() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_written_endpoint_that_converts_to_the_old_count_endpoint_is_no_infection() -> Result<(), String>
+{
+    for (old, new, expected) in [
+        ("(0..44u8)", "(0..300u8)", "44"),
+        ("(0..2)", "(0..4294967298)", "2"),
+        ("(0u8..44)", "(0u8..0x12c)", "44"),
+        ("(44u8..=45)", "(300u8..=45)", "2"),
+        ("(0..128i8)", "(0..384i8)", "0"),
+    ] {
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn f(_x: u8) -> u64 {{\n    {new}.count() as u64\n}}\n"
+        );
+        let test = format!(
+            "use invisible::f;\n#[test]\nfn witness() {{\n    assert_eq!(f(0), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, &format!("    {old}.count() as u64"), &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{old} -> {new}: {finding:?}"
+        );
+        assert!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("count the same primitive range"),
+            "{old} -> {new}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_separating_count_and_an_independent_oracle_keep_their_credit() -> Result<(), String> {
+    let lib = "#![allow(overflowing_literals)]\npub fn f(_x: u8) -> u32 {\n    (0..45u8).count() as u32\n}\npub fn other(x: u32) -> u32 {\n    x + 3\n}\n";
+    let test = "use invisible::{f, other};\n#[test]\nfn witness() {\n    assert_eq!(f(0), 45);\n    assert_eq!(other(1), 4);\n}\n";
+    for (line, old) in [(3, "    (0..44u8).count() as u32"), (6, "    x + 2")] {
+        let findings = findings_at(lib, line, old, test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    let equal = lib
+        .replace("(0..45u8)", "(0..44u8)")
+        .replace("_x: u8", "x: u8");
+    let equal_test = "use invisible::f;\n#[test]\nfn witness() { assert_eq!(f(44), 44); }\n";
+    let findings = findings_at(&equal, 3, "    (0..x).count() as u32", equal_test)?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_custom_count_without_the_prelude_can_infer_a_wider_endpoint() -> Result<(), String> {
+    let lib = "#![no_implicit_prelude]\nextern crate std;\ntrait Count { fn count(self) -> u64; }\nimpl Count for ::std::ops::Range<u64> { fn count(self) -> u64 { self.end } }\npub fn f(_x: u8) -> u64 {\n    (0..4294967298).count()\n}\n";
+    let test = "use invisible::f;\n#[test]\nfn witness() { assert_eq!(f(0), 4294967298); }\n";
+    let findings = findings_at(lib, 6, "    (0..2).count()", test)?;
+    let finding = return_value(&findings)?;
+    assert!(
+        !finding
+            .ripr
+            .infect
+            .summary
+            .contains("count the same primitive range"),
+        "{finding:?}"
+    );
+    Ok(())
+}

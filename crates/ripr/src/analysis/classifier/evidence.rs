@@ -751,7 +751,7 @@ impl ClassifiedProbeEvidence {
         // #15272: a credited infection does not survive related tests that
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
-        let infect = match (context.owner_fn, context.owner_baseline.as_deref()) {
+        let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
                 if matches!(infect.state, StageState::Yes) && !assertion_macros_rebound =>
             {

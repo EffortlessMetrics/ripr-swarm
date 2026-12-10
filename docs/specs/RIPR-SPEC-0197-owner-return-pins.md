@@ -4314,6 +4314,16 @@ constrains the result alone. An out-of-range literal leaves the fold unread
 even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
 checked before conversion to a half-open interval.
 
+A verified one-line return edit between two otherwise identical literal
+counts can establish equality without computing either count (#18534).
+Both endpoints must convert to the same values in the same fixed-width
+element type, and at least one written literal must overflow that type.
+The direct assertion then gives weak infection evidence because the range
+is identical for every call. A changed bound, inclusivity or result cast,
+a named or computed endpoint, and an alternate prelude do not establish
+this equality. The ordinary input-dependent agreement still requires a
+separating input elsewhere.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that
