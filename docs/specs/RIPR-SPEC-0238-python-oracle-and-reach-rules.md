@@ -1129,9 +1129,13 @@ side is never the owner's own output. A receiver from any other function or
 classmethod, a chained call on another call's result, an attribute of the
 result, a dunder, coroutine or otherwise decorated owner, and a test that
 rebinds the method, names it in a string or carries a `patch` decorator
-grant no credit through this branch, and neither does a changed line whose
-effect is a field write, output or a call on a parameter, since the returned
-value need not depend on it (#18849); `changed_sink_token` from the changed-line token
+grant no credit through this branch. The branch credits only a changed
+predicate (an `if`, `elif` or `while` header whose arms return a value or bind
+a name a `return` reads, a returned comparison, or a conditional assignment
+to such a name) with no write effect, since the boundary and arm-activation
+rules check its input: a dead local, a field write, output, a call on a
+parameter and a changed value expression, which has no input check here,
+grant none (#18849); `changed_sink_token` from the changed-line token
 delta (when a control-flow edit adds no token, the line's tokens stand in for
 the delta, minus the owner's parameter names: a test local or a pass-through
 field such as `e.doc` for `self.doc = doc` matches a parameter name without

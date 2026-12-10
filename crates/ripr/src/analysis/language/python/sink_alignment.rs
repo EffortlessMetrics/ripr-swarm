@@ -198,7 +198,15 @@ pub(super) fn classify_sink_alignment(
     related: &[RelatedTest],
     all_tests: &[PythonTest],
 ) -> SinkAlignment {
-    classify_sink_alignment_with_old(owner, line_text, None, related, all_tests, false, None)
+    classify_sink_alignment_with_old(
+        owner,
+        line_text,
+        None,
+        related,
+        all_tests,
+        ChangedLineFacts::default(),
+        None,
+    )
 }
 
 /// Whether a strong related-test oracle actually observes the changed behavior's
@@ -843,13 +851,25 @@ fn owner_import_aliases(owner: &PythonOwner, test: &PythonTest) -> Vec<String> {
         .collect()
 }
 
+/// Facts about the changed line that the caller reads from the owner's
+/// source and every alignment path must share.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::analysis::language::python) struct ChangedLineFacts {
+    /// Every strong related call provably enters the guards around the line
+    /// (#9833).
+    pub(in crate::analysis::language::python) guard_entered: bool,
+    /// The changed line can decide the owner's returned value
+    /// (`owner_method_result::changed_line_feeds_return`, #18849).
+    pub(in crate::analysis::language::python) feeds_return: bool,
+}
+
 pub(super) fn classify_sink_alignment_with_old(
     owner: &PythonOwner,
     line_text: &str,
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     all_tests: &[PythonTest],
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> SinkAlignment {
     let prep = AlignmentPrep::new(owner, all_tests);
@@ -859,7 +879,7 @@ pub(super) fn classify_sink_alignment_with_old(
         old_line_text,
         related,
         &prep,
-        guard_entered,
+        line_facts,
         literal_pair,
     )
 }
@@ -871,7 +891,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
@@ -880,7 +900,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         old_line_text,
         related,
         prep,
-        guard_entered,
+        line_facts,
         literal_pair,
     )
     .1
@@ -1106,7 +1126,7 @@ pub(super) fn classify_sink_alignment_prepared(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
@@ -1115,7 +1135,7 @@ pub(super) fn classify_sink_alignment_prepared(
         old_line_text,
         related,
         prep,
-        guard_entered,
+        line_facts,
         literal_pair,
     )
     .0
@@ -1127,9 +1147,13 @@ pub(super) fn sink_alignment_and_rows(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+    let ChangedLineFacts {
+        guard_entered,
+        feeds_return,
+    } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
     // `changed_sink_token` from bare line operands when the token delta is empty
@@ -1188,6 +1212,7 @@ pub(super) fn sink_alignment_and_rows(
     // `exact_error_variant` assertion that itself credits a branch; a strong
     // value assertion never runs the changed raise.
     let family = classify_probe_shape(line_text).0;
+    let changed_predicate = matches!(family, ProbeFamily::Predicate);
     let error_path = matches!(family, ProbeFamily::ErrorPath);
     // RIPR-SPEC-0238 rule 4: every strong assertion of every strong related
     // test is read, and each credit branch must hold on one assertion. The
@@ -1746,12 +1771,17 @@ pub(super) fn sink_alignment_and_rows(
             },
         )
     });
-    // The result is not a channel of a changed write (`self.total += ..`,
-    // output, a call on a parameter): the returned value need not depend on
-    // it, so this branch credits only a change with no such effect (#18849).
+    // The branch credits only a changed predicate whose arms decide the
+    // returned value (#18849): a changed write (`self.total += ..`, output, a
+    // call on a parameter) or a dead local need not reach the result, and a
+    // changed value expression has no input check here, so `self.v + 1` to
+    // `self.v * 2` at `v == 1` would read alike. The boundary and arm
+    // activation layers keep the input check for a predicate.
     let method_result_observed = |unit: &AlignmentUnit<'_>| {
         is_method_owner
             && effect.is_none()
+            && feeds_return
+            && changed_predicate
             && unit.kind == OracleKind::ExactValue
             && !unit.helper_origin.is_helper()
             && method_owner_identity(unit)

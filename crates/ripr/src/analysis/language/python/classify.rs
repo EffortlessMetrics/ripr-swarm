@@ -44,8 +44,8 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair, sink_alignment_and_rows,
+    AlignmentPrep, ChangedLineFacts, CreditedAssertion, SinkAlignment,
+    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -967,6 +967,9 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let feeds_return = owner_source.is_some_and(|source| {
+        super::owner_method_result::changed_line_feeds_return(source, owner, line)
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -983,7 +986,10 @@ fn classify_change_for_owner_inner<'a>(
         old_line_text,
         &related,
         alignment_prep,
-        guard_entered,
+        ChangedLineFacts {
+            guard_entered,
+            feeds_return,
+        },
         literal_pair.as_ref(),
     );
     // The credit retains the original assertion and its parsed context;
@@ -2393,7 +2399,10 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             &strength_only_related,
             alignment_prep,
-            guard_entered,
+            ChangedLineFacts {
+                guard_entered,
+                feeds_return,
+            },
             literal_pair.as_ref(),
         );
         let reason = strength_only.alignment_reason;
@@ -2997,6 +3006,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             guard_entered,
+            feeds_return,
             literal_pair: literal_pair.as_ref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(

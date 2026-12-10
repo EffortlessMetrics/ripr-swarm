@@ -32,13 +32,13 @@
 //! decorated owner, and a test that rebinds or patches the method.
 
 use super::bool_oracle::count_bindings;
-use super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::owner_result_field::dedent;
 use super::related_tests::{owner_class_locals, owner_method_bound_locals};
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{self, CmpOp, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, CmpOp, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Sole-argument wrappers that keep every element of the value they are
@@ -84,6 +84,173 @@ pub(super) fn constructs_own_class(
         }
     });
     returns > 0 && returns == constructing
+}
+
+/// Whether the changed `line` of `owner` can decide the value the owner
+/// returns (#18849): a `return` with a value; an `if`, `elif` or `while`
+/// header whose arms return a value or bind a name a `return` reads; or an
+/// assignment whose every target is a plain name a `return` reads. A dead
+/// local, a field or module write, and an arm that only acts elsewhere get
+/// no credit through the owner's result. Fails closed when the owner or the
+/// line cannot be found in `source`.
+pub(super) fn changed_line_feeds_return(source: &str, owner: &PythonOwner, line: usize) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner-return-flow>"), source)
+    else {
+        return false;
+    };
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+        .collect();
+    let line_of = |offset: rustpython_parser::text_size::TextSize| {
+        line_starts.partition_point(|start| *start <= usize::from(offset))
+    };
+    let Some(body) = owner_function_body(&module.body, owner, line, &line_of) else {
+        return false;
+    };
+    let mut returned = Vec::new();
+    own_scope_returns(body, &mut |value| {
+        if let Some(value) = value {
+            walk_expr(value, &mut |expr| {
+                if let Expr::Name(name) = expr {
+                    returned.push(name.id.to_string());
+                }
+            });
+        }
+    });
+    let feeds = |stmts: &[Stmt]| {
+        let mut returns = false;
+        own_scope_returns(stmts, &mut |value| returns |= value.is_some());
+        returns || binds_returned_name(stmts, &returned)
+    };
+    let Some(stmt) = statement_at(body, line, &line_of) else {
+        return false;
+    };
+    match stmt {
+        Stmt::Return(ret) => ret.value.is_some(),
+        Stmt::If(stmt) => {
+            header_line(stmt.body.first(), line, &line_of)
+                && (feeds(&stmt.body) || feeds(&stmt.orelse))
+        }
+        Stmt::While(stmt) => header_line(stmt.body.first(), line, &line_of) && feeds(&stmt.body),
+        Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) => {
+            binds_returned_name(std::slice::from_ref(stmt), &returned)
+        }
+        _ => false,
+    }
+}
+
+/// The body of the innermost function named like `owner` whose span holds
+/// `line`, searching classes and nested functions.
+fn owner_function_body<'a>(
+    stmts: &'a [Stmt],
+    owner: &PythonOwner,
+    line: usize,
+    line_of: &impl Fn(rustpython_parser::text_size::TextSize) -> usize,
+) -> Option<&'a [Stmt]> {
+    stmts.iter().find_map(|stmt| {
+        let range = stmt.range();
+        if line < line_of(range.start()) || line > line_of(range.end()) {
+            return None;
+        }
+        let (name, body) = match stmt {
+            Stmt::FunctionDef(function) => (Some(function.name.as_str()), &function.body),
+            Stmt::AsyncFunctionDef(function) => (Some(function.name.as_str()), &function.body),
+            Stmt::ClassDef(class) => (None, &class.body),
+            _ => return None,
+        };
+        owner_function_body(body, owner, line, line_of)
+            .or_else(|| (name == Some(owner.name.as_str())).then_some(body.as_slice()))
+    })
+}
+
+/// The innermost statement of a function body (not entering nested
+/// definitions) whose span holds `line`.
+fn statement_at<'a>(
+    body: &'a [Stmt],
+    line: usize,
+    line_of: &impl Fn(rustpython_parser::text_size::TextSize) -> usize,
+) -> Option<&'a Stmt> {
+    let stmt = body.iter().find(|stmt| {
+        let range = stmt.range();
+        line_of(range.start()) <= line && line <= line_of(range.end())
+    })?;
+    let inner: &[&[Stmt]] = match stmt {
+        Stmt::If(stmt) => &[&stmt.body, &stmt.orelse],
+        Stmt::While(stmt) => &[&stmt.body, &stmt.orelse],
+        Stmt::For(stmt) => &[&stmt.body, &stmt.orelse],
+        Stmt::AsyncFor(stmt) => &[&stmt.body, &stmt.orelse],
+        Stmt::With(stmt) => &[&stmt.body],
+        Stmt::AsyncWith(stmt) => &[&stmt.body],
+        Stmt::Try(stmt) => &[&stmt.body, &stmt.orelse, &stmt.finalbody],
+        _ => &[],
+    };
+    inner
+        .iter()
+        .find_map(|block| statement_at(block, line, line_of))
+        .or(Some(stmt))
+}
+
+/// Whether `line` is a header line of a compound statement: before its
+/// first body statement.
+fn header_line(
+    first: Option<&Stmt>,
+    line: usize,
+    line_of: &impl Fn(rustpython_parser::text_size::TextSize) -> usize,
+) -> bool {
+    first.is_some_and(|first| line < line_of(first.range().start()))
+}
+
+/// Whether any assignment in `stmts` (own scope) binds only plain names, at
+/// least one of which a `return` reads.
+fn binds_returned_name(stmts: &[Stmt], returned: &[String]) -> bool {
+    let mut binds = false;
+    visit_own_scope(stmts, &mut |stmt| {
+        let targets: Vec<&Expr> = match stmt {
+            Stmt::Assign(assign) => assign.targets.iter().collect(),
+            Stmt::AnnAssign(assign) => vec![assign.target.as_ref()],
+            Stmt::AugAssign(assign) => vec![assign.target.as_ref()],
+            _ => return,
+        };
+        let names: Option<Vec<&str>> = targets
+            .iter()
+            .map(|target| match target {
+                Expr::Name(name) => Some(name.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if names.is_some_and(|names| names.iter().any(|name| returned.iter().any(|r| r == name))) {
+            binds = true;
+        }
+    });
+    binds
+}
+
+/// Every statement of `stmts` and their nested blocks, not entering nested
+/// function or class definitions.
+fn visit_own_scope(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    for stmt in stmts {
+        visit(stmt);
+        let blocks: Vec<&[Stmt]> = match stmt {
+            Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::With(stmt) => vec![&stmt.body],
+            Stmt::AsyncWith(stmt) => vec![&stmt.body],
+            Stmt::Try(stmt) => {
+                let mut blocks: Vec<&[Stmt]> = vec![&stmt.body, &stmt.orelse, &stmt.finalbody];
+                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                    blocks.push(&handler.body);
+                }
+                blocks
+            }
+            Stmt::Match(stmt) => stmt.cases.iter().map(|case| case.body.as_slice()).collect(),
+            _ => Vec::new(),
+        };
+        for block in blocks {
+            visit_own_scope(block, visit);
+        }
+    }
 }
 
 /// Every `return` of a function body, not entering nested definitions.
