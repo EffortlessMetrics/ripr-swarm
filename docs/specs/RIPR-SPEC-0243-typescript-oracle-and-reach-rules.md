@@ -1025,7 +1025,7 @@ Candidates come from the first non-empty tier:
    rebinding of the name anywhere in the module (`SMALL = ...` on a
    same-named `let` or parameter) removes the edge, failing closed to
    `no_static_path`. Type-only, string and comment mentions and exported
-   `let`/`var` bindings add no edge. Limits: an exported value, a value mutated
+   `let`/`var` bindings add no edge. Limits: an exported value (a closure target at most), a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
