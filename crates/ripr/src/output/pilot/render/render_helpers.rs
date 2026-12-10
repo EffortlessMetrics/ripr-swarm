@@ -14,6 +14,55 @@ use std::path::Path;
 /// reaches the seam from another crate is not a target.
 pub(super) const NO_REPAIR_TARGET_FOCUSED_TEST: &str = "none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here";
 
+/// #17340: what the seam's repair route still lacks, in plain words, when that
+/// and not only test placement is why no test can be shaped. Pilot used to
+/// print only the generic placement example ("the only tests are inline
+/// `#[cfg(test)]` ...") even on a crate whose `tests/` directory holds a
+/// direct caller. `None` keeps that generic placement text.
+pub(super) fn missing_route_evidence(entry: &ClassifiedSeam) -> Option<String> {
+    plain_route_needs(
+        &crate::analysis::repair_route::repair_packet_eligibility(entry)
+            .readiness
+            .missing_evidence,
+    )
+}
+
+/// The first missing-evidence string the shared humanizer actually puts in
+/// plain words, plus a note when a test location is missing as well. Only the
+/// first is named, to keep the line short; `ripr explain` lists the rest. An
+/// internal code it passes through unchanged (`safe test target`,
+/// `producer-owned test symbol`, `new test proposal blocked: ...`) is never
+/// printed: with nothing plain to name, the generic placement text stays. Pilot
+/// ranks the whole repository, so "the changed ..." reads "the ...".
+pub(super) fn plain_route_needs(missing: &[String]) -> Option<String> {
+    let needed = missing.iter().find_map(|evidence| {
+        if !fits_still_needs_line(evidence) {
+            return None;
+        }
+        let plain = crate::analysis::repair_route::humanize_evidence(evidence);
+        (plain != *evidence).then(|| plain.replace("the changed ", "the "))
+    })?;
+    let placement_missing = missing.iter().any(|evidence| {
+        evidence == crate::analysis::repair_route::SAFE_TEST_TARGET_EVIDENCE
+            || evidence.starts_with("new test proposal blocked")
+    });
+    Some(if placement_missing {
+        format!("{needed}, and a test location it can use")
+    } else {
+        needed
+    })
+}
+
+/// Whether the humanized phrase for `evidence` reads as the object of "it
+/// still needs ...; add one by hand". The opaque stage ("code ripr cannot see
+/// into ...") and the collection-contents check (a full sentence with its own
+/// by-hand step) do not, so they are skipped rather than spliced in (#17340
+/// review).
+fn fits_still_needs_line(evidence: &str) -> bool {
+    evidence != crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_EVIDENCE
+        && evidence != "incomplete evidence stage: opaque"
+}
+
 /// The hand step that replaces a repair start when the top seam has no
 /// repair target: a test in the seam's own crate. Never a pilot rerun, which
 /// would only rank the same seam again.
@@ -91,9 +140,14 @@ pub(super) fn push_markdown_recommendation(out: &mut String, entry: &ClassifiedS
     ));
     out.push_str(&format!("- Why it matters: {}\n", why_line(entry)));
     if outline.is_not_applicable() {
-        out.push_str(&format!(
-            "- Focused test: {NO_REPAIR_TARGET_FOCUSED_TEST}\n"
-        ));
+        match missing_route_evidence(entry) {
+            Some(needed) => out.push_str(&format!(
+                "- Focused test: none that `ripr agent repair` can shape yet: it still needs {needed}; add one by hand\n"
+            )),
+            None => out.push_str(&format!(
+                "- Focused test: {NO_REPAIR_TARGET_FOCUSED_TEST}\n"
+            )),
+        }
     } else {
         out.push_str(&format!(
             "- Focused test: add `{}` in `{}`\n",
