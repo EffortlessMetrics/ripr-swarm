@@ -1,8 +1,8 @@
 # Performance regression guards
 
-Which check notices when `ripr` gets slower to run, larger in what it prints,
-or slower to start, and where that check runs. Each guard is a regression
-ceiling over a fixed subject. None of them is a product guarantee, and passing
+Which check notices when `ripr` gets slower to run, parses more, larger in
+what it prints, or slower to start, and where that check runs. Each guard is a
+regression ceiling over a fixed subject. None of them is a product guarantee, and passing
 one says nothing about workloads it does not measure (#12906).
 
 | Axis | Guard | Subject | Signal | Runs |
@@ -10,6 +10,7 @@ one says nothing about workloads it does not measure (#12906).
 | Startup | `cli_smoke::startup_budget` | `--version`, `--help`, `check --help`, `capabilities` | the process's own CPU time and peak resident memory (#5213 receipt); best-of-five wall time against a loose ceiling; identical output from an unparsable working directory | with the `ripr` test suite |
 | Output size | `cli_smoke::agent_output_budget` | one five-gap Rust diff through the outputs an agent reads | bytes and lines per output (#13673) | with the `ripr` test suite |
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
+| Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
 | Run time, this repository | [warm-ab](SIZE_SCALING.md#warm-check-ab-on-riprs-own-diffs-10639) | pinned diffs, baseline build against candidate build on one runner | candidate over baseline ratio | nightly `size-scaling.yml` |
 | Run time, consumers | [dx-scoreboard](METRICS.md) | pinned external repositories | warm-check ceilings | nightly `dx-scoreboard.yml` |
@@ -98,3 +99,63 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- check_work_budget --nocapture` prints
 the `check-work-budget` line.
+
+## Parse work budget
+
+`check_work_budget` does not count parsing, and covers Rust only. The worst
+recent slowdowns were parse explosions: a zod check started 23,669 TypeScript
+parse workers (#10925) and a cargo warm check ran 2,813 Rust parses for 873
+sources (#9794). This guard counts parses instead of timing them.
+
+Each language has one small subject: five functions with a changed
+comparison each, plus unchanged tests. The test checks it once with
+`RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and `RAYON_NUM_THREADS=1` and reads the
+end-of-run `ripr_work_counts` line. The counters are relaxed process-wide
+atomics at each language's shared parse entry (`analysis/work_counts.rs`):
+
+- `rust_file_parses`: calls that miss the per-thread Rust parse memo, and
+  `rust_syntax_parses`, the edition parses those calls ran;
+- `typescript_parse_jobs`: `parse_on_worker` calls past the nesting budget,
+  and `typescript_parse_workers_started`, large-stack worker threads started;
+- `python_module_parses`: full-module parses through the shared Python parser.
+
+It fails when a bounded count is over its ceiling or under its floor, when a
+count for another language is not zero, or when the line is missing, repeated
+or malformed.
+
+| Subject | Count | Measured | Floor | Ceiling |
+| --- | --- | ---: | ---: | ---: |
+| Rust | `rust_file_parses` | 149 | 75 | 186 |
+| Rust | `rust_syntax_parses` | 153 | 75 | 191 |
+| TypeScript | `typescript_parse_jobs` | 66 | 30 | 82 |
+| TypeScript | `typescript_parse_workers_started` | 1-3 | 1 | 6 |
+| Python | `python_module_parses` | 123 | 60 | 154 |
+
+Measured on 2026-12-08 (Linux x86_64, dev profile, cold cache): identical
+counts in every run and with 1, 2 or 4 CPUs, except that TypeScript starts one
+parse worker on one CPU and three on more, because fact prefetch adds calling
+threads. The test points `RIPR_CACHE_DIR` into its fresh workspace, since a
+warm cache skips parses. Negative experiments, all red: with the Rust parse memo bypassed the Rust
+subject made 441 file parses; with a new TypeScript worker per parse (the
+pre-#17053 shape) it started 66 workers; with each Python module parsed twice
+it made 246 parses.
+
+The Rust count is far above one per file because the classifier also parses
+test bodies, owner bodies and rewritten snippets as files. The Python count is
+mostly repeated parses of the same two files: Python has no module-parse memo.
+Both are recorded as they are; a change that adds a memo lowers the bounds.
+
+Limits:
+
+- Snippet parses outside each language's shared parser are not counted (a few
+  Rust snippet parses, TypeScript discovery and table-row parses, Python body
+  parses). `analysis/work_counts.rs` names them.
+- Time inside one parse, index construction and every other kind of work are
+  not counted. A quadratic scan over one parsed tree passes.
+- One small diff per language. Costs that appear only with many files are left
+  to the nightly lanes.
+- A TypeScript worker retires after ten idle seconds, so a much slower runner
+  could start one or two more workers; the ceiling of 6 leaves room for that.
+
+`cargo test -p ripr --test cli_smoke -- parse_work_budget --nocapture` prints
+one `parse-work-budget` line per language.
