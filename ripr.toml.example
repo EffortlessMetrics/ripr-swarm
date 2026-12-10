@@ -12,6 +12,10 @@
 # set one explicitly. Valid: instant, draft, fast, deep, ready.
 mode = "draft"
 include_unchanged_tests = true
+# Not set by default. For a repository whose trunk is not main or master,
+# name the comparison base once instead of passing --base on every run; an
+# explicit --base or --diff still wins, and a ref that does not resolve is
+# refused. Example: base_ref = "develop"
 
 [oracles]
 # Probe-relative defaults for oracle shapes that are repo-policy-sensitive.

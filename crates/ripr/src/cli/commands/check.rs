@@ -2274,6 +2274,29 @@ fn check_inner(
             )
         })?;
     }
+    // #17771: say where a configured base came from. Only when the run
+    // actually used `analysis.base_ref` (no explicit --base/--diff and the
+    // resolved base is the configured ref); stderr only, so stdout and
+    // machine formats are unchanged.
+    if !quiet
+        && !base_explicitly_provided
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+        && let Some(base) = output.base.as_deref()
+        && crate::config::configured_base_ref(&limited_check_input.root)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(base)
+    {
+        eprintln!(
+            "{}",
+            terminal_safe(format!(
+                "ripr: base `{base}` (from analysis.base_ref in ripr.toml). Pass `--base <ref>` to compare against another ref."
+            ))
+        );
+    }
     // RIPR-SPEC-0083: disclose when no scope was provided and the result is empty.
     // #4012: gate on what was actually analyzed, not on what was typed. A
     // resolved default branch that analyzed changed files is a real

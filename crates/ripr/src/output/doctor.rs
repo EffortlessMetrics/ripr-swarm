@@ -2446,7 +2446,13 @@ fn evaluate_doctor_core_with_probe_for_profile(
                                 format!("`ripr check` has no default base here: {message}"),
                             ),
                             Ok(base) => {
-                                if crate::analysis::origin_lacks_head_pointer(root, timeout) {
+                                // `analysis.base_ref` (#17771) governs the base; origin/HEAD no longer
+                                // influences it, so the advisory would mislead.
+                                let base_configured =
+                                    matches!(crate::config::configured_base_ref(root), Ok(Some(_)));
+                                if !base_configured
+                                    && crate::analysis::origin_lacks_head_pointer(root, timeout)
+                                {
                                     report.add_advisory_check("git_origin_head", "origin/HEAD is missing or stale. Fetch the remote default branch, then run `git remote set-head origin --auto`. This can change the base used by `ripr check`.".to_string());
                                 }
 
