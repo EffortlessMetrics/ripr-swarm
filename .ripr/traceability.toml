@@ -4527,6 +4527,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/related_tests/repair_receiver_tests.rs::a_receiver_rebound_by_a_target_form_assignment_gets_no_card",
   "crates/ripr/src/analysis/language/python/related_tests/repair_receiver_tests.rs::comparisons_keywords_and_strings_do_not_read_as_rebinding",
   "crates/ripr/src/analysis/language/python/related_tests/repair_receiver_tests.rs::an_annotation_over_another_class_construction_gets_no_card",
+  "crates/ripr/src/analysis/language/python/related_tests/repair_receiver_tests.rs::a_class_name_the_module_rebinds_gets_no_card_through_any_shape",
   "crates/ripr/src/analysis/language/python/related_tests/repair_receiver_tests.rs::a_declaration_in_a_nested_scope_or_string_is_not_read",
   "crates/ripr/tests/cli_smoke/python_unittest_selectors.rs::python_unittest_selectors_preserve_literal_file_identity",
   "crates/ripr/tests/cli_smoke/python_unittest_selectors.rs::python_repair_route_and_card_use_the_same_runnable_test",

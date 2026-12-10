@@ -529,3 +529,27 @@ fn a_declaration_in_a_nested_scope_or_string_is_not_read() -> Result<(), String>
         ),
     ])
 }
+
+/// The module rebinding control of #18806: a class name the test module
+/// binds again reads no card through the narrow or the widened shapes.
+#[test]
+fn a_class_name_the_module_rebinds_gets_no_card_through_any_shape() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "rebound class, local construction",
+            "Target = Rival\n\n\ndef test_it():\n    t = Target()\n    assert t.total(1)\n",
+        ),
+        (
+            "rebound class, classmethod constructor",
+            "Target = Rival\n\n\ndef test_it():\n    t = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "rebound class, inline classmethod constructor",
+            "Target = Rival\n\n\ndef test_it():\n    assert Target.make(1).total(1)\n",
+        ),
+        (
+            "rebound class, annotated local",
+            "Target = Rival\n\n\ndef test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}

@@ -44,7 +44,15 @@ fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method:
     if test.constant_rebinding.assigns_attribute(method) {
         return false;
     }
-    let class_locals = owner_class_locals(test, owner, class);
+    // A class name the test module binds again (`Target = Other` after the
+    // import) may name another class at run time (#18806 review).
+    let class_locals: Vec<String> = owner_class_locals(test, owner, class)
+        .into_iter()
+        .filter(|local| {
+            let root = local.split('.').next().unwrap_or(local);
+            !test.constant_rebinding.module_rebinds(root)
+        })
+        .collect();
     if class_locals.is_empty() {
         return false;
     }
