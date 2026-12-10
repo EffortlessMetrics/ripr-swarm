@@ -1033,7 +1033,8 @@ Candidates come from the first non-empty tier:
    reading function stays `no_static_path`. Reach through a factory const's
    bare-call edges does not extend to its own `ModuleFunction` owner.
    Module-const (`ModuleFunction` value) reach stays same-module only: it
-   does not continue across an import, and an exported value is not followed.
+   does not continue across an import, and an exported value is not followed
+   as a value node (its readers can be closure entries; see below).
    **Exported value readers (#18431).** An exported module value is still
    never a followable node, but one that is not call-built and that a
    same-module node references (in its body or a default parameter,
