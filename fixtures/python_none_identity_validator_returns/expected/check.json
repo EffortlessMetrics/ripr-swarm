@@ -46,22 +46,22 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `validate_country_code`"},
         "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if code == \"x\":`"},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"yes","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `validate_country_code`", "infection yes: Changed Python predicate can alter branch selection: `if code == \"x\":`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if code == \"x\": (line 2)", "related test tests/test_validation.py:4 test_country_code uses strong exact value oracle: assert validate_country_code(\"US\") is None", "source function argument value code = \"US\" at line 5"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `validate_country_code`", "infection yes: Changed Python predicate can alter branch selection: `if code == \"x\":`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if code == \"x\": (line 2)", "related test tests/test_validation.py:4 test_country_code uses strong exact value oracle: assert validate_country_code(\"US\") is None", "source function argument value code = \"US\" at line 5"],
       "flow_sinks": [
         {"kind":"unknown","text":"if code == \"x\":","line":2}
       ],
       "evidence": ["owner: validate_country_code", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_validation.py", "suggested_test_name: test_country_code", "suggested_test_node_id: tests/test_validation.py::test_country_code", "suggested_verify_command: python -m pytest tests/test_validation.py::test_country_code", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_country_code)", "test_verify_command: python -m pytest tests/test_validation.py::test_country_code (test_country_code)", "related_test_relation: syntactic_call (test_country_code)", "test_oracle: exact_value strong (test_country_code)"],
-      "missing": ["A strong Python oracle reaches `validate_country_code`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["An existing assertion checks whether `validate_country_code` returns None, and its input gives the same assertion result on both versions. The additional check `assert validate_country_code(\"\") is None` passes before the edit and fails after it."],
       "assertion_texts": {
         "5": "assert validate_country_code(\"US\") is None"
       },

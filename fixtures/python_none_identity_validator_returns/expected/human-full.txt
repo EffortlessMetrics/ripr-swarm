@@ -42,14 +42,14 @@ Evidence
   - reach yes: 1 related Python test(s) found for owner `validate_country_code`
   - infection yes: Changed Python predicate can alter branch selection: `if code == "x":`
   - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
-  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: if code == "x": (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_validation.py:4 test_country_code uses strong exact value oracle: assert validate_country_code("US") is None
   - source function argument value code = "US" at line 5
 
 Weakness
-  - A strong Python oracle reaches `validate_country_code`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - An existing assertion checks whether `validate_country_code` returns None, and its input gives the same assertion result on both versions. The additional check `assert validate_country_code("") is None` passes before the edit and fails after it
 
 Repair placement
   suggested file: tests/test_validation.py
