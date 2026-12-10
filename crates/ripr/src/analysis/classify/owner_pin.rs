@@ -10715,14 +10715,10 @@ fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex
     if names.is_empty() {
         return false;
     }
+    let owner_roots = OnceCell::new();
     let mut relevant = owner_macro_binding_sites(index)
         .iter()
-        .filter(|site| names.contains(site.name.as_str()))
-        .peekable();
-    if relevant.peek().is_none() {
-        return false;
-    }
-    let owner_roots = OnceCell::new();
+        .filter(|site| names.contains(site.name.as_str()));
     relevant.any(|site| match site.site.scope {
         Some((first, last)) => {
             site.file == owner.file && first <= owner.end_line && owner.start_line <= last
