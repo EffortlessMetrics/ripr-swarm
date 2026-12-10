@@ -2568,7 +2568,21 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
 #[test]
 fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
     const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
-    let admission = job_body(ROUTED, "admission-policy").ok_or("admission-policy job")?;
+    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    let [document] = workflow.as_slice() else {
+        return Err("expected one routed workflow".to_owned());
+    };
+    let admission = &document["jobs"]["admission-policy"];
+    let condition = admission["if"]
+        .as_str()
+        .ok_or("admission-policy condition")?;
+    let steps = admission["steps"]
+        .as_vec()
+        .ok_or("admission-policy steps")?;
+    let mut policy_steps = steps.iter().filter(|step| {
+        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
+    });
+    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
     let checks = [
         (
             !WORKFLOW.contains(SWITCH),
@@ -2583,12 +2597,13 @@ fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String
             "exactly one routed binding",
         ),
         (
-            admission.contains("          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n"),
-            "the binding belongs to the admission-policy job",
+            policy_steps.next().is_none()
+                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
+            "the unique H ci-policy step must receive the deferral",
         ),
         (
-            admission.contains("github.event_name == 'pull_request' &&")
-                && admission.contains("needs.admission.outputs.proof_phase == 'admission'"),
+            condition.contains("github.event_name == 'pull_request' &&")
+                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
             "the job runs only for an H admission request",
         ),
     ];
