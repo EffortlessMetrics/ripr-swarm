@@ -1,0 +1,25 @@
+{
+  "id": "javascript_dropped_term_dead_store_control",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_dropped_term_dead_store_control",
+  "vector": "non_zero_term_added_to_a_dead_store_is_not_discriminated",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
