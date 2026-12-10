@@ -169,11 +169,9 @@ fn a_helper_that_writes_the_asserted_state_is_still_observed() -> Result<(), Str
 fn an_unresolvable_callee_keeps_the_side_channel_reading() -> Result<(), String> {
     // The callee is not defined in the owner's file, so static reading cannot
     // rule out that it writes the asserted state.
-    let old = format!(
-        "import {{ audit }} from './audit';\nexport function process(n: number): number {{\n  audit('processed ' + n);\n  return n * 2;\n}}\n"
-    );
+    let old = "import { audit } from './audit';\nexport function process(n: number): number {\n  audit('processed ' + n);\n  return n * 2;\n}\n";
     let new = old.replace("audit('processed ' + n);", ";");
-    assert_eq!(class(&old, &new, LOG_TEST)?, "exposed");
+    assert_eq!(class(old, &new, LOG_TEST)?, "exposed");
     Ok(())
 }
 
