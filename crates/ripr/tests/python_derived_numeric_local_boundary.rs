@@ -113,7 +113,7 @@ fn verdict(header: &str, setup: &[&str], test: &str) -> Result<(String, bool), S
 
 #[test]
 fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), String> {
-    let cases: [(&str, &[&str], &str); 6] = [
+    let cases: [(&str, &[&str], &str); 7] = [
         ("abs over float", &["n = abs(float(value))"], ON_BOUNDARY),
         ("the bare parameter", &["n = value"], ON_BOUNDARY),
         (
@@ -136,6 +136,11 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
             &["n = abs(float(value))"],
             "assert size(value=1, gnu=True) == \"1B\"",
         ),
+        (
+            "a one-line branch that binds another name",
+            &["n = abs(float(value))", "if gnu: m = 0"],
+            ON_BOUNDARY,
+        ),
     ];
     for (name, setup, test) in cases {
         assert_eq!(
@@ -149,7 +154,7 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
 
 #[test]
 fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(), String> {
-    let cases: [(&str, &str, &[&str], &str); 12] = [
+    let cases: [(&str, &str, &[&str], &str); 14] = [
         (
             "the input is off the boundary",
             HEADER,
@@ -172,6 +177,20 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             "a second binding in a branch",
             HEADER,
             &["n = 0", "if not gnu:", "    n = value"],
+            ON_BOUNDARY,
+        ),
+        // Review on #18214: a one-line suite after a condition header is a
+        // statement that rebinds the local.
+        (
+            "a one-line if rebinding",
+            HEADER,
+            &["n = abs(float(value))", "if gnu: n = 0"],
+            ON_BOUNDARY,
+        ),
+        (
+            "a one-line while rebinding",
+            HEADER,
+            &["n = abs(float(value))", "while n > 5: n = n - 1"],
             ON_BOUNDARY,
         ),
         (
