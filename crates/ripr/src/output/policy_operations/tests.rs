@@ -467,3 +467,20 @@ fn policy_operations_json_and_markdown_are_structured() -> Result<(), String> {
     assert!(markdown.contains("## Input Artifacts"));
     Ok(())
 }
+
+#[test]
+fn notice_lines_render_repository_text_literally() {
+    // #17514: notice messages embed supplied paths and input values.
+    let mut fixture = input(Some(Ok(readiness("ready_for_baseline_check"))));
+    fixture.waiver_aging_path = Some("[pwn](https://evil.example).json".to_string());
+    let report = build_policy_operations_report(fixture);
+    let markdown = render_policy_operations_markdown(&report);
+    let notice = markdown
+        .lines()
+        .find(|line| line.starts_with("- ") && line.contains("was supplied"))
+        .unwrap_or_default();
+    assert!(
+        notice.contains("\\[pwn\\](https://evil.example).json"),
+        "the notice must render the path literally:\n{markdown}"
+    );
+}
