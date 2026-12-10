@@ -1015,17 +1015,7 @@ Candidates come from the first non-empty tier:
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
    also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. Such an exported, non-call-built `const`
-   that a same-module node references (in its body or a default parameter,
-   `small = SMALL` or `{ small = SMALL } = options`) is instead a closure
-   target (#18431): its readers reach it as closure entries, so a change to
-   it reads `static_unknown` with the readers' tests related, never
-   `exposed` or `weakly_exposed`. A mutation through the value or an alias
-   (`SMALL.add(x)`, `const s = SMALL`) keeps that reading unknown; a bare
-   rebinding of the name anywhere in the module (`SMALL = ...` on a
-   same-named `let` or parameter) removes the edge, failing closed to
-   `no_static_path`. Type-only, string and comment mentions and exported
-   `let`/`var` bindings add no edge. Limits: an exported value (a closure target at most), a value mutated
+   another module may mutate it. Limits: an exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1044,6 +1034,17 @@ Candidates come from the first non-empty tier:
    bare-call edges does not extend to its own `ModuleFunction` owner.
    Module-const (`ModuleFunction` value) reach stays same-module only: it
    does not continue across an import, and an exported value is not followed.
+   **Exported value readers (#18431).** An exported module value is still
+   never a followable node, but one that is not call-built and that a
+   same-module node references (in its body or a default parameter,
+   `small = SMALL` or `{ small = SMALL } = options`) is a closure target:
+   its readers reach it as closure entries, so a change to it reads
+   `static_unknown` with the readers' tests related, never `exposed` or
+   `weakly_exposed`. A mutation through the value or an alias
+   (`SMALL.add(x)`, `const s = SMALL`) keeps that reading unknown; a bare
+   rebinding of the name anywhere in the module (`SMALL = ...` on a
+   same-named binding) removes the edge, failing closed to
+   `no_static_path`. Type-only, string and comment mentions add no edge.
    **Built values and function references (#15928).** Two more forms are
    edges of the same graph, under the same hop bound and the same limits.
    `new X(...)` is a read of a module-level `const X`: constructing an
@@ -3263,12 +3264,13 @@ keys); do not take the next number.
   pins the read-only allowlist, the shadowed, aliased, passed-along, `let`/`var`,
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
-- #18431 (exported `const` read by a same-module function): `tests/exported_value_read_tests.rs`
+- #18431 (exported value read by a same-module function): `tests/exported_value_read_tests.rs`
   pins the body, default-parameter and destructured-option readers as closure
   entries, the called-reader `static_unknown` reading, the uncalled-reader and
   unexported-alias `no_static_path` controls, and the shadowing, member,
-  `export { X }`, type-only, string/comment, `export let`/`var` and
-  same-name rebinding refusals.
+  `export { X }`, type-only, string/comment and same-name rebinding refusals.
+  Fixture `typescript_module_value_unused` reads `static_unknown` through
+  its called reader.
 
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the

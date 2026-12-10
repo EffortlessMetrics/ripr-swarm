@@ -152,7 +152,7 @@ fn an_export_list_keeps_the_read_only_value_rule() {
 }
 
 #[test]
-fn a_type_text_or_non_const_mention_relates_nothing() {
+fn a_type_or_text_mention_relates_nothing() {
     for (label, text) in [
         (
             "type position",
@@ -165,14 +165,6 @@ fn a_type_text_or_non_const_mention_relates_nothing() {
             source(
                 "export function title(input: string): boolean {\n  // SMALL is read elsewhere\n  return input === \"SMALL\";\n}\n",
             ),
-        ),
-        (
-            "export let",
-            source(BODY_READER).replacen("export const SMALL", "export let SMALL", 1),
-        ),
-        (
-            "export var",
-            source(BODY_READER).replacen("export const SMALL", "export var SMALL", 1),
         ),
     ] {
         assert!(small_entries(&text).is_empty(), "{label}");
