@@ -38,6 +38,29 @@ fn node_test_context_spells_through_t_assert() {
 }
 
 #[test]
+fn a_pinned_throw_message_stays_a_matcher_in_node_assert() {
+    // A string second argument to `assert.throws` is the failure message and
+    // would accept any thrown error; the pin must be an object matcher.
+    assert_eq!(
+        respell("expect(f(x)).toThrow('boom')", NodeAssert),
+        "assert.throws(() => f(x), { message: 'boom' })"
+    );
+    assert_eq!(
+        respell("expect(f(x)).toThrow(\"it's bad\")", NodeTestContext),
+        "t.assert.throws(() => f(x), { message: \"it's bad\" })"
+    );
+    // A RegExp or an error class is already a valid matcher.
+    assert_eq!(
+        respell("expect(f(x)).toThrow(/boom/)", NodeAssert),
+        "assert.throws(() => f(x), /boom/)"
+    );
+    assert_eq!(
+        respell("expect(f(x)).toThrow('a' + b)", NodeAssert),
+        "assert.throws(() => f(x), 'a' + b)"
+    );
+}
+
+#[test]
 fn ava_and_chai_spell_their_own_forms() {
     assert_eq!(
         respell(
@@ -96,5 +119,14 @@ fn the_related_assertion_names_its_style() {
     assert_eq!(style_of_assertion("expect(x).to.equal(1)"), Some(Chai));
     assert_eq!(style_of_assertion("expect(x).not.to.equal(1)"), Some(Chai));
     assert_eq!(style_of_assertion("expect(x).toBe(1)"), Some(Matcher));
+    // A leading `await` or `return` keeps the matcher spelling.
+    assert_eq!(
+        style_of_assertion("await expect(p).rejects.toThrow()"),
+        Some(Matcher)
+    );
+    assert_eq!(
+        style_of_assertion("return expect(x).toBe(1)"),
+        Some(Matcher)
+    );
     assert_eq!(style_of_assertion("strictEqual(x, 1)"), None);
 }

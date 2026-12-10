@@ -46,7 +46,14 @@ pub(super) fn assertion_style(finding: &Finding, oracle: Option<&str>) -> Assert
 }
 
 fn style_of_assertion(text: &str) -> Option<AssertionStyle> {
-    let text = text.trim_start();
+    let mut text = text.trim_start();
+    // `await expect(p).rejects.toThrow()` and `return expect(..)` are still the
+    // matcher's spelling; without this they fall back to the runner's style.
+    for keyword in ["await ", "return "] {
+        if let Some(rest) = text.strip_prefix(keyword) {
+            text = rest.trim_start();
+        }
+    }
     if text.starts_with("assert.") || text.starts_with("assert(") {
         Some(AssertionStyle::NodeAssert)
     } else if text.starts_with("t.assert.") {
@@ -84,7 +91,7 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
             format!("assert.throws(() => {value})")
         }
         (AssertionStyle::NodeAssert, Matcher::ToThrow) => {
-            format!("assert.throws(() => {value}, {argument})")
+            format!("assert.throws(() => {value}, {})", throws_matcher(argument))
         }
         (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
             format!("t.assert.strictEqual({value}, {argument})")
@@ -93,7 +100,10 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
             format!("t.assert.throws(() => {value})")
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
-            format!("t.assert.throws(() => {value}, {argument})")
+            format!(
+                "t.assert.throws(() => {value}, {})",
+                throws_matcher(argument)
+            )
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
         // AVA's expectation is an object (`{ instanceOf: E }`), not the
@@ -108,6 +118,44 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         }
         (AssertionStyle::Matcher, _) => shape.to_string(),
     }
+}
+
+/// The `node:assert` `throws` expectation for a `toThrow(argument)`.
+///
+/// A string second argument to `assert.throws` is the failure *message*, not
+/// an error matcher, so `assert.throws(fn, 'boom')` passes for any thrown
+/// error. A pinned message is wrapped as `{ message: 'boom' }`; a class or a
+/// RegExp is already a valid matcher and stays as written.
+fn throws_matcher(argument: &str) -> String {
+    if is_string_literal(argument) {
+        format!("{{ message: {argument} }}")
+    } else {
+        argument.to_string()
+    }
+}
+
+/// Whether `text` is one whole quoted string literal.
+fn is_string_literal(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(open @ ('\'' | '"' | '`')) = chars.next() else {
+        return false;
+    };
+    if text.len() < 2 || !text.ends_with(open) {
+        return false;
+    }
+    // The opening quote must close only at the end.
+    let inner = &text[1..text.len() - 1];
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == open {
+            return false;
+        }
+    }
+    !escaped
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
