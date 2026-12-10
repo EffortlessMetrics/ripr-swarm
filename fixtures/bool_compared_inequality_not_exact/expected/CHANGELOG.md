@@ -352,3 +352,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — bool_compared_inequality_not_exact (29)
+
+Reason:
+RIPR-SPEC-0231: #17872 the asserted operand score(2) != 0 is true for both bodies, so the infection stage now says no assertion tells the versions apart; class stays weakly_exposed
+
+Command:
+`cargo xtask goldens bless bool_compared_inequality_not_exact --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
