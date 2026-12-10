@@ -424,15 +424,66 @@ struct WorkspaceListing {
 /// Complete manifest-directory inventory for negative target-identity checks.
 /// Reuse the bounded module-graph listing, including normally skipped source
 /// directories and the committed-source missing-file guard. A symlink can
-/// hide another manifest owner, so it cannot establish a closed inventory.
+/// hide another manifest owner or give a Rust file another spelling, so the
+/// inventory is closed only when every symlink is inert for it (#17451):
+/// see [`symlink_is_inert_for_rust_targets`].
 pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<PathBuf>> {
     // A declared Cargo package may itself live below `target/`; generated
     // output exclusions cannot establish absence of an importable owner.
     let listing = list_workspace_including_targets(workspace_root, true)?;
+    if listing.symlink_targets.is_empty() {
+        return Some(listing.manifest_dirs);
+    }
+    let lexical_root = lexical(&normalize(workspace_root));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
     listing
         .symlink_targets
-        .is_empty()
+        .iter()
+        .all(|target| {
+            symlink_is_inert_for_rust_targets(target, &listing, &lexical_root, &canonical_root)
+        })
         .then_some(listing.manifest_dirs)
+}
+
+/// Whether a symlink with canonical `target` can neither hide a manifest nor
+/// alias a Rust source from the complete including-targets listing.
+///
+/// Only a link to a directory can be inert: a file link's own name decides
+/// what Cargo reads through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a
+/// package manifest, `src/extra.rs -> ../notes/extra.txt` a Rust source),
+/// and neither name is listed (#17720 review).
+///
+/// The walk never follows symlinks, so a listed path has no symlink below
+/// the root and its canonical spelling is the canonical root joined with its
+/// relative path. A directory target inside the root (and outside any
+/// `.git`) was therefore walked under its own spelling; when no listed
+/// manifest or Rust file lies at or below it, every path through the link
+/// names a file that is neither, so the link adds no manifest owner and no
+/// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such a
+/// link. A file target, a target outside the root, or one holding a manifest
+/// or Rust file keeps the inventory open.
+fn symlink_is_inert_for_rust_targets(
+    target: &Path,
+    listing: &WorkspaceListing,
+    lexical_root: &Path,
+    canonical_root: &Path,
+) -> bool {
+    let Ok(relative) = target.strip_prefix(canonical_root) else {
+        return false;
+    };
+    if relative
+        .components()
+        .any(|component| component.as_os_str() == ".git")
+        || !std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return false;
+    }
+    let reaches = |listed: &PathBuf| {
+        listed
+            .strip_prefix(lexical_root)
+            .is_ok_and(|listed| canonical_root.join(listed).starts_with(target))
+    };
+    !listing.manifest_dirs.iter().any(reaches) && !listing.rust_files.iter().any(reaches)
 }
 
 /// Manifest directories in the requested Cargo workspaces when the bounded
@@ -807,7 +858,12 @@ fn production_roots(
     if !custom_lib_path && (discovers("autolib") || manifest.get("lib").is_some()) {
         roots.insert(src.join("lib.rs"));
     }
-    if discovers_targets(manifest, "autobins", "bin") {
+    if discovers_targets(
+        manifest,
+        || walked_inherited_edition(workspace_root, manifest, package_dir),
+        "autobins",
+        "bin",
+    ) {
         roots.insert(src.join("main.rs"));
         roots.extend(autodiscovered(&src.join("bin")));
     } else {
@@ -935,10 +991,16 @@ fn manifest_rules_out_production(
 /// `autotests`/`test`, `autobenches`/`bench`, `autoexamples`/`example`).
 /// An explicit `auto* = true|false` decides. Unset, edition 2015 turns
 /// discovery off as soon as the manifest declares any target of that kind
-/// (#15877); a manifest without `edition` is edition 2015. An inherited or
-/// unreadable edition keeps discovery on, so an unknown edition never drops
-/// a root.
-pub(crate) fn discovers_targets(manifest: &toml::Value, auto_key: &str, section: &str) -> bool {
+/// (#15877); a manifest without `edition` is edition 2015. An inherited
+/// `edition.workspace = true` asks `inherited_edition`, which resolves it
+/// with [`inherited_workspace_edition`] (#17260). An edition that stays
+/// unresolved keeps discovery on, so an unknown edition never drops a root.
+pub(crate) fn discovers_targets(
+    manifest: &toml::Value,
+    inherited_edition: impl FnOnce() -> Option<u32>,
+    auto_key: &str,
+    section: &str,
+) -> bool {
     let package = manifest.get("package");
     if let Some(explicit) = package
         .and_then(|package| package.get(auto_key))
@@ -946,15 +1008,96 @@ pub(crate) fn discovers_targets(manifest: &toml::Value, auto_key: &str, section:
     {
         return explicit;
     }
-    let edition_2015 = match package.and_then(|package| package.get("edition")) {
-        None => true,
-        Some(edition) => edition.as_str() == Some("2015"),
-    };
     let declares_kind = manifest
         .get(section)
         .and_then(toml::Value::as_array)
         .is_some_and(|targets| !targets.is_empty());
-    !(edition_2015 && declares_kind)
+    if !declares_kind {
+        return true;
+    }
+    let edition_2015 = match package.and_then(|package| package.get("edition")) {
+        None => true,
+        Some(toml::Value::Table(spec))
+            if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        {
+            inherited_edition() == Some(2015)
+        }
+        Some(edition) => edition.as_str() == Some("2015"),
+    };
+    !edition_2015
+}
+
+/// The edition year a package with `edition.workspace = true` inherits:
+/// the `[workspace.package] edition` of the one workspace Cargo reads for
+/// it, which is the explicit `package.workspace` pointer, else the first
+/// ancestor of `manifest_dir` (its own directory included) whose manifest
+/// has a `[workspace]` table. `manifest_dir` is relative to the analysis
+/// root and `read` parses the manifest in a root-relative directory, so the
+/// lookup never leaves the root; an absolute directory, a pointer that
+/// escapes the root, or a workspace without that key is `None` (#17260).
+pub(crate) fn inherited_workspace_edition(
+    manifest_dir: &Path,
+    package: &toml::Table,
+    read: impl Fn(&Path) -> Option<toml::Table>,
+) -> Option<u32> {
+    if manifest_dir.has_root() {
+        return None;
+    }
+    let workspace_dir: PathBuf = match package.get("workspace") {
+        Some(pointer) => {
+            let pointed = manifest_dir.join(pointer.as_str()?);
+            let pointed = pointed.strip_prefix(".").unwrap_or(&pointed);
+            PathBuf::from(normalize_components(pointed)?)
+        }
+        None => manifest_dir
+            .ancestors()
+            .find(|dir| read(dir).is_some_and(|parsed| parsed.contains_key("workspace")))?
+            .to_path_buf(),
+    };
+    read(&workspace_dir)?
+        .get("workspace")?
+        .as_table()?
+        .get("package")?
+        .as_table()?
+        .get("edition")?
+        .as_str()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// `/`-joined components of a relative path with `.` and in-package `..`
+/// resolved lexically; `None` for a `..` that escapes, roots or prefixes.
+pub(crate) fn normalize_components(path: &Path) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
+            std::path::Component::CurDir => {}
+            // Lexical `..` stays inside the package or the path is unusable.
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The `[workspace.package] edition` for a package walked through the
+/// committed-source view, read through that same view.
+fn walked_inherited_edition(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+) -> Option<u32> {
+    let package = manifest.get("package")?.as_table()?;
+    inherited_workspace_edition(package_dir, package, |dir| {
+        match read_source(workspace_root, &dir.join("Cargo.toml")) {
+            SourceRead::Text(text) => text.parse::<toml::Table>().ok(),
+            _ => None,
+        }
+    })
 }
 
 /// Test, bench, example and build-script roots, declared and autodiscovered.
@@ -980,7 +1123,12 @@ fn evidence_roots(
         ("examples", "autoexamples", "example"),
     ] {
         let dir = package_dir.join(dir);
-        if discovers_targets(manifest, auto_key, section) {
+        if discovers_targets(
+            manifest,
+            || walked_inherited_edition(workspace_root, manifest, package_dir),
+            auto_key,
+            section,
+        ) {
             roots.extend(autodiscovered(&dir));
         } else {
             roots.extend(named_default_roots(
@@ -1257,8 +1405,7 @@ impl PackageWalk {
             self.other_phase_roots = Some((Origin::Evidence, evidence));
             return false;
         }
-        let production: Vec<(PathBuf, ChildAnchor)> = self.queue.drain(..).collect();
-        self.queue = evidence;
+        let production = std::mem::replace(&mut self.queue, evidence);
         self.other_phase_roots = Some((Origin::Production, production));
         self.phase = Origin::Evidence;
         self.seen_load_edge = false;
@@ -1271,10 +1418,9 @@ impl PackageWalk {
         let Some((Origin::Production, roots)) = self.other_phase_roots.take() else {
             return false;
         };
-        let leftover: Vec<(PathBuf, ChildAnchor)> = self.queue.drain(..).collect();
         self.phase = Origin::Production;
         self.visited.clear();
-        self.queue = roots;
+        let leftover = std::mem::replace(&mut self.queue, roots);
         if !leftover.is_empty() {
             self.other_phase_roots = Some((Origin::Evidence, leftover));
         }

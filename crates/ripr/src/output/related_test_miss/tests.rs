@@ -510,30 +510,18 @@ fn headline_anchors_on_the_first_row_that_can_observe_the_change() {
         headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
         Some("c")
     );
-    // The tier reads only the recorded miss, never the relation: a row
-    // linked by file location may still reach the owner through a helper.
-    // `no_assertion` ranks with the observing rows (a reaching test is
-    // where the missing assertion goes), ahead of `assertion_not_observing`.
+    // A same-file row with no assertion and a contradicted assertion
+    // are navigation evidence. Neither supplies the headline.
     let mut located = rust.clone();
     located.related_tests[1].relation_reason = Some(RelationReason::SameTestFile);
     located.related_tests[1].miss = Some(RelatedTestMiss::NoAssertion);
     located.related_tests[2].miss = Some(RelatedTestMiss::AssertionNotObserving);
-    assert_eq!(
-        headline_related_test_for_finding(&located).map(|t| t.name.as_str()),
-        Some("b")
-    );
-    // An unknown-edge miss ranks with the observing rows too.
+    assert!(headline_related_test_for_finding(&located).is_none());
     let mut unknown = rust.clone();
     unknown.related_tests[2].miss = Some(RelatedTestMiss::ObservationUnconfirmed);
-    assert_eq!(
-        headline_related_test_for_finding(&unknown).map(|t| t.name.as_str()),
-        Some("c")
-    );
+    assert!(headline_related_test_for_finding(&unknown).is_none());
     rust.related_tests.truncate(2);
-    assert_eq!(
-        headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
-        Some("b")
-    );
+    assert!(headline_related_test_for_finding(&rust).is_none());
     let stamped = python_finding(rows.clone(), vec![changed_stamp("tests/test_b.py", 2)]);
     assert_eq!(
         headline_related_test_for_finding(&stamped).map(|t| t.name.as_str()),

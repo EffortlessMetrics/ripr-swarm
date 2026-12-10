@@ -44,6 +44,7 @@ const APP_TEST: &str = "use app::checkout;\n\n#[test]\nfn checkout_discounts() {
 const NOTICED: &str = "1 appear noticed by tests";
 const NOT_NOTICED: &str = "0 appear noticed by tests";
 const NO_PATH: &str = "1 no test path";
+const UNCLEAR: &str = "1 unclear";
 
 /// The files of one workspace on `main`; `wscore/src/lib.rs` changes on
 /// `feature` from `WSCORE_OLD` to `WSCORE_NEW`.
@@ -351,15 +352,22 @@ fn boundary_pin_through_another_crates_function_is_noticed_by_check() -> Result<
 
 #[test]
 fn narrow_check_modes_that_leave_the_test_out_claim_nothing() -> Result<(), String> {
-    // The unchanged `app` test is outside these modes' evidence, so they keep
-    // the earlier no-path reading and, as always, offer no start.
+    // The unchanged `app` test is outside these modes' evidence, so they must
+    // not read it as noticed, and must not claim a definite no-path either: the
+    // search never ran there, so the honest reading is unclear (#5316). As
+    // always, they offer no start.
     for extra in [&["--no-unchanged-tests"][..], &["--mode", "instant"][..]] {
         let repo = Repo::create(&Case::audit())?;
         let check = repo.check(extra)?;
         assert_changed_subject(&format!("audit {extra:?}"), &check)?;
-        if check.contains(NOTICED) || !check.contains(NO_PATH) {
+        if check.contains(NOTICED) || check.contains(NO_PATH) || !check.contains(UNCLEAR) {
             return Err(format!(
-                "{extra:?}: the unread test must not read as noticed:\n{check}"
+                "{extra:?}: the unread test must read as unclear, neither noticed nor no-path:\n{check}"
+            ));
+        }
+        if !check.contains("partial index reach abstains") {
+            return Err(format!(
+                "{extra:?}: the unclear reading must name the partial-index limit:\n{check}"
             ));
         }
         assert_no_repair_start(&format!("audit {extra:?}"), &repo, &check)?;
@@ -1486,4 +1494,40 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
         assert!(check.contains(expected), "{path} with {export}: {check}");
     }
     Ok(())
+}
+
+/// #17527: a hand-written test tree named `tests/gen/` (as in
+/// `regex-automata/tests/gen/`) is ordinary test code. The directory-name
+/// convention for generated Rust applies only below `src`, so the pin still
+/// notices the change.
+#[test]
+fn a_pin_under_a_tests_gen_directory_is_noticed() -> Result<(), String> {
+    let case = Case::audit()
+        .without("app/tests/t.rs")
+        .with("app/tests/gen/main.rs", APP_TEST);
+    assert_noticed("tests/gen pin", case)
+}
+
+/// #17527: a workspace member crate that sits in a directory named `gen`
+/// (a tool crate at `tools/gen/`, say) is hand-written source: its change is
+/// analyzed and noticed like any other member's, instead of being skipped as
+/// generated and leaving the whole run incomplete.
+#[test]
+fn a_member_crate_in_a_gen_directory_is_analyzed() -> Result<(), String> {
+    let mut case = Case::audit()
+        .without("wscore/Cargo.toml")
+        .without("wscore/src/lib.rs")
+        .with(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"tools/gen\", \"app\"]\nresolver = \"2\"\n",
+        )
+        .with("tools/gen/Cargo.toml", WSCORE_TOML)
+        .with("tools/gen/src/lib.rs", WSCORE_OLD)
+        .with(
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nwscore = { path = \"../tools/gen\" }\n",
+        );
+    case.changed = ("tools/gen/src/lib.rs", WSCORE_NEW.to_string());
+    case.location = "./tools/gen/src/lib.rs:2";
+    assert_noticed("member crate in tools/gen", case)
 }

@@ -24,8 +24,8 @@ use crate::cli::commands_agent_support::{
     validate_agent_verify_snapshot_path,
 };
 use crate::cli::commands_context::{
-    config_load_refusal, ensure_command_root, load_root_input_and_config, refuse_json_envelope,
-    refuse_json_envelope_checked,
+    config_load_refusal, ensure_command_root, ensure_command_root_noted,
+    load_root_input_and_config, refuse_json_envelope, refuse_json_envelope_checked,
 };
 use crate::config::{RiprConfig, load_for_root};
 use crate::core_error::CoreError;
@@ -426,7 +426,7 @@ struct AgentStartWritten {
 }
 
 fn write_agent_start(options: AgentStartOptions) -> Result<AgentStartWritten, CoreError> {
-    ensure_command_root(&options.root, "agent start")?;
+    ensure_command_root_noted(&options.root, "agent start")?;
     ensure_agent_start_out_contained(&options.root, &options.out_dir)?;
     let (input, config) = load_root_input_and_config(&options.root)?;
     let report = complete_agent_seam_inventory(&input.root, &config, "agent start")?;
@@ -587,14 +587,51 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         .map_err(|err| config_load_refusal(&options.root, err))?;
 
     let working_set = resolve_agent_brief_working_set(&input.root, &options.working_set)?;
-    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+    let policy = AgentBriefPolicy::from_config(&config);
+    // #17504: a diff, base or file working set is answered from the
+    // diff-scoped inventory, the route review-comments uses (#12940). The
+    // complete inventory classified every seam in the repository (36 of 41 s
+    // on tokio) and was cut at the repo seam limit before scoping, so a
+    // changed file past the cut read as unmatched. It stays the route for an
+    // explicit seam id and for the repo-wide fallback when nothing in scope
+    // is visible.
+    let scoped = if working_set.seam_id.is_none() && !working_set.files.is_empty() {
+        let mut builder =
+            app::agent_brief::BoundedAgentBrief::new(&working_set, options.max_seams, policy)
+                .map_err(CoreError::from)?;
+        let changed_owner_names = working_set
+            .changed_owners
+            .iter()
+            .map(|owner| owner.owner.clone())
+            .collect::<Vec<_>>();
+        let inventory = analysis::inventory_diff_scoped_streamed_seams_at_with_config(
+            &input.root,
+            &config,
+            &working_set.files,
+            &changed_owner_names,
+            &mut builder,
+        )
         .map_err(CoreError::from)?;
-    let mut selection = select_agent_brief_seams(
-        &classified,
-        &working_set,
-        options.max_seams,
-        AgentBriefPolicy::from_config(&config),
-    );
+        builder
+            .matched_scope()
+            .then_some((builder, inventory.unevaluated_seams))
+    } else {
+        None
+    };
+    let complete;
+    let mut selection = match &scoped {
+        Some((builder, unevaluated)) => {
+            let mut selection = builder.selection().map_err(CoreError::from)?;
+            note_unevaluated_agent_brief_seams(&mut selection, *unevaluated);
+            selection
+        }
+        None => {
+            complete = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+                .map_err(CoreError::from)?
+                .0;
+            select_agent_brief_seams(&complete, &working_set, options.max_seams, policy)
+        }
+    };
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
@@ -604,6 +641,32 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         output::agent_brief::render_agent_brief_json
     };
     render(&input.root, &input.mode, &config, &working_set, &selection).map_err(CoreError::from)
+}
+
+/// A scoped brief whose changed lines and changed owners already filled the
+/// cap leaves the other scoped seams unevaluated (#12940), so the cap count
+/// covers only evaluated seams: it is a floor, and the brief says how many
+/// were skipped instead of implying they were looked at.
+fn note_unevaluated_agent_brief_seams(selection: &mut AgentBriefSelection<'_>, unevaluated: usize) {
+    if unevaluated == 0 {
+        return;
+    }
+    for warning in &mut selection.warnings {
+        if warning.ends_with("omitted by the brief cap") {
+            *warning = format!("at least {warning}");
+        }
+    }
+    let (noun, verb) = if unevaluated == 1 {
+        ("seam", "was")
+    } else {
+        ("seams", "were")
+    };
+    selection.warnings.push(format!(
+        "{unevaluated} scoped {noun} outside changed lines and changed owner functions {verb} \
+         not evaluated: seams on changed lines and in changed owners already filled all {} \
+         brief slots",
+        selection.returned
+    ));
 }
 
 /// #13791: an empty brief over a scope whose changed code is TypeScript or
@@ -978,11 +1041,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             let root_arg = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
             );
-            if matches!(surface, SeamIdSurface::Repair)
-                && let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id)
-            {
+            // A static_unknown finding or gap ID is current but never gains a
+            // seam, so every surface names that terminal state and the
+            // inspection route instead of calling the ID stale (#17156).
+            if let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id) {
+                let state = match surface {
+                    SeamIdSurface::Repair => "cannot start a repair",
+                    SeamIdSurface::Card | SeamIdSurface::Packet => "names no seam",
+                };
                 return Err(SeamIdTranslateError::Refused(format!(
-                    "{label} --seam-id `{seam_id}` cannot start a repair: {hint}"
+                    "{label} --seam-id `{seam_id}` {state}: {hint}"
                 )));
             }
             let list = format!("`ripr pilot --root {root_arg}` to list current repair IDs");
@@ -1023,6 +1091,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             } else if seam_id.starts_with("probe:") || seam_id.starts_with("repo-probe:") {
                 format!(
                     "{label} --seam-id `{seam_id}` names no current seam in the selected root; the `ripr check` finding ID is stale or maps to no current seam; run {list}"
+                )
+            } else if seam_id.starts_with("gap:") {
+                // #16355: a `gap:` value is the canonical gap ID shape, so the
+                // reader likely copied it from `ripr check --format json` or a
+                // log. Say which spellings this flag takes instead of only
+                // pointing at another listing. The explanation stays outside
+                // backticks so `RefusalRemedy::from_prose` keeps the pilot
+                // listing as the one instructed step.
+                format!(
+                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown). This flag takes the bare repair ID that ripr pilot prints after gap, a current canonical gap ID, or a file:line location; run {list}"
                 )
             } else {
                 format!(
@@ -1399,7 +1477,7 @@ fn run_agent_receipt_for_attempt(
         &mut crate::app::repair_attempt::FocusedEvaluationCustody,
     )>,
 ) -> Result<(), crate::app::repair_attempt::ReceiptBindingError> {
-    ensure_command_root(&options.root, "agent receipt")?;
+    ensure_command_root_noted(&options.root, "agent receipt")?;
 
     let verify_path = validate_agent_receipt_verify_path(&options.root, &options.verify_json)?;
     // Keep the bytes as written: the receipt's provenance hashes the file,
@@ -1611,7 +1689,7 @@ fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, St
 /// Shared with the task-first `ripr status` façade (#6305): both spellings
 /// build and render the same status services.
 pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<(), String> {
-    ensure_command_root(&options.root, "agent status")?;
+    ensure_command_root_noted(&options.root, "agent status")?;
 
     // The report inspects the fixed `target/ripr/workflow` and
     // `target/ripr/reports` artifact paths under `--root`, and its second
@@ -1724,7 +1802,7 @@ fn run_agent_attempt_status(options: &AgentStatusOptions, attempt: &str) -> Resu
 }
 
 fn run_agent_review_summary(options: AgentReviewSummaryOptions) -> Result<(), String> {
-    ensure_command_root(&options.root, "agent review-summary")?;
+    ensure_command_root_noted(&options.root, "agent review-summary")?;
 
     let report =
         app::agent_review_summary::build_agent_review_summary_report(&options.root, &options.root);
@@ -1829,7 +1907,7 @@ fn run_agent_repair_with_identity_ctx(
     // Keep the repository-wide lock until after the shared projections have
     // been resolved, not merely until the attempt manifest is committed.
     let _workflow_lock = if options.phase == AgentRepairPhase::After {
-        if let Err(error) = ensure_command_root(&options.root, "agent repair --phase after") {
+        if let Err(error) = ensure_command_root_noted(&options.root, "agent repair --phase after") {
             return (Err(CommandError::Failure(error)), false);
         }
         match crate::cli::lock_repair_workflow(&options.root) {
@@ -2733,7 +2811,7 @@ fn run_agent_repair_phase(
             let seam_id = seam_id.ok_or_else(|| {
                 "agent repair --phase before lost its parsed seam identity".to_string()
             })?;
-            ensure_command_root(&root, "agent repair --phase before")?;
+            ensure_command_root_noted(&root, "agent repair --phase before")?;
             let identity = identity.ok_or_else(|| {
                 "repair before requires its identity from the locked CLI publication driver"
                     .to_string()
@@ -2793,6 +2871,18 @@ fn run_agent_repair_phase(
                 &before_config,
                 "agent before phase",
             )?;
+            // The task-first facade carries an automatic-selection base here;
+            // when that base is unreadable the facade has already fallen back
+            // to an honestly unscoped repository selection. Strict validation
+            // is only for the explicit `agent repair --gap-id` comparison.
+            if !facade_start && let Some(base) = base.as_deref() {
+                crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
+                    .map_err(|error| {
+                        format!(
+                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started. Pass a Git ref that exists in this repository to `--base` (or omit `--base` for a Rust gap id) and rerun `ripr agent repair`."
+                        )
+                    })?;
+            }
             if let Some(reason) = app::task_first::changed_seam_no_path_start_refusal(
                 &before_input.root,
                 base.as_deref(),
@@ -3014,7 +3104,7 @@ fn run_agent_repair_phase(
             Ok(())
         }
         AgentRepairPhase::After => {
-            ensure_command_root(&root, "agent repair --phase after")?;
+            ensure_command_root_noted(&root, "agent repair --phase after")?;
             // Internal artifact paths are passed to consumers that resolve
             // relative paths against the root. Anchor the root once so a
             // caller's relative spelling is not applied a second time.
@@ -4626,7 +4716,7 @@ fn run_agent_repair_phase(
             Ok(())
         }
         AgentRepairPhase::Verify => {
-            ensure_command_root(&root, "agent repair --phase verify")?;
+            ensure_command_root_noted(&root, "agent repair --phase verify")?;
             let attempt_id = attempt_id.as_deref().ok_or_else(|| {
                 "agent repair --phase verify lost its parsed attempt identity".to_string()
             })?;
@@ -5457,7 +5547,7 @@ fn run_gap_bound_before_phase(
         GAP_BOUND_BEFORE_SNAPSHOT_FILE, GapStartLookup, gap_bound_start_command, lookup_gap_start,
     };
 
-    ensure_command_root(root, "agent repair --phase before")?;
+    ensure_command_root_noted(root, "agent repair --phase before")?;
     if !quiet {
         eprintln!(
             "{}",

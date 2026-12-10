@@ -390,7 +390,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         |conftest| !read_conftests.contains(conftest) && root.join(conftest).is_file(),
     );
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
-        root.join(path).exists()
+        crate::analysis::disk_spelling::exists_exactly(&root.join(path))
     });
     super::super::module_constants::apply_foreign_module_attribute_writes(
         &mut all_tests,
