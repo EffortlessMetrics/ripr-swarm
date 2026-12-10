@@ -646,6 +646,34 @@ pub(crate) fn owner_fn_line_span(source: &str, line: usize) -> Option<(usize, us
         })
 }
 
+/// Source text of every syntax node whose lines reach `line` or a neighbor
+/// (a hunk header can be one line off), inside the innermost `fn` that
+/// contains `line` (the whole file outside a function). `None` when the
+/// file does not parse cleanly. A caller comparing a finding's expression
+/// with these texts asks "is this exact expression written here", which a
+/// substring test cannot: `a > 10` is a substring of `b - a > 10`, but no
+/// node of that comparison reads `a > 10` (#17996).
+pub(crate) fn syntax_node_texts_near_line(source: &str, line: usize) -> Option<Vec<String>> {
+    let parse = parse_clean_source_file(source)?;
+    let line_of = source_line_of(source);
+    let (scope_start, scope_end) = owner_fn_line_span(source, line).unwrap_or((1, usize::MAX));
+    let reach_lo = line.saturating_sub(1).max(scope_start);
+    let reach_hi = line.saturating_add(1).min(scope_end);
+    Some(
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter(|node| {
+                let range = node.text_range();
+                let (first, last) = (line_of(range.start()), line_of(range.end()));
+                scope_start <= first && last <= scope_end && first <= reach_hi && reach_lo <= last
+            })
+            .map(|node| node.text().to_string())
+            .collect(),
+    )
+}
+
 impl OwnerSignature {
     /// Observed call shape as written, e.g. `greet(name: &str) -> String`;
     /// methods are qualified by their self type and keep the receiver slot
