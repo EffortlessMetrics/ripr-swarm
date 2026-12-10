@@ -28,7 +28,9 @@ use super::const_flow::expr::{
 };
 use super::const_flow::{mentions_call, module_scopes};
 use crate::analysis::diff::ChangedFile;
-use crate::analysis::facts::{FunctionImplContext, FunctionSourceRole, FunctionSummary};
+use crate::analysis::facts::{
+    FunctionImplContext, FunctionSourceRole, FunctionSummary, OracleFact,
+};
 use crate::analysis::language::{changed_let_binding, mask_rust_comments_and_strings};
 use crate::analysis::probes::{ReturnFlowKind, resolve_changed_binding_return};
 use crate::analysis::rust_index::{RustIndex, TestSummary, find_file_facts};
@@ -77,7 +79,7 @@ pub(in crate::analysis) struct TupleFlowContext<'a> {
 /// owner whose name is shared is not the function the test's call reaches.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the owner, its tests and helpers, the import context, and the #17430 tuple context"
+    reason = "the owner, its tests and helpers, the import context, the #17430 tuple context and the #18859 execution admission"
 )]
 pub(in crate::analysis) fn evaluate_binding_return_flow(
     probe: &Probe,
@@ -88,6 +90,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     import_sources: &[&str],
     crate_names: &BTreeSet<String>,
     tuple_context: Option<TupleFlowContext<'_>>,
+    assertion_runs: &dyn Fn(&TestSummary, &OracleFact) -> bool,
 ) -> Option<BindingReturnFlow> {
     if !matches!(owner.impl_context, FunctionImplContext::Free)
         || functions_named(&owner.name) != 1
@@ -172,6 +175,14 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
             if !mentions_call(&oracle.text, owner_name) {
                 continue;
             }
+            // #18859: an assertion that never runs (an uncalled closure, a
+            // literal-false block, after a `return`, a `should_panic` test)
+            // cannot notice either initializer, so it is not evaluated as a
+            // pin. The flow stays unread rather than reading the other
+            // assertions as the whole test.
+            if !assertion_runs(test, oracle) {
+                return None;
+            }
             let assertion = if tuple_element {
                 parse_assertion_extended(&oracle.text)?
             } else {
@@ -231,6 +242,20 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
         (None, Some(first)) => Some(BindingReturnFlow::Indistinguishable(detail(first))),
         (None, None) => None,
     }
+}
+
+/// #18859: the shared RIPR-SPEC-0197 execution and macro-binding admission
+/// for a plain returned-value equality, the same one the tier flow reads.
+/// An assertion in an uncalled closure, a literal-false block, after a
+/// `return`, in a `should_panic` or ignored test, or behind a shadowed macro
+/// is refused.
+pub(in crate::analysis) fn binding_return_assertion_runs(
+    syntax: &super::OwnerPinSyntax,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> bool {
+    syntax.admits_tier_return_assertion(test, assertion, index)
 }
 
 /// Same-file unique free helpers whose bodies are one value-closed expression.

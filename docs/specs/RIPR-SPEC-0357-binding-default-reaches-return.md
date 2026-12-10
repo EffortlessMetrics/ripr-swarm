@@ -104,6 +104,16 @@ its earlier reading, when the diff adds or removes any other line in the
 owner, a block-level `let` rebinds a parameter, or a byte table line changed.
 The base grammar used by the other flows is unchanged.
 
+### Only assertions that run are evaluated (#18859)
+
+Both evaluations read a related assertion only when the shared RIPR-SPEC-0197
+execution and macro-binding admission for a returned-value equality admits
+it, the same admission the tier flow uses. An assertion in an uncalled
+closure, a literal-false block or after a `return`, in a `should_panic` or
+ignored test, or behind a shadowed assertion macro cannot notice either
+initializer, so the flow stays unread and the finding keeps its earlier
+reading instead of reading `exposed` from that pin.
+
 ### Credit (stage 2, not implemented)
 
 Stage 2 is deferred (#10259). Retargeting the probe to the returned
@@ -185,6 +195,10 @@ A rebound, shadowed or captured binding never reaches stage 2.
   `analysis/language/rust/probes.rs`.
 - Whole-binding evaluation: `analysis/classify/binding_return_flow/tests.rs`
   and corpus case `spec0096-named-binding-used`.
+- Execution admission (#18859): `a_pin_that_never_runs_is_not_evaluated`,
+  `a_tuple_pin_that_never_runs_is_not_a_discriminator` and fixture
+  `binding_return_uncalled_closure_pin_control` in the evidence-promotion
+  honesty corpus.
 - Tuple-element evaluation: `crates/ripr/tests/tuple_element_binding_return.rs`,
   the extended grammar tests in `analysis/classify/const_flow/tests.rs` and the
   tuple tail tests in `analysis/probes/binding_return/tests.rs`.
