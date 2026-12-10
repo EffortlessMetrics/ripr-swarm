@@ -189,7 +189,8 @@ The artifact embeds an input identity computed at check time:
   (`profiles.bun_ub`, `suppressions.path`), and loader container metadata
   are excluded; fields already recorded elsewhere in the identity
   (`analysis.mode`, `analysis.include_unchanged_tests`,
-  `languages.enabled`) are marked as captured, not hashed twice;
+  `analysis.base_ref` (via the diff source base), `languages.enabled`)
+  are marked as captured, not hashed twice;
 - `analyzer_version` (the writing binary's build identity: its version plus
   its commit, or a digest of its sources for a dirty or commit-less build,
   so another build of the same version is refused) and the envelope
