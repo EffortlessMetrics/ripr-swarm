@@ -431,6 +431,14 @@ pub(super) fn static_limit_for_focused_change(
         });
     }
     if related_candidates_have_opaque_custom_assertion_limit(owner, related_candidates, focus) {
+        if opaque_helpers_are_doctest_examples(related_candidates) {
+            return Some(PythonStaticLimit {
+                kind: StaticLimitKind::OpaqueCustomAssertionHelper,
+                evidence: "static_limit opaque_custom_assertion_helper: related doctest example is not evaluated"
+                    .to_string(),
+                missing: "Static limit `opaque_custom_assertion_helper`: a related doctest example calls this code and compares its printed output; the Python preview adapter does not run that example, so it cannot tell whether the edit changes the output. Run the doctest to check.".to_string(),
+            });
+        }
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::OpaqueCustomAssertionHelper,
             evidence: "static_limit opaque_custom_assertion_helper: related test uses an opaque custom assertion helper"
@@ -1808,6 +1816,32 @@ fn collect_caplog_membership_literals(
         }
         _ => {}
     }
+}
+
+/// Whether every oracle-eligible related test that uses an unknown custom
+/// helper is a doctest example kept as an opaque comparison (#13869, #17649),
+/// so the limit can name the doctest instead of a custom helper.
+fn opaque_helpers_are_doctest_examples(related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+    let mut opaque =
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .filter(|candidate| {
+                candidate.test.assertions.iter().any(|assertion| {
+                    assertion.oracle_shape == PythonOracleShape::UnknownCustomHelper
+                })
+            })
+            .peekable();
+    opaque.peek().is_some()
+        && opaque.all(|candidate| {
+            candidate.test.assertions.iter().all(|assertion| {
+                assertion.oracle_shape != PythonOracleShape::UnknownCustomHelper
+                    || assertion
+                        .text
+                        .trim_start()
+                        .starts_with(super::doctest_tests::OPAQUE_DOCTEST_HELPER)
+            })
+        })
 }
 
 fn related_candidates_have_opaque_custom_assertion_limit(

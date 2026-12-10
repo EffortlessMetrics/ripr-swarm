@@ -89,6 +89,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: super::super::PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),

@@ -1,0 +1,109 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_doctest_glob_text_file_reach/input",
+  "config_path": "<cwd>/fixtures/python_doctest_glob_text_file_reach/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:a9cf1103b777f964dbebd1c51b497b918fbadb2dc829d510011ae32ebac96cd5","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:pkg_core.py:python_preview:62183ef8",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:pkg_core.py:python_preview:62183ef8",
+        "family": "return_value",
+        "delta": "value",
+        "file": "pkg/core.py",
+        "line": 2,
+        "expression": "    return x * 3",
+        "owner": "python:pkg/core.py::double"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `double`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `double`", "infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim.", "propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim.", "related test docs/guides/usage.rst:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )", "related test docs/usage.rst:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )"],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: double", "owner_kind: function", "static_limit opaque_custom_assertion_helper: related doctest example is not evaluated", "test_framework: pytest (test_doctest_line_5)", "related_test_relation: syntactic_call (test_doctest_line_5)", "test_oracle: unknown unknown (test_doctest_line_5)", "test_oracle_shape: unknown_custom_helper (test_doctest_line_5)", "test_framework: pytest (test_doctest_line_5)", "related_test_relation: syntactic_call (test_doctest_line_5)", "test_oracle: unknown unknown (test_doctest_line_5)", "test_oracle_shape: unknown_custom_helper (test_doctest_line_5)"],
+      "missing": ["Static limit `opaque_custom_assertion_helper`: a related doctest example calls this code and compares its printed output; the Python preview adapter does not run that example, so it cannot tell whether the edit changes the output. Run the doctest to check."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_doctest_line_5",
+          "file": "docs/guides/usage.rst",
+          "line": 5,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )"
+        },
+        {
+          "name": "test_doctest_line_5",
+          "file": "docs/usage.rst",
+          "line": 5,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )"
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "static_limit_kind": "opaque_custom_assertion_helper",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["pkg/core.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"pkg/core.py","digest":"sha256:4b1f4e979dd9b539262474a5632f7d6f3814be591cc678e2c491fd032891339e"}]}
+}
