@@ -22,12 +22,12 @@ Start here:
   Gap ID (for scripts): gap:python:reach/gauge.py:Gauge._clamp:predicate_boundary:predicate:value>=self.limit
   Changed behavior: if value >= self.limit:
   Missing check: Only heuristic Python test links were found for `_clamp`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
   Evidence: reach weak · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain
+    - reach weak: 3 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain
     - infection yes: Changed Python predicate can alter branch selection: `if value >= self.limit:`
-    - 6 more detail line(s) in --format human-full
+    - 7 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

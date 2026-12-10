@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_public_method_helper_reach (3)
+
+Reason:
+RIPR-SPEC-0201: fixture adds test_show_keyword to pin the keyword preference over the attribute order (#18345)
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
