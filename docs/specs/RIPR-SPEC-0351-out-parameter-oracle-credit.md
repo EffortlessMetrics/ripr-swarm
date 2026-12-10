@@ -104,6 +104,15 @@ out-of-range intermediates withhold the new payload credit. A nonzero count
 read in another test cannot lend separation to a contents assertion. Adding or
 removing a push still changes the collection independently of its payload.
 
+When the exact expected vector has a known length or element that disagrees
+with both revisions, their distinct pushed values can establish infection
+without establishing discrimination. A check can distinguish the replacement
+when its whole ordered expectation can hold for either the old or the new
+push. A presence check can also distinguish an omitted push when that is the
+only variant matching the literal. Repository inventory compares the present
+source and the possible omission. A comparison against an empty literal keeps
+the existing count-only boundary.
+
 ### Free-function collection argument read by count (#11402)
 
 The rule above credits an exact assertion for a method owner. A plain free

@@ -6278,6 +6278,7 @@ fn oracle_discriminates_seam_in_test(
                 collection_state_write_oracle_kind(&oracle.kind)
                     && (assertion_observes_collection_argument(
                         receiver, owner, index, test, oracle, pin_syntax,
+                        Some(&crate::analysis::classify::VectorPushComparison::inventory(seam.display_line(), seam.kind() == SeamKind::CallPresence)),
                     )
                         // #11402: a count read that pins the single push
                         // notices a deleted push into the passed local, by

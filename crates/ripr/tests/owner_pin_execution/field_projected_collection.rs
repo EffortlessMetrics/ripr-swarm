@@ -398,6 +398,62 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
     ] {
         super::source_runtime_control(&source, "mutated input", 1, fails)?;
     }
+    // Distinct payloads still give the same failing oracle when neither
+    // entire vector equals the independent expectation. A removed push is a
+    // separate alternative, including when it alone makes the assertion pass.
+    for (lead, want, old_pass, current_pass, omitted_pass) in [
+        (false, "99", false, false, false),
+        (false, "12", false, true, false),
+        (false, "8", true, false, false),
+        (false, "", false, false, true),
+        (true, "12, 3", false, false, false),
+        (true, "3, 12", false, true, false),
+        (true, "3, 8", true, false, false),
+        (true, "3", false, false, true),
+        (true, "3, 8, 12", false, false, false),
+        (true, "99, 12", false, false, false),
+        (true, "3, 99", false, false, false),
+    ] {
+        let mut source = source_for("4", "", 12).replace("vec![12]", &format!("vec![{want}]"));
+        let mut patch = diff.to_owned();
+        if lead {
+            source = source.replace("    v.push(x * 3);", "    v.push(3);\n    v.push(x * 3);");
+            patch = patch.replace("@@ -1,3 +1,3 @@", "@@ -1,4 +1,4 @@").replace(
+                "-    v.push(x * 2);",
+                "     v.push(3);\n-    v.push(x * 2);",
+            );
+        }
+        let report = check(&source, &patch)?;
+        assert_eq!(report.findings.len(), 2);
+        for finding in &report.findings {
+            let exposed = !want.is_empty()
+                && (old_pass
+                    || current_pass
+                    || (finding.probe.family == ProbeFamily::CallDeletion && omitted_pass));
+            assert_eq!(
+                finding.class == ExposureClass::Exposed,
+                exposed,
+                "{:?} with vec![{want}]",
+                finding.probe.family
+            );
+            assert_eq!(
+                finding.ripr.infect.state,
+                ripr::domain::StageState::Yes,
+                "values separate at four"
+            );
+        }
+        for (side, version, passes) in [
+            ("current", source.clone(), current_pass),
+            ("old", source.replace("x * 3", "x * 2"), old_pass),
+            (
+                "omitted",
+                source.replace("    v.push(x * 3);\n", ""),
+                omitted_pass,
+            ),
+        ] {
+            super::source_runtime_control(&version, &format!("{side}, vec![{want}]"), 1, !passes)?;
+        }
+    }
     // A one-sided diff changes push presence independently of payload folding.
     for added in [true, false] {
         let after = if added { "v.push(x);" } else { "v.push(3);" };

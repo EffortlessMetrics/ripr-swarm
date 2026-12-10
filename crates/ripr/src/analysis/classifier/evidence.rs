@@ -1893,6 +1893,7 @@ impl ClassifiedProbeEvidence {
                                 test,
                                 assertion,
                                 pin_syntax,
+                                Some(&crate::analysis::classify::VectorPushComparison::diff(context.probe, old_push, context.owner_removes_unpaired)),
                             )
                             // #11402: a count read that pins the single push
                             // into the passed local notices the deleted push,

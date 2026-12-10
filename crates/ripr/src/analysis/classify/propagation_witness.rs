@@ -14,9 +14,9 @@ mod collection_argument;
 pub(in crate::analysis) use collection_argument::assertion_observes_collection_argument;
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
-    assertion_pins_pushed_collection_count, pushed_payload_lacks_separating_input,
-    sole_pushed_buffer_at, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument,
+    VectorPushComparison, assertion_pins_pushed_collection_count,
+    pushed_payload_lacks_separating_input, sole_pushed_buffer_at,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 
 const SCHEMA_VERSION: u16 = 1;

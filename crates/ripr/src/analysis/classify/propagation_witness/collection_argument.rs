@@ -27,10 +27,11 @@ pub(in crate::analysis) fn assertion_observes_collection_argument(
     test: &TestSummary,
     assertion: &OracleFact,
     syntax: &OwnerPinSyntax,
+    edit: Option<&super::VectorPushComparison<'_>>,
 ) -> bool {
     observed_projection(receiver, owner, index, test, assertion, syntax).is_some()
         || super::collection_out_parameter::assertion_pins_vector_contents(
-            receiver, owner, index, test, assertion, syntax,
+            receiver, owner, index, test, assertion, syntax, edit,
         )
 }
 

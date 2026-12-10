@@ -232,7 +232,7 @@ pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
 pub(in crate::analysis) use propagation_witness::{
-    PropagationWitnessV1, assertion_compares_hand_built_field,
+    PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
     concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,

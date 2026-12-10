@@ -203,7 +203,7 @@ pub(in crate::analysis) fn pushed_payload_lacks_separating_input(
         !pair.as_ref().zip(element).is_some_and(|((old, new), ty)| {
             payloads_separate(old, new, ty, &call.call, owner, test, index) == Some(true)
         }) && test.assertions.iter().any(|assertion| {
-            assertion_pins_vector_contents(receiver, owner, index, test, assertion, syntax)
+            assertion_pins_vector_contents(receiver, owner, index, test, assertion, syntax, None)
         })
     })
 }
@@ -246,37 +246,62 @@ fn payloads_separate(
         .source_syntax
         .get(index, &owner.file)?
         .declaration(owner)?;
-    let mut inputs = std::collections::BTreeMap::new();
-    for (param, arg) in function.param_list()?.params().zip(call.arg_list()?.args()) {
-        if param.attrs().next().is_some() || arg.attrs().next().is_some() {
-            return None;
-        }
-        if param.ty()?.syntax().text() == ty
-            && let ast::Pat::IdentPat(pattern) = param.pat()?
-            && pattern.mut_token().is_none()
-            && pattern.ref_token().is_none()
-            && pattern.pat().is_none()
-        {
-            let value =
-                pushed_integer_argument(&arg, test, index).and_then(|n| i128::try_from(n).ok());
-            inputs.insert(pattern.name()?.text().to_string(), value);
-        }
-    }
-    let old = arithmetic_payload(old, ty, &inputs)?;
-    let new = arithmetic_payload(new, ty, &inputs)?;
-    // A content assertion still observes a neutral rewrite, the corpus's
-    // control for a wrong value and for an omitted push.
+    let inputs = PayloadInputs::for_call(&function, call, ty, test, index)?;
+    let old = arithmetic_payload(old, ty, &inputs.parameters)?;
+    let new = arithmetic_payload(new, ty, &inputs.parameters)?;
+    // Retain the neutral-rewrite control for a wrong or omitted push.
     if old == new {
         return Some(true);
     }
-    let values = inputs
-        .into_iter()
-        .filter_map(|(name, value)| Some((name, value?)))
-        .collect();
-    let fold = |expression: &str| {
-        crate::analysis::test_grip_evidence::fold_integer_payload(expression, &values, ty)
-    };
-    Some(fold(&old)? != fold(&new)?)
+    Some(inputs.fold(&old)? != inputs.fold(&new)?)
+}
+
+struct PayloadInputs<'a> {
+    ty: &'a str,
+    parameters: std::collections::BTreeMap<String, Option<i128>>,
+    values: std::collections::BTreeMap<String, i128>,
+}
+
+impl<'a> PayloadInputs<'a> {
+    fn for_call(
+        function: &ast::Fn,
+        call: &ast::CallExpr,
+        ty: &'a str,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        let mut parameters = std::collections::BTreeMap::new();
+        for (param, arg) in function.param_list()?.params().zip(call.arg_list()?.args()) {
+            if param.attrs().next().is_some() || arg.attrs().next().is_some() {
+                return None;
+            }
+            if param.ty()?.syntax().text() == ty
+                && let ast::Pat::IdentPat(pattern) = param.pat()?
+                && pattern.mut_token().is_none()
+                && pattern.ref_token().is_none()
+                && pattern.pat().is_none()
+            {
+                let value =
+                    pushed_integer_argument(&arg, test, index).and_then(|n| i128::try_from(n).ok());
+                parameters.insert(pattern.name()?.text().to_string(), value);
+            }
+        }
+        let values = parameters
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), (*value)?)))
+            .collect();
+        Some(Self {
+            ty,
+            parameters,
+            values,
+        })
+    }
+    fn fold(&self, expression: &str) -> Option<i128> {
+        crate::analysis::test_grip_evidence::fold_integer_payload(expression, &self.values, self.ty)
+    }
+    fn value(&self, expr: &ast::Expr) -> Option<i128> {
+        self.fold(&arithmetic_payload(expr, self.ty, &self.parameters)?)
+    }
 }
 
 /// Retain only built-in arithmetic over parameters having the vector's exact
@@ -383,6 +408,130 @@ fn pushed_integer_argument(arg: &ast::Expr, test: &TestSummary, index: &RustInde
     integer(&item.body()?)
 }
 
+/// The concrete edit selects the alternatives an exact test assertion can
+/// distinguish. An inventory entry knows the present push and its omission.
+pub(in crate::analysis) struct VectorPushComparison<'a> {
+    line: usize,
+    change: PushChange<'a>,
+    compares_omission: bool,
+}
+
+enum PushChange<'a> {
+    Replacement(Option<&'a str>),
+    Addition,
+    Removal(&'a str),
+    Inventory,
+}
+
+impl<'a> VectorPushComparison<'a> {
+    pub(in crate::analysis) fn diff(
+        probe: &'a crate::domain::Probe,
+        sole_old: Option<&'a str>,
+        removes_unpaired: bool,
+    ) -> Self {
+        let change = match (probe.before.as_deref(), probe.after.as_deref()) {
+            (Some(old), None) => PushChange::Removal(old),
+            (None, Some(_)) if sole_old.is_none() && !removes_unpaired => PushChange::Addition,
+            _ => PushChange::Replacement(sole_old),
+        };
+        Self {
+            line: probe.location.line,
+            change,
+            compares_omission: probe.family == crate::domain::ProbeFamily::CallDeletion,
+        }
+    }
+
+    pub(in crate::analysis) fn inventory(line: usize, compares_omission: bool) -> Self {
+        Self {
+            line,
+            change: PushChange::Inventory,
+            compares_omission,
+        }
+    }
+
+    /// None means the owner or changed slot could not be placed. A known
+    /// length or element mismatch can disprove a variant even when another
+    /// element is opaque. An unproved mismatch supplies no refusal.
+    fn expectation_can_hold(
+        &self,
+        expected: &str,
+        call: &CollectionCall,
+        receiver: &str,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Option<bool> {
+        let element = call
+            .parameter
+            .contents_type
+            .as_deref()?
+            .strip_prefix("Vec<")?
+            .strip_suffix('>')?;
+        let snapshot = index.source_syntax.get(index, &owner.file)?;
+        let function = snapshot.declaration(owner)?;
+        let inputs = PayloadInputs::for_call(&function, &call.call, element, test, index)?;
+        let literal = compact(expected);
+        let list = literal
+            .strip_prefix("vec![")?
+            .strip_suffix(']')?
+            .trim_end_matches(',');
+        let expected: Vec<_> = list
+            .split(',')
+            .map(|number| {
+                crate::analysis::test_grip_evidence::fold_integer_payload(
+                    number,
+                    &std::collections::BTreeMap::new(),
+                    element,
+                )
+            })
+            .collect();
+        let matches = |values: &[Option<i128>]| {
+            values.len() == expected.len()
+                && values.iter().zip(&expected).all(|(value, want)| {
+                    value.zip(*want).is_none_or(|(actual, want)| actual == want)
+                })
+        };
+        let mut values = Vec::new();
+        let mut lines = Vec::new();
+        for statement in function.body()?.stmt_list()?.statements() {
+            let ast::Expr::MethodCallExpr(push) = statement_expression(&statement)? else {
+                return None;
+            };
+            let payload = push.arg_list()?.args().next()?;
+            values.push(inputs.value(&payload));
+            lines.push(snapshot.line(push.syntax().text_range().start()));
+        }
+        if matches(&values) {
+            return Some(true);
+        }
+        let old_value = |line| push_payload(line, receiver).map(|expr| inputs.value(&expr));
+        if let PushChange::Removal(old) = self.change {
+            let at = lines.partition_point(|line| *line < self.line);
+            values.insert(at, old_value(old)?);
+            return Some(matches(&values));
+        }
+        let mut candidates = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| (*line == self.line).then_some(i));
+        let at = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        if let PushChange::Replacement(old) = self.change {
+            values[at] = old_value(old?)?;
+            if matches(&values) {
+                return Some(true);
+            }
+        }
+        if self.compares_omission || matches!(self.change, PushChange::Addition) {
+            values.remove(at);
+            return Some(matches(&values));
+        }
+        Some(false)
+    }
+}
+
 /// An exact equality on the local is also an observation of the contents.
 pub(super) fn assertion_pins_vector_contents(
     receiver: &str,
@@ -391,6 +540,7 @@ pub(super) fn assertion_pins_vector_contents(
     test: &TestSummary,
     assertion: &OracleFact,
     syntax: &OwnerPinSyntax,
+    edit: Option<&VectorPushComparison<'_>>,
 ) -> bool {
     use crate::analysis::classify::reveal::assertion_comparison_operands;
     if !assertion.text.trim_start().starts_with("assert_eq!") {
@@ -405,10 +555,10 @@ pub(super) fn assertion_pins_vector_contents(
             && super::collection_argument::literal_vec(expected)
             && compact(expected) != "vec![]"
     };
-    let local = if shape(left, right) {
-        left.trim()
+    let (local, expected) = if shape(left, right) {
+        (left.trim(), right)
     } else if shape(right, left) {
-        right.trim()
+        (right.trim(), left)
     } else {
         return false;
     };
@@ -451,6 +601,9 @@ pub(super) fn assertion_pins_vector_contents(
             index,
             syntax,
         )
+        && edit.is_none_or(|edit| {
+            edit.expectation_can_hold(expected, &call, receiver, owner, test, index) != Some(false)
+        })
 }
 
 struct CollectionCall {
