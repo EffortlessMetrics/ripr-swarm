@@ -80,6 +80,11 @@ could not be verified without trusting hand-authored JSON.
    artifact, the message names that limitation and the next step instead of
    "regenerate it", which reproduces the same artifact. The validator is not
    loosened.
+   The manual TypeScript-family route printed when no start exists names
+   the rules this validator enforces on it (#18825): both saved files inside
+   the root, the gap id as the saved file's `canonical_gap_id`, and that an
+   incomplete analysis (item 3) ends the route at the hand-written test and
+   the project's own test run.
 7. Stale raised type (#13622): a Python gap that reads `exposed` after the
    edit is still not closed when its finding evidence carries a
    `stale_raised_type_pin:` fact. The Python analyzer records that fact, as
