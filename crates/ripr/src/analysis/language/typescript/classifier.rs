@@ -13553,9 +13553,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         let relative = path.strip_prefix(root).unwrap_or(path);
         // Scanned paths are root-relative: read them under the root, not the
         // process's working directory.
-        let Some(text) = super::read_source_text(&root.join(relative)) else {
-            return None;
-        };
+        let text = super::read_source_text(&root.join(relative))?;
         texts.push((relative, text));
     }
     // The owner-module checks below (declaration, default export, computed
