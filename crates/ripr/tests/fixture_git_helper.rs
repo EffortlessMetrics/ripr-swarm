@@ -310,8 +310,7 @@ mod tests {
         Ok(())
     }
 
-    /// The allowance is asked once per launch, immediately before it: a
-    /// scripted sequence shows which launch got which answer. Asking once
+    /// The allowance is asked once per launch: a scripted sequence shows which launch got which answer. Asking once
     /// per invocation, or handing any launch a fixed allowance, changes
     /// the count or the outcome below.
     #[test]

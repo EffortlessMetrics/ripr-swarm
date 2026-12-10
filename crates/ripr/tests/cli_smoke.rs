@@ -21992,8 +21992,9 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
 }
 
 /// Commit the copied inputs so repair checks have a fixture-owned Git root.
-/// With `until`, every Git launch is held to that batch deadline and none
-/// starts after it; without it each launch gets the usual fixture allowance.
+/// With `until`, every Git launch is held to that batch deadline and no
+/// launch is attempted after it; without it each launch gets the usual
+/// fixture allowance.
 fn commit_clean_fixture(root: &Path, until: Option<std::time::Instant>) -> Result<(), String> {
     let run_git = |root: &Path, args: &[&str]| match until {
         Some(until) => common::fixture_git::fixture_git_ok_until(root, args, until),

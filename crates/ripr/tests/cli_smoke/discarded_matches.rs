@@ -667,7 +667,8 @@ fn moved_repair_start_projection_masks_only_the_single_shape() {
 }
 
 /// Subject setup shares the matcher batch deadline (#16827 review): once it
-/// has passed, no Git child starts and the error names the refused operation.
+/// has passed, no Git launch is attempted and the error names the refused
+/// operation.
 #[test]
 fn matcher_subject_setup_starts_no_git_after_the_batch_deadline() -> Result<(), String> {
     let root = unique_temp_workspace("matcher-late-setup");
@@ -769,7 +770,7 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
                 .join(&id);
                 // Repair-route checks query Git at the CLI root. Give each subject
                 // its own HEAD so Git never diffs the enclosing RIPR checkout.
-                // Setup shares the batch deadline: no Git child starts after it.
+                // Setup shares the batch deadline: no Git launch is attempted after it.
                 commit_clean_fixture(&isolated.path().join(&fixture), Some(deadline))
                     .map_err(|error| format!("{id}: commit matcher repository: {error}"))?;
                 let fixture_path = workspace_root().join(&fixture);
