@@ -220,6 +220,31 @@ lazy_static! { static ref CFG: u32 = load(). /* note */ expect("ok"); }
 }
 
 #[test]
+fn call_paren_method_shaped_macro_capture_must_not_grant_an_expect_test_pin() -> Result<(), String>
+{
+    let plain = temp_workspace(
+        "expect-test-call-paren-capture",
+        &[("Cargo.toml", &manifest("expect-test = \"1\""))],
+    )?;
+    let define = r#"macro_rules! define {
+    ($receiver:ident () . $name:ident ($arg:literal)) => {
+        macro_rules! $name { ([$t:tt]) => { Lenient }; }
+    };
+}"#;
+    let import = "use expect_test::expect;";
+    let module_setup = r#"define!(load().expect("ok"));"#;
+    let body = "expect![[\"w12\"]].assert_eq(&render(4));";
+    let tests = render_test(&format!("{define}\n{import}"), module_setup, body);
+    let admitted = render_admitted(&tests, Some(&plain));
+    let _ = std::fs::remove_dir_all(&plain);
+    assert!(
+        admitted.is_empty(),
+        "opaque `).expect(` capture must keep binding uncertainty: {admitted:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn method_shaped_macro_capture_must_not_grant_an_expect_test_pin() -> Result<(), String> {
     let plain = temp_workspace(
         "expect-test-method-capture",

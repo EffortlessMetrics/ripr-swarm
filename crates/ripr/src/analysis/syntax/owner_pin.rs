@@ -627,12 +627,17 @@ impl MacroBindingCandidates {
     }
 }
 
-/// In an untrusted macro's token tree, `.name(` after a call-shaped receiver
-/// (`..).name(`) is a method call, not evidence that the trusted macro
-/// `name!` may bind there (#7901). Captures such as `define!(load.expect("ok"))`
-/// keep an identifier before `.` and stay ambiguous. A fragment capture such as
-/// `define!(x.expect)` has no `(` after the identifier and stays ambiguous too.
-fn untrusted_macro_argument_token_may_bind_name(token: &SyntaxToken) -> bool {
+/// In [`macro_binding_candidates`]'s widened scan only, a trusted name in the
+/// `.name(` method-call shape is not itself a macro binding (#7901). Opaque
+/// captures such as `define!(load.expect("ok"))` keep an identifier before
+/// `.` and stay ambiguous; a fragment capture such as `define!(x.expect)` has
+/// no `(` after the name and stays ambiguous too.
+///
+/// [`macro_binding_ambiguities`] does not use this filter: a `)` immediately
+/// before `.name(` does not prove a method call inside an unknown macro's
+/// arguments, so cases such as `define!(load().expect("ok"))` must stay
+/// uncertain unless the wrapper is known (#7901).
+fn macro_binding_candidate_token_may_bind_name(token: &SyntaxToken) -> bool {
     !looks_like_dot_paren_method_token(token)
 }
 
@@ -647,14 +652,8 @@ fn next_non_trivia_token(token: &SyntaxToken) -> Option<SyntaxToken> {
 }
 
 fn looks_like_dot_paren_method_token(token: &SyntaxToken) -> bool {
-    let Some(dot) = prev_non_trivia_token(token) else {
-        return false;
-    };
-    if dot.kind() != ra_ap_syntax::SyntaxKind::DOT {
-        return false;
-    }
-    prev_non_trivia_token(&dot)
-        .is_some_and(|receiver| receiver.kind() == ra_ap_syntax::SyntaxKind::R_PAREN)
+    prev_non_trivia_token(token)
+        .is_some_and(|previous| previous.kind() == ra_ap_syntax::SyntaxKind::DOT)
         && next_non_trivia_token(token)
             .is_some_and(|next| next.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
 }
@@ -729,7 +728,7 @@ pub(crate) fn macro_binding_candidates(source: &ast::SourceFile) -> MacroBinding
                 if binds_any(token.text()) {
                     return MacroBindingCandidates::Any;
                 }
-                if untrusted_macro_argument_token_may_bind_name(&token) {
+                if macro_binding_candidate_token_may_bind_name(&token) {
                     names.extend(trusted(token.text()));
                 }
             }
@@ -1912,7 +1911,7 @@ fn macro_binding_sites_in_tree(
                 .and_then(|_| scope_of(Some(call.syntax().clone())));
             for token in &tokens {
                 let name = token.text().trim_start_matches("r#");
-                if trusted.contains(&name) && untrusted_macro_argument_token_may_bind_name(token) {
+                if trusted.contains(&name) {
                     let line = line_of(node);
                     // A confined mention rebinds nothing outside the call, so
                     // it stays out of the fixpoint's bound names below.
