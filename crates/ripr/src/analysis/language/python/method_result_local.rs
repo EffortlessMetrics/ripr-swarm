@@ -61,10 +61,10 @@ pub(super) fn changed_result_selectors(
 ) -> Option<Vec<String>> {
     let mut selectors = match dict_changed_keys_and_values(old_line_text, line_text) {
         // The dict-literal reader drops quotes, so an integer-looking key may
-        // be `0` or `"0"`; neither is selected (#18730 review).
+        // be `0` or `"0"`; neither is selected, at any width (#18730 review).
         Some((keys, _)) => keys
             .into_iter()
-            .filter(|key| key.parse::<i64>().is_err())
+            .filter(|key| !is_integer_text(key))
             .map(|key| string_selector(&key))
             .collect(),
         None => match old_line_text {
@@ -339,19 +339,19 @@ fn closing_bracket(blank: &str, open: usize) -> Option<usize> {
 /// (#18730 review).
 fn literal_key(text: &str) -> Option<String> {
     let text = text.trim();
-    if !text.is_empty()
-        && text
-            .strip_prefix('-')
-            .unwrap_or(text)
-            .chars()
-            .all(|ch| ch.is_ascii_digit())
-        && text != "-"
-    {
+    if is_integer_text(text) {
         return Some(format!("#{text}"));
     }
     let quote = text.chars().next().filter(|ch| *ch == '"' || *ch == '\'')?;
     let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
     (!inner.contains(quote) && !inner.contains('\\')).then(|| string_selector(inner))
+}
+
+/// Whether `text` is an integer literal (optional `-`, then digits), with
+/// no width limit: `9223372036854775808` is an integer too (#18730 review).
+fn is_integer_text(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
 /// The selector for a string key. Integer keys are `#<int>`, so a string key

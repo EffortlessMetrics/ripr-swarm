@@ -76,6 +76,32 @@ fn only_a_changed_condition_selects_its_own_branch_stores() -> Result<(), String
     Ok(())
 }
 
+/// #18730 review: the dict-literal reader drops quotes, so an integer key of
+/// any width, even past `i64`, is not taken for the string key it spells.
+#[test]
+fn a_wide_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        return {9223372036854775808: 20, \"9223372036854775808\": 7}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = OWNER.lines().nth(2).ok_or("expected the line")?;
+    let selectors = changed_result_selectors(
+        Some(OWNER),
+        owner,
+        3,
+        line,
+        Some("        return {9223372036854775808: 10, \"9223372036854775808\": 7}"),
+    )
+    .unwrap_or_default();
+    assert!(
+        !selectors.iter().any(|key| key == "9223372036854775808"),
+        "{selectors:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);
@@ -83,6 +109,10 @@ fn line_selectors_read_stores_keys_and_keywords() {
     // #18730 review: a string key that starts with `#` is not an integer key.
     assert_eq!(line_selectors("    out[\"#0\"] = 1"), vec!["##0"]);
     assert_eq!(line_selectors("    return {\"#0\": 1}"), vec!["##0"]);
+    assert_eq!(
+        line_selectors("    out[9223372036854775808] = 1"),
+        vec!["#9223372036854775808"]
+    );
     assert_eq!(line_selectors("    self.kind = \"plain\""), vec!["kind"]);
     assert_eq!(
         line_selectors("    return Out(kind=\"plain\", status=200)"),
