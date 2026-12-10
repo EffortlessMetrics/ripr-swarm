@@ -2895,6 +2895,13 @@ and the test is `tests/test_subject.py`, which imports each owner from
   `src_layout_same_named_function_from_other_module_does_not_credit_exposed`,
   `static_limit_detection_covers_python_preview_limit_kinds`,
   `classify_change_opaque_custom_assertion_helper_fails_closed`.
+- **Generated Hypothesis tests (#10761).** In a test module, a stable assignment
+  such as `TestCounter = LocalMachine.TestCase` records the location of a
+  registration when the local class directly inherits the imported Hypothesis
+  `RuleBasedStateMachine`. The adapter reports a named limitation on affected
+  changes. It indexes ordinary tests separately and leaves generated rule
+  selection and oracle behavior unresolved. Independent indexed assertions
+  keep their evidence. The repository count describes retained registrations.
 - Rules 15 to 19:
   `crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs`
   pins a crediting and a non-crediting form of each (examples 5, 35 to

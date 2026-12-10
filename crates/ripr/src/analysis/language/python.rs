@@ -358,6 +358,7 @@ mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
 mod hypothesis;
+mod hypothesis_registration;
 #[cfg(test)]
 mod imported_raise_class_tests;
 mod module_constants;
@@ -1605,6 +1606,7 @@ impl PythonAdapter {
             Vec<module_constants::PythonModuleAttributeWrite>,
         )> = Vec::new();
         let mut limitations = Vec::new();
+        let mut generated_tests = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
         // The diff-scoped limitation set describes the changed scope (the
         // read-failure disclosure model below); parse-failure promotions
@@ -1647,6 +1649,15 @@ impl PythonAdapter {
             for (relative, mut facts, lookup) in extracted {
                 lookup.count(&mut fact_cache_stats);
                 debug_assert!(source_fact_snapshot_observation(&facts) > 0);
+                if let Some(group) = facts.generated_tests.take()
+                    && group.framework_available(&options.root)
+                    && changed_files
+                        .iter()
+                        .any(|change| group.relevant(&change.path))
+                {
+                    group.extend_limitations(&mut limitations)?;
+                    generated_tests.push(group);
+                }
                 if let Some(limitation) = parse_budget_limitation(relative, &facts)? {
                     limitations.push(limitation);
                 }
@@ -2568,6 +2579,7 @@ impl PythonAdapter {
         teardown::free_in_background(facts);
         // #13801: the interpreter and confidence of the pytest verify route
         // are decided once here, from static facts at the root.
+        hypothesis_registration::disclose(&mut findings, &generated_tests);
         verify_interpreter::apply_at(&options.root, &mut findings);
         Ok(LanguageDiffResult {
             value_origins,

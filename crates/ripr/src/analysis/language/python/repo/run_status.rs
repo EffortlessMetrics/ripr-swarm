@@ -56,6 +56,8 @@ pub(in crate::analysis::language::python) enum PythonRepoRunStatus {
 /// (#3666 review).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::analysis::language::python) enum PartialRunReason {
+    /// Registered Hypothesis TestCases whose generated behavior was not indexed.
+    GeneratedRegistrations { registrations: usize },
     /// Selected files that could not be read or parsed; the retained count
     /// keeps the analysis denominator explicit.
     ParseFailures {

@@ -23,6 +23,7 @@ fn fixture_refusal_survives_long_repository_relative_path() -> Result<(), String
         conftest_implicit_setup: false,
         conftest_declares_fixture_or_hook: false,
         facts: Vec::new(),
+        generated_tests: None,
         limitations: vec![PythonSourceLimitation {
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "parse_budget: depth exceeded".to_string(),

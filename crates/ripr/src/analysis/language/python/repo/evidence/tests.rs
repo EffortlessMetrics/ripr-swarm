@@ -649,3 +649,38 @@ fn repeated_identical_statements_in_owner_get_sequential_finding_and_probe_ids()
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
 }
+
+#[test]
+fn repo_retains_generated_registrations_separately_from_indexed_tests() -> Result<(), String> {
+    let root = unique_test_root("generated-state-machine");
+    write_file(
+        &root.join("counter.py"),
+        "def increment(value):\n    return value + 1\n",
+    )?;
+    write_file(
+        &root.join("tests/test_counter.py"),
+        "from hypothesis.stateful import RuleBasedStateMachine\nfrom counter import increment\nclass Machine(RuleBasedStateMachine):\n    pass\nTestCounter = Machine.TestCase\n",
+    )?;
+    let input = super::super::select_repo_input_with_limit(&root, default_limit());
+    let evidence = build_repo_evidence(&input, &root);
+    assert!(matches!(
+        evidence.status,
+        PythonRepoRunStatus::Partial {
+            reason: PartialRunReason::GeneratedRegistrations { registrations: 1 }
+        }
+    ));
+    assert!(evidence.limitations.iter().any(|l| matches!(l,PythonRepoLimitation::GeneratedRegistration {file,name,line:5} if file=="tests/test_counter.py" && name=="TestCounter")));
+    assert!(
+        evidence
+            .files
+            .iter()
+            .any(|file| file.path == "tests/test_counter.py" && file.test_count == 0)
+    );
+    assert!(evidence.findings.iter().any(|f| {
+        f.evidence
+            .iter()
+            .any(|e| e.contains("unsupported_generated_registration"))
+    }));
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}

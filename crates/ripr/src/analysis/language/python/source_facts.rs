@@ -48,6 +48,9 @@ pub(super) struct PythonSourceFacts {
     pub(super) conftest_declares_fixture_or_hook: bool,
     pub(super) facts: Vec<PythonSourceFact>,
     pub(super) limitations: Vec<PythonSourceLimitation>,
+    /// A generated Hypothesis TestCase, retained separately from indexed tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) generated_tests: Option<super::hypothesis_registration::GeneratedTests>,
     pub(super) docstring_line_ranges: Vec<RangeInclusive<usize>>,
     /// Physical lines of every `import` / `from ... import` statement, at any
     /// nesting depth (a multi-line parenthesized import spans several lines).
@@ -680,6 +683,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         conftest_declares_fixture_or_hook: false,
         facts: Vec::new(),
         limitations: Vec::new(),
+        generated_tests: None,
         docstring_line_ranges: Vec::new(),
         import_line_ranges: Vec::new(),
         assigned_attributes: None,
@@ -789,6 +793,13 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         .owners
         .push(module_owner(file, source, module_range, &imports));
     let module_values = super::module_constants::module_stable_names(source, &module.body);
+    snapshot.generated_tests = super::hypothesis_registration::GeneratedTests::read(
+        file,
+        source,
+        &module.body,
+        &module_values,
+        snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+    );
     collect_tests_from_statements(
         file,
         source,
