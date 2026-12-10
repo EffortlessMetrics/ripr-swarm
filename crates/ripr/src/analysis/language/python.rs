@@ -507,7 +507,19 @@ pub(in crate::analysis::language::python) fn publish_production_finding(
 /// the one shared headline pick can prefer them. Nothing is stamped when the
 /// ranked anchor already is in a changed file or no eligible anchor exists.
 /// Display evidence only: row order, class and oracle strength are untouched.
-fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BTreeSet<PathBuf>) {
+///
+/// A doctest prompt's row names the file holding the prompt, which for a
+/// docstring is the changed owner module itself. That file being in the diff
+/// says nothing about the example, so `doctest_prompts` rows never count as
+/// changed tests (#18140).
+fn stamp_related_tests_changed_in_diff(
+    finding: &mut Finding,
+    changed_files: &BTreeSet<PathBuf>,
+    doctest_prompts: &BTreeSet<(PathBuf, usize)>,
+) {
+    let changed = |file: &PathBuf, line: usize| {
+        changed_files.contains(file) && !doctest_prompts.contains(&(file.clone(), line))
+    };
     // The headline anchors on the ranked headline row (#14483 observation
     // tier first), not on row 0, so the skip asks whether that anchor is
     // already in a changed file. Reading row 0 here let a changed, non-observing row 0
@@ -516,7 +528,7 @@ fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BT
     if changed_files.is_empty()
         || finding
             .headline_related_test()
-            .is_none_or(|anchor| changed_files.contains(&anchor.file))
+            .is_none_or(|anchor| changed(&anchor.file, anchor.line))
     {
         return;
     }
@@ -524,7 +536,7 @@ fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BT
         finding
             .related_tests
             .iter()
-            .filter(|row| changed_files.contains(&row.file))
+            .filter(|row| changed(&row.file, row.line))
             .map(|row| {
                 format!(
                     "{}{}:{}",
@@ -2147,9 +2159,13 @@ impl PythonAdapter {
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
         for test in &mut all_tests {
-            if python_changed_files
-                .iter()
-                .any(|changed| changed.path == test.file)
+            // A doctest example's file is where its prompt is written (a
+            // docstring prompt sits in the changed module itself), not an
+            // edited test, so it never takes the edited-test path.
+            if !test.doctest_example
+                && python_changed_files
+                    .iter()
+                    .any(|changed| changed.path == test.file)
             {
                 test.constant_rebinding.edited_in_diff = true;
             }
@@ -2159,6 +2175,11 @@ impl PythonAdapter {
             .iter()
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
+            .collect();
+        let doctest_prompts: BTreeSet<(PathBuf, usize)> = all_tests
+            .iter()
+            .filter(|test| test.doctest_example)
+            .map(|test| (test.file.clone(), test.line))
             .collect();
         let mut findings: Vec<Finding> = Vec::new();
         let mut value_origins = crate::value_origins::ValueOrigins::default();
@@ -2516,7 +2537,11 @@ impl PythonAdapter {
                         reidentify_python_finding(&mut finding, &normalized);
                         value_origins.rebind_probe(&original, &finding.probe);
                     }
-                    stamp_related_tests_changed_in_diff(&mut finding, &changed_test_files);
+                    stamp_related_tests_changed_in_diff(
+                        &mut finding,
+                        &changed_test_files,
+                        &doctest_prompts,
+                    );
                     publish_production_finding(&mut findings, finding);
                 }
             }
@@ -2550,7 +2575,11 @@ impl PythonAdapter {
                 &mut related_memo,
             );
             for mut finding in deleted {
-                stamp_related_tests_changed_in_diff(&mut finding, &changed_test_files);
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
                 publish_production_finding(&mut findings, finding);
             }
         }
