@@ -1189,6 +1189,191 @@ def reviews_allow_source_attestation(
     return pull_allows_source_attestation(pull, head=head)
 
 
+# Main-merge carry (#18997): a review marker attests the PR's own change. When the
+# owner merges the base branch into an attested head H1 to refresh GitHub's merge
+# preview, the new head H2 changes nothing the reviewer judged, yet the marker binds
+# to H1. The carry admits H2 on H1's attestation only when every fact below holds;
+# anything unread, unexpected or truncated refuses. Composition with the base is
+# not attested here: the merge group still judges it on its own base_sha.
+CARRY_MAX_HOPS = 5
+# The compare API lists at most 300 files and omits the patch of a large file.
+COMPARE_FILE_LIMIT = 300
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+class CommitFacts:
+    """Commit parents and compare results, read offline from a facts file.
+
+    File shape: ``{"base": <ref or sha>, "parents": {sha: [sha, ...]},
+    "compare": {"<a>...<b>": <GitHub compare object>}}``. A missing entry raises,
+    so the carry refuses.
+    """
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        base = data.get("base")
+        if not isinstance(base, str) or not base:
+            raise ValueError("commit facts need a base")
+        self.base = base
+        self._parents = data.get("parents") or {}
+        self._compare = data.get("compare") or {}
+        if not isinstance(self._parents, dict) or not isinstance(self._compare, dict):
+            raise ValueError("commit facts parents/compare must be objects")
+
+    def parents(self, sha: str) -> list[str]:
+        parents = self._parents[sha]
+        if not isinstance(parents, list) or not all(isinstance(p, str) for p in parents):
+            raise ValueError(f"parents of {sha} are not a list of SHAs")
+        return parents
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        result = self._compare[f"{base}...{head}"]
+        if not isinstance(result, dict):
+            raise ValueError(f"compare {base}...{head} is not an object")
+        return result
+
+
+class LiveCommitFacts(CommitFacts):
+    """The same facts read with ``gh api``; the base is the live base branch tip."""
+
+    def __init__(self, repository: str, base_ref: str) -> None:
+        super().__init__({"base": base_ref})
+        self.repository = repository
+
+    def _get(self, path: str) -> Any:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{self.repository}/{path}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        ).stdout
+        return json.loads(out)
+
+    def parents(self, sha: str) -> list[str]:
+        commit = self._get(f"commits/{sha}")
+        parents = commit.get("parents") if isinstance(commit, dict) else None
+        if not isinstance(parents, list):
+            raise ValueError(f"commit {sha} has no parent list")
+        return [str((p or {}).get("sha") or "") for p in parents]
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        result = self._get(f"compare/{base}...{head}")
+        if not isinstance(result, dict):
+            raise ValueError(f"compare {base}...{head} is not an object")
+        return result
+
+
+def _patch_counts(patch: str) -> tuple[int, int]:
+    additions = deletions = 0
+    for line in patch.split("\n"):
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
+    return additions, deletions
+
+
+def normalized_change(compare: dict[str, Any]) -> dict[str, tuple[str, str, tuple[str, ...]]] | None:
+    """Per-file change of a compare result with hunk line numbers dropped.
+
+    Context lines stay, so a base edit next to a PR hunk changes the result. None
+    means the diff cannot be read in full: too many files, a file without a patch
+    (binary, mode-only or too large) or a patch whose +/- lines disagree with the
+    file's counts (truncated).
+    """
+    files = compare.get("files")
+    if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+        return None
+    change: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("filename")
+        patch = entry.get("patch")
+        if not isinstance(name, str) or not name or name in change:
+            return None
+        if not isinstance(patch, str) or not patch:
+            return None
+        if _patch_counts(patch) != (entry.get("additions"), entry.get("deletions")):
+            return None
+        lines = tuple("@@" if line.startswith("@@") else line for line in patch.split("\n"))
+        change[name] = (
+            str(entry.get("status") or ""),
+            str(entry.get("previous_filename") or ""),
+            lines,
+        )
+    return change
+
+
+def _head_has_statement(reviews: list[dict[str, Any]], head: str) -> bool:
+    """Whether anyone trusted said anything substantive at ``head`` itself."""
+    return bool(_effective_statements(reviews, head) or _negative_statements(reviews, head))
+
+
+def carry_step(facts: CommitFacts, head: str) -> tuple[str | None, str]:
+    """The earlier head whose change ``head`` repeats, or None and why not."""
+    parents = facts.parents(head)
+    if len(parents) != 2 or not all(SHA40.match(p) for p in parents):
+        return None, f"{head} is not a two-parent merge commit"
+    earlier, merged = parents
+    on_base = facts.compare(merged, facts.base)
+    if on_base.get("status") not in ("ahead", "identical"):
+        return None, f"second parent {merged} is not an ancestor of the live base {facts.base}"
+    after = facts.compare(merged, head)
+    if str((after.get("merge_base_commit") or {}).get("sha") or "") != merged:
+        return None, f"compare {merged}...{head} does not start at the merged parent"
+    before = facts.compare(merged, earlier)
+    after_change = normalized_change(after)
+    before_change = normalized_change(before)
+    if after_change is None or before_change is None:
+        return None, "a compare diff is truncated or has a file without a readable patch"
+    if after_change != before_change:
+        differing = sorted(
+            name
+            for name in set(after_change) | set(before_change)
+            if after_change.get(name) != before_change.get(name)
+        )
+        return None, (
+            f"the change at {head} differs from the change at {earlier} in "
+            f"{', '.join(differing[:5])}"
+        )
+    return earlier, ""
+
+
+def carried_attestation(
+    reviews: list[dict[str, Any]], *, head: str, facts: CommitFacts
+) -> tuple[str | None, list[str]]:
+    """The attested head that ``head`` carries from across base merges, if any.
+
+    Each hop requires: ``head`` has two parents, the first an earlier head and the
+    second an ancestor of the live base; no trusted statement at ``head``; and the
+    per-file diff from the second parent to ``head`` equals the earlier head's
+    diff from its merge base with that parent. The earlier head must hold an
+    effective attestation under the ordinary rules, supersession included, or
+    carry one itself, for at most ``CARRY_MAX_HOPS`` hops.
+    """
+    notes: list[str] = []
+    current = head
+    for _ in range(CARRY_MAX_HOPS):
+        if _head_has_statement(reviews, current):
+            notes.append(f"{current} has its own trusted review statement, which does not admit it")
+            return None, notes
+        try:
+            earlier, why = carry_step(facts, current)
+        except (KeyError, OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+            notes.append(f"commit facts for {current} could not be read ({type(exc).__name__})")
+            return None, notes
+        if earlier is None:
+            notes.append(why)
+            return None, notes
+        if reviews_allow_source_attestation(reviews, head=earlier):
+            return earlier, notes
+        current = earlier
+    notes.append(f"no attested head within {CARRY_MAX_HOPS} base merges")
+    return None, notes
+
+
 # #14929: a refusal used to print one generic line, so a carrier that a later
 # line of its own body refused (or a later same-login body that superseded an
 # attesting review at an unchanged head) read exactly like "no review at this
@@ -2993,6 +3178,11 @@ def main() -> int:
     parser.add_argument("--pr", help="Pull request number for --repository")
     parser.add_argument("--head", help="Exact candidate head SHA")
     parser.add_argument("--author", help="PR author login (reserved for future custody checks)")
+    parser.add_argument(
+        "--commit-facts",
+        type=argparse.FileType("rb"),
+        help="offline commit parents and compare results (JSON) for the main-merge carry",
+    )
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -3035,9 +3225,33 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+    carry_notes: list[str] = []
     if not reviews_allow_source_attestation(
         reviews, head=args.head, author=args.author, pull=pull
     ):
+        facts: CommitFacts | None = None
+        try:
+            if args.commit_facts is not None:
+                data = json.loads(args.commit_facts.read().decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("commit facts are not an object")
+                facts = CommitFacts(data)
+            elif live and isinstance(pull, dict):
+                base = pull.get("base")
+                base_ref = str(base.get("ref") or "") if isinstance(base, dict) else ""
+                if base_ref:
+                    facts = LiveCommitFacts(args.repository, base_ref)
+        except ValueError as exc:
+            carry_notes.append(f"commit facts are malformed ({exc})")
+        if facts is not None:
+            carried, carry_notes = carried_attestation(reviews, head=args.head, facts=facts)
+            if carried is not None:
+                print(
+                    f"::notice::source review attestation for {carried} carried to {args.head} "
+                    "across base merges that leave the PR's change unchanged",
+                    file=sys.stderr,
+                )
+                return 0
         print(
             "::error::source review attestation refused: a trusted reviewer "
             "(OWNER/MEMBER/COLLABORATOR) must post a current-head COMMENT whose first line is "
@@ -3058,7 +3272,7 @@ def main() -> int:
             details = refusal_details(reviews, head=args.head, pull=pull)
         except Exception as exc:  # diagnostics never change the exit code
             details = [f"the refusal could not be explained ({type(exc).__name__})"]
-        for detail in details:
+        for detail in details + [f"main-merge carry: {note}" for note in carry_notes]:
             print(
                 f"::error::source review refusal detail: {_log_safe(detail)}",
                 file=sys.stderr,
