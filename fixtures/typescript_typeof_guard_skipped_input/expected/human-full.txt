@@ -69,7 +69,7 @@ TypeScript preview card (advisory)
   related test: test/size.test.ts:3 size of a number
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest test/size.test.ts
+  verify: npx --no-install jest --coverage=false test/size.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
