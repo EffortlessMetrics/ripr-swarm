@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_unittest_plain_case_base_not_collected (3)
+
+Reason:
+RIPR-SPEC-0028: #17880 merge main's #17598 no-path wording (says what ripr could not find, asks to check existing tests first)
+
+Command:
+`cargo xtask goldens bless python_unittest_plain_case_base_not_collected --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
