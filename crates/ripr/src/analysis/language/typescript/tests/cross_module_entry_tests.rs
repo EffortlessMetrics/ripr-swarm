@@ -312,6 +312,71 @@ fn a_verified_importer_in_another_workspace_package_names_the_caller() -> Result
 }
 
 #[test]
+fn high_position_cross_package_entry_keeps_the_same_scope_when_recomputed() -> Result<(), String> {
+    const OWNER: &str = "wscore/src/index.ts";
+    let mut source = A.to_string();
+    for index in 0..65 {
+        source.push_str(&format!(
+            "export function a{index:02}(p: string) {{ return decodeThing(p); }}\n"
+        ));
+    }
+    let owner = extract_owners(Path::new(OWNER), &source)
+        .into_iter()
+        .find(|owner| owner.name == "decodeThing")
+        .ok_or("missing decodeThing owner")?;
+    assert_eq!(
+        owner
+            .module_entries
+            .iter()
+            .filter(|entry| entry.name.starts_with('a'))
+            .count(),
+        65
+    );
+    let files = vec![
+        (
+            "package.json",
+            r#"{"private":true,"workspaces":["app","wscore"]}"#.into(),
+        ),
+        ("wscore/package.json", r#"{"name":"wscore"}"#.into()),
+        ("app/package.json", r#"{"name":"app"}"#.into()),
+        (OWNER, source),
+        (
+            "app/src/index.ts",
+            B.replace("./a", "../../wscore/src/index.ts"),
+        ),
+        (
+            "app/test/t.test.ts",
+            r#"import {test, expect} from 'vitest';
+import {normalize} from '../src/index.ts';
+import {a00} from '../../wscore/src/index.ts';
+test('decodes', () => {
+  expect(a00('a')).toBe('a');
+  expect(normalize('a%252Fb')).toBe('/a%2Fb!');
+});
+"#
+            .into(),
+        ),
+    ];
+    let finding = finding_at(
+        "cross-package-mask-overflow",
+        &files,
+        OWNER,
+        A_LINE,
+        "decodeThing",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("only through cross-module callers (`normalize`)")),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
 fn a_barrel_import_of_the_exported_caller_relates() -> Result<(), String> {
     // w2: the test imports `normalize` from the package barrel; `b` still
     // imports the helper from `./a` directly.

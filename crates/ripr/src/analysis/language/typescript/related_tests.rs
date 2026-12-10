@@ -3139,15 +3139,8 @@ pub(crate) fn related_test_candidates<'a>(
         }
         candidates = entries_by_test
             .into_iter()
-            .filter_map(|(index, mut positions)| {
+            .filter_map(|(index, positions)| {
                 let test = &all_tests[index as usize];
-                if !in_owner_package(&test) {
-                    // A bounded cross-module entry already resolves the caller's
-                    // import to the owner. Its test must still call that exact
-                    // caller, even when the test is in another package (#12955).
-                    positions
-                        .retain(|&position| owner.module_entries[position].cross_module.is_some());
-                }
                 let reached = reaching_module_entry_positions(
                     test,
                     owner,
@@ -3155,7 +3148,7 @@ pub(crate) fn related_test_candidates<'a>(
                     &positions,
                     reexport_index,
                     alias_map,
-                    workspace_root,
+                    package_scope.as_ref(),
                 );
                 let relation = module_entry_relation_kind(owner, &reached)?;
                 Some(
@@ -3606,6 +3599,7 @@ pub(crate) fn candidate_reached_entries<'o>(
     }
     let stand_ins = module_entry_stand_ins(owner);
     let all: Vec<usize> = (0..owner.module_entries.len()).collect();
+    let package_scope = workspace_root.map(|root| OwnerPackageScope::new(&owner.file, root));
     reaching_module_entry_positions(
         candidate.test,
         owner,
@@ -3613,7 +3607,7 @@ pub(crate) fn candidate_reached_entries<'o>(
         &all,
         reexport_index,
         alias_map,
-        workspace_root,
+        package_scope.as_ref(),
     )
     .into_iter()
     .filter_map(|position| owner.module_entries.get(position))
@@ -3715,8 +3709,10 @@ fn reaching_module_entry_positions(
     positions: &[usize],
     reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
+    package_scope: Option<&OwnerPackageScope<'_>>,
 ) -> Vec<usize> {
+    let workspace_root = package_scope.map(|scope| scope.workspace_root);
+    let in_owner_package = package_scope.is_none_or(|scope| scope.contains(&test.file));
     // A test that replaces the changed method, or a sibling on the chain to it,
     // runs the replacement and not the class code (#9942): a spy that fabricates
     // the value, an assignment on an instance or the prototype, or a
@@ -3752,7 +3748,10 @@ fn reaching_module_entry_positions(
             };
             // An instance factory is reached by reading the getter on its
             // product, not by calling it (`factory_built_getter_read`).
-            if entry.instance_factory {
+            // Only a bounded import chain can carry the owner's reach into a
+            // different package. Apply this at the same point on both the
+            // indexed pass and the fallback for an entry beyond the bitmask.
+            if entry.instance_factory || (!in_owner_package && entry.cross_module.is_none()) {
                 return false;
             }
             // A test that mocks or fabricates a module or binding on the
