@@ -3403,10 +3403,19 @@ fn collect_gap_shapes(
             | Statement::TryStatement(_)
             | Statement::LabeledStatement(_)
             | Statement::BlockStatement(_) => {
-                // A statement holding a function or class may hold an owner
-                // the extractor does index; leave its lines to that owner.
-                if !holds_function_or_class(stmt) {
-                    push("module-scope loop or branch", oxc_span::GetSpan::span(stmt));
+                // A function or class inside the statement may be an owner
+                // the extractor does index; leave the lines it spans to that
+                // owner and disclose the rest (#17723 review: a changed
+                // `TABLE[0] = 2` beside `callbacks.push(() => 0)` is owned
+                // by nothing).
+                let span = oxc_span::GetSpan::span(stmt);
+                let held = function_or_class_spans(stmt);
+                if held.is_empty() {
+                    push("module-scope loop or branch", span);
+                } else {
+                    for piece in lines_outside(source, span, &held) {
+                        push("module-scope loop or branch", piece);
+                    }
                 }
             }
             _ => {}
@@ -3414,32 +3423,86 @@ fn collect_gap_shapes(
     }
 }
 
-/// `true` when `stmt` contains any function, arrow function or class.
-fn holds_function_or_class(stmt: &Statement<'_>) -> bool {
+/// The spans of the outermost functions, arrow functions and classes inside
+/// `stmt`.
+fn function_or_class_spans(stmt: &Statement<'_>) -> Vec<oxc_span::Span> {
     use oxc_ast_visit::Visit;
     #[derive(Default)]
-    struct Finder(bool);
+    struct Finder(Vec<oxc_span::Span>);
     impl<'a> Visit<'a> for Finder {
         fn visit_function(
             &mut self,
-            _: &oxc_ast::ast::Function<'a>,
+            function: &oxc_ast::ast::Function<'a>,
             _: oxc_syntax::scope::ScopeFlags,
         ) {
-            self.0 = true;
+            self.0.push(function.span);
         }
         fn visit_arrow_function_expression(
             &mut self,
-            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+            arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
         ) {
-            self.0 = true;
+            self.0.push(arrow.span);
         }
-        fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {
-            self.0 = true;
+        fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+            self.0.push(class.span);
         }
     }
     let mut finder = Finder::default();
     finder.visit_statement(stmt);
     finder.0
+}
+
+/// The parts of `span` made of whole lines that no span in `held` touches,
+/// one span per run of such lines, clamped to `span`.
+fn lines_outside(
+    source: &SourceText<'_>,
+    span: oxc_span::Span,
+    held: &[oxc_span::Span],
+) -> Vec<oxc_span::Span> {
+    let text = source.text();
+    let line_start = |line: usize| {
+        if line <= 1 {
+            0
+        } else {
+            text.match_indices('\n')
+                .nth(line - 2)
+                .map_or(text.len(), |(offset, _)| offset + 1)
+        }
+    };
+    let line_end = |line: usize| {
+        let start = line_start(line);
+        text.get(start..)
+            .and_then(|rest| rest.find('\n'))
+            .map_or(text.len(), |offset| start + offset)
+    };
+    let covered = |line: usize| {
+        held.iter().any(|held| {
+            source.line_for_offset(held.start as usize) <= line
+                && line <= source.line_for_offset(held.end as usize)
+        })
+    };
+    let first = source.line_for_offset(span.start as usize);
+    let last = source.line_for_offset(span.end as usize);
+    let mut pieces = Vec::new();
+    let mut run: Option<usize> = None;
+    for line in first..=last + 1 {
+        let open = line <= last && !covered(line);
+        match (open, run) {
+            (true, None) => run = Some(line),
+            (false, Some(start)) => {
+                let begin = line_start(start).max(span.start as usize);
+                let end = line_end(line - 1).min(span.end as usize);
+                if let (Ok(begin), Ok(end)) = (u32::try_from(begin), u32::try_from(end))
+                    && begin < end
+                {
+                    pieces.push(oxc_span::Span::new(begin, end));
+                }
+                run = None;
+            }
+            _ => {}
+        }
+    }
+    pieces
 }
 
 /// A function value carried by a top-level expression statement that the
