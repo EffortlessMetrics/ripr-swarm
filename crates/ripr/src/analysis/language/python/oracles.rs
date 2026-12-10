@@ -8,6 +8,7 @@ use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 mod handler_types;
 pub(super) mod stock_receivers;
+pub(super) mod taken_exit;
 pub(super) mod unittest_list;
 
 pub(super) fn collect_assertions_from_statements(
