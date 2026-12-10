@@ -3164,13 +3164,8 @@ fn fifo_member_manifest_does_not_hang_check() -> Result<(), String> {
             .map_err(|e| format!("write sub failed: {e}"))
     })?;
     let fifo = root.join("sub/Cargo.toml");
-    let made = Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
         .map_err(|e| format!("mkfifo failed: {e}"))?;
-    if !made.success() {
-        return Err("mkfifo failed".to_string());
-    }
     // Fixture premise: the member manifest really is a FIFO.
     let kind = fs::symlink_metadata(&fifo)
         .map_err(|e| format!("stat fifo failed: {e}"))?
