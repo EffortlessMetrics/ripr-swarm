@@ -224,7 +224,18 @@ fn the_supplied_check_output_selects_the_nested_python_gap() -> Result<(), Strin
     let check = repo.check_output()?;
     let check = check.display().to_string();
     let (packet, screen) = repo.first_pr(&["--check-output", &check])?;
-    assert_top_gap(&packet, &screen)
+    assert_top_gap(&packet, &screen)?;
+    // At the exact Git top-level the gap-bound start is offered (#15488
+    // positive control for the member-root case below).
+    let command = packet["selected"]["recommended_repair_command"]
+        .as_str()
+        .ok_or_else(|| format!("the top-level root must recommend a start:\n{screen}"))?;
+    if !command.starts_with("ripr agent repair --gap-id ")
+        || packet["selected"].get("repair_start_withheld").is_some()
+    {
+        return Err(format!("unexpected start at the top-level:\n{packet:#}"));
+    }
+    Ok(())
 }
 
 #[test]
@@ -316,5 +327,29 @@ fn an_inherited_ancestor_config_admits_a_member_root_as_check_does() -> Result<(
     let check = repo.check_output_at(&member)?;
     let check = check.display().to_string();
     let (packet, screen) = repo.first_pr_at(&member, &["--check-output", &check])?;
-    assert_top_gap(&packet, &screen)
+    assert_top_gap(&packet, &screen)?;
+    // #15488: `ripr agent repair` refuses a root below the exact Git
+    // top-level before writing anything, so first-pr prints no start here
+    // and names the top-level instead, in `ripr check`'s words.
+    let selected = &packet["selected"];
+    let withheld = selected["repair_start_withheld"]
+        .as_str()
+        .unwrap_or_default();
+    if selected.get("recommended_repair_command").is_some()
+        || !withheld.contains("not the exact Git top-level")
+        || screen.contains("Recommended: start the repair")
+        || !screen.contains("No repair start offered: this root is not the exact Git top-level")
+    {
+        return Err(format!(
+            "a member root must withhold the start and name the top-level:\n{screen}\n{selected:#}"
+        ));
+    }
+    let markdown = std::fs::read_to_string(repo.0.join("out/first-pr/start-here.md"))
+        .map_err(|e| format!("start-here.md: {e}"))?;
+    if markdown.contains("Recommended repair start")
+        || !markdown.contains("- No repair start offered: this root is not the exact Git top-level")
+    {
+        return Err(format!("start-here.md must name the refusal:\n{markdown}"));
+    }
+    Ok(())
 }
