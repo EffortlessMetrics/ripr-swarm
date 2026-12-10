@@ -22,6 +22,14 @@
       "sha256": "d9b173f54e2ef8bfac8809af35fdd5b5e92f30e5e5c56bf22623be28813e0c21"
     },
     {
+      "path": "src/ledger-default.ts",
+      "sha256": "9238882c5e28054ef64c666b531931a5bb40be360d96b299390f3b861c93097e"
+    },
+    {
+      "path": "src/ledger-named.ts",
+      "sha256": "5f2991924f6d00d8bfe5575e3066507c0fba1e34e33a7016d5894eaf7cc679c6"
+    },
+    {
       "path": "src/memoize.ts",
       "sha256": "e2e583cd26881b6be3333cc277e00378b80ffe1e1414ec5fd1f3ca328485768e"
     },
@@ -36,6 +44,14 @@
     {
       "path": "test/audited.test.ts",
       "sha256": "7473bcb926da5b35b2c00a59b397c96820bc80ab308b8c2f333836bcf482ab7b"
+    },
+    {
+      "path": "test/ledger-default.test.ts",
+      "sha256": "8541db44ebebe62849ac05921b6f9f383c28bdcdd49525bf31176b2473e4f6d2"
+    },
+    {
+      "path": "test/ledger-named.test.ts",
+      "sha256": "1ebee82797ccadbf53c0a488ac5c5babb4dc133cb63f728be193aaa74bacb350"
     },
     {
       "path": "test/memoize.test.ts",
