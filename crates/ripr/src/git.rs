@@ -1225,6 +1225,7 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         .env("GIT_CONFIG_SYSTEM", null_config)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         // An inherited `-c` pair outranks the counted pairs below, so it
         // could turn background maintenance back on. Arguments of this

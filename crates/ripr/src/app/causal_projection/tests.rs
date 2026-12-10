@@ -295,7 +295,7 @@ fn subject_resolution_reads_the_checkout() -> Result<(), String> {
     fs::write(&gitfile, "not a gitfile").map_err(|error| format!("write gitfile: {error}"))?;
     let outside = CausalDeltaSubject::checkout_head(&repo);
     fs::remove_file(&gitfile).map_err(|error| format!("remove gitfile: {error}"))?;
-    // The fixture writes through the isolated helper, which drops inherited
+    // The fixture writes through the isolated helper, which drops all four inherited
     // repository selectors, so a hook-exported `GIT_DIR` cannot redirect
     // this `init`/`commit` into another repository.
     let git = |args: &[&str]| -> Result<(), String> {
