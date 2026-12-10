@@ -14539,6 +14539,13 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "#[cfg(all(not(feature = \"std\"), not(test)))]\nextern crate core as std;\n",
         "extern crate std as core;\n",
         "extern crate core as alloc;\n",
+        // A no_std crate's `std` feature gate (indexmap's `src/lib.rs`):
+        // `#[macro_use]` on a standard crate imports only the standard
+        // macros the prelude already supplies.
+        "#[cfg(feature = \"std\")]\n#[macro_use]\nextern crate std;\n",
+        "#[macro_use]\nextern crate core;\n",
+        "#[macro_use(assert_eq)]\nextern crate std;\n",
+        "#[macro_use]\nextern crate core as std;\n",
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
@@ -14576,8 +14583,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "extern crate other as std;\n",
         // `alloc` has no manifest proof, so its alias stays foreign too.
         "extern crate alloc as std;\n",
-        // `#[macro_use]` keeps its own refusal whatever the alias names.
-        "#[macro_use]\nextern crate core as std;\n",
+        // `#[macro_use]` on any crate but `std` or `core` keeps its own
+        // refusal whatever the alias names; `alloc` has no manifest proof.
+        "#[macro_use]\nextern crate other as std;\n",
+        "#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use]\nextern crate stdx;\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
     }
@@ -14592,6 +14602,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     assert!(rebound(refusal_under(
         &renamed,
         "extern crate core as std;\n"
+    )));
+    // ... and its `#[macro_use]` imports that package's macros.
+    assert!(rebound(refusal_under(
+        &renamed,
+        "#[macro_use]\nextern crate core;\n"
     )));
     let aliased_elsewhere = index(&[
         (LIB, &format!("extern crate other as std;\n{WEIGHT_LIB}")),
@@ -16019,6 +16034,71 @@ fn the_include_pair_stays_unbounded_in_owner_code() {
         "let n = include_bytes!(\"n\"); n.len()"
     ));
     assert!(assertion_context_macros().contains(&"include_str"));
+}
+
+/// A macro an integration test file defines or expands stays in that test
+/// crate: no crate can depend on a test, bench or example target. indexmap's
+/// `tests/quick.rs` wraps its tests in `quickcheck_limit! { .. assert .. }`,
+/// which withheld every `assert!` in the library's unit tests. The same
+/// wrapper in a library module, or in a file the manifest stops discovering
+/// (`autotests = false`), still refuses.
+#[test]
+fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertions()
+-> Result<(), String> {
+    // A foreign wrapper, as `quickcheck_limit!` forwards to
+    // `quickcheck::quickcheck!`: ripr cannot read its expansion.
+    let wrapper = "other::wrap! {\n    #[test]\n    fn q() { assert!(demo::f() == 1); }\n}\n";
+    let refusal = |label: &str, manifest_extra: &str, wrapper_path: &str, lib_extra: &str| {
+        let lib = format!(
+            "{lib_extra}pub fn f() -> u32 {{\n    1\n}}\n#[cfg(test)]\nmod unit {{\n    #[test]\n    fn t() {{\n        assert!(super::f() == 1);\n    }}\n}}\n"
+        );
+        let manifest = format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{manifest_extra}"
+        );
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("src/lib.rs", lib.as_str()),
+            (wrapper_path, wrapper),
+        ];
+        let root = crate::analysis::facts::drop_in::temp_workspace(
+            &format!("owner-pin-test-target-wrapper-{label}"),
+            &files,
+        )?;
+        let mut index = index(&files[1..]);
+        index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, &root);
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.file == Path::new("src/lib.rs") && test.name == "t")
+            .ok_or("the library unit test must be indexed")?;
+        let assertion = test
+            .assertions
+            .first()
+            .ok_or("the unit test assertion must be indexed")?;
+        Ok::<_, String>(OwnerPinSyntax::default().refusal(test, assertion, &index))
+    };
+    let rebound = |refusal: &Option<AssertionRefusal>| {
+        matches!(
+            refusal,
+            Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::MacroBinding(_)
+            ))
+        )
+    };
+    // An automatically discovered integration test, bench or example.
+    for path in ["tests/quick.rs", "benches/quick.rs", "examples/quick.rs"] {
+        let label = path.replace('/', "-");
+        let result = refusal(&label, "", path, "")?;
+        assert!(!rebound(&result), "{path}: {result:?}");
+    }
+    // Controls: the wrapper inside the library, and a test file Cargo does
+    // not discover as a target, may each reach the unit test.
+    let in_library = refusal("in-library", "", "src/quick.rs", "mod quick;\n")?;
+    assert!(rebound(&in_library), "{in_library:?}");
+    let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
+    assert!(rebound(&undiscovered), "{undiscovered:?}");
+    Ok(())
 }
 
 /// #15274: a changed `Err(Type::Variant ..)` arm of the owner's tail
