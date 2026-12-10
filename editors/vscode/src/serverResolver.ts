@@ -20,7 +20,8 @@ import {
   probeStandardLspCompatibility,
   probeWrapperReportedExitCode,
   spawnProbeProcess,
-  terminateProbeProcessTree
+  terminateProbeProcessTree,
+  windowsShellArguments
 } from './lspCompatibility';
 
 // The Windows probe timed out at 10s on a cold runner and failed activation in
@@ -497,6 +498,35 @@ export function serverLaunchCommand(command: string, needsShell?: boolean): stri
     && !/^".*"$/.test(command)
     && (/\s/.test(command) || hasUnsafeShellMetacharacter(command, true) || /[<>]/.test(command));
   return needsQuoting ? `"${command}"` : command;
+}
+
+/**
+ * A Windows `.bat`/`.cmd` server shim (Scoop, Chocolatey, npm) cannot run
+ * without cmd.exe: Node refuses to spawn one shell-less. cmd.exe expands
+ * `%VAR%` and, with delayed expansion, `!VAR!` even inside double quotes, and
+ * the shim re-parses its arguments when it forwards them, so an argument
+ * holding `%`, `!`, `"`, `^` or a line break cannot pass through intact. Such
+ * a call is refused with the setting that avoids the shim instead of letting
+ * cmd.exe rewrite it.
+ */
+export function windowsBatchShimCommandLine(
+  command: string,
+  args: readonly string[]
+): { readonly commandLine: string } | { readonly refusal: string } {
+  const unsafe = args.find((argument) => /[%!"^\r\n\0]/.test(argument));
+  if (unsafe !== undefined) {
+    return {
+      refusal:
+        `ripr at ${command} is a batch-file shim, and cmd.exe would rewrite the argument ${JSON.stringify(unsafe)}. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  return { commandLine: [serverLaunchCommand(command, true), ...windowsShellArguments(args)].join(' ') };
+}
+
+/** True for a server command that only runs through cmd.exe on Windows. */
+export function isWindowsBatchShim(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /\.(bat|cmd)$/i.test(command);
 }
 
 /**

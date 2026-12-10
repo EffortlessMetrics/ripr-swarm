@@ -7,6 +7,7 @@ import { RiprConfig } from '../../src/config';
 import { currentRiprPlatform } from '../../src/platform';
 import {
   expandConfiguredServerPath,
+  isWindowsBatchShim,
   missingServerRemedy,
   probeServerVersion,
   relativeConfiguredPathFailure,
@@ -14,7 +15,8 @@ import {
   resolveWindowsPathExecutable,
   serverLaunchCommand,
   ServerResolverRuntime,
-  serverVersionOlderThan
+  serverVersionOlderThan,
+  windowsBatchShimCommandLine
 } from '../../src/serverResolver';
 import { compatibleLspEvidence } from './testCompatibility';
 
@@ -765,6 +767,33 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+suite('Server batch-file shim command line (#17823)', () => {
+  test('only a Windows .bat/.cmd command counts as a batch shim', () => {
+    assert.strictEqual(isWindowsBatchShim('ripr.cmd', 'win32'), true);
+    assert.strictEqual(isWindowsBatchShim('RIPR.BAT', 'win32'), true);
+    assert.strictEqual(isWindowsBatchShim('ripr.exe', 'win32'), false);
+    assert.strictEqual(isWindowsBatchShim('ripr', 'win32'), false);
+    assert.strictEqual(isWindowsBatchShim('ripr.cmd', 'linux'), false);
+  });
+
+  test('a shim command line quotes the spaced shim path and each spaced or backslashed argument', () => {
+    const shim = ['C:', 'Program Files', 'scoop', 'ripr.cmd'].join('\\');
+    const root = ['D:', 'work', 'my repo'].join('\\');
+    const result = windowsBatchShimCommandLine(shim, ['agent', 'status', '--root', root, '--json']);
+    assert.ok('commandLine' in result, JSON.stringify(result));
+    assert.strictEqual(result.commandLine, `"${shim}" agent status --root "${root}" --json`);
+  });
+
+  for (const unsafe of ['100%', '%PATH%', 'wow!', 'say "hi"', 'a^b', 'line\nbreak']) {
+    test(`a shim refuses an argument cmd.exe would rewrite: ${JSON.stringify(unsafe)}`, () => {
+      const result = windowsBatchShimCommandLine('ripr.cmd', ['agent', 'status', '--root', unsafe]);
+      assert.ok('refusal' in result, JSON.stringify(result));
+      assert.ok(result.refusal.includes('ripr.server.path'), result.refusal);
+      assert.ok(result.refusal.includes(JSON.stringify(unsafe)), result.refusal);
+    });
+  }
 });
 
 function stubContext(root: string): vscode.ExtensionContext {
