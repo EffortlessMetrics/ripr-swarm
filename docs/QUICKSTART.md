@@ -254,7 +254,12 @@ and `ripr context` print the same `ripr progress:` lines on stderr and accept
 json`, `sarif`, `badge-*`, `agent`) or `ripr context` and a stderr that is not a
 terminal, progress is off by default (set `RIPR_PROGRESS=1` to restore it);
 `RIPR_QUIET` and `--quiet` silence it everywhere, including `ripr repair` and
-`ripr continue`. Stdout is the output contract, so for machine capture (for
+`ripr continue`. On a terminal the progress row redraws in place. With
+`TERM=dumb`, or when `CI` or `TF_BUILD` is set to anything but empty, `0` or
+`false`, a terminal is treated like a pipe: progress is written as plain lines,
+so a CI job that runs `ripr` under a pseudo-terminal logs readable lines, and a
+machine format there is quiet unless `RIPR_PROGRESS=1` is set.
+Stdout is the output contract, so for machine capture (for
 example the JSON from `context`) keep stderr separate rather than `2>&1`.
 
 **Glossary** for the terms above:
