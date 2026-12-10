@@ -1193,7 +1193,7 @@ fn insert_keys_match(key: &str, seed: &str) -> bool {
 }
 
 /// Whether `test` is a `#[should_panic]` test, by attribute or by body text.
-fn test_is_should_panic(test: &TestSummary) -> bool {
+pub(super) fn test_is_should_panic(test: &TestSummary) -> bool {
     test.attrs
         .iter()
         .map(String::as_str)

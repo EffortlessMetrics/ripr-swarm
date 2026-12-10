@@ -407,6 +407,8 @@ fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Resul
         "let mut got = over(10); for _ in 0..2 { got = true; assert_eq!(got, true); }",
         "let mut got = over(10); let mut set = || { got = true; assert_eq!(got, true); }; set();",
         "let mut got = over(10); assert_eq!({ got = true; got }, true);",
+        "let mut got = over(10); #[cfg(any())] assert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); #[cfg_attr(test, cfg(any()))] ::std::assert_eq!(got, true); got = false; let _ = got;",
     ] {
         let scratch = subject_with_setup(body, "")?;
         assert_subject_repo_outcomes(
@@ -415,6 +417,30 @@ fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Resul
             [("weakly_gripped", "weak", "weak"); 2],
             Some("masks the owner"),
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_mutable_read_with_an_expected_panic_or_hoisted_import_keeps_its_grade() -> Result<(), String>
+{
+    let body = "let mut got = over(10); assert_eq!(got, true); got = false; let _ = got;";
+    for (attr, sibling, tail) in [
+        ("#[should_panic]", "", r#"panic!("finished");"#),
+        (
+            "",
+            "mod other { pub fn over(_: u32) -> bool { true } }",
+            "use other::over;",
+        ),
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        let path = scratch.0.join("src/lib.rs");
+        let source = std::fs::read_to_string(&path)
+            .map_err(|err| err.to_string())?
+            .replace("#[test]", &format!("{sibling}\n#[test]\n{attr}"))
+            .replace(body, &format!("{body} {tail}"));
+        std::fs::write(path, source).map_err(|err| err.to_string())?;
+        assert_replace_grades(&scratch.0, &[("t", "weak")])?;
     }
     Ok(())
 }

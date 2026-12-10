@@ -1458,6 +1458,7 @@ impl Reader<'_> {
                 .all(|arg| matches!(arg, ast::Expr::Literal(_)))
             || binding.attrs().next().is_some()
             || self.test.generated.is_some()
+            || super::reveal::test_is_should_panic(self.test)
         {
             return None;
         }
@@ -1495,10 +1496,32 @@ impl Reader<'_> {
         {
             return None;
         }
-        // A nested expression, loop or closure may execute its read in a
-        // different order. Require a statement in the test function itself.
+        // A block item, including a use after the assertion, can shadow
+        // the apparent callee throughout the block. Macro item expansions
+        // may introduce such a binding as well.
+        if block
+            .syntax()
+            .children()
+            .filter_map(ast::Item::cast)
+            .any(|item| item.syntax() != call.syntax())
+        {
+            return Some(false);
+        }
+        // A nested expression, loop or closure can execute its read later.
+        // Require a statement directly in this test function.
         let mut node = call.syntax().clone();
-        while node.parent().as_ref() != Some(block.syntax()) {
+        loop {
+            // Attributes can remove an entire assertion. The parser attaches
+            // them to the invocation or to the surrounding expression.
+            if node
+                .children()
+                .any(|child| ast::Attr::can_cast(child.kind()))
+            {
+                return Some(false);
+            }
+            if node.parent().as_ref() == Some(block.syntax()) {
+                break;
+            }
             node = node.parent()?;
             if !ast::MacroExpr::can_cast(node.kind()) && !ast::ExprStmt::can_cast(node.kind()) {
                 return None;
