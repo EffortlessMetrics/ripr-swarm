@@ -1659,20 +1659,33 @@ pub(super) fn sink_alignment_and_rows(
     // field it read, in whatever order. Only the effect branch, which reads the
     // field after the completed call, may credit (#10178). Dunder owners keep
     // their protocol reading (`__enter__` hands back its own result).
-    // A changed print, stream write, file write or collaborator call whose
-    // channel the owner never reads back cannot change the call's result at
-    // all, whatever the owner returns (#17962, `result_cannot_read_effect`).
-    let result_cannot_observe_write = (matches!(
+    let result_cannot_observe_write = matches!(
         effect,
         Some(ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. })
     ) && owner.term_facts.returns_no_value()
-        && !(owner.name.starts_with("__") && owner.name.ends_with("__")))
-        || result_unread_effect;
+        && !(owner.name.starts_with("__") && owner.name.ends_with("__"));
+    // A changed print, stream write, file write or collaborator call whose
+    // channel the owner never reads back cannot change the call's result at
+    // all, whatever the owner returns (#17962, `result_cannot_read_effect`).
+    // The gate holds only for a test with no other way to read the channel:
+    // one that may read it keeps the result credit it had, rather than a
+    // repair card asking for a check it may already make.
+    let unread_by_test = |unit: &AlignmentUnit<'_>| {
+        result_unread_effect
+            && effect
+                .as_ref()
+                .zip(unit.test)
+                .is_some_and(|(effect, test)| {
+                    !super::effect_alignment::test_may_read_effect(effect, test, owner)
+                })
+    };
     let gates_ok = |unit: &AlignmentUnit<'_>| !unit.effect_only && gates_ok(unit);
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
-    let result_gates_ok = |unit: &AlignmentUnit<'_>| !result_cannot_observe_write && gates_ok(unit);
+    let result_gates_ok = |unit: &AlignmentUnit<'_>| {
+        !result_cannot_observe_write && !unread_by_test(unit) && gates_ok(unit)
+    };
     // What each related test can read of the changed effect, with its owner
     // identity, is a per-test fact: built once, then checked per assertion.
     let effect_reads = per_related_test(|unit: &AlignmentUnit<'_>| {
@@ -1801,7 +1814,7 @@ pub(super) fn sink_alignment_and_rows(
                     && change_only_credit_ok(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
-                    && !result_unread_effect
+                    && !unread_by_test(unit)
                     && gates_ok(unit)
                     && (method_owner_identity(unit) || free_fn_module_identity(unit))
             },

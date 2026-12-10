@@ -686,6 +686,25 @@ fn owner_call_argument_locals(
     owner: &PythonOwner,
     parameter: &str,
 ) -> Vec<String> {
+    let mut locals: Vec<String> = owner_call_arguments(test, owner, parameter)
+        .into_iter()
+        .filter_map(|(_, argument)| argument)
+        .filter(|local| super::static_limits::is_simple_python_identifier(local))
+        .map(str::to_string)
+        .collect();
+    locals.sort();
+    locals.dedup();
+    locals
+}
+
+/// Each owner call the test makes, as (end offset of the call in the body,
+/// the argument text bound to `parameter`). The argument is `None` when the
+/// call spreads arguments (`*args`, `**kwargs`) or binds no argument to it.
+fn owner_call_arguments<'a>(
+    test: &'a PythonTest,
+    owner: &PythonOwner,
+    parameter: &str,
+) -> Vec<(usize, Option<&'a str>)> {
     // The implicit receiver is bound by the owner's kind, not its name: a
     // classmethod's `klass` is skipped, a staticmethod's `cls` is not (#7634).
     let skip = usize::from(
@@ -701,14 +720,15 @@ fn owner_call_argument_locals(
         .filter(|candidate| !candidate.keyword_only)
         .skip(skip)
         .position(|candidate| candidate.name == parameter && !candidate.keyword_only);
-    let mut locals: Vec<String> = owner_calls(test, owner)
+    owner_calls(test, owner)
         .into_iter()
-        .filter_map(|(_, arglist)| {
+        .map(|(_, arglist)| {
+            let end = arglist.as_ptr().addr() - test.body_text.as_ptr().addr() + arglist.len();
             let mut positional = 0usize;
             for argument in split_top_level_args(arglist) {
                 let argument = argument.trim();
                 if argument.starts_with('*') {
-                    return None;
+                    return (end, None);
                 }
                 match argument.split_once('=').filter(|(name, value)| {
                     super::static_limits::is_simple_python_identifier(name.trim())
@@ -716,25 +736,80 @@ fn owner_call_argument_locals(
                 }) {
                     Some((name, value)) => {
                         if name.trim() == parameter {
-                            return Some(value.trim());
+                            return (end, Some(value.trim()));
                         }
                     }
                     None => {
                         if Some(positional) == position {
-                            return Some(argument);
+                            return (end, Some(argument));
                         }
                         positional += 1;
                     }
                 }
             }
-            None
+            (end, None)
         })
-        .filter(|local| super::static_limits::is_simple_python_identifier(local))
-        .map(str::to_string)
-        .collect();
-    locals.sort();
-    locals.dedup();
-    locals
+        .collect()
+}
+
+/// Fixtures that never capture what the owner prints.
+const NON_CAPTURING_FIXTURES: [&str; 6] = [
+    "tmp_path",
+    "tmp_path_factory",
+    "tmpdir",
+    "monkeypatch",
+    "request",
+    "caplog",
+];
+
+/// Whether `test` may read the changed effect's channel some way the effect
+/// branch does not model, so its result assertion keeps the credit it had
+/// before #17962 rather than a repair card asking for a check it may make.
+/// A print or stream write may be read by any capture (`capsys`, `capfd`
+/// destructured, `redirect_stdout`, a patched `sys.stdout`, a capturing
+/// fixture). A call or file write on a parameter may be read through any
+/// name the test passed for it, after the call (`s.log`, `p.read_text()`,
+/// `(tmp_path / "o.txt").read_text()`). Unknown reads `true`.
+pub(super) fn test_may_read_effect(
+    effect: &ChangedEffect,
+    test: &PythonTest,
+    owner: &PythonOwner,
+) -> bool {
+    match effect {
+        ChangedEffect::Stdout | ChangedEffect::Stderr => {
+            [
+                "capsys",
+                "capfd",
+                "readouterr",
+                "stdout",
+                "stderr",
+                "redirect_",
+            ]
+            .iter()
+            .any(|word| test.body_text.contains(word))
+                || test
+                    .fixtures
+                    .iter()
+                    .any(|fixture| !NON_CAPTURING_FIXTURES.contains(&fixture.as_str()))
+        }
+        ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
+            let calls = owner_call_arguments(test, owner, receiver);
+            calls.is_empty()
+                || calls.iter().any(|(end, argument)| {
+                    let Some(argument) = argument else {
+                        return true;
+                    };
+                    let later = test.body_text.get(*end..).unwrap_or_default();
+                    super::sink_alignment::blank_quoted_strings(argument)
+                        .split(|ch: char| !is_python_identifier_char(ch))
+                        .filter(|word| {
+                            !word.is_empty() && !word.starts_with(|ch: char| ch.is_ascii_digit())
+                        })
+                        .any(|word| super::term_activation::code_mention_count(later, word) > 0)
+                })
+        }
+        ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. } => true,
+    }
 }
 
 /// The compared operands that read the captured `stream` (`out` or `err`)

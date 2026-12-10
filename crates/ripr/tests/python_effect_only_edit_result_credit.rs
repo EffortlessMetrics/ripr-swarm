@@ -2,8 +2,8 @@
 //! stream write, a file write, a call on a passed-in collaborator) cannot
 //! change what it returns, so an exact assertion on the call's result does
 //! not notice it. Each such edit reads `weakly_exposed`, while a test that
-//! reads the written channel, or an owner that returns what it wrote, keeps
-//! `exposed`. Every case below was checked against real pytest runs on the
+//! may read the written channel (a capture, a collaborator or path it reads
+//! after the call), or an owner that returns what it wrote, keeps `exposed`. Every case below was checked against real pytest runs on the
 //! old and new source: the weak cases pass on both, the exposed ones fail on
 //! the new source.
 
@@ -291,6 +291,55 @@ fn a_print_that_replaces_a_rebinding_keeps_exposed() -> Result<(), String> {
         "def run(n):\n    n = n + 1\n    return n\n",
         "def run(n):\n    print(n + 1)\n    return n\n",
         "from m import run\n\n\ndef test_p():\n    assert run(2) == 3\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_destructured_capfd_read_keeps_exposed() -> Result<(), String> {
+    reads_as(
+        PRINT_OLD,
+        PRINT_NEW,
+        "from m import run\n\n\ndef test_p(capfd):\n    assert run(2) == 2\n    out, err = capfd.readouterr()\n    assert out == \"ran 2\\n\"\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_real_collaborator_read_after_the_call_keeps_exposed() -> Result<(), String> {
+    reads_as(
+        SINK_OLD,
+        &SINK_OLD.replace("\"ran\"", "\"done\""),
+        "from m import run\n\n\nclass Recorder:\n    def __init__(self):\n        self.log = []\n\n    def send(self, *args):\n        self.log.append(args)\n\n\ndef test_p():\n    sink = Recorder()\n    assert run(sink, 2) == 2\n    assert sink.log == [(\"ran\", 2)]\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_collaborator_local_never_read_again_is_not_credited() -> Result<(), String> {
+    reads_as(
+        SINK_OLD,
+        &SINK_OLD.replace("\"ran\"", "\"done\""),
+        "from unittest.mock import Mock\n\nfrom m import run\n\n\ndef test_p():\n    sink = Mock()\n    assert run(sink, 2) == 2\n",
+        2,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_written_file_read_after_the_call_keeps_exposed() -> Result<(), String> {
+    let old = "def run(path, n):\n    path.write_text(\"v1 %d\" % n)\n    return n\n";
+    reads_as(
+        old,
+        &old.replace("v1", "v2"),
+        "from m import run\n\n\ndef test_p(tmp_path):\n    assert run(tmp_path / \"o.txt\", 2) == 2\n    assert (tmp_path / \"o.txt\").read_text() == \"v1 2\"\n",
         2,
         "exposed",
     )
