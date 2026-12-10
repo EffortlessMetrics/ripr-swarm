@@ -2015,10 +2015,14 @@ fail-closed: an unreadable or bare specifier, a mock rule 8's matcher would
 pair with an owner import, a module without source, an unresolved relative
 or alias-like (`@/`, `~`, `#`, `$`, `/`) specifier, any unresolved bare
 specifier when tsconfig `paths` are not modelled, any unresolved bare
-specifier whose last segment names the module sought (a bundler or
-test-runner alias such as `@app/store` that tsconfig does not carry), a
-computed, glob (`import.meta.glob`) or `require.context` load, and a walk
-past 512 modules all keep the mock.
+specifier whose package name (`x` or `@scope/x`) is neither a Node built-in
+nor declared in `dependencies`, `devDependencies`, `peerDependencies` or
+`optionalDependencies` of a `package.json` at or above the importing file (a
+bundler or test-runner alias such as `@app/store` or `datastore` that
+tsconfig does not carry, #19022), a computed, glob (`import.meta.glob`) or
+`require.context` load, and a walk past 512 modules all keep the mock. A
+declared package whose name a bundler alias also takes is read as the
+package.
 
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function

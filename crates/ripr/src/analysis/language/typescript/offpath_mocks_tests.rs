@@ -1,4 +1,4 @@
-use super::{has_computed_module_load, import_specifiers};
+use super::{bare_package_name, has_computed_module_load, import_specifiers, is_node_builtin};
 
 #[test]
 fn import_specifiers_reads_every_import_form() {
@@ -50,4 +50,37 @@ fn computed_module_loads_are_detected() {
     ] {
         assert!(!has_computed_module_load(source), "{source}");
     }
+}
+
+#[test]
+fn bare_package_name_reads_plain_and_scoped_names() {
+    assert_eq!(bare_package_name("lodash"), Some("lodash"));
+    assert_eq!(bare_package_name("lodash/get"), Some("lodash"));
+    assert_eq!(
+        bare_package_name("@testing-library/react"),
+        Some("@testing-library/react")
+    );
+    assert_eq!(bare_package_name("@scope/pkg/sub/path"), Some("@scope/pkg"));
+    assert_eq!(bare_package_name("@data"), Some("@data"));
+    assert_eq!(bare_package_name("datastore"), Some("datastore"));
+    for not_bare in [
+        "./store",
+        "../x",
+        "/abs",
+        "@/lib",
+        "~/x",
+        "#internal",
+        "$lib/x",
+        "",
+    ] {
+        assert_eq!(bare_package_name(not_bare), None, "{not_bare}");
+    }
+}
+
+#[test]
+fn node_builtins_are_read_without_the_prefix() {
+    assert!(is_node_builtin("fs"));
+    assert!(is_node_builtin("path"));
+    assert!(!is_node_builtin("datastore"));
+    assert!(!is_node_builtin("lodash"));
 }

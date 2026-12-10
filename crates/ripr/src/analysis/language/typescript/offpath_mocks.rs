@@ -15,9 +15,10 @@
 //! the owner's module, and from the mocked module) are read completely
 //! without reaching the other. An unreadable or bare mock specifier, a module
 //! without source, a specifier the adapter cannot resolve that could be an
-//! alias, an unresolved bare specifier on either closure whose last segment
-//! names the module sought (`@app/store` for `src/store`: a bundler or
-//! test-runner alias tsconfig does not carry), a mock matching an owner import
+//! alias, an unresolved bare specifier on either closure that names neither a
+//! Node built-in nor a package a `package.json` at or above the importer
+//! declares (`@app/store`, `datastore`: a bundler or test-runner alias
+//! tsconfig does not carry, #19022), a mock matching an owner import
 //! (RIPR-SPEC-0243 rule 8), and a walk past [`MAX_CLOSURE_MODULES`] all keep
 //! the mock.
 //!
@@ -33,10 +34,11 @@
 
 use super::paths::{is_relative_specifier, normalized_path};
 use super::related_tests::{normalized_module_path, normalized_relative_import_module};
-use super::static_limit::{mock_names_import_module, unresolved_specifier_tail_matches};
+use super::static_limit::mock_names_import_module;
 use super::tests_extract::UNRESOLVED_MOCK_SPECIFIER;
 use super::tsconfig::TsAliasMap;
 use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -157,6 +159,9 @@ struct ModuleGraph<'a> {
     files: HashMap<String, &'a PathBuf>,
     /// workspace file (normalized) -> source.
     sources: HashMap<String, &'a String>,
+    /// directory -> package names its `package.json` declares (empty when it
+    /// has none or it does not parse).
+    declared: RefCell<HashMap<PathBuf, HashSet<String>>>,
 }
 
 impl<'a> ModuleGraph<'a> {
@@ -175,7 +180,49 @@ impl<'a> ModuleGraph<'a> {
             inputs,
             files,
             sources,
+            declared: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Whether bare `specifier`, imported by `importer`, names a Node built-in
+    /// or a package a `package.json` at or above the importer (up to the
+    /// workspace root) declares. Any other bare specifier may be a bundler or
+    /// test-runner alias (`resolve.alias`, `moduleNameMapper`) for workspace
+    /// code (#19022).
+    fn names_declared_package(&self, importer: &Path, specifier: &str) -> bool {
+        let Some(name) = bare_package_name(specifier) else {
+            return false;
+        };
+        if is_node_builtin(name) {
+            return true;
+        }
+        let Some(root) = self.inputs.workspace_root else {
+            return false;
+        };
+        let importer = if importer.is_absolute() {
+            importer.to_path_buf()
+        } else {
+            root.join(importer)
+        };
+        let mut dir = importer.parent();
+        while let Some(current) = dir {
+            if !current.starts_with(root) {
+                break;
+            }
+            let mut cache = self.declared.borrow_mut();
+            let names = cache
+                .entry(current.to_path_buf())
+                .or_insert_with(|| declared_package_names(&current.join("package.json")));
+            if names.contains(name) {
+                return true;
+            }
+            drop(cache);
+            if current == root {
+                break;
+            }
+            dir = current.parent();
+        }
+        false
     }
 
     fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
@@ -206,9 +253,15 @@ impl<'a> ModuleGraph<'a> {
                 }
             }
             None if specifier.starts_with("node:") => Edge::Outside,
-            // A bare specifier tsconfig does not resolve may still be a
-            // bundler or test-runner alias (`@app/store`, `src/store`), so
-            // its text is kept for the tail match in [`ModuleGraph::reaches`].
+            // A bare specifier tsconfig does not resolve is a package only
+            // when a manifest declares it (or it is a Node built-in); any
+            // other (`@app/store`, `datastore`) may be a bundler or
+            // test-runner alias for workspace code (#19022).
+            None if self.inputs.aliases_modeled
+                && self.names_declared_package(importer, specifier) =>
+            {
+                Edge::Outside
+            }
             None => Edge::Opaque(specifier.to_string()),
         }
     }
@@ -241,16 +294,8 @@ impl<'a> ModuleGraph<'a> {
                         }
                     }
                     Edge::Outside => {}
-                    Edge::Opaque(text) => {
-                        if is_relative_specifier(&text)
-                            || text.contains('*')
-                            || alias_like(&text)
-                            || !self.inputs.aliases_modeled
-                            || unresolved_specifier_tail_matches(&text, target)
-                        {
-                            return Reach::Unknown;
-                        }
-                    }
+                    // An edge the text cannot place may reach `target`.
+                    Edge::Opaque(_) => return Reach::Unknown,
                 }
             }
         }
@@ -302,6 +347,93 @@ fn has_computed_module_load(source: &str) -> bool {
                 }
             })
         })
+}
+
+/// The package a bare specifier names: `x` for `x` or `x/sub`, `@scope/x`
+/// for `@scope/x/sub`. `None` for a relative, absolute or malformed one.
+fn bare_package_name(specifier: &str) -> Option<&str> {
+    if specifier.is_empty() || is_relative_specifier(specifier) || alias_like(specifier) {
+        return None;
+    }
+    let mut ends = specifier.match_indices('/').map(|(at, _)| at);
+    let end = if specifier.starts_with('@') {
+        ends.nth(1)
+    } else {
+        ends.next()
+    };
+    let name = &specifier[..end.unwrap_or(specifier.len())];
+    (!name.ends_with('/') && name != "@").then_some(name)
+}
+
+/// Node built-in modules importable without the `node:` prefix.
+fn is_node_builtin(name: &str) -> bool {
+    const BUILTINS: &[&str] = &[
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "diagnostics_channel",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "sys",
+        "timers",
+        "tls",
+        "trace_events",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
+    ];
+    BUILTINS.contains(&name)
+}
+
+/// Package names `manifest` declares in `dependencies`, `devDependencies`,
+/// `peerDependencies` or `optionalDependencies`. Empty when it is missing or
+/// does not parse, so nothing is taken for a package.
+fn declared_package_names(manifest: &Path) -> HashSet<String> {
+    let Ok(text) = std::fs::read_to_string(manifest) else {
+        return HashSet::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashSet::new();
+    };
+    [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ]
+    .iter()
+    .filter_map(|section| value.get(section).and_then(serde_json::Value::as_object))
+    .flat_map(|deps| deps.keys().cloned())
+    .collect()
 }
 
 /// A bare specifier spelled like a bundler or `package.json` `imports`

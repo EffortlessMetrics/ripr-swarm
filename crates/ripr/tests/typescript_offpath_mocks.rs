@@ -321,3 +321,68 @@ fn a_mock_a_glob_load_on_the_owner_path_may_reach_keeps_the_limit() -> Result<()
     }
     Ok(())
 }
+
+/// tsconfig `paths` that carry only `@/*`, so the walk models aliases.
+const TSCONFIG_AT_ONLY: &str =
+    "{ \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@/*\": [\"src/*\"] } } }\n";
+
+/// `kinds.ts` reading the store through bare `specifier`.
+fn kinds_importing(specifier: &str) -> String {
+    format!(
+        "import {{ trimmed }} from \"./labels\";\nimport {{ loadKinds }} from \"{specifier}\";\nexport function normalize(kind: string): string {{\n  return loadKinds().includes(kind) ? trimmed(kind).toLowerCase() : kind;\n}}\n"
+    )
+}
+
+#[test]
+fn a_mock_reached_through_an_undeclared_bare_alias_keeps_the_limit() -> Result<(), String> {
+    // `datastore` and `@data` are Vite `resolve.alias` keys for `src/store`
+    // (#19022). Neither is a declared package nor ends in `store`, so only
+    // the manifest check can tell they may be workspace code.
+    for specifier in ["datastore", "@data"] {
+        let kinds = kinds_importing(specifier);
+        let finding = owner_finding_with(
+            specifier,
+            Some("./store"),
+            &[
+                ("src/kinds.ts", kinds.as_str()),
+                ("tsconfig.json", TSCONFIG_AT_ONLY),
+                (
+                    "vite.config.ts",
+                    "export default { resolve: { alias: { datastore: \"/src/store\", \"@data\": \"/src/store\" } } };\n",
+                ),
+            ],
+        )?;
+        if finding.static_limit.as_deref() != Some("mocked_module")
+            || finding.actionability != "mocked_module"
+        {
+            return Err(format!(
+                "a mock reached through the undeclared bare alias `{specifier}` must keep the mocked_module limit, got {finding:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_declared_package_on_the_owner_path_still_drops_an_off_path_mock() -> Result<(), String> {
+    // `lodash` is declared in package.json, so the walk reads it as a
+    // package and the off-path mock of `./store` is still dropped.
+    const KINDS_LODASH: &str = "import { trimmed } from \"./labels\";\nimport { camelCase } from \"lodash\";\nimport { join } from \"path\";\nexport function normalize(kind: string): string {\n  return join(camelCase(trimmed(kind)).toLowerCase());\n}\n";
+    const PACKAGE_JSON: &str = "{ \"name\": \"repro\", \"private\": true, \"dependencies\": { \"lodash\": \"^4.17.21\" }, \"devDependencies\": { \"vitest\": \"^3.0.0\" } }\n";
+    let overrides = [
+        ("src/kinds.ts", KINDS_LODASH),
+        ("tsconfig.json", TSCONFIG_AT_ONLY),
+        ("package.json", PACKAGE_JSON),
+    ];
+    let unmocked = owner_finding_with("lodash-unmocked", None, &overrides)?;
+    let mocked = owner_finding_with("lodash", Some("./store"), &overrides)?;
+    if mocked.static_limit.is_some()
+        || mocked.class != unmocked.class
+        || mocked.actionability != unmocked.actionability
+    {
+        return Err(format!(
+            "a declared package on the owner path must not keep an off-path mock: {unmocked:?} vs {mocked:?}"
+        ));
+    }
+    Ok(())
+}

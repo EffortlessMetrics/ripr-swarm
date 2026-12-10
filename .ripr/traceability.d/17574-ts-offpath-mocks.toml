@@ -13,6 +13,10 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::import_specifiers_reads_every_import_form",
   "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::import_specifiers_survives_a_quote_in_a_comment",
   "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::computed_module_loads_are_detected",
+  "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::bare_package_name_reads_plain_and_scoped_names",
+  "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::node_builtins_are_read_without_the_prefix",
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_reached_through_an_undeclared_bare_alias_keeps_the_limit",
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_declared_package_on_the_owner_path_still_drops_an_off_path_mock",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/offpath_mocks.rs::retain_owner_path_mocks",
