@@ -385,6 +385,23 @@ fn a_single_line_owner_credits_only_a_reached_arm() -> Result<(), String> {
             ));
         }
     }
+    // Both new arms spell 18. The parser column includes the visibility
+    // and indentation stripped from the indexed function body.
+    let before =
+        "    pub(crate) fn shipping(weight: u32) -> u32 { if weight > 20 { 15 } else { 18 } }";
+    let after =
+        "    pub(crate) fn shipping(weight: u32) -> u32 { if weight > 25 { 18 } else { 18 } }";
+    let findings = TempRepo::create(
+        &lib(after, "assert_eq!(shipping(30), 15);"),
+        &fn_diff(before, after),
+    )?
+    .findings()?;
+    let arm = finding_on_line(&findings, 1, "18")?;
+    if arm.class != ExposureClass::Exposed {
+        return Err(format!(
+            "visibility or indentation displaced the changed arm: {arm:?}"
+        ));
+    }
     Ok(())
 }
 

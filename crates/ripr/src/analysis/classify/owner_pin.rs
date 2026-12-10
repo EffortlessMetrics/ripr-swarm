@@ -5950,8 +5950,24 @@ impl OwnerReturnPin {
                         // #14387: a changed early `return` inside a guard of
                         // an owner the closed subset reads in both versions.
                         .or_else(|| {
+                            // Function facts start at the `fn` token. A compact
+                            // owner's diff and its arm column include visibility
+                            // and indentation, so match both on the physical line.
+                            let definition = if changed_line == 0
+                                && owner.start_line == owner.end_line
+                                && owner.body.contains("else")
+                            {
+                                index
+                                    .files()
+                                    .get(&owner.file)?
+                                    .source
+                                    .lines()
+                                    .nth(owner.start_line.checked_sub(1)?)?
+                            } else {
+                                owner.body.as_str()
+                            };
                             closed_guard_return(
-                                &owner.body,
+                                definition,
                                 name,
                                 changed_line,
                                 &probe.expression,
