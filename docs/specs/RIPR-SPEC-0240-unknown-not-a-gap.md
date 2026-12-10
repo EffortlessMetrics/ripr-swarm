@@ -1175,8 +1175,9 @@ TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate
 source files (20,000 by default; routed extensions minus the generated-name
 family). Directories, assets and generated files do not consume that cap. A
 separate total-entry backstop of five times the cap (100,000 by default) still
-ends a walk over a huge non-source tree, and entries are visited in sorted-name
-order. Either bound sets the one `truncated` flag, so the disclosure names both
+ends a walk over a huge non-source tree. A diff visits directories on changed
+source paths first, then the immediate children of the containing directories
+below the workspace root. This can admit a nearby test before the cut. Either bound sets the one `truncated` flag, so the disclosure names both
 bounds rather than which tripped. When a bound trips, the test universe is partial, so a finding that would say no test
 reaches the change rests on tests the walk may never have read.
 
