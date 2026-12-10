@@ -95,6 +95,18 @@ Updated:
 ## Pending — typescript_jest_only_literal_timeout_push_argument_length (9)
 
 Reason:
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
+
+Command:
+`cargo xtask goldens bless typescript_jest_only_literal_timeout_push_argument_length --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — typescript_jest_only_literal_timeout_push_argument_length (10)
+
+Reason:
 RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
 
 Command:

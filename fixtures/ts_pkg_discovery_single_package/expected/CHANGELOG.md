@@ -722,6 +722,17 @@ Updated:
 ## Pending — ts_pkg_discovery_single_package (40)
 
 Reason:
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_single_package --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — ts_pkg_discovery_single_package (41)
+
+Reason:
 RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
 
 Command:
