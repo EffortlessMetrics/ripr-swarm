@@ -657,3 +657,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_substring_sink_alignment (43)
+
+Reason:
+RIPR-SPEC-0028: #17329 withholds the truncated boundary buffer == limit for len(buffer) <= limit; a computed operand names no discriminator
+
+Command:
+`cargo xtask goldens bless python_substring_sink_alignment --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
