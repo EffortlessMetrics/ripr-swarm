@@ -38,15 +38,16 @@ Static exposure
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach yes: 1 related Python test(s) found for owner `double`
-  - infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim
-  - propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim
+  - reach yes: 2 related Python test(s) found for owner `double`
+  - infection unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim
-  - related test tests/__doctest__/test_usage_line_5.py:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches( double(5) , "10", )
+  - discriminator unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python discriminator claim
+  - related test docs/guides/usage.rst:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches( double(5) , "10", )
+  - related test docs/usage.rst:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches( double(5) , "10", )
 
 Weakness
-  - Static limit `opaque_custom_assertion_helper`: a related doctest example calls this code and compares its printed output; the Python preview adapter does not run that example, so it cannot tell whether the edit changes the output. Run the doctest to check
+  - Analysis limit (a custom assertion helper ripr cannot read): a related doctest example calls this code and compares its printed output; the Python preview adapter does not run that example, so it cannot tell whether the edit changes the output. Run the doctest to check
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

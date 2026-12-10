@@ -31,7 +31,7 @@
         "owner": "python:pkg/core.py::double"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `double`"},
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `double`"},
         "infect": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim."},
         "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim."},
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
@@ -44,10 +44,10 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `double`", "infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim.", "propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim.", "related test tests/__doctest__/test_usage_line_5.py:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `double`", "infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim.", "propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim.", "related test docs/guides/usage.rst:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )", "related test docs/usage.rst:5 test_doctest_line_5 uses an unclassified oracle, not graded against this probe: assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )"],
       "flow_sinks": [
       ],
-      "evidence": ["owner: double", "owner_kind: function", "static_limit opaque_custom_assertion_helper: related doctest example is not evaluated", "test_framework: pytest (test_doctest_line_5)", "related_test_relation: syntactic_call (test_doctest_line_5)", "test_oracle: unknown unknown (test_doctest_line_5)", "test_oracle_shape: unknown_custom_helper (test_doctest_line_5)"],
+      "evidence": ["owner: double", "owner_kind: function", "static_limit opaque_custom_assertion_helper: related doctest example is not evaluated", "test_framework: pytest (test_doctest_line_5)", "related_test_relation: syntactic_call (test_doctest_line_5)", "test_oracle: unknown unknown (test_doctest_line_5)", "test_oracle_shape: unknown_custom_helper (test_doctest_line_5)", "test_framework: pytest (test_doctest_line_5)", "related_test_relation: syntactic_call (test_doctest_line_5)", "test_oracle: unknown unknown (test_doctest_line_5)", "test_oracle_shape: unknown_custom_helper (test_doctest_line_5)"],
       "missing": ["Static limit `opaque_custom_assertion_helper`: a related doctest example calls this code and compares its printed output; the Python preview adapter does not run that example, so it cannot tell whether the edit changes the output. Run the doctest to check."],
       "assertion_texts": {
       },
@@ -61,11 +61,19 @@
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 1,
+      "related_tests_total": 2,
       "related_tests": [
         {
           "name": "test_doctest_line_5",
-          "file": "tests/__doctest__/test_usage_line_5.py",
+          "file": "docs/guides/usage.rst",
+          "line": 5,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "assert_doctest_output_matches(\n        double(5)\n        ,\n        \"10\",\n    )"
+        },
+        {
+          "name": "test_doctest_line_5",
+          "file": "docs/usage.rst",
           "line": 5,
           "oracle_strength": "unknown",
           "oracle_kind": "unknown",
@@ -74,7 +82,7 @@
       ],
       "stop_reasons": ["static_probe_unknown"],
       "oracle_kind": "unknown",
-      "oracle_strength": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "",
       "suggested_next_action": "",
       "language": "python",
