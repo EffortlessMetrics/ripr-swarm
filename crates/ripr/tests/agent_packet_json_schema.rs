@@ -1575,19 +1575,24 @@ fn agent_brief_json_conforms_for_each_working_set_selector() -> Result<(), Strin
     Ok(())
 }
 
+/// The brief's `next` commands, null together when no seam is selected (#17072).
+const BRIEF_NEXT: [&str; 4] = [
+    "inspect_packet",
+    "before_snapshot_command",
+    "after_snapshot_command",
+    "verify_after_edit",
+];
+
 /// With no seam selected (here a committed Python preview change, which the
 /// Rust-only seam inventory cannot name), the brief prints no packet,
 /// snapshot or verify command: each `next` field is null and `warnings`
-/// names the diff-first check instead. A brief that selects a seam keeps
-/// every command (#17072).
+/// names the diff-first check instead (#17072).
+///
+/// The fixture is a Python project, so this needs a Python-enabled binary: a
+/// Rust-only build refuses it as `analysis_failed` before any seam selection.
+#[cfg(feature = "lang-python")]
 #[test]
 fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), String> {
-    const NEXT: [&str; 4] = [
-        "inspect_packet",
-        "before_snapshot_command",
-        "after_snapshot_command",
-        "verify_after_edit",
-    ];
     let schema = published_schema::read(BRIEF_SCHEMA)?;
 
     let root = unique("brief-empty");
@@ -1629,7 +1634,7 @@ fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), S
     if empty["working_set"]["changed_lines"] == json!([]) {
         return Err(format!("the fixture change was not read: {empty}"));
     }
-    for field in NEXT {
+    for field in BRIEF_NEXT {
         if !empty["next"][field].is_null() {
             return Err(format!("empty brief still prints next.{field}: {empty}"));
         }
@@ -1643,10 +1648,16 @@ fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), S
         return Err(format!("empty brief names no check route: {empty}"));
     }
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
 
+/// A brief that selects a seam keeps every `next` command (#17072). This half
+/// needs no Python support, so it runs in every feature lane.
+#[test]
+fn agent_brief_next_commands_are_strings_when_a_seam_is_selected() -> Result<(), String> {
     let documents = brief_documents()?;
     for (label, document) in &documents {
-        for field in NEXT {
+        for field in BRIEF_NEXT {
             if !document["next"][field].is_string() {
                 return Err(format!("the {label} brief lost next.{field}: {document}"));
             }
