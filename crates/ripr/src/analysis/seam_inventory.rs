@@ -5145,57 +5145,53 @@ fn seams_from_index_files_with_context<'index>(
         let crlf_pairs = CrlfPairPositions::build(&facts.source);
         let arm_ranges = match_arm_source_ranges(&facts.source, &facts.probe_shapes);
         let twins = rust_index::error_path_twins(&facts.probe_shapes, &facts.source);
-        for (shape, twin) in facts.probe_shapes.iter().zip(twins) {
-            if twin {
-                continue;
-            }
-            let Some(seam) = build_seam_from_shape(
-                path,
-                shape,
-                &owners,
-                &facts.source,
-                &line_starts,
-                &crlf_pairs,
-                &arm_ranges,
-            ) else {
-                continue;
-            };
+        let built = facts
+            .probe_shapes
+            .iter()
+            .zip(twins)
+            .filter(|(_, twin)| !twin)
+            .filter_map(|(shape, _)| {
+                build_seam_from_shape(
+                    path,
+                    shape,
+                    &owners,
+                    &facts.source,
+                    &line_starts,
+                    &crlf_pairs,
+                    &arm_ranges,
+                )
+            })
+            .collect();
+        for seam in key_shared_origin_seams(built, &crlf_pairs) {
             if admission.admits(&seam, &facts.source, &owners.lookup)? {
                 seams.push(seam);
             }
         }
     }
 
-    // Stable order: file, byte offset, kind, owner — matches the
-    // canonical seam ID fields exactly so the sort key and the dedup
-    // key agree. Without `owner` in the sort, two seams with the same
+    // Stable order: file, byte offset, kind, owner, origin extent — the
+    // canonical seam ID fields, so the sort key and the dedup key agree.
+    // Without `owner` in the sort, two seams with the same
     // (file, byte_offset, kind) but different owners would still be
     // adjacent after sorting (one byte belongs to one function), but
-    // having the keys aligned makes the contract explicit.
-    seams.sort_by(|a, b| {
-        a.file()
-            .cmp(b.file())
-            .then(a.byte_offset().cmp(&b.byte_offset()))
-            .then(a.kind().as_str().cmp(b.kind().as_str()))
-            .then(a.owner().cmp(b.owner()))
-    });
+    // having the keys aligned makes the contract explicit. The extent
+    // orders seams that share an origin, shortest first (#16996).
+    seams.sort_by(|a, b| SeamSortKey::of(a).cmp(&SeamSortKey::of(b)));
 
     // Two probe shapes can land at the same byte offset with the same
-    // kind (e.g., a predicate counted by multiple traversal passes).
-    // Dedup by canonical seam fields so the output is set-like.
-    seams.dedup_by(|a, b| {
-        a.file() == b.file()
-            && a.byte_offset() == b.byte_offset()
-            && a.kind() == b.kind()
-            && a.owner() == b.owner()
-    });
+    // kind and extent (e.g., a predicate counted by multiple traversal
+    // passes). Dedup by canonical seam fields so the output is set-like.
+    // Same-origin shapes of different extent (a one-line `a > 0 && b < 3`
+    // and its first comparison `a > 0`) are distinct seams with distinct
+    // IDs and both stay (#16996).
+    seams.dedup_by(|a, b| SeamSortKey::of(a) == SeamSortKey::of(b));
 
     Ok((seams, admission.into_shared_context()))
 }
 
 /// Canonical sort identity shared by the legacy full sort and the bounded
-/// collector (issue #4997): file, byte offset, kind as displayed, owner.
-/// Derived field order matches the legacy comparator exactly, so a bounded
+/// collector (issue #4997): file, byte offset, kind as displayed, owner,
+/// origin extent. Both paths sort and dedup by this one key, so a bounded
 /// prefix equals the legacy sorted prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct SeamSortKey {
@@ -5203,6 +5199,7 @@ struct SeamSortKey {
     byte_offset: usize,
     kind: String,
     owner: String,
+    origin_extent: usize,
 }
 
 impl SeamSortKey {
@@ -5212,8 +5209,54 @@ impl SeamSortKey {
             byte_offset: seam.byte_offset(),
             kind: seam.kind().as_str().to_string(),
             owner: seam.owner().to_string(),
+            origin_extent: seam.origin_extent(),
         }
     }
+}
+
+/// Give one file's seams their canonical IDs where origins are shared
+/// (#16996). A one-line compound condition `a > 0 && b < 3` and its first
+/// comparison `a > 0` start at the same byte with the same kind and owner,
+/// so the origin-only ID cannot tell them apart and the inventory used to
+/// keep only the shorter one. The diff producer names the whole condition,
+/// so its probe ID re-minted no seam and the listed item could not be
+/// repaired. Among seams sharing (origin, kind, owner) the shortest keeps
+/// the origin-only ID it always had; each longer one is re-keyed with its
+/// extent. Seams of equal extent at one origin are duplicates and get the
+/// same ID; the inventory's dedup keeps one. The decision reads only this
+/// file's built seams, so it is the same on the full and the bounded path.
+fn key_shared_origin_seams(seams: Vec<RepoSeam>, crlf_pairs: &CrlfPairPositions) -> Vec<RepoSeam> {
+    let mut shortest: BTreeMap<(usize, &'static str, String), usize> = BTreeMap::new();
+    for seam in &seams {
+        let extent = seam.origin_extent();
+        shortest
+            .entry((
+                seam.byte_offset(),
+                seam.kind().as_str(),
+                seam.owner().to_string(),
+            ))
+            .and_modify(|current| *current = (*current).min(extent))
+            .or_insert(extent);
+    }
+    seams
+        .into_iter()
+        .map(|seam| {
+            let key = (
+                seam.byte_offset(),
+                seam.kind().as_str(),
+                seam.owner().to_string(),
+            );
+            if shortest
+                .get(&key)
+                .is_some_and(|&min| seam.origin_extent() > min)
+            {
+                let identity_offset = crlf_pairs.normalized_identity_offset(seam.byte_offset());
+                seam.with_shared_origin_extent(identity_offset)
+            } else {
+                seam
+            }
+        })
+        .collect()
 }
 
 /// Bounded top-K seam collector (issue #4997). Retains at most K live
@@ -5350,20 +5393,25 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
         let crlf_pairs = CrlfPairPositions::build(&facts.source);
         let arm_ranges = match_arm_source_ranges(&facts.source, &facts.probe_shapes);
         let twins = rust_index::error_path_twins(&facts.probe_shapes, &facts.source);
-        for (shape, twin) in facts.probe_shapes.iter().zip(twins) {
-            if twin {
-                continue;
-            }
-            if let Some(seam) = build_seam_from_shape(
-                file,
-                shape,
-                &owners,
-                &facts.source,
-                &line_starts,
-                &crlf_pairs,
-                &arm_ranges,
-            ) && admission.admits(&seam, &facts.source, &owners.lookup)?
-            {
+        let built = facts
+            .probe_shapes
+            .iter()
+            .zip(twins)
+            .filter(|(_, twin)| !twin)
+            .filter_map(|(shape, _)| {
+                build_seam_from_shape(
+                    file,
+                    shape,
+                    &owners,
+                    &facts.source,
+                    &line_starts,
+                    &crlf_pairs,
+                    &arm_ranges,
+                )
+            })
+            .collect();
+        for seam in key_shared_origin_seams(built, &crlf_pairs) {
+            if admission.admits(&seam, &facts.source, &owners.lookup)? {
                 collector.push(seam);
             }
         }
