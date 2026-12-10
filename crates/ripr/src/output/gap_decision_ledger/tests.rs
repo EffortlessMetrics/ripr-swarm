@@ -2147,6 +2147,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #17329: `python_adversarial_buffer_token` and
+    // `python_substring_sink_alignment` each lost their one orthogonal
+    // `strong_oracle_observes_different_sink` card. Both cards named
+    // `buffer == limit` for a changed `len(buffer) <= limit`; the operand
+    // reader no longer drops the call, so no boundary input is named and
+    // neither finding carries a card. Both findings stay `weakly_exposed`
+    // with their evidence, two fewer orthogonal cards.
     // #17970: `python_class_attr_value_same_file_base_weakly_exposed` keeps a
     // class-attribute edit under a same-file base weakly exposed; its card
     // names the attribute value and stays direct-aligned, one more direct card.
@@ -2155,7 +2162,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 51, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
@@ -2997,6 +3004,8 @@ fn check_output_typescript_fixture_synthesizes_receipt_write_for_packet() -> Res
     assert_eq!(record.repairability, "repairable");
     assert!(projection_eligible(record, "agent_packet"));
     assert!(!projection_eligible(record, "gate_candidate"));
+    // The recorded first-PR report predates #17346's coverage-off Jest form;
+    // the ledger replays the command that report saved.
     assert_eq!(
         record.verification_commands,
         vec!["npx --no-install jest tests/discount.test.ts".to_string()]
@@ -3032,6 +3041,38 @@ fn check_output_typescript_fixture_synthesizes_receipt_write_for_packet() -> Res
         !receipt_cmd.contains("ripr outcome"),
         "gap-ledger receipt command must not reuse outcome receipt syntax, got: {receipt_cmd}"
     );
+    Ok(())
+}
+
+/// #17346: a current check report carries the coverage-off Jest form; the
+/// ledger passes it through to the record and its synthesized receipt
+/// unchanged, as it passes the recorded report's plain form (previous test).
+#[test]
+fn check_output_typescript_current_jest_command_passes_through_to_record_and_receipt()
+-> Result<(), String> {
+    let recorded = "npx --no-install jest tests/discount.test.ts";
+    let current = "npx --no-install jest --coverage=false tests/discount.test.ts";
+    let saved = typescript_preview_gap_before_check_output();
+    assert!(
+        saved.contains(recorded),
+        "fixture carries the recorded command"
+    );
+    let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
+        root: ".".to_string(),
+        generated_at: "test".to_string(),
+        source_kind: GapDecisionLedgerSourceKind::CheckOutput,
+        records_path: "current-check.json".to_string(),
+        records_json: Ok(saved.replace(recorded, current)),
+    });
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let record = report.records.first().ok_or("one record")?;
+    assert_eq!(record.verification_commands, vec![current.to_string()]);
+    let receipt_cmd = record.receipt_command.as_deref().unwrap_or("");
+    assert!(
+        receipt_cmd.starts_with("ripr receipt write --gap "),
+        "{receipt_cmd}"
+    );
+    assert!(receipt_cmd.contains("--coverage=false"), "{receipt_cmd}");
     Ok(())
 }
 
