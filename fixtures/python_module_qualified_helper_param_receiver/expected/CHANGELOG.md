@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_module_qualified_helper_param_receiver (2)
+
+Reason:
+RIPR-SPEC-0028: re-bless after main changed the no_static_path next-step wording
+
+Command:
+`cargo xtask goldens bless python_module_qualified_helper_param_receiver --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
