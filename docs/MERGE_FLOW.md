@@ -298,6 +298,21 @@ exact reviewed head immediately before issuing it:
    (see [review marker](#review-marker-read-by-admission)). A source-only
    `SOURCE_REVIEW_READY` attestation admits qualification but is not the final
    review, so it does not satisfy this condition.
+3. The bot reviewers have finished on that head. Each one that reviews this
+   repository publishes a check run on the head: `CodeRabbit` and
+   `Graphite / AI Reviews`. List them with
+   `gh api -X GET repos/EffortlessMetrics/ripr-swarm/commits/<head sha>/check-runs -f per_page=100`
+   and wait while either is `queued` or `in_progress`. Then read the review
+   threads once more and disposition and resolve any that are open. A bot's
+   check run that completed `neutral` because of a rate limit did not review
+   the head; that review can still arrive later, so it is not a clean result.
+
+Admission re-reads the live threads in every queue run, so a thread opened
+after the entry exists refuses that entry's composition until it is resolved
+(#17438). The repository's `.coderabbit.yaml` moves that review earlier: it
+reviews Drafts, and it starts no automatic review on a PR that already carries
+`merge-ready`. Open the Draft early, let the review finish there, and apply the
+label only after its threads are settled.
 3. The head is unchanged since that review, the PR has no conflict, and no
    review thread or material finding is open.
 4. When the PR adds or changes a file under `fixtures/*/expected/`, its
@@ -472,9 +487,10 @@ attempt binding alone does not make every rerun fail. The current review, head,
 thread and request-succession checks still apply. For normal recovery, use the
 fresh-request procedure above.
 
-To prevent it: after publishing or pushing, give the bot reviewers about five
-minutes, disposition and resolve their threads, and only then apply
-`merge-ready`. `Admit PR Candidate` reads the live threads when its step runs,
+To prevent it: after publishing or pushing, wait for the bot reviewers' check
+runs on the head to complete (about five minutes; see the
+[enqueue interface](#enqueue-interface) readbacks), disposition and resolve
+their threads, and only then apply `merge-ready`. `Admit PR Candidate` reads the live threads when its step runs,
 shortly after the request, and refuses the run there if any is unresolved,
 naming them; if that read fails it only warns and leaves the decision to the
 recheck. A thread opened after that read is not seen until Result, so resolve
