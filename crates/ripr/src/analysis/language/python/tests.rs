@@ -7623,6 +7623,7 @@ fn pep758_except_clause_shapes() {
         "except* ValueError, TypeError:",
         "    except (ValueError), TypeError:  # c",
         "    except errors.A, errors.B, errors.C: pass",
+        "    except errors.A[1:2], errors.B: pass",
     ] {
         assert!(super::pep758_except_clause(line), "{line}");
     }
@@ -7639,6 +7640,7 @@ fn pep758_except_clause_shapes() {
         "    except ValueError, KeyError KeyError:",
         "    except ValueError, def:",
         "    except ValueError, (KeyError:",
+        "    except ValueError), KeyError:",
     ] {
         assert!(!super::pep758_except_clause(line), "{line}");
     }
