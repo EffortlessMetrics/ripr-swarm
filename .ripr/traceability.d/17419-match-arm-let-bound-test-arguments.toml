@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0229"
 tests = [
-  "crates/ripr/src/analysis/classify/arm_selection/let_bound_input.rs::a_name_bound_once_to_a_tuple_literal_reads_as_it",
-  "crates/ripr/src/analysis/classify/arm_selection/let_bound_input.rs::a_rebound_mutable_or_computed_name_does_not_resolve",
+  "crates/ripr/src/analysis/classify/arm_selection/let_bound_input/tests.rs::a_name_bound_once_to_a_tuple_literal_reads_as_it",
+  "crates/ripr/src/analysis/classify/arm_selection/let_bound_input/tests.rs::a_rebound_mutable_or_computed_name_does_not_resolve",
 ]
 fixtures = [
   "fixtures/match_arm_tuple_field_let_bound_args_selected",
