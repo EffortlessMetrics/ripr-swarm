@@ -2189,15 +2189,21 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
-                owner.name,
-                gap.discriminator
-                    .as_deref()
-                    .map(|value| format!(" `{value}`"))
-                    .unwrap_or_default(),
-                gap.reason,
-            )],
+            vec![if gap.activation == BoundaryActivation::UnplacedOperand {
+                // The first diagnostic belongs to the boundary producer. The
+                // typed cap lets renderers repeat it without parsing it.
+                gap.reason.clone()
+            } else {
+                format!(
+                    "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
+                    owner.name,
+                    gap.discriminator
+                        .as_deref()
+                        .map(|value| format!(" `{value}`"))
+                        .unwrap_or_default(),
+                    gap.reason,
+                )
+            }],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()

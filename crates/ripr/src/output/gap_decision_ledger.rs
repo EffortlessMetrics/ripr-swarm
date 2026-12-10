@@ -2859,7 +2859,10 @@ fn gap_record_from_python_no_repair_card_finding(
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
     } else if unplaced_operand {
-        unplaced.summary(Some(crate::domain::LanguageId::Python))
+        missing
+            .first()
+            .cloned()
+            .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {

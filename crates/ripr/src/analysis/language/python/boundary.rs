@@ -777,10 +777,11 @@ pub(super) fn python_boundary_evidence(
     // so no repair card asks for a test that may already exist.
     let unresolved_operand = [(&left, &left_values), (&right, &right_values)]
         .into_iter()
-        .any(|(operand, values)| {
-            static_operand(operand, &constants).is_none() && values.is_empty()
+        .find_map(|(operand, values)| {
+            (static_operand(operand, &constants).is_none() && values.is_empty())
+                .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (!unresolved_operand && !unplaced_call) {
+    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
         discriminator
     } else {
         None
@@ -791,6 +792,10 @@ pub(super) fn python_boundary_evidence(
         && observed_old
     {
         format!("A strong related test call places {old_left} equal to {old_right}")
+    } else if let Some(operand) = unresolved_operand.as_deref() {
+        format!(
+            "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
+        )
     } else if unplaced_call_input {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
@@ -841,6 +846,8 @@ pub(super) fn python_boundary_evidence(
         observed_calls,
         activation: if observed {
             BoundaryActivation::Observed
+        } else if unresolved_operand.is_some() {
+            BoundaryActivation::UnplacedOperand
         } else {
             BoundaryActivation::Missing
         },

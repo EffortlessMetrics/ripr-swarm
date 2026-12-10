@@ -346,7 +346,11 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
     if finding.confidence_basis.contains(&unplaced) {
         return format!(
             "{reason} ({}). By hand: {}.",
-            unplaced.summary(finding.language),
+            finding
+                .missing
+                .first()
+                .cloned()
+                .unwrap_or_else(|| unplaced.summary(finding.language)),
             crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
         );
     }

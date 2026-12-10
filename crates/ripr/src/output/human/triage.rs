@@ -2343,7 +2343,9 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
         .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
     {
         (
-            crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language),
+            finding.missing.first().cloned().unwrap_or_else(|| {
+                crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+            }),
             crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS,
         )
     } else if finding.activation.missing_discriminators.is_empty() {

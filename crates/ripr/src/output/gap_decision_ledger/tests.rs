@@ -2784,7 +2784,7 @@ fn check_output_python_no_repair_card_finding_is_never_delegatable() -> Result<(
     assert_eq!(
         record.static_limit_detail.as_deref(),
         Some(
-            "this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+            "this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
         )
     );
     assert!(record.repair_route.is_none());
@@ -2865,6 +2865,7 @@ fn check_output_python_no_repair_card_with_discriminator_names_incomplete_eviden
     {
         finding["missing_discriminators"] =
             serde_json::json!([{"value": "amount == discount_threshold"}]);
+        finding["confidence_basis"] = serde_json::json!([]);
         // Drop the unresolved-operand boundary shape so this case
         // exercises the placement-reason branch, not #11103.
         if let Some(missing) = finding["missing"].as_array_mut() {
@@ -2898,6 +2899,7 @@ fn check_output_python_no_repair_card_names_a_multi_comparison_predicate() -> Re
         .filter(|finding| finding["classification"] == "weakly_exposed")
     {
         finding["missing_discriminators"] = serde_json::json!([]);
+        finding["confidence_basis"] = serde_json::json!([]);
         finding["missing"] = serde_json::json!([
             "A strong Python oracle reaches `discount`, but static evidence does not place a related test input at the changed predicate boundary. The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins."
         ]);

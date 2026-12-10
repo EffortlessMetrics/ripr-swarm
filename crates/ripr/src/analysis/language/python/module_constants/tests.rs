@@ -216,6 +216,17 @@ fn rebound_constant_names_no_repair_target() -> Result<(), String> {
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(discriminators(&finding).is_empty());
+    assert!(
+        finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|reason| reason.contains("cannot bind `DISCOUNT_THRESHOLD` to a test input"))
+    );
     Ok(())
 }
 
