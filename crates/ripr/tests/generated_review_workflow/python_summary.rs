@@ -512,11 +512,11 @@ fn python_only_pull_request_guidance_carries_the_python_card() -> Result<()> {
         annotations.contains("file=calculator.py,line=2,title=RIPR targeted test guidance::"),
         "{annotations}"
     );
-    let head = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()?;
-    let head = String::from_utf8(head.stdout)?;
+    // The head the producer resolved, which the summary checks it against.
+    let head = comments["run_receipt"]["head_sha"]
+        .as_str()
+        .ok_or("comments.json names no resolved head")?
+        .to_owned();
     run(
         root,
         &[
