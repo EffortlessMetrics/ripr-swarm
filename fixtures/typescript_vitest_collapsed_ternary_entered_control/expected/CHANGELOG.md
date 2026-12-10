@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_vitest_collapsed_ternary_entered_control (3)
+
+Reason:
+RIPR-SPEC-0122: print the selected preview verdict on the first State line (#17440, PR #18418 main merge)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_collapsed_ternary_entered_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

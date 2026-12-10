@@ -376,3 +376,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_rewritten_local_whole_result (31)
+
+Reason:
+RIPR-SPEC-0122: print the selected preview verdict on the first State line (#17440, PR #18418 main merge)
+
+Command:
+`cargo xtask goldens bless typescript_rewritten_local_whole_result --reason "..."`
+
+Updated:
+- `expected/human.txt`

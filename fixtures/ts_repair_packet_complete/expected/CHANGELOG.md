@@ -1022,3 +1022,14 @@ Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
 - `expected/sarif.json`
+
+## Pending — ts_repair_packet_complete (53)
+
+Reason:
+RIPR-SPEC-0122: print the selected preview verdict on the first State line (#17440, PR #18418 main merge)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_complete --reason "..."`
+
+Updated:
+- `expected/human.txt`
