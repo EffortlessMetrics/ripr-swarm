@@ -15,8 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
-const SOURCE: &str =
-    "class Maker:\n    def make(self, n):\n        return n * 4\n\n\ndef price(n):\n    return n * 4\n";
+const SOURCE: &str = "class Maker:\n    def make(self, n):\n        return n * 4\n\n\ndef price(n):\n    return n * 4\n";
 const METHOD_DIFF: &str = "diff --git a/src/m.py b/src/m.py
 --- a/src/m.py
 +++ b/src/m.py
