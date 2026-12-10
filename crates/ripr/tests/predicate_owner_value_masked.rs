@@ -390,6 +390,8 @@ fn repo_mem_replace_binding_keeps_credit_until_a_possible_write() -> Result<(), 
 fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Result<(), String> {
     for body in [
         "let mut got = over(10);\nassert_eq!(got, true);\ngot = false; let _ = got;",
+        "let mut got = over(10);\nassert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); /* état */ assert_eq!(got, true); got = false; let _ = got;",
         "let mut got = over(10); let other = true; assert_eq!(true, got); got = false; let _ = (other, got);",
     ] {
         let scratch = subject_with_setup(body, "")?;
