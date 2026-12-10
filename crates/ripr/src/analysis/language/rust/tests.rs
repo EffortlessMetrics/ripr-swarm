@@ -5049,6 +5049,8 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "src/generated/model.rs",
         "src/gen/model.rs",
         "target/out/model.rs",
+        "crates/api/src/gen/model.rs",
+        "tools/gen/src/out/model.rs",
     ] {
         assert!(
             is_generated_rust_file(Path::new(path)),
@@ -5061,6 +5063,12 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "tests/behavior.rs",
         "src/proto/generated/data.ts",
         "out/data.py",
+        // #17527: the directory names only mark generated code below `src`.
+        "regex-automata/tests/gen/dense/mod.rs",
+        "crates/a/tests/generated/main.rs",
+        "tools/gen/src/lib.rs",
+        "tools/out/src/main.rs",
+        "examples/gen/demo.rs",
     ] {
         assert!(
             !is_generated_rust_file(Path::new(path)),
