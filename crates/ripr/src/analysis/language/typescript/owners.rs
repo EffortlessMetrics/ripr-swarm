@@ -3240,6 +3240,36 @@ fn collect_probe_shapes(
                 oxc_ast_visit::walk::walk_assignment_expression(self, it);
                 return;
             }
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.f = (a) => {` define a function; the header writes no
+            // field a test observes, so its lines read as the function's own
+            // declaration lines would (#17788). The field shape still covers
+            // the lines after the body opens, as before.
+            let body_start = match it.right.get_inner_expression() {
+                Expression::FunctionExpression(function) => {
+                    function.body.as_ref().map(|body| body.span.start)
+                }
+                Expression::ArrowFunctionExpression(arrow) if !arrow.expression => {
+                    Some(arrow.body.span.start)
+                }
+                _ => None,
+            };
+            if let Some(body_start) = body_start {
+                let next_line = self
+                    .source
+                    .text()
+                    .get(body_start as usize..)
+                    .and_then(|rest| rest.find('\n'))
+                    .and_then(|newline| u32::try_from(body_start as usize + newline + 1).ok());
+                if let Some(next_line) = next_line.filter(|start| *start < it.span.end) {
+                    self.push(
+                        oxc_span::Span::new(next_line, it.span.end),
+                        TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value),
+                    );
+                }
+                oxc_ast_visit::walk::walk_assignment_expression(self, it);
+                return;
+            }
             // Computed targets keep a specific shape for the same reason
             // as computed callees above: the sink guards refuse the sink,
             // and a non-specific shape arms `!specific` post-overrides
