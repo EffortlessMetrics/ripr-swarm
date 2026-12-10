@@ -38,6 +38,10 @@ this repository's license, one per test library or library feature:
   `tmp_path`, `monkeypatch`, `capsys` on stderr.
 - `authored-py-unittest-accounts`: `assertEqual`, `assertTrue`,
   `assertRaises`, `mock.assert_called_once_with`, a same-file mixin.
+- `authored-py-hypothesis-generated-counter` registers a Hypothesis state-machine
+  unittest case. The native `runTest` distinguishes the changed counter. The
+  static registration carries its own limitation and contributes no indexed
+  test, rule execution or assertion credit (#10761).
 - `authored-py-hypothesis-stats`: Hypothesis `@given` properties, `@example`
   boundaries, `assume`, a reference-implementation oracle and a no-assertion
   property (derandomized in `tests/conftest.py`).

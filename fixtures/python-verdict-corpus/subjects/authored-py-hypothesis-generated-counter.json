@@ -1,0 +1,21 @@
+{
+  "subject_id": "authored-py-hypothesis-generated-counter",
+  "origin": "authored",
+  "version_label": "authored@10761",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "counter.py",
+      "sha256": "833556db828032d49efc4c58a380411c53465c917da89bf613a607a10cee2ba6"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "0c321d5d37951ba77b8ee42ef14fd243ace008ef772c68dc0085210f90583f37"
+    },
+    {
+      "path": "tests/test_counter.py",
+      "sha256": "a0d9a39937924444bcc43a789ab24d8bfff070d511330e4845870641bbd50512"
+    }
+  ]
+}

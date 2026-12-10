@@ -1363,7 +1363,10 @@ values defined in RIPR-SPEC-0026:
 - `unresolved_pytest_fixture` (e.g., a related pytest test uses fixture-sourced
   input or expected values whose concrete discriminator coverage is not
   statically known)
-- `unsupported_syntax`
+- `unsupported_syntax` (including an otherwise no-path finding affected by a
+  source-bound generated Hypothesis TestCase registration. The
+  `unsupported_generated_registration` detail names its test module and
+  assignment line. Generated steps and assertions are unresolved.)
 - `python_transitive_reach_unresolved` (RIPR-SPEC-0201: a test constructs or
   calls into the owner's class and a bounded same-class `self.` / `cls.` path
   may reach the changed method; classification stays `no_static_path`)

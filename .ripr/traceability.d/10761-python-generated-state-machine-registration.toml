@@ -11,3 +11,8 @@ code = [
   "crates/ripr/src/analysis/language/python/source_facts.rs",
   "crates/ripr/src/analysis/language/python/repo/evidence.rs",
 ]
+
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = ["crates/ripr/src/analysis/language/python/hypothesis_registration/tests.rs::recognizes_stable_hypothesis_registration_without_indexing_a_generated_test"]
+code = ["crates/ripr/src/analysis/language/python/hypothesis_registration.rs"]

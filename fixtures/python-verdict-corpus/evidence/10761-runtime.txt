@@ -1,0 +1,22 @@
+Hypothesis state-machine TestCase registration (#10761)
+
+Retained subject: authored-py-hypothesis-generated-counter
+Toolchain: Python 3.12.14, pytest 9.2.0, Hypothesis 6.170.36
+Configuration: testpaths = ["tests"]; max_examples=5; stateful_step_count=3; database=None; derandomize=True.
+
+python -m pytest -q --collect-only tests/test_counter.py
+tests/test_counter.py::TestCounter::runTest
+
+Baseline: python -m pytest -q -p no:cacheprovider
+1 passed
+After changing counter.increment from value + 1 to value + 2:
+1 failed; assert 2 == 1 in CounterMachine.agrees.
+
+Additional native controls (old and edited owner exit codes):
+registration: [0, 1]; tests/test_counter.py::TestCounter::runTest
+alias: [0, 1]; tests/test_counter.py::TestCounter::runTest
+no-registration: [5, 5]
+unrelated-owner: [0, 0]; tests/test_counter.py::TestCounter::runTest
+local-testcase: [0, 0]; tests/test_counter.py::TestCounter::test_example
+shadowed: [5, 5]
+independent: [0, 1]; tests/test_counter.py::TestCounter::runTest, tests/test_counter.py::test_increment

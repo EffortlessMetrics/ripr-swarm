@@ -1,0 +1,7 @@
+[project]
+name = "hypothesis-generated-counter"
+version = "0.0.0"
+dependencies = ["hypothesis==6.170.36", "pytest==9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
