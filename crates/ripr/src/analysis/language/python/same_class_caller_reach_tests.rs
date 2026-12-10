@@ -405,3 +405,125 @@ fn given_test_names_an_overriding_subclass_beside_the_owner_class_then_no_same_c
     );
     Ok(())
 }
+
+fn assert_no_same_class_reach(finding: &Finding) {
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call:")),
+        "{:?}",
+        finding.evidence
+    );
+}
+
+// #18340 review: a method name the class defines twice binds only its last
+// definition, so neither definition is an edge.
+const DUPLICATE_MIDDLE_PY: &str = "class Parser:
+    def parse(self, text):
+        return self._middle(text)
+
+    def _middle(self, text):
+        return self._split(text)
+
+    def _middle(self, text):
+        return 0
+
+    def _split(self, text):
+        return text.split(',')
+";
+
+#[test]
+fn given_intermediate_defined_twice_when_helper_changes_then_no_same_class_reach()
+-> Result<(), String> {
+    let finding = finding_at(DUPLICATE_MIDDLE_PY, CALLS_PARSE, "return text.split(',')")?;
+
+    assert_no_same_class_reach(&finding);
+    Ok(())
+}
+
+#[test]
+fn given_intermediate_defined_once_when_helper_changes_then_related_control() -> Result<(), String>
+{
+    let source = DUPLICATE_MIDDLE_PY.replacen(
+        "    def _middle(self, text):\n        return 0\n\n",
+        "",
+        1,
+    );
+
+    let finding = finding_at(&source, CALLS_PARSE, "return text.split(',')")?;
+
+    assert_related_through(&finding, "Parser.parse");
+    Ok(())
+}
+
+// #18340 review: the caller must be called on a receiver bound to the class.
+#[test]
+fn given_caller_called_on_another_class_beside_a_class_mention_then_no_same_class_reach()
+-> Result<(), String> {
+    let tests = "from pkg.other import Other\nfrom pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser is not None\n    assert Other().parse('x') == 5\n";
+
+    let finding = finding_with_extra_module(
+        "src/pkg/other.py",
+        "class Other:\n    def parse(self, text):\n        return 5\n",
+        tests,
+        "return self._strip(text.split(','))",
+    )?;
+
+    assert_no_same_class_reach(&finding);
+    Ok(())
+}
+
+#[test]
+fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> Result<(), String>
+{
+    for tests in [
+        "from pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
+        "from pkg.parser import Parser as P\n\n\ndef test_parse():\n    parser: P = P('a')\n    assert parser.parse('x, y') == ['x', 'y']\n",
+        "from pkg import parser\n\n\ndef test_parse():\n    with parser.Parser('a') as p:\n        assert p.parse('x, y') == ['x', 'y']\n",
+    ] {
+        let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_receiver_also_bound_to_something_else_then_no_same_class_reach() -> Result<(), String> {
+    let tests = "from pkg.parser import Parser\n\n\ndef test_parse(other):\n    parser = Parser('a')\n    parser = other\n    assert parser.parse('x, y') == ['x', 'y']\n";
+
+    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
+
+    assert_no_same_class_reach(&finding);
+    Ok(())
+}
+
+// #18340 review: annotated, tuple and augmented attribute targets replace the
+// method as a plain assignment does.
+#[test]
+fn given_annotated_tuple_or_augmented_assignment_over_helper_then_no_same_class_reach()
+-> Result<(), String> {
+    for replace in [
+        "    p._split: object = lambda text: ['x']\n",
+        "    p._split, unused = (lambda text: ['x']), 1\n",
+        "    [p._split] = [lambda text: ['x']]\n",
+        "    p._split += 0\n",
+    ] {
+        let tests = format!(
+            "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n{replace}    assert p.parse('x') == ['x']\n"
+        );
+        let finding = finding_at(PARSER_PY, &tests, "return self._strip(text.split(','))")?;
+        assert_no_same_class_reach(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn given_helper_only_read_or_compared_in_the_test_then_related_control() -> Result<(), String> {
+    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n    assert p._split is not None\n    assert p.parse('x, y') == ['x', 'y']\n";
+
+    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
+
+    assert_related_through(&finding, "Parser.parse");
+    Ok(())
+}

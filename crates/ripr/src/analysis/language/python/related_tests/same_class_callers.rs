@@ -37,6 +37,7 @@
 use super::super::{PythonOwner, PythonTest};
 use super::test_references_owner_class;
 use crate::domain::OwnerKind;
+use rustpython_parser::ast::{self, Expr, Stmt};
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
 /// and the dunder-entry search use.
@@ -71,14 +72,26 @@ pub(super) fn same_class_method_callers<'o>(
     if defined_once != 1 {
         return Vec::new();
     }
-    let methods: Vec<&'o PythonOwner> = owners
+    let class_methods: Vec<&'o PythonOwner> = owners
         .iter()
         .filter(|other| {
-            other.file == owner.file
-                && other.class_path == owner.class_path
-                && is_method(other)
-                && other.name != owner.name
+            other.file == owner.file && other.class_path == owner.class_path && is_method(other)
+        })
+        .collect();
+    // A name the class body defines twice binds only its last definition, and
+    // which one that is cannot be read from the edge list, so neither is an
+    // edge (#18340 review).
+    let methods: Vec<&'o PythonOwner> = class_methods
+        .iter()
+        .copied()
+        .filter(|other| {
+            other.name != owner.name
                 && !NON_CALLER_DUNDERS.contains(&other.name.as_str())
+                && class_methods
+                    .iter()
+                    .filter(|same| same.name == other.name)
+                    .count()
+                    == 1
         })
         .collect();
     let mut callers: Vec<&'o PythonOwner> = Vec::new();
@@ -114,14 +127,18 @@ pub(super) fn test_keeps_same_class_reach(
     test: &PythonTest,
     owner: &PythonOwner,
     owners: &[PythonOwner],
+    caller: &str,
 ) -> bool {
     if !test_references_owner_class(test, owner, &owner.class_path) {
+        return false;
+    }
+    if !calls_caller_on_owner_class(test, owner, caller) {
         return false;
     }
     let body = test.body_text.as_str();
     // A `@mock.patch.object(Class, "name")` decorator is kept apart from the
     // body text, and only by name, so any patch decorator withholds the reach.
-    if replaces_owner_name(body, &owner.name)
+    if replaces_owner_name(test, &owner.name)
         || test
             .decorators
             .iter()
@@ -141,11 +158,232 @@ pub(super) fn test_keeps_same_class_reach(
     })
 }
 
-/// Whether the test body may replace the owner's method: a patch helper or
-/// `setattr`/`delattr` with the name in the body, an assignment to
-/// `<anything>.<name>`, or its own `def <name>` (a subclass defined in the
-/// test that overrides the method).
-fn replaces_owner_name(body: &str, name: &str) -> bool {
+/// Whether the test calls the same-class `caller` on a receiver bound to the
+/// owner's class (RIPR-SPEC-0201 slice 2 rule 3, #18340 review): `Parser(...)`
+/// for `__init__`; otherwise `Parser(...).caller(`, `Parser.caller(` or
+/// `p.caller(` where every binding of `p` in the test body is a construction
+/// of the class. A separate mention of the class beside `Other().caller()`
+/// does not count. A protocol-dunder caller keeps its own relation (#13776).
+fn calls_caller_on_owner_class(test: &PythonTest, owner: &PythonOwner, caller: &str) -> bool {
+    let method = caller.rsplit('.').next().unwrap_or(caller);
+    if method == "__init__" {
+        return super::test_constructs_class(test, owner, &owner.class_path);
+    }
+    if is_dunder(method) {
+        return true;
+    }
+    let spellings = class_spellings(test, owner);
+    if spellings.is_empty() {
+        return false;
+    }
+    let body = test.body_text.as_str();
+    let Some((_, statements)) = super::super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return false;
+    };
+    let mut bindings: Vec<(String, bool)> = Vec::new();
+    collect_name_bindings(&statements, &spellings, &mut bindings);
+    let receivers: Vec<&str> = bindings
+        .iter()
+        .filter(|(name, _)| {
+            bindings
+                .iter()
+                .filter(|(other, _)| other == name)
+                .all(|(_, constructs)| *constructs)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let call = format!(".{method}(");
+    body.match_indices(&call).any(|(at, _)| {
+        let before = &body[..at];
+        // `Parser(...).parse(`: the receiver is a construction of the class.
+        if let Some(open) = matching_open_paren(before) {
+            let callee = trailing_dotted_name(&before[..open]);
+            return spellings.iter().any(|spelling| spelling == callee);
+        }
+        let receiver = trailing_dotted_name(before);
+        spellings.iter().any(|spelling| spelling == receiver) || receivers.contains(&receiver)
+    })
+}
+
+/// The test-local spellings of the owner's class: the imported name or its
+/// alias (`Parser`, `P`), or `<module alias>.<class>` for a module import.
+fn class_spellings(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    let class = owner.class_path.as_str();
+    let (top, nested) = class
+        .split_once('.')
+        .map_or((class, ""), |(top, _)| (top, &class[top.len()..]));
+    let mut spellings = Vec::new();
+    for import in &test.imports {
+        if super::imports_owner_class(import, owner, top) {
+            let local = if import.imported == "*" {
+                top
+            } else {
+                import.alias.as_str()
+            };
+            spellings.push(format!("{local}{nested}"));
+        } else if super::imports_owner_module(import, owner) {
+            spellings.push(format!("{}.{class}", import.alias));
+        }
+    }
+    spellings.retain(|spelling| !spelling.is_empty());
+    spellings
+}
+
+/// Every name the statements bind by `=`, `:` annotation with a value, or
+/// `with ... as name`, with whether that binding is a construction of one of
+/// `spellings`. Other binding forms (`for`, augmented assignment, tuple
+/// targets) record a non-construction.
+fn collect_name_bindings(statements: &[Stmt], spellings: &[String], out: &mut Vec<(String, bool)>) {
+    let constructs = |value: &Expr| match value {
+        Expr::Call(call) => {
+            dotted_expr(&call.func).is_some_and(|callee| spellings.contains(&callee))
+        }
+        _ => false,
+    };
+    for statement in statements {
+        match statement {
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    record_target(target, constructs(&assign.value), out);
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                let built = assign.value.as_deref().is_some_and(constructs);
+                record_target(&assign.target, built, out);
+            }
+            Stmt::AugAssign(assign) => record_target(&assign.target, false, out),
+            Stmt::For(stmt) => {
+                record_target(&stmt.target, false, out);
+                collect_name_bindings(&stmt.body, spellings, out);
+                collect_name_bindings(&stmt.orelse, spellings, out);
+            }
+            Stmt::AsyncFor(stmt) => {
+                record_target(&stmt.target, false, out);
+                collect_name_bindings(&stmt.body, spellings, out);
+                collect_name_bindings(&stmt.orelse, spellings, out);
+            }
+            Stmt::With(stmt) => {
+                for item in &stmt.items {
+                    if let Some(var) = &item.optional_vars {
+                        record_target(var, constructs(&item.context_expr), out);
+                    }
+                }
+                collect_name_bindings(&stmt.body, spellings, out);
+            }
+            Stmt::AsyncWith(stmt) => {
+                for item in &stmt.items {
+                    if let Some(var) = &item.optional_vars {
+                        record_target(var, constructs(&item.context_expr), out);
+                    }
+                }
+                collect_name_bindings(&stmt.body, spellings, out);
+            }
+            Stmt::If(stmt) => {
+                collect_name_bindings(&stmt.body, spellings, out);
+                collect_name_bindings(&stmt.orelse, spellings, out);
+            }
+            Stmt::While(stmt) => {
+                collect_name_bindings(&stmt.body, spellings, out);
+                collect_name_bindings(&stmt.orelse, spellings, out);
+            }
+            Stmt::Try(stmt) => {
+                collect_name_bindings(&stmt.body, spellings, out);
+                for handler in &stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    collect_name_bindings(&handler.body, spellings, out);
+                }
+                collect_name_bindings(&stmt.orelse, spellings, out);
+                collect_name_bindings(&stmt.finalbody, spellings, out);
+            }
+            Stmt::TryStar(stmt) => {
+                collect_name_bindings(&stmt.body, spellings, out);
+                for handler in &stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    collect_name_bindings(&handler.body, spellings, out);
+                }
+                collect_name_bindings(&stmt.orelse, spellings, out);
+                collect_name_bindings(&stmt.finalbody, spellings, out);
+            }
+            Stmt::Match(stmt) => {
+                for case in &stmt.cases {
+                    collect_name_bindings(&case.body, spellings, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn record_target(target: &Expr, constructs: bool, out: &mut Vec<(String, bool)>) {
+    match target {
+        Expr::Name(name) => out.push((name.id.to_string(), constructs)),
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                record_target(element, false, out);
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                record_target(element, false, out);
+            }
+        }
+        Expr::Starred(starred) => record_target(&starred.value, false, out),
+        _ => {}
+    }
+}
+
+/// `a.b.c` for a name or attribute chain, else `None`.
+fn dotted_expr(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => {
+            dotted_expr(&attribute.value).map(|base| format!("{base}.{}", attribute.attr))
+        }
+        _ => None,
+    }
+}
+
+/// The dotted name (`p`, `pkg.Parser`) that ends `text`, or empty.
+fn trailing_dotted_name(text: &str) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == '.')
+        .last()
+        .map_or(text.len(), |(i, _)| i);
+    text[start..].trim_start_matches('.')
+}
+
+/// When `text` ends with `)`, the byte offset of its matching `(`.
+fn matching_open_paren(text: &str) -> Option<usize> {
+    if !text.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether the test may replace the owner's method: a patch helper or
+/// `setattr`/`delattr` with the name in the body, an assignment whose target
+/// (plain, annotated, augmented or inside a tuple/list/starred target) is an
+/// attribute named `name`, or its own `def <name>` (a subclass defined in the
+/// test that overrides the method). A body that does not parse is read as
+/// replacing it.
+fn replaces_owner_name(test: &PythonTest, name: &str) -> bool {
+    let body = test.body_text.as_str();
     if !contains_word(body, name) {
         return false;
     }
@@ -158,15 +396,88 @@ fn replaces_owner_name(body: &str, name: &str) -> bool {
     if body.contains(&format!("def {name}(")) {
         return true;
     }
-    let attribute = format!(".{name}");
-    body.match_indices(&attribute).any(|(idx, _)| {
-        let after = &body[idx + attribute.len()..];
-        if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
-            return false;
+    let Some((_, statements)) = super::super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return true;
+    };
+    assigns_attribute(&statements, name)
+}
+
+fn assigns_attribute(statements: &[Stmt], name: &str) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Assign(assign) => assign
+            .targets
+            .iter()
+            .any(|target| target_is_attribute(target, name)),
+        Stmt::AnnAssign(assign) => target_is_attribute(&assign.target, name),
+        Stmt::AugAssign(assign) => target_is_attribute(&assign.target, name),
+        Stmt::For(stmt) => {
+            target_is_attribute(&stmt.target, name)
+                || assigns_attribute(&stmt.body, name)
+                || assigns_attribute(&stmt.orelse, name)
         }
-        let rest = after.trim_start();
-        rest.starts_with('=') && !rest.starts_with("==")
+        Stmt::AsyncFor(stmt) => {
+            target_is_attribute(&stmt.target, name)
+                || assigns_attribute(&stmt.body, name)
+                || assigns_attribute(&stmt.orelse, name)
+        }
+        Stmt::With(stmt) => {
+            stmt.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .is_some_and(|var| target_is_attribute(var, name))
+            }) || assigns_attribute(&stmt.body, name)
+        }
+        Stmt::AsyncWith(stmt) => {
+            stmt.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .is_some_and(|var| target_is_attribute(var, name))
+            }) || assigns_attribute(&stmt.body, name)
+        }
+        Stmt::If(stmt) => {
+            assigns_attribute(&stmt.body, name) || assigns_attribute(&stmt.orelse, name)
+        }
+        Stmt::While(stmt) => {
+            assigns_attribute(&stmt.body, name) || assigns_attribute(&stmt.orelse, name)
+        }
+        Stmt::Try(stmt) => {
+            assigns_attribute(&stmt.body, name)
+                || stmt.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    assigns_attribute(&handler.body, name)
+                })
+                || assigns_attribute(&stmt.orelse, name)
+                || assigns_attribute(&stmt.finalbody, name)
+        }
+        Stmt::TryStar(stmt) => {
+            assigns_attribute(&stmt.body, name)
+                || stmt.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    assigns_attribute(&handler.body, name)
+                })
+                || assigns_attribute(&stmt.orelse, name)
+                || assigns_attribute(&stmt.finalbody, name)
+        }
+        Stmt::Match(stmt) => stmt
+            .cases
+            .iter()
+            .any(|case| assigns_attribute(&case.body, name)),
+        Stmt::FunctionDef(function) => assigns_attribute(&function.body, name),
+        Stmt::AsyncFunctionDef(function) => assigns_attribute(&function.body, name),
+        Stmt::ClassDef(class) => assigns_attribute(&class.body, name),
+        _ => false,
     })
+}
+
+fn target_is_attribute(target: &Expr, name: &str) -> bool {
+    match target {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == name,
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|e| target_is_attribute(e, name)),
+        Expr::List(list) => list.elts.iter().any(|e| target_is_attribute(e, name)),
+        Expr::Starred(starred) => target_is_attribute(&starred.value, name),
+        _ => false,
+    }
 }
 
 fn contains_word(text: &str, word: &str) -> bool {

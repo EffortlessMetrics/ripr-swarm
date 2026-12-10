@@ -599,7 +599,12 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         // namesake caller on another class or a subclass that overrides the
         // owner, and must not patch the owner away.
         found.retain(|candidate| {
-            same_class_callers::test_keeps_same_class_reach(candidate.candidate.test, owner, owners)
+            same_class_callers::test_keeps_same_class_reach(
+                candidate.candidate.test,
+                owner,
+                owners,
+                &candidate.caller,
+            )
         });
     }
     if dunder_module_helper {
