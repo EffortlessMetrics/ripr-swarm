@@ -809,24 +809,26 @@ download), see
 
 | Setting | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `ripr.check.mode` | enum: `instant` \| `draft` \| `fast` \| `deep` \| `ready` | `draft` | Editor-side analysis mode. Forwarded as `initializationOptions.checkMode` and the `workspace/configuration` pull only when set in a VS Code settings layer; otherwise `ripr.toml` `analysis.mode` applies. |
+| `ripr.check.mode` | enum: `inherit` \| `instant` \| `draft` \| `fast` \| `deep` \| `ready` | `inherit` | Editor-side analysis mode. Forwarded as `initializationOptions.checkMode` and the `workspace/configuration` pull only when a VS Code settings layer holds a concrete value; `inherit` or unset uses `ripr.toml` `analysis.mode`, otherwise `draft`. |
 | `ripr.baseRef` | string | `""` | Git base ref used by editor diagnostics and the context commands. Forwarded as `initializationOptions.baseRef`; empty resolves the repository default branch like `ripr check`, and the context commands omit `--base`. |
-| `ripr.includeUnchangedTests` | boolean | `true` | Include unchanged tests as static evidence. Forwarded as `initializationOptions.includeUnchangedTests` and the `workspace/configuration` pull only when set in a VS Code settings layer; otherwise `ripr.toml` `analysis.include_unchanged_tests` applies. |
-| `ripr.seamDiagnostics` | boolean | `true` | Enable saved-workspace repository seam diagnostics in addition to diff-derived findings. Forwarded as `initializationOptions.seamDiagnostics` only when set in a VS Code settings layer; otherwise `ripr.toml` `lsp.seam_diagnostics` applies. |
-| `ripr.diagnosticProfile` | enum: `actionable` \| `full` | `actionable` | Select the bounded actionable or audit/debug diagnostic projection. Forwarded as `initializationOptions.diagnosticProfile` only when set in a VS Code settings layer; otherwise `ripr.toml` `lsp.diagnostic_profile` applies. |
+| `ripr.includeUnchangedTests` | `inherit` \| `true` \| `false` | `inherit` | Include unchanged tests as static evidence. Forwarded as `initializationOptions.includeUnchangedTests` and the `workspace/configuration` pull only when a VS Code settings layer holds `true` or `false`; `inherit` or unset uses `ripr.toml` `analysis.include_unchanged_tests`, otherwise `true`. |
+| `ripr.seamDiagnostics` | `inherit` \| `true` \| `false` | `inherit` | Enable saved-workspace repository seam diagnostics in addition to diff-derived findings. Forwarded as `initializationOptions.seamDiagnostics` only when a VS Code settings layer holds `true` or `false`; `inherit` or unset uses `ripr.toml` `lsp.seam_diagnostics`, otherwise `true`. |
+| `ripr.diagnosticProfile` | enum: `inherit` \| `actionable` \| `full` | `inherit` | Select the bounded actionable or audit/debug diagnostic projection. Forwarded as `initializationOptions.diagnosticProfile` only when a VS Code settings layer holds a concrete value; `inherit` or unset uses `ripr.toml` `lsp.diagnostic_profile`, otherwise `actionable`. |
 | `ripr.gitTimeoutMs` | number | `30000` | Cooperative per-invocation git deadline for the server refresh path. Served to the server through the `workspace/configuration` pull; an exceeded deadline commits a limited snapshot naming `git_invocation_timeout`. |
 | `ripr.refreshDeadlineMs` | number | `600000` | Physical deadline for one whole server refresh analysis attempt. Served to the server through the `workspace/configuration` pull; an exceeded deadline drops the attempt fail-closed with the named `deadline_exceeded` outcome (no limited snapshot is committed). |
 
-The editor default matches the CLI and direct LSP missing-config default:
-`draft`.
+With neither an editor value nor a `ripr.toml` value, the editor uses the CLI
+and direct LSP missing-config defaults, for example `draft` for the mode.
 
-The four settings forwarded "only when set" (`ripr.check.mode`,
+The four settings that `ripr.toml` can decide (`ripr.check.mode`,
 `ripr.includeUnchangedTests`, `ripr.seamDiagnostics`,
-`ripr.diagnosticProfile`) have one consequence in the Settings editor: choosing
-the value shown as the default there removes the setting instead of saving it,
-so the `ripr.toml` value applies. To hold the default value against a different
-`ripr.toml` value, write it in `settings.json`, for example
-`"ripr.check.mode": "draft"` (#15930).
+`ripr.diagnosticProfile`) default to `inherit`. The Settings editor removes a
+setting when you pick its default, so a concrete default such as `draft` could
+not be held against a different `ripr.toml` value. With `inherit` as the
+default, every concrete value is saved when picked, and Reset Setting returns
+to the `ripr.toml` value (#15930). Existing `true`, `false` and named values in
+`settings.json` keep their meaning. `inherit` in a narrower layer, such as a
+workspace, uses `ripr.toml` even when your user settings hold a value.
 
 ### Diagnostics
 

@@ -13,7 +13,7 @@ import {
   readFirstPrPacketStatus,
   validatedAgentLoopCommand
 } from '../../src/client';
-import { explicitSetting, getConfig } from '../../src/config';
+import { explicitSetting, getConfig, INHERIT_SETTING_VALUE } from '../../src/config';
 import { configurationChangeRequiresRestart } from '../../src/extension';
 import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
 import {
@@ -343,12 +343,30 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('defaults-first check mode is draft', () => {
+  test('settings ripr.toml can decide default to inherit and offer every concrete value', () => {
+    // The Settings editor removes a key, instead of saving it, when the
+    // selection equals the manifest default (settingsEditor2 compares
+    // `inspected.defaultValue === value`). Each key therefore defaults to the
+    // `inherit` member, and every concrete value stays selectable and distinct
+    // from it, so any value can be held against an opposing ripr.toml (#15930).
     const config = vscode.workspace.getConfiguration('ripr');
-    assert.strictEqual(config.inspect('check.mode')?.defaultValue, 'draft');
-    assert.strictEqual(config.inspect('includeUnchangedTests')?.defaultValue, true);
-    assert.strictEqual(config.inspect('seamDiagnostics')?.defaultValue, true);
-    assert.strictEqual(config.inspect('diagnosticProfile')?.defaultValue, 'actionable');
+    const manifest = vscode.extensions.getExtension('EffortlessMetrics.ripr')?.packageJSON as {
+      contributes: { configuration: { properties: Record<string, { enum?: unknown[]; default?: unknown }> } };
+    };
+    const concreteValues: Record<string, unknown[]> = {
+      'check.mode': ['instant', 'draft', 'fast', 'deep', 'ready'],
+      includeUnchangedTests: [true, false],
+      seamDiagnostics: [true, false],
+      diagnosticProfile: ['actionable', 'full']
+    };
+    for (const [section, values] of Object.entries(concreteValues)) {
+      assert.strictEqual(config.inspect(section)?.defaultValue, INHERIT_SETTING_VALUE, section);
+      const contributed = manifest.contributes.configuration.properties[`ripr.${section}`];
+      assert.deepStrictEqual(contributed.enum, [INHERIT_SETTING_VALUE, ...values], section);
+      for (const value of values) {
+        assert.notStrictEqual(value, contributed.default, `${section} ${String(value)}`);
+      }
+    }
   });
 
   test('forwards seam diagnostic settings through LSP initialization options', async () => {
@@ -475,10 +493,15 @@ suite('Extension Smoke', () => {
       assert.strictEqual(pulled().includeUnchangedTests, inspect()?.globalValue);
       assert.strictEqual('includeUnchangedTests' in pulled(), inspect()?.globalValue !== undefined);
       const mode = vscode.workspace.getConfiguration('ripr', uri).inspect<string>('check.mode');
-      assert.strictEqual(
-        pulled().checkMode,
-        mode?.workspaceFolderValue ?? mode?.workspaceValue ?? mode?.globalValue
-      );
+      const heldMode = mode?.workspaceFolderValue ?? mode?.workspaceValue ?? mode?.globalValue;
+      assert.strictEqual(pulled().checkMode, heldMode === INHERIT_SETTING_VALUE ? undefined : heldMode);
+
+      // `inherit` written in a settings layer means the same as unset, and it
+      // shadows a broader concrete value instead of forwarding it (#15930).
+      await update(INHERIT_SETTING_VALUE);
+      assert.strictEqual(inspect()?.workspaceValue, INHERIT_SETTING_VALUE);
+      assert.strictEqual(getConfig(uri).includeUnchangedTests, undefined);
+      assert.strictEqual('includeUnchangedTests' in pulled(), false);
     } finally {
       await update(previous);
     }
@@ -503,6 +526,27 @@ suite('Extension Smoke', () => {
     assert.strictEqual(
       explicitSetting<boolean>(
         fakeConfig({ defaultValue: true, workspaceValue: false, workspaceFolderValue: true }),
+        'seamDiagnostics'
+      ),
+      true
+    );
+
+    // The manifest default `inherit` is never a user value: in any layer it
+    // leaves the key to ripr.toml, and the most specific layer still wins.
+    assert.strictEqual(
+      explicitSetting<boolean>(fakeConfig({ defaultValue: INHERIT_SETTING_VALUE }), 'seamDiagnostics'),
+      undefined
+    );
+    assert.strictEqual(
+      explicitSetting<boolean>(
+        fakeConfig({ defaultValue: INHERIT_SETTING_VALUE, globalValue: false, workspaceValue: INHERIT_SETTING_VALUE }),
+        'seamDiagnostics'
+      ),
+      undefined
+    );
+    assert.strictEqual(
+      explicitSetting<boolean>(
+        fakeConfig({ defaultValue: INHERIT_SETTING_VALUE, globalValue: INHERIT_SETTING_VALUE, workspaceValue: true }),
         'seamDiagnostics'
       ),
       true
@@ -577,7 +621,7 @@ suite('Extension Smoke', () => {
     const rootArg = serverShellArg(displayRoot);
     const anchored = (artifact: string) => serverShellArg(`${displayRoot}/${artifact}`);
     const config = vscode.workspace.getConfiguration('ripr', uri);
-    const previousProfile = config.get<'actionable' | 'full'>('diagnosticProfile', 'actionable');
+    const previousProfile = config.inspect<'actionable' | 'full'>('diagnosticProfile')?.workspaceValue;
     try {
       await updateDiagnosticProfile(config, 'full');
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -737,7 +781,7 @@ suite('Extension Smoke', () => {
 
     const uri = workspaceFileUri('src/lib.rs');
     const config = vscode.workspace.getConfiguration('ripr', uri);
-    const previousProfile = config.get<'actionable' | 'full'>('diagnosticProfile', 'actionable');
+    const previousProfile = config.inspect<'actionable' | 'full'>('diagnosticProfile')?.workspaceValue;
     try {
       await updateDiagnosticProfile(config, 'full');
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -820,7 +864,7 @@ suite('Extension Smoke', () => {
     const uri = workspaceFileUri('src/lib.rs');
     const config = vscode.workspace.getConfiguration('ripr', uri);
     const transitionTimeoutMs = 120000;
-    const previousProfile = config.get<'actionable' | 'full'>('diagnosticProfile', 'actionable');
+    const previousProfile = config.inspect<'actionable' | 'full'>('diagnosticProfile')?.workspaceValue;
     try {
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
       const document = await vscode.workspace.openTextDocument(uri);
@@ -1012,7 +1056,7 @@ suite('Extension Smoke', () => {
 
     const uri = workspaceFileUri('src/pricing.ts');
     const config = vscode.workspace.getConfiguration('ripr', uri);
-    const previousProfile = config.get<'actionable' | 'full'>('diagnosticProfile', 'actionable');
+    const previousProfile = config.inspect<'actionable' | 'full'>('diagnosticProfile')?.workspaceValue;
     try {
       await cleanupEditorGapSmokeFiles();
       await writeEditorGapSmokeFiles();
@@ -7476,7 +7520,7 @@ async function configureTestServer(): Promise<void> {
 
 async function updateDiagnosticProfile(
   config: vscode.WorkspaceConfiguration,
-  profile: 'actionable' | 'full'
+  profile: 'actionable' | 'full' | undefined
 ): Promise<void> {
   await config.update('diagnosticProfile', profile, vscode.ConfigurationTarget.Workspace);
   // Let the language client deliver workspace/didChangeConfiguration before

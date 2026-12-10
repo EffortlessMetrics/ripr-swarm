@@ -218,18 +218,22 @@ separate supply-chain boundary.
   `https://` folder address skips the managed download, and the
   unavailable-server message names the setting and what is wrong with it.
 - `ripr.check.mode`: preferred editor check mode for LSP diagnostics and
-  context commands. Defaults to `draft`.
+  context commands. Defaults to `inherit`: `ripr.toml` `[analysis]` `mode`,
+  otherwise `draft`.
 - `ripr.baseRef`: Git base ref used by LSP diagnostics and context commands.
   Empty by default, which resolves the repository's default branch like
   `ripr check`: `origin/HEAD`, then `origin/main`, `origin/master`, `main`,
   `master`. If none resolves, the status bar asks you to set this to the branch
   to compare against.
 - `ripr.includeUnchangedTests`: include unchanged tests as static evidence.
-  Defaults to `true`.
+  Defaults to `inherit`: `ripr.toml` `[analysis]`
+  `include_unchanged_tests`, otherwise `true`.
 - `ripr.seamDiagnostics`: publish repository seam diagnostics in addition to
-  diff-derived findings. Defaults to `true`.
-- `ripr.diagnosticProfile`: `actionable` (default) publishes only
-  producer-backed bounded routes; `full` keeps audit and debug visibility.
+  diff-derived findings. Defaults to `inherit`: `ripr.toml` `[lsp]`
+  `seam_diagnostics`, otherwise `true`.
+- `ripr.diagnosticProfile`: `actionable` publishes only producer-backed bounded
+  routes; `full` keeps audit and debug visibility. Defaults to `inherit`:
+  `ripr.toml` `[lsp]` `diagnostic_profile`, otherwise `actionable`.
 - `ripr.gitTimeoutMs`: deadline for each git invocation in the server's refresh
   path. Defaults to `30000`.
 - `ripr.refreshDeadlineMs`: deadline for one whole refresh attempt; an attempt
@@ -242,8 +246,10 @@ The extension passes `ripr.baseRef`, `ripr.check.mode`,
 serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
 `workspace/configuration`. `ripr.check.mode`, `ripr.includeUnchangedTests`,
 `ripr.seamDiagnostics` and `ripr.diagnosticProfile` are forwarded only when a
-user, workspace or folder setting sets them, so `ripr.toml` `[analysis]` and
-`[lsp]` values apply when they are unset. Changing
+user, workspace or folder setting holds a concrete value, so `ripr.toml`
+`[analysis]` and `[lsp]` values apply when they are unset or `inherit`.
+`inherit` is their default, so every concrete value, including the built-in
+one, can be picked in the Settings editor and held against `ripr.toml`. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
 the client so the next diagnostic refresh uses the new configuration.
 `ripr.trace.server` applies live. The server re-reads the other keys without a

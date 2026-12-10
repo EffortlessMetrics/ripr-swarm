@@ -12,9 +12,10 @@ export interface RiprConfig {
   serverVersion: string;
   downloadBaseUrl: string;
   baseRef: string;
-  // Undefined unless the user set the VS Code setting, so `ripr.toml`
+  // Undefined unless a settings layer holds a concrete value, so `ripr.toml`
   // `[analysis]` and `[lsp]` values still apply. Forwarding the manifest
-  // default made the server treat it as an explicit override (#4717, #15897).
+  // default made the server treat it as an explicit override (#4717, #15897);
+  // the manifest default is `inherit`, which is never forwarded (#15930).
   checkMode: CheckMode | undefined;
   includeUnchangedTests: boolean | undefined;
   seamDiagnostics: boolean | undefined;
@@ -46,9 +47,20 @@ export function getConfig(resource?: vscode.Uri): RiprConfig {
 }
 
 /**
- * Returns a setting only when some settings layer sets it explicitly.
+ * The manifest default of the four settings that `ripr.toml` can decide:
+ * "use the `ripr.toml` value". It must differ from every concrete value
+ * because the VS Code Settings editor removes a key, rather than saving it,
+ * when the selection equals the manifest default. A concrete default made that
+ * value impossible to hold against an opposing `ripr.toml` (#15930).
+ */
+export const INHERIT_SETTING_VALUE = 'inherit';
+
+/**
+ * Returns a setting only when some settings layer sets it to a concrete value.
  * `WorkspaceConfiguration.get` falls back to the package.json default, which
- * the server cannot tell apart from a user choice.
+ * the server cannot tell apart from a user choice. The most specific layer
+ * wins; when that layer says `inherit`, `ripr.toml` decides, even if a broader
+ * layer holds a concrete value.
  */
 export function explicitSetting<T>(
   config: vscode.WorkspaceConfiguration,
@@ -58,12 +70,12 @@ export function explicitSetting<T>(
   if (!inspected) {
     return undefined;
   }
-  return (
+  const value =
     inspected.workspaceFolderLanguageValue ??
     inspected.workspaceLanguageValue ??
     inspected.globalLanguageValue ??
     inspected.workspaceFolderValue ??
     inspected.workspaceValue ??
-    inspected.globalValue
-  );
+    inspected.globalValue;
+  return (value as unknown) === INHERIT_SETTING_VALUE ? undefined : value;
 }

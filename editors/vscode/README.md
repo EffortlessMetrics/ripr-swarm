@@ -125,11 +125,11 @@ with the defaults.
 | `ripr.server.autoDownload` | Download a matching server when needed. | `true` |
 | `ripr.server.version` | Pin a server version. | Empty; match the extension |
 | `ripr.server.downloadBaseUrl` | Use an internal download mirror. | Built-in release location |
-| `ripr.check.mode` | Choose editor analysis mode. | `draft` |
+| `ripr.check.mode` | Choose editor analysis mode. | `inherit`: `ripr.toml`, otherwise `draft` |
 | `ripr.baseRef` | Select the Git comparison base. Empty resolves the repository default branch; set it when that fails. | `""` |
-| `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `true` |
-| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `true` |
-| `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `actionable` |
+| `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `inherit`: `ripr.toml`, otherwise `true` |
+| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `inherit`: `ripr.toml`, otherwise `true` |
+| `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `inherit`: `ripr.toml`, otherwise `actionable` |
 | `ripr.gitTimeoutMs` | Bound each Git invocation. | `30000` |
 | `ripr.refreshDeadlineMs` | Bound one refresh attempt. | `600000` |
 | `ripr.trace.server` | Configure language-server tracing. | See extension settings |
