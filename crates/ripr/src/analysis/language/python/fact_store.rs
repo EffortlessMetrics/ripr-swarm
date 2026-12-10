@@ -97,7 +97,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
+/// `36`: tests record the module's instance globals and plain subclasses, and
+/// a classmethod records whether it returns only `cls(...)` (#18811); `35`
+/// entries lack them, so a repair card for a method run on such a receiver
+/// would stay withheld.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "36";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

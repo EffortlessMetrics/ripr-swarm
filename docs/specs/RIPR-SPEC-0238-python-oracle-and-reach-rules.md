@@ -734,7 +734,16 @@ Relations, first match wins (rank, oracle-eligible):
   A suggested repair on a method also requires evidence that the test calls
   the changed owner's method on its class or a bound instance. A same-named
   call can remain a related row without supplying a runnable repair target
-  (#11058).
+  (#11058). For that repair start only, the receiver may also be a declared
+  or derived binding: a local annotated once with the class
+  (`t: Target = ...`), a module global bound once to a construction of it
+  (`SUBJECT = Target()`), an instance of a module class whose only base is
+  the class and that does not define the method, or an instance built by a
+  classmethod of the class whose every return is `cls(...)`. Each name must
+  be bound once and not shadowed by the test. These bindings are not
+  evidence for an `exposed` classification, which keeps its narrower
+  receiver rule. An unannotated factory, a loop element and a classmethod
+  of another class or with another return stay unbound (#18811).
 - R2: `import_alias_call` (4, eligible): `from M import name as alias`
   then `alias(`, a module import that reaches the owner module then
   `alias.name(`, or a submodule receiver by full dotted path;

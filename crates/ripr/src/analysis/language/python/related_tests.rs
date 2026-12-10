@@ -19,11 +19,14 @@ mod bound_receiver_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod repair_receiver_tests;
+#[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
 mod project_names;
+mod repair_receiver;
 mod route_response;
 mod route_response_bindings;
 mod test_local_shadow;
@@ -1244,7 +1247,9 @@ pub(super) fn python_repair_placement_on(
         // A textual method call can relate an entirely different receiver to the
         // change. Keep that evidence row, but choose a runnable repair only if
         // the test calls this owner's method. Protocol and constructor relations
-        // have their own identity checks.
+        // have their own identity checks. Declared and derived receivers may
+        // start a repair here that they could not support as `exposed`
+        // evidence (`repair_receiver.rs`, #18811).
         .filter(|candidate| {
             let Some(owner) = method_owner.filter(|_| {
                 matches!(
@@ -1258,7 +1263,12 @@ pub(super) fn python_repair_placement_on(
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(class, method)| {
-                    test_calls_method_on_bound_receiver(candidate.test, owner, class, method)
+                    repair_receiver::test_calls_method_on_repair_bound_receiver(
+                        candidate.test,
+                        owner,
+                        class,
+                        method,
+                    )
                 })
         })
         .find_map(|candidate| {
