@@ -203,8 +203,12 @@ the old and new comparison differ keeps the credit, and otherwise infection
 reads `infection_unknown`, naming both comparisons. A literal-input baseline
 that shows every asserted call agrees still reads weak. Operands computed
 from locals, a row ripr cannot read in full (a constant or call argument),
-swapped operands (`right >= left`) and method owners keep the existing
-reading; those shapes are not yet decided by rows.
+swapped operands (`right >= left`), method owners and path-qualified calls
+(`mylib::same(1, 2)`) keep the existing reading; those shapes are not yet
+decided by rows. Two limits lean conservative: rstest cases the row reader
+drops (see above) are not counted, and a qualified call is not read as a row,
+so a separating input written that way leaves the reading `infection_unknown`
+rather than credited.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
