@@ -1,0 +1,23 @@
+# Registers the current offline replay/adjudication evidence packet (#3562)
+# under RIPR-SPEC-0092.
+[[extend]]
+id = "RIPR-SPEC-0092"
+tests = [
+  "xtask/src/python_judged_panel_replay.rs::tests::replay_materializes_row_and_runs_real_check_end_to_end",
+  "xtask/src/python_judged_panel_replay.rs::tests::replay_records_typed_mismatch_without_touching_accepted_judgment",
+]
+code = [
+  "xtask/src/python_judged_panel_replay.rs",
+]
+fixtures = [
+  "fixtures/python-judged-pr-panel/diffs/boundary_flip_weak_oracle.diff",
+  "fixtures/python-judged-pr-panel/diffs/direct_boundary_assertion.diff",
+  "fixtures/python-judged-pr-panel/diffs/decorator_indirection_limit.diff",
+  "metrics/python-judged-pr-panel/replay",
+  "metrics/python-judged-pr-panel/adjudications",
+]
+outputs = [
+  "metrics/python-judged-pr-panel/README.md",
+  "metrics/python-judged-pr-panel/report.json",
+  "metrics/python-judged-pr-panel/report.md",
+]

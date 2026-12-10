@@ -139,11 +139,17 @@ threshold as `pass`/`fail`/`not_evaluable` and echoes the policy's own
 rationale and authority; it never selects a threshold from observed results,
 never promotes support, and never writes a tier claim. The historical `n=7`
 is not inherited; the report states its actual achieved denominator
-(currently: 11 selected, 3 replayed, 0 adjudicated — both error rates
-`not_evaluable`). The spec's remaining acceptance criteria (a current
-replayed panel covering all three directions with recorded adjudication, an
-accepted threshold, and a scaled promotion corpus) remain unmet; the status
-stays **proposed**.
+(as of the 2026-12-06 offline evidence packet: 11 selected, 3 replayed, 3
+adjudicated — false_actionable 0/2 and false_exposed 0/2; the eight external
+rows remain typed `not_run` offline). The current replayed panel now covers
+all three directions with recorded two-role adjudication under
+`metrics/python-judged-pr-panel/`. The synthetic diffs now retain the test
+files their row reasons describe, and the direct-boundary seed again matches
+its declared same-boundary-flip subject. The should-limit roles agree on
+`static_unknown` but dispute limitation quality (`imprecise` versus
+`precise`), which the report discloses rather than averaging. The spec's
+remaining acceptance criteria (an accepted threshold and a scaled promotion
+corpus) remain unmet; the status stays **proposed**.
 
 Status note (2026-09-07, #3555 PR C review round): the adjudication and
 report lane hardened — adjudication records publish atomically (staged temp
@@ -492,6 +498,7 @@ Landed with #3555 PR C (adjudication + reports):
 | Adjudication record output | `target/ripr/python-judged-panel/adjudications/<stable_case_slug(case_id)>.json` (`python_judged_panel_adjudication_record` 0.1: echoed must_not_claim/envelope/direction, cited replay record as advisory reference only, per-role judgments with own evidence citations) |
 | Panel report command | `cargo xtask python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]` |
 | Report output | `target/ripr/python-judged-panel/report.{json,md}` (`python_judged_panel_report` 0.1: byte-stable across runs on identical inputs; separate two-error lattice, guarded denominators, per-threshold non-authoritative evaluation when a policy is supplied) |
+| Current offline evidence packet | `metrics/python-judged-pr-panel/{replay,adjudications,report.json,report.md,README.md}` — retained advisory replay/adjudication evidence for the current synthetic rows; replay records are historical provenance and the byte-stable report is the portable review surface |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 
