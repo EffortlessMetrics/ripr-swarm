@@ -94,6 +94,8 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "cat",
         "head",
         "wc",
+        "find",
+        "sleep",
     ] {
         let real = ["/usr/bin", "/bin", "/usr/local/bin"]
             .iter()
@@ -1134,8 +1136,9 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
 }
 
 /// Runs the check with `RIPR_CACHE_DIR` set, as the Action's step env does,
-/// and returns the step's `cache-written` output.
-fn cache_written_after(label: &str, ripr: &str) -> TestResult<String> {
+/// and returns the step's `cache-written` output. `restored` seeds the cache
+/// directory first, dated an hour back, as a fallback-key restore leaves it.
+fn cache_written_after(label: &str, restored: bool, ripr: &str) -> TestResult<String> {
     let root = scratch(label)?;
     let bin = tool_dir(&root)?;
     stand_in(&bin, "ripr", ripr)?;
@@ -1144,6 +1147,16 @@ fn cache_written_after(label: &str, ripr: &str) -> TestResult<String> {
     let output_env = output.to_str().ok_or("path")?.to_string();
     let cache = root.join("ripr-cache");
     let cache_env = cache.to_str().ok_or("path")?.to_string();
+    if restored {
+        let entry = cache.join("repo-file-facts").join("old.json");
+        fs::create_dir_all(entry.parent().ok_or("parent")?)?;
+        fs::write(&entry, "restored")?;
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&entry)?
+            .set_modified(hour_ago)?;
+    }
     let run = check_steps(
         &work,
         &bin,
@@ -1166,27 +1179,42 @@ fn cache_written_after(label: &str, ripr: &str) -> TestResult<String> {
 
 /// #18041: ripr 0.10.0 (the Action's pinned default until 0.11.0 ships)
 /// never writes `RIPR_CACHE_DIR`, so a save step that always ran warned
-/// "Path Validation Error" on every run. The check reports whether ripr
-/// left cache entries, and the save step runs only then.
+/// "Path Validation Error" on every run. The check reports whether this run
+/// wrote a cache file, and the save step runs only then: entries restored
+/// from a fallback key that the check left untouched are not saved again
+/// under the new key.
 #[test]
 fn the_cache_is_saved_only_when_ripr_wrote_one() -> TestResult {
-    assert_eq!(
-        cache_written_after("cache-none", "echo 'no cache support'")?,
-        "false"
-    );
-    assert_eq!(
-        cache_written_after(
-            "cache-written",
-            "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts\" && echo entry > \"$RIPR_CACHE_DIR/repo-file-facts/a.json\""
-        )?,
-        "true"
-    );
-    // An empty directory (a restore that found nothing, then a ripr that
-    // wrote nothing) is not a cache worth saving.
-    assert_eq!(
-        cache_written_after("cache-empty", "mkdir -p \"$RIPR_CACHE_DIR\"")?,
-        "false"
-    );
+    let write = "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts\" && echo entry > \"$RIPR_CACHE_DIR/repo-file-facts/a.json\"";
+    let rewrite = "echo changed > \"$RIPR_CACHE_DIR/repo-file-facts/old.json\"";
+    for (label, restored, ripr, expected) in [
+        ("cache-none", false, "echo 'no cache support'", "false"),
+        ("cache-written", false, write, "true"),
+        // An empty directory is not a cache worth saving.
+        (
+            "cache-empty",
+            false,
+            "mkdir -p \"$RIPR_CACHE_DIR\"",
+            "false",
+        ),
+        // A fallback restore followed by a check that wrote nothing.
+        ("cache-restored-noop", true, "echo 'all hits'", "false"),
+        ("cache-restored-new", true, write, "true"),
+        ("cache-restored-rewrite", true, rewrite, "true"),
+        // A warm run refreshes only its retention marker.
+        (
+            "cache-restored-use-marker",
+            true,
+            "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts/.build-use\" && : > \"$RIPR_CACHE_DIR/repo-file-facts/.build-use/564916a7acf5e690\"",
+            "false",
+        ),
+    ] {
+        assert_eq!(
+            cache_written_after(label, restored, ripr)?,
+            expected,
+            "{label}"
+        );
+    }
 
     let save = ACTION
         .split("- name: Save ripr analysis cache")

@@ -102,7 +102,7 @@ the one remote ref that holds it, then the `Run ripr check` step runs with it:
 - restores ripr's analysis cache under `runner.temp` (`RIPR_CACHE_DIR`) with a
   commit-pinned `actions/cache/restore` when the `cache` input is `true`
   (default), and after a completed check saves it with `actions/cache/save`
-  only when ripr left cache entries and the restore was not an exact hit;
+  only when the check wrote a cache file and the restore was not an exact hit;
 - writes the report to a fresh per-invocation file (output `report`) and the job
   log, a text report also to the job summary, and the exit status to output
   `exit-code`; `ripr check` exit codes are unchanged, so findings stay advisory;
