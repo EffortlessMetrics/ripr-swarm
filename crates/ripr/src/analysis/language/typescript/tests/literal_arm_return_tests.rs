@@ -205,6 +205,42 @@ fn an_undefined_return_is_refused_only_with_a_proven_binding() {
         ),
         None
     );
+    // The catch binding is scoped to its clause: a `return undefined` after
+    // the catch reads the global, so the changed arm is still located.
+    assert!(
+        literal_arm_return(
+            &owner(CAUGHT_THEN_ARMS),
+            17,
+            "    return 'uno';",
+            Some("    return 'one';")
+        )
+        .is_some(),
+        "a return after the catch must not inherit its `undefined` binding"
+    );
+    // A bare `return;` inside the matching catch reads no identifier, so it
+    // stays the global-undefined fallback rather than an unreadable arm.
+    let bare = CAUGHT_THEN_ARMS.replace("void undefined;", "return;");
+    assert!(
+        literal_arm_return(
+            &owner(&bare),
+            17,
+            "    return 'uno';",
+            Some("    return 'one';")
+        )
+        .is_some(),
+        "a bare return inside the catch is not a read of the caught binding"
+    );
+    // The explicit identifier inside that same catch reads the caught value.
+    let explicit = CAUGHT_THEN_ARMS.replace("void undefined;", "return undefined;");
+    assert_eq!(
+        literal_arm_return(
+            &owner(&explicit),
+            17,
+            "    return 'uno';",
+            Some("    return 'one';")
+        ),
+        None
+    );
     // Numeric control: the same shape with numbers still locates the arm.
     let numeric = "export function dir(n: number): number {\n  if (n === 1) {\n    return 7;\n  }\n  return 2;\n}\n";
     assert!(
@@ -269,6 +305,10 @@ fn a_class_method_owner_parses_inside_a_class_wrapper() {
 }
 
 const DIR: &str = "export function dir(n: number): string {\n  switch (n) {\n    case 1:\n      return 'one';\n    case 2:\n      return 'two';\n    default:\n      return 'other';\n  }\n}\n";
+
+/// A catch that binds `undefined`, then two literal arms and a global
+/// `return undefined;` fallback after the catch (#15306 residual).
+const CAUGHT_THEN_ARMS: &str = "export function dir(n: number): string | undefined {\n  try {\n    if (n === 0) throw 'caught';\n  } catch (undefined) {\n    void undefined;\n  }\n  if (n === 1) {\n    return 'uno';\n  }\n  if (n === 2) {\n    return 'two';\n  }\n  return undefined;\n}\n";
 
 /// Runs the TypeScript adapter on one changed line of `src/dir.ts` with one
 /// test file, returning the finding on that line.
@@ -896,5 +936,43 @@ fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), Stri
             finding.missing
         );
     }
+    Ok(())
+}
+
+/// #15306 residual: a catch binding `undefined` no longer turns the rule off
+/// for the whole owner. With the binding only read inside its catch, the
+/// input-2 assertion earns no credit for the changed `n === 1` arm; a
+/// `return undefined` inside the catch still keeps the existing verdict.
+#[test]
+fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), String> {
+    let base = CAUGHT_THEN_ARMS.replace("'uno'", "'one'");
+    let test = vitest("    expect(dir(2)).toBe('two');\n");
+    let after = finding_at(
+        "arm-after-catch",
+        &base,
+        8,
+        "    return 'one';",
+        "    return 'uno';",
+        &test,
+    )?;
+    assert_eq!(after.class, ExposureClass::InfectionUnknown);
+    assert!(
+        after
+            .missing
+            .iter()
+            .any(|line| line.contains("expect other arms' results (`'two'`)")),
+        "{:?}",
+        after.missing
+    );
+    let bound = base.replace("void undefined;", "return undefined;");
+    let inside = finding_at(
+        "arm-catch-bound",
+        &bound,
+        8,
+        "    return 'one';",
+        "    return 'uno';",
+        &test,
+    )?;
+    assert_eq!(inside.class, ExposureClass::Exposed);
     Ok(())
 }

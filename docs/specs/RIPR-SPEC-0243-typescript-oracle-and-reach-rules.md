@@ -3869,7 +3869,11 @@ keys); do not take the next number.
   line (an arrow after `export const dir =` starts one line later), and the
   text must hold the changed line there. Argument slots skip commas inside comments; an unterminated comment
   or string leaves them unreadable. A `return undefined` with an `undefined`
-  binding in scope, and a BigInt literal (`5n !== 5`), are refused.
+  binding in scope, and a BigInt literal (`5n !== 5`), are refused. A catch
+  parameter that binds `undefined` is in scope only inside its own clause: an
+  explicit `return undefined` there is refused, while a bare `return;` there
+  and a `return undefined` after the clause read the global and keep the rule
+  (`a_catch_bound_undefined_withholds_only_inside_its_clause`).
   When every strong assertion on a direct owner call expects another arm's
   readable literal, the change is not observed: the existing literal-return reading makes it
   `infection_unknown`, with a line naming the unpinned arm result.
