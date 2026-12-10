@@ -917,8 +917,13 @@ fn fix_instruction_label(
         // this state, which keeps repair actions fail-closed. Only a finding
         // that names a static limit is one; calling the rest a "static
         // limitation" contradicted the fix site and related tests the same
-        // hover lists (#17414, a Python weakly_exposed finding).
-        FixInstructionState::StaticLimitation if finding.static_limit_kind.is_some() => {
+        // hover lists (#17414, a Python weakly_exposed finding). A finding
+        // that is not a candidate edit target (base-side or unresolved
+        // source) keeps the limitation label: pointing it at related tests
+        // would offer a repair route the other surfaces withhold (#11821).
+        FixInstructionState::StaticLimitation
+            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
+        {
             "static limitation — no bounded repair instruction available"
         }
         FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
