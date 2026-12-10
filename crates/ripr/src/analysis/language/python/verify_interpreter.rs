@@ -170,7 +170,7 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
                     line.strip_prefix(SUGGESTED)
                         .is_some_and(|cmd| cmd.starts_with(PATH_PYTEST))
                 })
-                && crate::output::markdown::confined_nested_directory(root, dir).is_some()
+                && crate::analysis::confined_path::confined_nested_directory(root, dir).is_some()
                 && !finding
                     .evidence
                     .iter()

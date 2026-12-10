@@ -554,30 +554,7 @@ fn confined_typescript_package_directory(
     confined_nested_directory(workspace_root, &rel)
 }
 
-pub(crate) fn confined_nested_directory(
-    workspace_root: &std::path::Path,
-    rel: &str,
-) -> Option<std::path::PathBuf> {
-    use std::path::Component;
-    if rel == "." {
-        return None;
-    }
-    let rel_path = std::path::Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        return None;
-    }
-    let joined = workspace_root.join(rel_path);
-    let workspace = workspace_root.canonicalize().ok()?;
-    let resolved = joined.canonicalize().ok()?;
-    if !resolved.is_dir() || !resolved.starts_with(&workspace) {
-        return None;
-    }
-    Some(resolved)
-}
+pub(crate) use crate::analysis::confined_path::confined_nested_directory;
 
 /// True when a Python record names a nonblank `verify_cwd` (and no TypeScript
 /// package root) that does not resolve to a directory under `workspace_root`.

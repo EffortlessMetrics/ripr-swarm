@@ -5,11 +5,12 @@ mod classification_properties;
 mod classifier;
 mod classify;
 pub(crate) mod committed_source;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) mod confined_path;
 pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
