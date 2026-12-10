@@ -166,27 +166,54 @@ Test admission:
 
 | Surface | Contract |
 | --- | --- |
-| `func TestXxx(t *testing.T)` in `*_test.go` | Ordinary test. `Xxx` must not start with a lowercase letter. The `testing` import is resolved through its local alias, for example `import tt "testing"` with a `*tt.T` parameter |
-| `t.Run("name", func(t *testing.T) {...})` | Subtest identity `Parent/name`. Literal names only; spaces become `_` as `go test -run` sees them. A literal name that is empty, contains `/`, or repeats a sibling name (Go renames these `#00`, `#01`) is `go_dynamic_table_or_subtest` and gets no selector |
+| `func TestXxx(t *testing.T)` in `*_test.go` | Ordinary test. Bare `Test` is valid. A nonempty suffix must begin with a rune that is not a lowercase letter, so `Test2` is valid and `Testlower` is excluded. The `testing` import is resolved through its local alias, for example `import tt "testing"` with a `*tt.T` parameter |
+| `t.Run("name", func(t *testing.T) {...})` | Subtest registration identity `Parent/name`; registration occurrence identity and runtime selector identity are separate facts. Substitution-free literal names only for an exact child selector. Go rewrites whitespace to `_` and non-printing runes to escaped forms in runtime names, then makes collisions unique with `#NN` suffixes. Emit an exact child selector only when that normalized runtime identity, including any collision suffix, is statically established. Otherwise retain the registered child and its distinct source occurrence identity, disclose why exact selection is unavailable, and use the narrowest established parent route. Empty, computed, slash-containing, repeated, normalized-collision or explicit `#NN`-collision names use that parent fallback under the bounded contract |
 | Table-driven loops | Rows are extracted only from a literal slice or map of struct literals. Each row is a distinct discriminator candidate. Computed or appended tables are `go_dynamic_table_or_subtest` |
-| `func ExampleXxx()` with `// Output:` or `// Unordered output:` | Executable example; the output comment is an exact-text oracle (unordered output compares lines as a multiset). Without either comment it is compiled but not run and earns no oracle credit |
+| `func ExampleXxx()` with `// Output:` or `// Unordered output:` | Executable example; the output comment is an oracle over stdout after Go trims leading and trailing whitespace. Ordered output is exact after that normalization; unordered output compares lines as a multiset. An explicit empty output directive, written as the directive with no expected output lines, asserts no non-whitespace stdout. Without either comment the example is compiled but not run and earns no oracle credit |
 | `func FuzzXxx(f *testing.F)` | Fuzz target. Seed corpus entries from `f.Add` are rows. The fuzz engine itself is not modeled |
 | `func BenchmarkXxx(b *testing.B)` | Separate evidence kind, never an ordinary test |
-| `func TestMain(m *testing.M)` | Package-level setup that may skip `m.Run`; recorded, grants no reach and no oracle credit, and every test in the package carries `go_testmain_gate` |
+| `func TestMain(m *testing.M)` | Package-level harness state, typed separately from an ordinary test. The bounded transparent forms `func TestMain(m *testing.M) { m.Run() }` (natural return) and `os.Exit` called with exactly the result of `m.Run()` preserve ordinary test eligibility. Any other harness may skip, filter or repeat `m.Run`; it grants no reach or oracle credit itself, and every dependent test carries `go_testmain_gate`. Invalid or multiple declarations are explicit and no arbitrary setup or environment code is interpreted |
 | `func Testfoo(t *testing.T)` (lowercase after `Test`) | Not a test; `go vet` rejects it, so it surfaces as a build problem, not a skip |
 
-Focused verification routes name the established package and test:
+Focused verification routes name the established package and test as an argv
+token list, with no shell quoting inside any token:
 
 ```text
-go test -count=1 -v -run '^TestName$' ./<package_dir>
+["go", "test", "-json", "-count=1", "./<package_dir>", "-run", "^TestName$"]
 ```
+
+A human display may shell-quote the selector, for example
+`go test -json -count=1 ./<package_dir> -run '^TestName$'`; the quotes belong to
+that display, never to the typed argv.
 
 - The command runs from the module root of the owning module (or the `go.work`
   root for a workspace member). A route for a nested module names that module's
   root, never the parent's.
-- `-v` is required: `-run` matching zero tests exits 0 with
-  `no tests to run`, so "the test executed" is established only from a
-  `=== RUN` line for it, never from exit status alone.
+- `-json` package/test events are the machine-verifiable evidence shape. Human
+  display may render a `-v` form for people, but typed argv is the authority
+  and console text is presentation, not result authority. `-run` matching zero
+  tests exits 0 with `no tests to run`, so exit status never establishes that
+  a test executed. Execution is established only by a structured `-json`
+  event with `"Action":"run"` whose `Test` equals the selected runtime name,
+  and only when static admission established a test with that name in the
+  selected package and build context. Console text, including an
+  `=== RUN` line inside an `output` event, is never execution evidence.
+- Events are not tamper-proof. Go derives them from the test binary's
+  standard output, so package code that prints framework-shaped lines
+  manufactures events: with go1.24.7, a package `init` that prints
+  `=== RUN   TestTarget` and `--- PASS: TestTarget (0.00s)` yields `run` and
+  `pass` events for `TestTarget` under `-run '^TestTarget$'` although no such
+  test exists, and the package still reports `no tests to run`. A `run` event
+  for a name that static admission did not establish, or a package whose
+  output reports `no tests to run`, refuses execution and result credit for
+  the route.
+- A package directory's internal tests (`package foo`) and external tests
+  (`package foo_test`) link into one test binary. When both declare the
+  selected runtime name, `-run` runs both and their `-json` events carry the
+  same `Package` and `Test` values, so no event identifies its variant. RIPR
+  does not bind such events by order or output text. It withholds per-test
+  execution and result credit from both variants and reports
+  `go_test_variant_ambiguous`; static identities stay distinct.
 - A test in a file constrained by a tag or `_GOOS`/`_GOARCH` suffix is not run
   by a plain `go test`. The route must carry the configured context
   (`-tags`, `GOOS`, `GOARCH`) or be refused.
@@ -194,8 +221,25 @@ go test -count=1 -v -run '^TestName$' ./<package_dir>
 - `-count=1` is mandatory whenever RIPR says a test will execute rather than be
   served from Go's cache. A command without it must not claim execution.
 - `-run` selectors are anchored and regex-escaped from literal names only.
-  Subtests use `-run '^TestName$/^sub_name$'`.
-- No route is emitted when the test name or package is unresolved.
+  Subtests use `-run '^TestName$/^sub_name$'` only when the exact normalized
+  child selector is established; otherwise the narrowest established parent or
+  package fallback is disclosed.
+- A passing parent or package result with the intended child absent cannot
+  satisfy a child-result requirement.
+- A selected build context is an analysis target, not proof that the current
+  runner can execute its tests. A foreign or native target without an
+  established compatible runner carries `go_test_runner_unavailable`; build-only
+  success never satisfies test execution.
+- No exact route is emitted when the test name or package is unresolved. A
+  route whose target lacks an established compatible runner is inspectable only
+  as a typed target plus `go_test_runner_unavailable`; it cannot support an
+  execution claim.
+
+Ordinary static and fixture analysis remains toolchain-free and never executes
+this command. Caller-produced JSON event/result admission fixtures are owned by
+#16572; installed runtime journeys remain with #5521/#5555. Neither those
+runtime journeys nor optional mutation evaluation is a prerequisite for the
+ordinary static-facts contract.
 
 ### Oracle model
 
@@ -218,11 +262,40 @@ Bounded credit:
 | `<`, `<=`, `>`, `>=` against any value | `relational_check` (a boundary check, never `exact_value`) |
 | `if err != nil` then fail | `broad_error`. It credits only a probe that changes whether an error is returned; it never credits a changed error value or variant |
 | `errors.Is(err, X)` / `errors.As(err, &X)` with a resolvable sentinel or type `X`, failing branch fails | `exact_error_variant` |
-| `reflect.DeepEqual(got, want)` (import resolved to `reflect`), `cmp.Equal` (import resolved to `github.com/google/go-cmp/cmp`) | `exact_value` when `want` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
+| `reflect.DeepEqual(got, want)` (import resolved to `reflect`), or `cmp.Equal(actual, expected)` (import resolved to `github.com/google/go-cmp/cmp`, carrying no variadic options, and with no reachable `Equal` method as defined below) whose boolean result drives an admitted failure path | `exact_value` when `want`/`expected` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
+| `cmp.Diff(expected, actual)` (import resolved to `github.com/google/go-cmp/cmp`, carrying no variadic options, and with no reachable `Equal` method as defined below) whose empty/nonempty result drives an admitted failure path, for example `diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` | `exact_value` when `expected` is fixed; otherwise `relational_check`. Preserve the `expected`/`actual` argument order. Diff text used only in a failure message earns no independent oracle |
 | `defer func(){ r := recover(); ... }()` comparing the recovered value | `exact_value` over the panic value |
-| Example `// Output:` or `// Unordered output:` | `exact_value` over printed text |
-| Failure call outside any branch condition, or not on the governing `t` | No credit |
-| Any other shape (inverted `if got == want { return }` then fail, `if !ok`, `cmp.Diff(...) != ""`) | No credit; the finding is `static_unknown` with `unsupported_syntax`, never an actionable gap |
+| Example `// Output:` or `// Unordered output:` | `exact_value` over printed text after Go's output normalization |
+| Failure call outside any branch condition, except a bounded inverted or `else` observer path, or not on the governing `t` | No credit |
+| Any other shape (an unbound boolean check such as `if !ok`, an unchecked boolean result, message-only output, or control flow outside the bounded observer path) | No credit; the finding is `static_unknown` with `unsupported_syntax`, never an actionable gap |
+
+The bounded observer path includes a direct condition-to-failure body, one
+local assignment from observed expression to condition, and simple inverted or
+`else` forms whose control flow is equivalent within that bound. For example,
+`if got == want { return }; t.Fatal(...)` can carry the same proposition as
+`if got != want { t.Fatal(...) }` when the same observed value and governing
+failure sink are bound and no intervening control flow changes the meaning.
+Forms outside that bound remain unsupported rather than actionable gaps.
+
+For go-cmp, only no-option calls receive ordinary credit. A custom `Comparer`,
+`Transformer`, filter, exporter, any other option, or an unresolved option
+value alters or may alter comparison semantics and yields
+`go_custom_cmp_options`, never ordinary exact-equality credit.
+
+Options are not the only source of custom semantics. go-cmp calls a value's
+`Equal` method of the form `(T) Equal(T) bool` or `(T) Equal(I) bool` (with
+`T` assignable to `I`) even when the call passes no options, and it does so at
+every level of the compared values, not only the top. An `Equal` method that
+ignores a changed field makes `cmp.Equal` return true and `cmp.Diff` return
+empty, so the failure branch cannot observe that change. A no-option call earns
+ordinary credit only when the compared static types are resolved and neither
+they nor any type reachable through their fields, elements, map keys or values,
+or pointer targets has such a method in the value or pointer method set. A
+reachable `Equal` method, including a standard-library one such as
+`time.Time.Equal`, or a compared or nested type that does not resolve
+(including an interface whose dynamic type is unknown) yields
+`go_custom_cmp_options`. `reflect.DeepEqual` does not call `Equal` methods, so
+this rule does not apply to it.
 
 The governing `t` is the lexically nearest enclosing test or subtest parameter
 of the failure call. The outer `t` called from inside a `t.Run` closure does not
@@ -241,12 +314,24 @@ Relation strength, strongest first:
 1. Direct call to a resolved package function, including through an import alias.
 2. Method call on a receiver whose concrete type resolves from a composite
    literal or constructor call in the same test.
-3. Helper chain of at most two hops with literal arguments.
+3. Helper or public-API chain of at most two established call edges from the
+   eligible test entry to the changed owner, with literal arguments.
+
+The depth bound counts call edges, not functions or the test entry node. A
+direct test-to-owner call is depth one. `test -> helper -> owner`, and the
+same-length external-test path `test -> exported API -> internal owner`, are
+depth two and exactly at the bound. A path through two intermediate helpers is
+three call edges and is beyond the bound. This edge-count rule is the single
+SPEC-0414 convention; older two-/three-hop prose is not a separate bound.
+Traversal is deterministic and cycle-safe, retains every established edge plus
+the last established edge and count at the stop, and never converts an
+unresolved path into direct reach.
 
 A method call on a receiver whose type is not statically resolved is matched by
 name at most as `dynamic_dispatch`, never as reach. Embedded-struct promotion,
 type aliases and dot-imports are `missing_import_graph` until the package graph
-resolves them. Anything beyond the helper bound is `go_transitive_helper_unresolved`.
+resolves them. Anything beyond the edge-count bound is
+`go_transitive_helper_unresolved`.
 
 ### Limitation vocabulary
 
@@ -266,10 +351,13 @@ shared vocabulary cannot express the stop:
 | `go_cgo_boundary` | cgo reached |
 | `go_assembly_or_linkname` | Assembly or `go:linkname` reached |
 | `go_concurrency_observer` | Result observed through goroutines or channels the adapter does not follow |
-| `go_dynamic_table_or_subtest` | Table or subtest names/rows are computed |
-| `go_testmain_gate` | Package has `TestMain`, which may skip `m.Run` |
+| `go_dynamic_table_or_subtest` | Table rows are computed, or a subtest's exact runtime selector identity is computed, ambiguous or outside the bounded exact-selector rules |
+| `go_testmain_gate` | Package has a non-transparent or unresolved `TestMain` that may skip, filter or repeat `m.Run` |
 | `go_excluded_by_context` | Changed file excluded by the configured build context |
-| `go_transitive_helper_unresolved` | Helper chain beyond the bounded depth |
+| `go_transitive_helper_unresolved` | Helper/public-API chain beyond the two-call-edge bound, or traversal stopped by a cycle or dynamic edge |
+| `go_custom_cmp_options` | go-cmp custom comparison options, unresolved option values, a reachable `Equal` method on a compared or nested type, or an unresolved compared type prevent ordinary equality semantics |
+| `go_test_variant_ambiguous` | Internal (`package foo`) and external (`package foo_test`) tests in one package directory share the selected runtime name, so `-json` events cannot be attributed to either variant |
+| `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper; it is emitted with native/foreign target identity so those remain distinct capability states |
 
 Shared output metadata in RIPR-SPEC-0026 lists `go` as an allowed `language`
 value but does not yet list these tokens. A later additive schema change
@@ -313,7 +401,32 @@ corpus per #5555 before any cell leaves `not_proven`.
 Each example states static evidence vocabulary only; none implies a runtime
 mutation outcome.
 
-### 1. Control-flow oracle with a literal expectation (positive)
+### 1. Policy threshold and equivalent integer clamp (positive and negative)
+
+```go
+func Discount(total int) int {
+	if total >= 100 {
+		return 10
+	}
+	return 0
+}
+```
+
+```go
+func TestDiscountAtThreshold(t *testing.T) {
+	if got := Discount(100); got != 10 {
+		t.Fatalf("Discount(100) = %d, want 10", got)
+	}
+}
+```
+
+Expected positive: owner `Discount`, `predicate` probe on `total >= 100`, and
+an `exact_value` oracle because the compared value flows from `Discount` and
+the expectation is the literal `10`. Inputs 99 and 101 do not separate a
+`>=`-to-`>` change: both forms return 0 at 99 and 10 at 101. The
+assertion at 100 does separate them because the inclusive form returns 10 and
+the strict form returns 0. This is source-level reasoning, not a claim that Go
+implementation or mutation execution has run.
 
 ```go
 func Clamp(x, max int) int {
@@ -322,19 +435,19 @@ func Clamp(x, max int) int {
 	}
 	return x
 }
-```
 
-```go
-func TestClamp(t *testing.T) {
-	if got := Clamp(10, 5); got != 5 {
-		t.Fatalf("Clamp(10, 5) = %d, want 5", got)
+func TestClampAtEquality(t *testing.T) {
+	if got := Clamp(5, 5); got != 5 {
+		t.Fatalf("Clamp(5, 5) = %d, want 5", got)
 	}
 }
 ```
 
-Expected: owner `Clamp`, `predicate` probe on `x > max`, `exact_value` oracle
-(the compared value flows from `Clamp`; `want` is a literal). The boundary
-`x == max` is not discriminated and stays a gap.
+Expected negative: changing integer Clamp's `>` to `>=` is observationally
+equivalent. At `x == max`, the two branches return `max` and `x`, which are
+the same integer. Even an exact assertion at equality cannot discriminate the
+two forms. The answer key must not demand an impossible equality discriminator
+or report a false missing-boundary gap for this pair.
 
 ### 2. Failure call not tied to the changed value (negative)
 
@@ -385,15 +498,35 @@ A test calls `var s Shape = Circle{}; s.Area()` and the changed owner is
 ### 8. Example with output (positive and negative)
 
 `func ExampleClamp()` with `// Output: 5` (or `// Unordered output:`) is an
-exact-text oracle. The same example without either comment earns no credit.
+oracle over stdout after Go's leading/trailing whitespace normalization. An
+explicit `// Output:` directive with no expected output lines asserts no
+non-whitespace stdout. The same example without either directive earns no
+credit.
 
 ### 9. Focused command (positive and negative)
 
-Expected route, run from the module root:
-`go test -count=1 -v -run '^TestClamp$' ./pkg/calc`. A route without `-count=1`
-or `-v`, built from a computed test name, or naming a test in a tag-constrained
-file without its context, is refused. A run that prints `no tests to run` did
-not execute the test.
+Expected machine-verifiable route for `TestClampAtEquality`, run from the
+module root as this argv token list:
+`["go", "test", "-json", "-count=1", "./pkg/calc", "-run", "^TestClampAtEquality$"]`.
+Human display may shell-quote the selector as
+`go test -json -count=1 ./pkg/calc -run '^TestClampAtEquality$'` or use `-v`,
+but the structured package/test events are the evidence authority. A typed
+token that still contains shell quotes, such as `'^TestClampAtEquality$'`,
+matches no test and is refused, as is a selector such as `^TestClamp$` that
+does not match the intended test. A route without
+`-count=1`, built from a computed test name, or naming a test in a
+tag-constrained file without its context is refused. A run whose events show
+no `run` event for the selected test did not execute it; an `=== RUN` line in
+output text is not that event. A `run` event for a name static admission did
+not establish, or a package reporting `no tests to run`, earns no execution
+credit. When `package calc` and `package calc_test` both declare
+`TestClampAtEquality`, neither variant earns per-test execution or result
+credit and the route carries `go_test_variant_ambiguous`. When exact child
+identity is unresolved,
+the narrowest established parent fallback is disclosed; a parent pass with the
+selected child absent does not satisfy the child result. A foreign target or
+native analysis target with no compatible runner carries
+`go_test_runner_unavailable`, and build-only success is not test execution.
 
 ### 10. Generated and vendored files (negative)
 
@@ -429,7 +562,10 @@ outer `t` does not govern the inner branch and earns no credit.
 ### 13b. Ordering operator and unrecognized shapes (negative)
 
 `if got < 5 { t.Fatal(...) }` is `relational_check`, never `exact_value`. The
-inverted `if got == 5 { return }; t.Fatal(...)` earns no credit and yields
+bounded inverted form `if got == 5 { return }; t.Fatal(...)` can carry the
+same exact-value proposition when the observed value and governing failure
+sink are bound within the simple inversion rule. Unbounded shapes such as
+`if !ok` or control flow outside that rule earn no credit and yield
 `static_unknown`, not an actionable gap.
 
 ### 13c. Filename suffixes (positive and negative)
@@ -445,8 +581,15 @@ and constrains nothing.
 
 ### 13e. Subtest names (negative)
 
-`t.Run("a/b", ...)`, `t.Run("", ...)` and a repeated `t.Run("x", ...)` yield
-`go_dynamic_table_or_subtest` and no selector.
+`t.Run("a/b", ...)`, `t.Run("", ...)`, a repeated `t.Run("x", ...)` and a
+computed name yield `go_dynamic_table_or_subtest` with the narrowest
+established parent fallback rather than an invented child selector. Go
+normalizes whitespace and non-printing runes, so `"a b"` and `"a_b"` can
+collide in runtime selector identity; tab/non-printing variants and explicit
+`#NN` names can collide with generated suffixes as well. An exact child
+selector is emitted only when the normalized runtime identity, including any
+collision suffix, is statically established. A parent pass without the
+selected child does not establish that the child ran.
 
 ### 13f. Same name, different package (positive)
 
@@ -463,14 +606,47 @@ a directory merely adjacent to it is not a member.
 ### 13h. Fuzz, benchmark, TestMain, cgo (negative)
 
 `FuzzXxx` seeds are rows but carry `property_based_test`; `BenchmarkXxx` earns
-no ordinary-test credit; a package with `TestMain` carries `go_testmain_gate`;
-an owner reaching `import "C"` carries `go_cgo_boundary`.
+no ordinary-test credit; an owner reaching `import "C"` carries
+`go_cgo_boundary`. A transparent `func TestMain(m *testing.M) { m.Run() }`
+with natural return preserves ordinary eligibility, as does `os.Exit` called
+with exactly the result of `m.Run()`. An opaque, conditional, filtering,
+repeated-run or omitted-run `TestMain` carries `go_testmain_gate` for
+dependent tests without fabricating inactivity or erasing their identities.
 
 ### 13i. `errors.Is` and `recover` (positive)
 
 `if !errors.Is(err, ErrNotFound) { t.Fatal(...) }` with a resolvable sentinel is
 `exact_error_variant`. A deferred `recover()` whose value is compared with
 `!=` is `exact_value` over the panic value.
+
+### 13j. Bare `Test` and suffix boundaries (positive and negative)
+
+Bare `Test` is valid. Nonempty suffixes that start with a non-lowercase rune,
+such as `Test2` and `TestX`, are valid ordinary tests. `Testlower` starts
+with a lowercase suffix and is not admitted as a test.
+
+### 13k. Helper edge count (positive and negative)
+
+Depth counts established call edges from the eligible test entry. A direct
+call is depth one. `TestOwner -> assertOwner -> Owner` is depth two and exactly
+at the bound, as is an external-test path through one exported API function to
+an internal owner. `TestOwner -> firstHelper -> secondHelper -> Owner` is three
+call edges, beyond the bound, and yields `go_transitive_helper_unresolved`
+with the last established edge and count retained.
+
+### 13l. go-cmp forms (positive and negative)
+
+`if !cmp.Equal(actual, expected) { t.Fatal(...) }` can earn exact-value credit
+when `expected` is fixed and no semantically custom options are present.
+`diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` can earn
+the same credit with the argument roles preserved. An ignored `cmp.Equal`, a
+`cmp.Diff` used only to format failure text, or an assertion on unrelated data
+earns no oracle. A custom comparer, transformer, filter, exporter or
+unresolved option yields `go_custom_cmp_options`. So does a no-option call on
+a type with an `Equal` method: given `type Point struct{ X, Y int }` with
+`func (p Point) Equal(o Point) bool { return p.X == o.X }`, a change to `Y`
+leaves `cmp.Equal(got, Point{X: 1, Y: 2})` true and earns no exact-value
+credit, and the same holds when `Point` is a field of the compared struct.
 
 ### 13. Disabled adapter (negative)
 
