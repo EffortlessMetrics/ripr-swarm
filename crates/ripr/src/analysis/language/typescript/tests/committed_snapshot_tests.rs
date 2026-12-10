@@ -2725,6 +2725,36 @@ fn snapshot_preset_must_be_known_on_the_exported_jest_config() -> Result<(), Str
     for (file, text, expected) in [
         (
             "jest.config.cjs",
+            "exports.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = c; const b = a; b.preset = 'custom-project'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {}; let a; a = module.exports; a['preset'] = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = c; const key = 'preset'; a[key] = 'custom-project'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {test:{}}; c.test.preset = 'custom-project'; module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = {}; a.preset = 'custom-project'; module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
             "module.exports = {preset:'custom-project'};",
             OracleStrength::Medium,
         ),

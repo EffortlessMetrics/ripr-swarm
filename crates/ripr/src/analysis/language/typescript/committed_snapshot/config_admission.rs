@@ -169,10 +169,71 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
         plain_config(expression, program, &mut resolved, false) && resolved.len() == bindings.len()
     }
 
+    // An assignment through another name can select the same preset. Track
+    // only explicit identity between bindings; reading a nested option does
+    // not give its object the identity of the exported configuration.
+    fn preset_receiver_name<'e>(expression: &'e Expression<'_>) -> Option<&'e str> {
+        match expression.get_inner_expression() {
+            Expression::Identifier(id) => Some(id.name.as_str()),
+            Expression::StaticMemberExpression(member)
+                if export_member(&member.object, member.property.name.as_str()) =>
+            {
+                Some("module.exports")
+            }
+            Expression::ComputedMemberExpression(member)
+                if member_key(&member.expression)
+                    .is_some_and(|key| export_member(&member.object, key)) =>
+            {
+                Some("module.exports")
+            }
+            _ => None,
+        }
+    }
+
+    #[derive(Default)]
+    struct PresetBindings {
+        roots: Vec<String>,
+        aliases: std::collections::HashMap<String, Vec<String>>,
+    }
+
+    impl PresetBindings {
+        fn add_alias(&mut self, name: &str, value: &Expression<'_>) {
+            if let Some(source) = preset_receiver_name(value) {
+                self.aliases
+                    .entry(source.to_owned())
+                    .or_default()
+                    .push(name.to_owned());
+                self.aliases
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(source.to_owned());
+            }
+        }
+
+        fn add_root(&mut self, value: &Expression<'_>) {
+            if let Some(name) = preset_receiver_name(value) {
+                self.roots.push(name.to_owned());
+            }
+        }
+
+        fn resolve(mut self) -> std::collections::HashSet<String> {
+            self.roots
+                .extend(["exports".into(), "module.exports".into()]);
+            let mut seen = std::collections::HashSet::new();
+            while let Some(name) = self.roots.pop() {
+                if seen.insert(name.clone()) {
+                    self.roots
+                        .extend(self.aliases.remove(&name).unwrap_or_default());
+                }
+            }
+            seen
+        }
+    }
+
     struct Writes<'p, 'a> {
         program: &'p oxc_ast::ast::Program<'a>,
         bindings: Vec<String>,
-        jest: bool,
+        preset_roots: std::collections::HashSet<String>,
         unread: bool,
     }
     impl Writes<'_, '_> {
@@ -213,12 +274,16 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
             if value.is_none() && key.is_some_and(|key| export_member(object, key)) {
                 return true;
             }
+            if preset_receiver_name(object).is_some_and(|name| self.preset_roots.contains(name))
+                && key.map_or(!harmless_key, |key| {
+                    key == "preset" && !value.is_some_and(literal_preset_is_known)
+                })
+            {
+                return true;
+            }
             config_receiver(object, &self.bindings)
                 && key.map_or(!harmless_key, |key| {
                     override_key(key)
-                        || (self.jest
-                            && key == "preset"
-                            && !value.is_some_and(literal_preset_is_known))
                         || (key == "test"
                             && !value.is_some_and(|value| {
                                 plain_write(value, self.program, &self.bindings)
@@ -334,14 +399,35 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 program: &'p oxc_ast::ast::Program<'a>,
                 bindings: Vec<String>,
                 jest: bool,
+                presets: PresetBindings,
                 unread: bool,
             }
             impl<'a> Visit<'a> for Exports<'_, 'a> {
+                fn visit_variable_declarator(
+                    &mut self,
+                    decl: &oxc_ast::ast::VariableDeclarator<'a>,
+                ) {
+                    if self.jest
+                        && let (oxc_ast::ast::BindingPattern::BindingIdentifier(name), Some(value)) =
+                            (&decl.id, &decl.init)
+                    {
+                        self.presets.add_alias(name.name.as_str(), value);
+                    }
+                    walk::walk_variable_declarator(self, decl);
+                }
                 fn visit_assignment_expression(
                     &mut self,
                     assignment: &oxc_ast::ast::AssignmentExpression<'a>,
                 ) {
+                    if self.jest && assignment.operator == oxc_ast::ast::AssignmentOperator::Assign
+                        && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left
+                    {
+                        self.presets.add_alias(name.name.as_str(), &assignment.right);
+                    }
                     if commonjs(&assignment.left) {
+                        if self.jest {
+                            self.presets.add_root(&assignment.right);
+                        }
                         self.unread |= !plain_config(
                             &assignment.right,
                             self.program,
@@ -356,6 +442,9 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     export: &oxc_ast::ast::ExportDefaultDeclaration<'a>,
                 ) {
                     self.unread |= export.declaration.as_expression().is_none_or(|expression| {
+                        if self.jest {
+                            self.presets.add_root(expression);
+                        }
                         !plain_config(expression, self.program, &mut self.bindings, self.jest)
                     });
                     walk::walk_export_default_declaration(self, export);
@@ -364,6 +453,9 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     &mut self,
                     export: &oxc_ast::ast::TSExportAssignment<'a>,
                 ) {
+                    if self.jest {
+                        self.presets.add_root(&export.expression);
+                    }
                     self.unread |= !plain_config(
                         &export.expression,
                         self.program,
@@ -378,6 +470,9 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 ) {
                     for specifier in &export.specifiers {
                         if specifier.exported.name() == "default" {
+                            if self.jest {
+                                self.presets.roots.push(specifier.local.name().as_str().to_owned());
+                            }
                             self.unread |= export.source.is_some()
                                 || !plain_binding(
                                     specifier.local.name().as_str(),
@@ -391,6 +486,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 }
             }
             let mut exports = Exports {
+                presets: PresetBindings::default(),
                 program: &parsed.program,
                 jest,
                 bindings: Vec::new(),
@@ -402,7 +498,11 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
             }
             let mut writes = Writes {
                 program: &parsed.program,
-                jest,
+                preset_roots: if jest {
+                    exports.presets.resolve()
+                } else {
+                    Default::default()
+                },
                 bindings: exports.bindings,
                 unread: false,
             };
