@@ -6033,7 +6033,14 @@ fn before_phase_summary(
     if let Some(expression) = text("/changed_expression") {
         lines.push(format!("  changed behavior: {expression}"));
     }
-    if let Some(missing) = text("/missing_discriminators/0/value") {
+    // A Python or TypeScript gap packet carries one `missing_discriminator`
+    // string instead of the Rust seam packet's list, so the start names the
+    // missing check on either route instead of only in `ripr check`.
+    if let Some(missing) =
+        text("/missing_discriminators/0/value").or_else(|| text("/missing_discriminator"))
+    {
+        // Repository text: one packet value prints as one screen line.
+        let missing = crate::terminal_text::single_line(missing);
         lines.push(format!("  missing discriminator: {missing}"));
     }
     let inline_module_target =
@@ -6081,8 +6088,23 @@ fn before_phase_summary(
         "  {}",
         crate::output::agent_seam_packets::EDIT_CAGE_TERMINALITY_WARNING
     ));
-    if let Some(assertion) = text("/suggested_assertions/0") {
-        lines.push(format!("  assertion shape: {assertion}"));
+    // A TypeScript gap packet's `assertion_shape` is its suggested assertion
+    // as text. The Rust seam packet's is an object, which `text` skips. The
+    // Python existing-test route's is prose that offers a parametrize
+    // decorator, which contradicts "inside its body", so it stays with the
+    // missing discriminator above, as `ripr check` words it.
+    let gap_assertion = || {
+        if crate::cli::existing_python_repair_test(item).is_some() {
+            None
+        } else {
+            text("/assertion_shape")
+        }
+    };
+    if let Some(assertion) = text("/suggested_assertions/0").or_else(gap_assertion) {
+        lines.push(format!(
+            "  assertion shape: {}",
+            crate::terminal_text::single_line(assertion)
+        ));
         if let Some(note) =
             crate::output::placeholder_assertion::fill_in_note_line("    ", assertion)
         {
