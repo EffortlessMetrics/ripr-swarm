@@ -2159,7 +2159,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    // #17344: an existing test that already calls a bool owner on the changed
+    // boundary (`assert is_adult(18)`, `assertFalse(f(..))`) now withholds the
+    // card, so `python_broad_boolean_assertion` and the nine
+    // `python_bool_owner_*` fixtures lose their no-strong-oracle cards; the
+    // new `python_uncredited_bool_assert_off_boundary` control keeps one.
+    // Nine fewer no-strong cards.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 28, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
