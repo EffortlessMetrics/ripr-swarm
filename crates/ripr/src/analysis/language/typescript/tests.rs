@@ -23281,6 +23281,7 @@ mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
 mod private_method_owner_tests;
+mod private_value_alias_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;

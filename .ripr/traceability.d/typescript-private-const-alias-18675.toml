@@ -1,0 +1,15 @@
+# Registers the module-private const alias reader proof (#18675) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::every_aliasing_reader_is_a_closure_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::a_called_aliasing_reader_reads_unknown_never_a_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::an_uncalled_aliasing_reader_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::an_unexported_reader_or_a_shadowing_parameter_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::a_same_name_rebinding_in_the_module_fails_closed",
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::an_allowlisted_read_keeps_its_value_read_edge",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_read_tests.rs::non_read_mentions_get_only_a_closure_entry",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs::module_entries_and_outbound",
+]
