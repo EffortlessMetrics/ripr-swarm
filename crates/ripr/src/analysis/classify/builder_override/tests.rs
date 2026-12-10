@@ -1153,3 +1153,62 @@ fn an_unlocatable_assertion_keeps_the_credit() {
         .is_empty()
     );
 }
+
+#[test]
+fn overridden_fields_read_parses_each_test_body_once_per_thread() {
+    let body = concat!(
+        "fn case() {\n",
+        "    let retry = RetryBuilder::new().attempts(5).build();\n",
+        "    assert_eq!(retry.attempts, 5);\n",
+        "    assert_eq!(retry.delay_ms, 100);\n",
+        "}"
+    );
+    let test = TestSummary {
+        name: "case".to_string(),
+        file: PathBuf::from("src/settings.rs"),
+        start_line: 10,
+        end_line: 14,
+        body: body.into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    };
+    let setters = setter_names("attempts");
+    let resolve_owner = || OwnerCall::from_symbol(OWNER).map(|owner| owner.with_setters(&setters));
+    let assertion_first = OracleFact {
+        line: 12,
+        text: "assert_eq!(retry.attempts, 5);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let assertion_second = OracleFact {
+        line: 13,
+        text: "assert_eq!(retry.delay_ms, 100);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let before = overridden_test_body_parse_count();
+    for _ in 0..3 {
+        if let Some(owner) = resolve_owner() {
+            let _ = overridden_fields_read(&test, &assertion_first, owner, &fields());
+            let _ = overridden_fields_read(&test, &assertion_second, owner, &fields());
+        }
+    }
+    let parses = overridden_test_body_parse_count() - before;
+    assert!(
+        resolve_owner().is_some(),
+        "OWNER must resolve for this fixture"
+    );
+    assert_eq!(
+        parses, 1,
+        "one parser-backed read of the test body across assertions and calls"
+    );
+}

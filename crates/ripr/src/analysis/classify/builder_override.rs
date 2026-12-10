@@ -30,11 +30,12 @@
 //! zero-argument `.build()` terminal is the copy-through conversion to the
 //! owner's result and does not by itself withhold override credit.
 
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, ra::LineIndex};
 use ra_ap_syntax::{
     AstNode, SourceFile, SyntaxKind, SyntaxNode, TextSize,
     ast::{self, HasArgList, HasAttrs, HasGenericParams, HasName},
 };
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc};
 
 use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
 
@@ -256,6 +257,62 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
+/// Parser-backed read of one test body for [`overridden_fields_read`]: tree
+/// and a line index built once per test per worker thread.
+struct TestBodySyntax {
+    tree: SourceFile,
+    lines: LineIndex,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TestBodyKey {
+    file: PathBuf,
+    start_line: usize,
+    name: String,
+}
+
+thread_local! {
+    static OVERRIDDEN_TEST_BODY: RefCell<BTreeMap<TestBodyKey, Option<Rc<TestBodySyntax>>>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static OVERRIDDEN_TEST_BODY_PARSE_COUNT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Calls to [`parse_clean_source_file`] for a test body inside
+/// [`overridden_fields_read`]'s per-test cache on this thread.
+#[cfg(test)]
+pub(super) fn overridden_test_body_parse_count() -> usize {
+    OVERRIDDEN_TEST_BODY_PARSE_COUNT.with(std::cell::Cell::get)
+}
+
+fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
+    let key = TestBodyKey {
+        file: test.file.clone(),
+        start_line: test.start_line,
+        name: test.name.clone(),
+    };
+    if let Some(hit) = OVERRIDDEN_TEST_BODY.with(|cache| cache.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let body = test.body.as_str();
+    #[cfg(test)]
+    OVERRIDDEN_TEST_BODY_PARSE_COUNT.with(|count| count.set(count.get() + 1));
+    let value = parse_clean_source_file(body).map(|parse| {
+        Rc::new(TestBodySyntax {
+            tree: parse.tree(),
+            lines: LineIndex::new(body),
+        })
+    });
+    OVERRIDDEN_TEST_BODY.with(|cache| {
+        cache.borrow_mut().insert(key, value.clone());
+    });
+    value
+}
+
 /// The subset of `fields` whose every mention in `assertion` is a field read
 /// on a value the test overwrote that field on after obtaining it from the
 /// `owner` call. Empty when the assertion cannot be located by its line in
@@ -269,12 +326,12 @@ pub(super) fn overridden_fields_read(
     if fields.is_empty() {
         return Vec::new();
     }
-    let body: &str = &test.body;
-    let Some(parse) = parse_clean_source_file(body) else {
+    let Some(cached) = cached_test_body_syntax(test) else {
         return Vec::new();
     };
-    let tree = parse.tree();
-    let Some(assertion_call) = assertion_macro_at_line(&tree, body, test, assertion) else {
+    let Some(assertion_call) =
+        assertion_macro_at_line(&cached.tree, &cached.lines, test, assertion)
+    else {
         return Vec::new();
     };
     let Some(arguments) = assertion_call.token_tree() else {
@@ -299,7 +356,7 @@ pub(super) fn overridden_fields_read(
 /// Two calls on the line, or none, leave the assertion unlocated.
 fn assertion_macro_at_line(
     tree: &SourceFile,
-    body: &str,
+    lines: &LineIndex,
     test: &TestSummary,
     assertion: &OracleFact,
 ) -> Option<ast::MacroCall> {
@@ -310,7 +367,7 @@ fn assertion_macro_at_line(
         .filter_map(ast::MacroCall::cast)
         .filter(|call| {
             let start = macro_name_start(call);
-            line_of(body, start) == Some(relative_line)
+            lines.line(start).saturating_sub(1) == relative_line
         });
     let call = calls.next()?;
     calls.next().is_none().then_some(call)
@@ -322,13 +379,6 @@ fn macro_name_start(call: &ast::MacroCall) -> TextSize {
     call.path()
         .map(|path| path.syntax().text_range().start())
         .unwrap_or_else(|| call.syntax().text_range().start())
-}
-
-/// Zero-based line of `offset` in `text`.
-fn line_of(text: &str, offset: TextSize) -> Option<usize> {
-    let offset = usize::from(offset);
-    text.get(..offset)
-        .map(|prefix| prefix.matches('\n').count())
 }
 
 fn every_mention_is_overridden_read(

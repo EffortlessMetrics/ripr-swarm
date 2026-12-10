@@ -1,0 +1,7 @@
+# Registers the #18006 control: overridden-field classification reuses one
+# parser-backed read of each test body per worker thread.
+[[extend]]
+id = "RIPR-SPEC-0040"
+tests = [
+  "crates/ripr/src/analysis/classify/builder_override/tests.rs::overridden_fields_read_parses_each_test_body_once_per_thread",
+]
