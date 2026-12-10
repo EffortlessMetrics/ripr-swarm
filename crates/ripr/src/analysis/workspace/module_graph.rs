@@ -470,7 +470,6 @@ pub(crate) fn workspace_symlink_identity(workspace_root: &Path) -> Option<String
     }
     let lexical_root = lexical(&normalize(workspace_root));
     let canonical_root = std::fs::canonicalize(workspace_root).ok();
-    let spell = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let mut lines: Vec<String> = listing
         .symlink_paths
         .iter()
@@ -482,13 +481,53 @@ pub(crate) fn workspace_symlink_identity(workspace_root: &Path) -> Option<String
                 .and_then(|root| target.strip_prefix(root).ok());
             let kind = if target.is_dir() { "dir" } else { "file" };
             match inside {
-                Some(relative) => format!("{}\0in\0{}\0{kind}", spell(link), spell(relative)),
-                None => format!("{}\0out\0{}\0{kind}", spell(link), spell(target)),
+                Some(relative) => format!(
+                    "{}\0in\0{}\0{kind}",
+                    symlink_identity_spelling(link),
+                    symlink_identity_spelling(relative)
+                ),
+                None => format!(
+                    "{}\0out\0{}\0{kind}",
+                    symlink_identity_spelling(link),
+                    symlink_identity_spelling(target)
+                ),
             }
         })
         .collect();
     lines.sort();
     Some(lines.join("\n"))
+}
+
+/// One path for [`workspace_symlink_identity`], spelled so two different
+/// paths never share a spelling (#17938 review).
+///
+/// Components are split by the platform's own separators and joined with
+/// `/`, so only a real separator becomes `/`. Inside a component, a byte
+/// that is not printable ASCII, or is `%`, `/`, `\\` or NUL, is written as
+/// `%XX` from the platform's encoded bytes: on Unix `a\\b` is one component
+/// and must not read as `a/b`, and two non-UTF-8 names must not collapse to
+/// one U+FFFD spelling. The encoded bytes are only comparable within one
+/// build for one target, which the cache key already pins through its build
+/// identity.
+fn symlink_identity_spelling(path: &Path) -> String {
+    let mut spelled = String::new();
+    for (index, component) in path.components().enumerate() {
+        if index > 0 && !spelled.ends_with('/') {
+            spelled.push('/');
+        }
+        if matches!(component, std::path::Component::RootDir) {
+            spelled.push('/');
+            continue;
+        }
+        for &byte in component.as_os_str().as_encoded_bytes() {
+            if byte.is_ascii_graphic() && !matches!(byte, b'%' | b'/' | b'\\') || byte == b' ' {
+                spelled.push(char::from(byte));
+            } else {
+                spelled.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    spelled
 }
 
 /// Whether a symlink with canonical `target` can neither hide a manifest nor
