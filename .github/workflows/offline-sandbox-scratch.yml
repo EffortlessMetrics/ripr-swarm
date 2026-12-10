@@ -1,0 +1,26 @@
+name: offline-sandbox-scratch
+on:
+  push:
+    branches: ["scratch/offline-sandbox-tests"]
+permissions:
+  contents: read
+jobs:
+  lib-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: all ripr lib tests on 17662 head
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test -p ripr --lib 
+      - name: doctor integration tests
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test -p ripr --test doctor_json_schema --test doctor_unanalyzed_only_root --test doctor_venv_census --test doctor_cargo_toml_parse
+      - name: clippy all features
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo clippy -p ripr --lib --tests --all-features -- -D warnings
