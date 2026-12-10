@@ -119,11 +119,16 @@ fn classify(case: &Case, before: &str, after: &str) -> Result<String, String> {
         .ok_or_else(|| "finding has no classification".to_owned())
 }
 
-fn assert_class(case: &Case, label: &str, before: &str, after: &str, expected: &str) {
-    match classify(case, before, after) {
-        Ok(class) => assert_eq!(class, expected, "{label}"),
-        Err(error) => panic!("{label}: {error}"),
-    }
+fn assert_class(
+    case: &Case,
+    label: &str,
+    before: &str,
+    after: &str,
+    expected: &str,
+) -> Result<(), String> {
+    let class = classify(case, before, after).map_err(|error| format!("{label}: {error}"))?;
+    assert_eq!(class, expected, "{label}");
+    Ok(())
 }
 
 /// Siblings that cannot reach the owner, the sink or the module bindings.
@@ -213,15 +218,16 @@ const HOSTILE: [(&str, &str, &str); 20] = [
 ];
 
 #[test]
-fn loop_count_witness_reads_the_owner_among_inert_siblings() {
-    assert_class(&RETRY_CASE, "plain", "", "", "exposed");
+fn loop_count_witness_reads_the_owner_among_inert_siblings() -> Result<(), String> {
+    assert_class(&RETRY_CASE, "plain", "", "", "exposed")?;
     for (label, before, after) in INERT {
-        assert_class(&RETRY_CASE, label, before, after, "exposed");
+        assert_class(&RETRY_CASE, label, before, after, "exposed")?;
     }
+    Ok(())
 }
 
 #[test]
-fn loop_count_witness_refuses_siblings_that_can_reach_the_owner() {
+fn loop_count_witness_refuses_siblings_that_can_reach_the_owner() -> Result<(), String> {
     let mut cases = HOSTILE.to_vec();
     cases.push(("redeclares-owner", "", "\nexport function withRetry() {}\n"));
     cases.push((
@@ -248,20 +254,22 @@ fn loop_count_witness_refuses_siblings_that_can_reach_the_owner() {
         "",
     ));
     for (label, before, after) in cases {
-        assert_class(&RETRY_CASE, label, before, after, "static_unknown");
+        assert_class(&RETRY_CASE, label, before, after, "static_unknown")?;
     }
+    Ok(())
 }
 
 #[test]
-fn call_removal_witness_reads_the_owner_among_inert_siblings() {
-    assert_class(&AUDIT_CASE, "plain", "", "", "exposed");
+fn call_removal_witness_reads_the_owner_among_inert_siblings() -> Result<(), String> {
+    assert_class(&AUDIT_CASE, "plain", "", "", "exposed")?;
     for (label, before, after) in INERT {
-        assert_class(&AUDIT_CASE, label, before, after, "exposed");
+        assert_class(&AUDIT_CASE, label, before, after, "exposed")?;
     }
+    Ok(())
 }
 
 #[test]
-fn call_removal_witness_refuses_siblings_that_can_reach_the_owner_or_sink() {
+fn call_removal_witness_refuses_siblings_that_can_reach_the_owner_or_sink() -> Result<(), String> {
     let mut cases = HOSTILE.to_vec();
     cases.push((
         "mutates-sink",
@@ -289,6 +297,7 @@ fn call_removal_witness_refuses_siblings_that_can_reach_the_owner_or_sink() {
     cases.push(("export-list", "", "\nexport { sink as s3 };\n"));
     cases.push(("let-sink", "", "\nexport let sink = 1;\n"));
     for (label, before, after) in cases {
-        assert_class(&AUDIT_CASE, label, before, after, "weakly_exposed");
+        assert_class(&AUDIT_CASE, label, before, after, "weakly_exposed")?;
     }
+    Ok(())
 }
