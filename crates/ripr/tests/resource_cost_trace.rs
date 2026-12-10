@@ -14,6 +14,7 @@ const TOKEN_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN";
 const RECEIPT_PREFIX: &str = "ripr_resource_cost_receipt ";
 const FAMILY_RECEIPT_PREFIX: &str = "ripr_cache_family_store_receipt ";
 const FILE_FACT_RECEIPT_PREFIX: &str = "ripr_file_fact_cache_receipt ";
+const WORK_COUNTS_PREFIX: &str = "ripr_work_counts ";
 const CACHE_MISS: &str =
     "ripr: no usable cache entry for this workspace state; running the full classified walk";
 
@@ -181,6 +182,18 @@ fn tracing_off_leaves_stdout_and_stderr_byte_identical() -> Result<(), String> {
         // The switch is presence-based, so an explicitly empty value is still on.
         // That is the pre-existing contract and this test must not blur it.
         let traced = run_ripr(CHECK_ARGS, Some("1"), &traced_cache, None)?;
+        // #17484: the run's parse counts are part of the family, once per run.
+        let work_count_lines = traced
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with(WORK_COUNTS_PREFIX))
+            .count();
+        if work_count_lines != 1 {
+            return Err(format!(
+                "{phase} traced run printed {work_count_lines} ripr_work_counts lines, expected 1:\n{}",
+                traced.stderr
+            ));
+        }
         let observed =
             format!("ripr_repo_exposure_latency phase=cache_load status={cache_status} ");
         if !traced
@@ -248,6 +261,7 @@ fn assert_trace_parity(untraced: &Run, traced: &Run) -> Result<(), String> {
             !line.starts_with(RECEIPT_PREFIX)
                 && !line.starts_with(FAMILY_RECEIPT_PREFIX)
                 && !line.starts_with(FILE_FACT_RECEIPT_PREFIX)
+                && !line.starts_with(WORK_COUNTS_PREFIX)
                 && !line.starts_with(phase_prefix)
                 && !is_timing_heartbeat(line)
         })
