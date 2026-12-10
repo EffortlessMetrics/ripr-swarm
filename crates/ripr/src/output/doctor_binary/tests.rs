@@ -501,7 +501,7 @@ fn a_fifo_at_a_launch_config_path_does_not_block_the_dependents_read() -> Result
         });
         let dependents = receiver
             .recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|_| {
+            .map_err(|_timeout| {
                 "the launch-config read did not return: a FIFO blocked the doctor".to_string()
             })?;
         if !dependents.is_empty() {
