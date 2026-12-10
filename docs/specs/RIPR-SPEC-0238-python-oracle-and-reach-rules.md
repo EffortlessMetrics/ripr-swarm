@@ -393,7 +393,12 @@ one changed raise only (#12952); the general class-only table row stays weak.
    non-string value, the change is `exposed` only if a related oracle test
    reads `name` or calls a method of the class that reads it, directly or
    through a same-class call (an attribute read `.method` of the test
-   body). Any test that mentions `name`, related to the class or not, also
+   body on an instance of the class: the class under a name the test
+   imports from the owner's module, an inline construction of it, a local
+   bound once by plain assignment to such a construction, or a setup or
+   fixture receiver the relation reader binds to the class; `.method` on
+   another object, such as a different class's same-named method, does not
+   count, #18854). Any test that mentions `name`, related to the class or not, also
    keeps the existing verdict. Otherwise the change is `weakly_exposed` with
    missing discriminator `class attribute <name> value <new value>`, and the
    reason lists the reading methods. The rule keeps the existing verdict

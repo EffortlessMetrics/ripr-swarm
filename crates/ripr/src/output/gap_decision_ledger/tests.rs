@@ -2154,7 +2154,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
-    if direct_through_module != 1 {
+    // #18854: `python_class_attr_foreign_reader_no_credit` keeps a class
+    // attribute edit read only through another class's same-named method
+    // weakly exposed; its card aligns through the module and stays
+    // packet-ineligible, a second through-module card.
+    if direct_through_module != 2 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
