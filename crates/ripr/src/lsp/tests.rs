@@ -37231,14 +37231,14 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
 fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(), String> {
     use crate::analysis_outcome::AnalysisOutcomeKind;
     use crate::analysis_outcome::{AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts};
-    let outcome = |kind: AnalysisOutcomeKind, base: Option<&str>| {
+    let outcome = |kind: AnalysisOutcomeKind, base: Option<&str>, counts: AnalysisOutcomeCounts| {
         AnalysisOutcome::new(
             kind,
             AnalysisIdentity {
                 base_revision: base.map(str::to_string),
                 ..AnalysisIdentity::default()
             },
-            AnalysisOutcomeCounts::default(),
+            counts,
             Vec::new(),
         )
     };
@@ -37247,7 +37247,11 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
             .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
     };
 
-    let clean_main = outcome(AnalysisOutcomeKind::NoScope, Some("origin/main"))?;
+    let clean_main = outcome(
+        AnalysisOutcomeKind::NoScope,
+        Some("origin/main"),
+        AnalysisOutcomeCounts::default(),
+    )?;
     let message = disclose(&clean_main, None)?;
     if !message.contains("no base was passed, so the default base was used (`origin/main`)")
         || !message.contains("the saved diff against it changes no file ripr reads")
@@ -37268,7 +37272,11 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
         ));
     }
     // Without a recorded run base the conditional cause stays.
-    let unknown_base = outcome(AnalysisOutcomeKind::NoScope, None)?;
+    let unknown_base = outcome(
+        AnalysisOutcomeKind::NoScope,
+        None,
+        AnalysisOutcomeCounts::default(),
+    )?;
     if !disclose(&unknown_base, None)?.contains("when it resolves to the analyzed commit") {
         return Err("an unknown run base must keep the conditional cause".to_string());
     }
@@ -37276,6 +37284,12 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
     let no_candidates = outcome(
         AnalysisOutcomeKind::NoBehavioralCandidates,
         Some("origin/main"),
+        // The outcome contract requires changed lines for this kind.
+        AnalysisOutcomeCounts {
+            changed_file_count: 1,
+            changed_line_count: 1,
+            ..AnalysisOutcomeCounts::default()
+        },
     )?;
     if disclose(&no_candidates, None)?.contains("changes no file ripr reads") {
         return Err("a non-empty diff must not be called empty".to_string());
