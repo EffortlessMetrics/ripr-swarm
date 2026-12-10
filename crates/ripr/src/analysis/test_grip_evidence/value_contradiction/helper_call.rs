@@ -25,6 +25,10 @@
 //!   source, in the owner's file and in the same inline module nesting, so
 //!   Rust resolves the bare call to it (a same-module item shadows glob
 //!   imports and conflicts with any other import of the name);
+//! - the helper carries no `cfg` or `cfg_attr` attribute: a cfg-gated
+//!   definition can be one arm of a pair whose other arm is an import
+//!   (`#[cfg(not(..))] use other::f as name;`) the index holds no function
+//!   for, so ripr cannot tell which body runs;
 //! - it is not the owner, its block names neither itself nor the owner (no
 //!   recursion), and its header spells no generics, `async`, `unsafe` or
 //!   `extern`;
@@ -42,6 +46,7 @@ use super::{FoldPlan, Token, Value};
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, FunctionSourceRole};
 use crate::analysis::facts::{FunctionSummary, RustIndex};
 use crate::analysis::syntax::run_memo::{self, Product};
+use ra_ap_syntax::ast::{HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, ast};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -90,6 +95,7 @@ impl FoldHelpers {
                 || helper.file != owner.file
                 || !plain_header(helper.body.as_str(), &name)
                 || !same_module(&source, owner.start_line, helper.start_line)
+                || !unconditional(&source, helper.start_line, &name)
                 || mentions_owner_or_itself(helper.body.as_str(), &name, &owner.name)
             {
                 continue;
@@ -226,9 +232,8 @@ fn is_bare_call(tokens: &[Token], position: usize) -> bool {
 
 /// Whether the function text's header before its parameter list is only
 /// visibility, `const` and `fn name`, with no generics, `async`, `unsafe`,
-/// or `extern`. Attributes sit outside the indexed function text, so a sole
-/// cfg-gated definition still reads; its other cfg arm has no such function
-/// and would not compile, so the one definition is the one that runs.
+/// or `extern`. Attributes sit outside the indexed function text; see
+/// [`unconditional`] for the cfg refusal.
 fn plain_header(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let Some(open) = masked.find('(') else {
@@ -249,6 +254,43 @@ fn plain_header(body: &str, name: &str) -> bool {
             .all(|word| matches!(*word, "pub" | "crate" | "const" | "fn"))
         && !header.contains(['<', '#', '"'])
         && header.trim_end().ends_with(name)
+}
+
+/// Whether the function `name` whose item covers 1-based `helper_line` of
+/// `source` is found and carries no `cfg` or `cfg_attr` attribute. A
+/// cfg-gated helper may be the inactive arm of a pair whose other arm is an
+/// import (`#[cfg(not(feature = "x"))] use other::f as name;`), which the
+/// index holds no function for, so the one indexed body need not be the one
+/// that runs (#18353 review). An unparseable file, or no such item, is
+/// `false`.
+fn unconditional(source: &str, helper_line: usize, name: &str) -> bool {
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let Some(offset) = line_offset(source, helper_line).and_then(|o| u32::try_from(o).ok()) else {
+        return false;
+    };
+    let mut items = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .syntax()
+                .text_range()
+                .contains_inclusive(offset.into())
+                && function.name().is_some_and(|found| found.text() == name)
+        });
+    let (Some(function), None) = (items.next(), items.next()) else {
+        return false;
+    };
+    function.attrs().all(|attribute| {
+        attribute
+            .path()
+            .and_then(|path| path.as_single_name_ref())
+            .is_some_and(|segment| segment.text() != "cfg" && segment.text() != "cfg_attr")
+    })
 }
 
 /// Whether the 1-based lines `owner_line` and `helper_line` sit in the same

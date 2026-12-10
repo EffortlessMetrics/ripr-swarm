@@ -322,3 +322,45 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
     }
     Ok(())
 }
+
+const INV: &str = "fn inv(x: u32) -> u32 { 100 - x }";
+
+/// A cfg-gated helper may be one arm of a pair whose other arm imports a
+/// different function under the same name. The index holds one `fn inv`,
+/// but on the default build the bare call runs `other::identity`:
+/// `identity(80) = 80` enters the guard and 880 tells `* 11` from `* 10`.
+/// Folding the inactive `100 - x` arm (`inv(80) = 20`) would read the edit
+/// invisible. `cfg_attr` can expand to `cfg`, so it is refused too. The
+/// plain-attribute control keeps the same definition without a cfg gate and
+/// still folds, so the refusal comes from the gate alone.
+#[test]
+fn a_cfg_gated_helper_keeps_todays_reading() -> Result<(), String> {
+    let pair = guard_lib(true, "api(80)", 880, "0").replace(
+        INV,
+        "#[cfg(feature = \"fast\")]\nfn inv(x: u32) -> u32 { 100 - x }\n\
+         mod other {\n    pub fn identity(x: u32) -> u32 { x }\n}\n\
+         #[cfg(not(feature = \"fast\"))]\nuse other::identity as inv;",
+    );
+    check_reading(
+        "cfg arm beside an imported alias",
+        &pair,
+        ExposureClass::Exposed,
+        "Yes",
+    )?;
+    check_reading(
+        "cfg_attr on the sole definition",
+        &guard_lib(true, "api(80)", 0, "0").replace(
+            INV,
+            "#[cfg_attr(test, inline)]\nfn inv(x: u32) -> u32 { 100 - x }",
+        ),
+        ExposureClass::Exposed,
+        "Yes",
+    )?;
+    check_reading(
+        "control: the same definition under a plain attribute folds",
+        &guard_lib(true, "api(80)", 0, "0")
+            .replace(INV, "#[inline]\nfn inv(x: u32) -> u32 { 100 - x }"),
+        ExposureClass::WeaklyExposed,
+        "Weak",
+    )
+}

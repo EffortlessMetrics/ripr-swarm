@@ -4359,7 +4359,12 @@ the following hold, and any other shape keeps today's reading:
    module-level free production function with a body and no receiver, in the
    owner's file and in the same inline `mod` nesting, so the bare call
    resolves to it. Its header spells no generics, `async`, `unsafe` or
-   `extern`. It is not the owner.
+   `extern`. It is not the owner. It carries no `cfg` or `cfg_attr`
+   attribute: a cfg-gated definition can be one arm of a pair whose other arm
+   imports another function under the same name
+   (`#[cfg(not(feature = "fast"))] use other::identity as inv;`), which the
+   index holds no function for, so the one indexed body need not be the one
+   that runs.
 2. Every occurrence of `name` in the owner's body and in its baseline is a
    bare call: not a binding, a closure, a nested `fn`, a path, a method or a
    macro.
