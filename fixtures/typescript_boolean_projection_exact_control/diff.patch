@@ -1,0 +1,9 @@
+diff --git a/src/read.ts b/src/read.ts
+--- a/src/read.ts
++++ b/src/read.ts
+@@ -1,4 +1,4 @@
+ export function read(source: Record<string, number>, key: string): number {
+   const info = { parent: source, value: source[key] };
+-  return info.value;
++  return info.value + 1;
+ }
