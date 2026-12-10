@@ -226,6 +226,13 @@ files gets a `language_adapter_unavailable` limitation naming the missing
 Cargo feature and a bounded listing of those files, so the analysis is not
 complete over them.
 
+The same omission applies to project detection under a `ripr.toml` that has
+no `[languages] enabled` list (#17502). When Python project markers are
+detected and the binary was built without `lang-python`, Rust is still
+analyzed and changed Python files get the same `language_adapter_unavailable`
+limitation. With no `ripr.toml` at all, detection still refuses and names the
+missing feature.
+
 ### Exact handwritten Rust recovery
 
 `[languages.rust] handwritten_files` declares exact normalized repository-relative
