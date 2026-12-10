@@ -809,7 +809,7 @@ impl ClassifiedProbeEvidence {
             StageEvidence::new(
                 StageState::Weak,
                 Confidence::Medium,
-                "Every related test selects the other branch of the tuple-field guard",
+                "Every related test that can run the owner selects the other branch of the tuple-field guard",
             )
         } else {
             infect
