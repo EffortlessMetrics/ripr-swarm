@@ -57,9 +57,9 @@ pub(in crate::analysis) fn skipped_branch_change(
             && changed_line_reached(owner, line + 1, record.as_deref(), test, index) == Some(false)
     });
     skipped.then_some(if record.is_some() {
-        "Every related test calls the owner with arguments that skip the changed field initializer"
+        "Every related test that can run the owner calls it with arguments that skip the changed field initializer"
     } else {
-        "Every related test calls the owner with arguments that select another branch than the changed line"
+        "Every related test that can run the owner calls it with arguments that select another branch than the changed line"
     })
 }
 

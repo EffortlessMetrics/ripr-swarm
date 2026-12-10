@@ -24,6 +24,10 @@ impl std::ops::Add for Money {
 }";
 
 fn finding(source: &str, old: &str, new: &str, body: &str) -> Result<Finding, String> {
+    finding_with_tests(source, old, new, &test_fn(body))
+}
+
+fn finding_with_tests(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
     let (at, text) = source
         .lines()
         .enumerate()
@@ -34,7 +38,7 @@ fn finding(source: &str, old: &str, new: &str, body: &str) -> Result<Finding, St
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-{}\n+{text}\n",
         text.replace(new, old)
     );
-    TempRepo::with_patch(source, &test_fn(body), &patch)?.return_finding(line, new)
+    TempRepo::with_patch(source, tests, &patch)?.return_finding(line, new)
 }
 
 fn free(source: &str, test: &str) -> Result<Finding, String> {
@@ -129,5 +133,71 @@ fn edited_else_and_mixed_parameter_types() -> Result<(), String> {
             class
         );
     }
+    Ok(())
+}
+
+/// #18328: a neighbour test in the same module that never names the owner
+/// cannot run it, so it must not switch the other-branch reading off (it was
+/// listed as a related test and kept the ladder's `exposed`). A neighbour
+/// that holds the owner as a value may run the edited branch: credit stays.
+#[test]
+fn a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak() -> Result<(), String>
+{
+    let missed = test_fn("assert_eq!(f(Money(2), Money(3)), Money(0));");
+    let neighbour = "    #[test]\n    fn zz_unrelated() {\n        assert_eq!(1 + 1, 2);\n    }\n";
+    let free_tests =
+        |tests: String| finding_with_tests(FREE, "Money(a.0 + b.0)", "Money(b.0 + a.0)", &tests);
+    let alone = free_tests(format!("{missed}{neighbour}"))?;
+    assert_eq!(alone.class, ExposureClass::WeaklyExposed);
+    assert!(alone.ripr.infect.summary.contains("other branch"));
+    let holder = "    #[test]\n    fn via_value() {\n        let g: fn(Money, Money) -> Money = f;\n        assert_eq!(g(Money(200), Money(3)), Money(203));\n    }\n";
+    assert_eq!(
+        free_tests(format!("{missed}{holder}"))?.class,
+        ExposureClass::Exposed
+    );
+    // A table item holds the owner, so a test calling through it never
+    // spells `f` yet enters the edited branch: credit stays.
+    let table = "    const TABLE: [fn(Money, Money) -> Money; 1] = [f];\n\n    #[test]\n    fn via_table() {\n        assert_eq!(TABLE[0](Money(200), Money(3)), Money(203));\n    }\n";
+    assert_eq!(
+        free_tests(format!("{missed}{table}"))?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #18328 review: a trait method runs from calls that never spell it. Here a
+/// generic helper's `+` reaches `Money::add` with an operand that enters the
+/// edited branch, and the neighbour test calling it is linked only by file,
+/// so it must not be dropped: credit stays.
+#[test]
+fn a_neighbour_reaching_a_trait_owner_implicitly_keeps_its_credit() -> Result<(), String> {
+    let missed = test_fn("assert_eq!(Money(2) + Money(3), Money(0));");
+    let generic = "    fn total<T: std::ops::Add<Output = T>>(x: T, y: T) -> T {\n        x + y\n    }\n\n    #[test]\n    fn via_generic() {\n        assert_eq!(total(Money(200), Money(3)), Money(203));\n    }\n";
+    let found = finding_with_tests(
+        ADD,
+        "Money(self.0 + b.0)",
+        "Money(b.0 + self.0)",
+        &format!("{missed}{generic}"),
+    )?;
+    assert_eq!(found.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// #18328 review: a module mounted through `#[cfg_attr(.., path = ..)]` may
+/// sit outside the index and hold a call to the owner, so a neighbour that
+/// never names it is kept and credit stays.
+#[test]
+fn a_cfg_attr_path_module_keeps_every_neighbour() -> Result<(), String> {
+    let missed = test_fn("assert_eq!(f(Money(2), Money(3)), Money(0));");
+    let neighbour = "    #[test]\n    fn zz_unrelated() {\n        assert_eq!(1 + 1, 2);\n    }\n";
+    let source =
+        format!("{FREE}\n#[cfg_attr(test, path = \"generated_calls.rs\")]\nmod generated;\n");
+    let found = finding_with_tests(
+        &source,
+        "Money(a.0 + b.0)",
+        "Money(b.0 + a.0)",
+        &format!("{missed}{neighbour}"),
+    )?;
+    assert_eq!(found.class, ExposureClass::Exposed);
     Ok(())
 }
