@@ -102,7 +102,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr continue`](#continue) | After the test edit, check whether it closed the gap. | public |
 | [`ripr coverage-grip`](#coverage-grip) | Show the coverage-grip surface. | public |
 | [`ripr coverage-grip frontier`](#coverage-grip) | Project the coverage-grip frontier from ledger, delta, and zero-status artifacts. | public |
-| [`ripr diff`](#diff) | Analyze the diff between two revisions and write the JSON result to stdout. | public |
+| [`ripr diff`](#diff) | Print the same changed-code analysis as check as a smaller report; prefer check. | public |
 | [`ripr doctor`](#doctor) | Check the local ripr setup and show what to fix. | public |
 | [`ripr evidence-health`](#evidence-health) | Summarize how strong the current static evidence looks. | public |
 | [`ripr explain`](#explain) | Show why ripr flagged one change. | public |
@@ -111,7 +111,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr feedback record`](#feedback-record) | Record one local usefulness-feedback receipt. | public |
 | [`ripr first-action`](#first-action) | Project the first useful action from review and evidence artifacts. | public |
 | [`ripr first-pr`](#first-pr) | Summarize what to fix in one PR from existing ripr reports. | public |
-| [`ripr gate`](#gate) | Show the gate command surface. | public |
+| [`ripr gate`](#gate) | Show gate help, or evaluate evidence when given evaluator flags. | public |
 | [`ripr gate check`](#gate) | Fail CI on new gaps in this diff with one command. | public |
 | [`ripr gate evaluate`](#gate) | Evaluate advisory gate modes over PR guidance. | public |
 | [`ripr help`](#help) | Route to per-command options, the exhaustive reference, and the versioned machine catalog. | public |
@@ -396,7 +396,7 @@ Examples:
 Run the before/edit/after repair transaction and its verification phase for one named gap.
 
 Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID --base REF --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
        ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
        ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
@@ -429,22 +429,29 @@ Options:
                        resolves to that seam. `--phase after` keeps exact seam
                        IDs. An unmapped ID refuses with the `ripr pilot`
                        recovery route.
-  --gap-id ID          Start a repair for one canonical Python or TypeScript
-                       preview gap printed by `ripr check`; exclusive with
-                       `--seam-id` and requires `--base`. The before phase
-                       re-runs the diff-scoped check, refuses unless the
+  --gap-id ID          Start a repair for one canonical gap printed by
+                       `ripr check`; exclusive with `--seam-id`. A Rust gap
+                       id is the same canonical identity `--seam-id` already
+                       resolves, so it starts the existing Rust seam repair
+                       transaction and does not require `--base`. A Python or
+                       TypeScript preview gap requires `--base`: the before
+                       phase re-runs the diff-scoped check, refuses unless the
                        finding's repair packet is ready, and records the
                        check-findings snapshot. Run
                        `--attempt ID --phase after` after committing the
-                       focused test: it re-runs the check against the recorded
-                       base commit, reports the gap closed only when it reads
-                       exposed (otherwise it refuses and the attempt stays
-                       retryable), then enforces the edit cage. It records
-                       advisory static movement and an attempt receipt without
-                       running the focused test. Run the suggested test command
-                       and keep the repair only if that test passes.
+                       focused test: a Python or TypeScript attempt re-runs
+                       the check against the recorded base commit and reports
+                       the gap closed only when it reads exposed (otherwise it
+                       refuses and the attempt stays retryable), then enforces
+                       the edit cage. It records advisory static movement and
+                       an attempt receipt without running the focused test.
+                       Run the suggested test command and keep the repair only
+                       if that test passes.
   --base REF           The Git base the diff-scoped check compares against;
-                       required with, and valid only for, `--gap-id`.
+                       valid only with `--gap-id`, and required for a Python
+                       or TypeScript gap. For a Rust gap it is optional and
+                       feeds the seam admission check for the same comparison;
+                       an unresolvable ref refuses before an attempt starts.
   --attempt ID         Select one durable repair attempt; valid for `after`
                        and `verify` (verify accepts only `--attempt`).
   --phase before|after|verify
@@ -1410,8 +1417,8 @@ Common options:
                     drill-in commands; json (or --json) for scripts and CI;
                     json-compact keeps the same JSON with less whitespace;
                     agent gives compact triage; github/sarif for annotations.
-  --mode MODE       instant, draft (default), fast, deep, or ready: how much
-                    of the workspace is indexed (never changes a class).
+  --mode MODE       instant, draft (default), fast (same as draft), deep, or
+                    ready: how much is indexed (never changes a class).
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level (never past the repository); `--root .` pins
@@ -1802,9 +1809,9 @@ Usage: ripr completions <bash|zsh|fish|powershell>
 Options:
   --help  Show this help.
 
-The script completes ripr command names and the word after a command, such as
-`cache status`. It does not complete flags. It prints to stdout and changes
-nothing on your machine.
+The script completes ripr command names, subcommands such as `cache status`,
+per-command flags, and closed flag values (for example `--format` and `--ci`).
+It prints to stdout and changes nothing on your machine.
 
 Try it in the current shell:
   bash        source <(ripr completions bash)
@@ -1858,7 +1865,7 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -2005,7 +2012,7 @@ The advanced spelling `ripr agent repair --attempt ID --phase after` runs the
 same step.
 
 Examples:
-  ripr continue [--attempt ID] --root .
+  ripr continue --root .
 ```
 
 ### coverage-grip
@@ -2039,7 +2046,12 @@ Examples:
 `ripr help diff`
 
 ```text
-Analyze the changed surface first and report full-repo context as an explicit bounded state.
+Print the same changed-code analysis as `ripr check` as a smaller report.
+
+For everyday use run `ripr check` (or `ripr check --json` for scripts): it
+selects one finding to start from and prints the explain, context and repair
+commands. `ripr diff` lists every changed file and finding without that
+selection, in its own `ripr_diff` JSON schema.
 
 Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
 
@@ -2058,8 +2070,9 @@ Options:
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context
-status, and a receipt path hint. It does not run mutation testing, edit files,
-or turn the full-repo limitation into a success state.
+status, and a receipt status (`ripr diff` writes no receipt file). It does not
+run mutation testing, edit files, or turn the full-repo limitation into a
+success state.
 
 Exit status:
   Complete and partial_with_limitations reports exit 0, regardless of findings.
@@ -2172,7 +2185,6 @@ Start-here next step (analysis profile; not printed for --profile source-build):
   - to compose or refresh the packet, run
     `ripr first-pr --root . --base <ref> --head HEAD`
     or `ripr start-here --root . --base <ref> --head HEAD`
-    or this repo's `cargo xtask first-pr` wrapper
   - safe next action means repair one named gap, regenerate missing or malformed
     evidence, refresh stale evidence, fix wrong-root setup, or stop on no-action
   - treat missing artifact, stale evidence, wrong root, malformed artifact,
@@ -2439,7 +2451,7 @@ Examples:
 ```text
 Recommend the next focused test to add from existing review artifacts.
 
-Usage: ripr first-action [--root PATH] [--pr-guidance PATH] [--assistant-proof PATH] [--gap-ledger PATH] [--ledger PATH] [--baseline-delta PATH] [--receipt PATH] [--gate-decision PATH] [--coverage-frontier PATH] [--editor-context PATH] [--out PATH] [--out-md PATH]
+Usage: ripr first-action [--root PATH] [--pr-guidance PATH] [--assistant-proof PATH] [--gap-ledger PATH] [--gap-base REV] [--ledger PATH] [--baseline-delta PATH] [--receipt PATH] [--gate-decision PATH] [--coverage-frontier PATH] [--editor-context PATH] [--out PATH] [--out-md PATH]
 
 At least one artifact input is required. Each one below is individually
 optional, but `ripr first-action` with none exits 2 rather than guessing where
@@ -2451,6 +2463,7 @@ Options:
   --pr-guidance PATH         Optional PR guidance JSON from `ripr review-comments`.
   --assistant-proof PATH     Optional proof JSON from `ripr assistant-loop proof`.
   --gap-ledger PATH          Optional gap decision ledger JSON from `ripr reports gap-ledger`.
+  --gap-base REV             Require the Python preview ledger to match this base and the current HEAD.
   --ledger PATH              Optional PR evidence ledger JSON from `ripr pr-ledger record`.
   --baseline-delta PATH      Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --receipt PATH             Optional agent receipt JSON from `ripr agent receipt`.
@@ -2736,9 +2749,11 @@ Options:
                    `ripr` entry is kept unless --force; a symlink or a file
                    that is not a JSON object is refused. The file is rewritten
                    with sorted keys. Like --ci, --mcp keeps an existing
-                   ripr.toml and --force does not reset it. Codex config is
-                   user-global and is never written: init prints the
-                   `codex mcp add` command.
+                   ripr.toml and --force does not reset it. With codex,
+                   --mcp also writes .codex/config.toml, which Codex loads
+                   in a trusted project; an existing file is only appended
+                   to, and an existing `ripr` server is kept, even with
+                   --force.
   --agents TARGET  Also add a short ripr loop (find a gap, write a test, verify,
                    explicit done and stop rules) for your coding agent: claude
                    -> CLAUDE.md, codex -> AGENTS.md, cursor ->
@@ -2927,12 +2942,14 @@ Examples:
 ```text
 Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level; `--root .` pins this directory.
+  --base REV        Base for the current change, as `ripr check --base`
+                    takes it. Defaults to the detected default branch.
   --out PATH        Output directory for the pilot packet. Defaults to
                     target/ripr/pilot under the resolved root (`--root .` pins
                     this directory).
@@ -3020,7 +3037,7 @@ Examples:
 ```text
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus --repo-exposure-summary <path> | --gap-ledger <path> [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
@@ -4015,7 +4032,7 @@ Gap ledger options:
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
 
 Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
+  --input PATH          Existing Kani native result JSON (schema 0.1.0). Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
   --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
@@ -4070,6 +4087,12 @@ summarizes projection eligibility, preserves gate-decision as the configured
 pass/fail authority, and does not rerun hidden analysis, publish comments,
 edit source, generate tests, call providers, run mutation testing, or change
 default CI blocking.
+
+The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
+run_id, artifact_sha256, source_files, context and selected_harnesses.
+See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -4261,11 +4284,17 @@ Usage:
   ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
+  --input PATH          Existing Kani native result JSON (schema 0.1.0). Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
   --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
   --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani-import.md under --root.
+
+The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
+run_id, artifact_sha256, source_files, context and selected_harnesses.
+See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative

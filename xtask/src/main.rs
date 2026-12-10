@@ -112,6 +112,8 @@ mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
 mod termination_qualification;
+#[cfg(test)]
+mod test_binary;
 mod tool_capabilities;
 mod types;
 mod warm_ab;
@@ -138,6 +140,7 @@ mod schema_cut_replay;
 mod schema_producer_sweep;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
+mod verification_allocation_shadow;
 mod verification_contracts;
 mod verification_plan_corpus;
 mod verify_test_shards;
@@ -1956,7 +1959,6 @@ fn vscode_verify_vsix(args: &[String]) -> Result<(), String> {
     let vsix_path = vscode_verify_vsix_path(args)?;
     let notices = load_repository_license_notices(&repo_root()?)?;
     let summary = verify_packaged_vsix(&vsix_path, &notices)?;
-    verify_packaged_vsix_version(&vsix_path)?;
     println!("{summary}");
     Ok(())
 }
@@ -2080,15 +2082,14 @@ fn package_and_verify_vsix(
     verify_packaged_vsix(&dist.join(format!("ripr-{version}.vsix")), notices)
 }
 
-/// Reads the built VSIX and applies the production inventory bounds plus
-/// regular-file complete-notice membership. Returns the one-line summary
-/// `vscode-package` prints.
+/// Verify the inventory, license notices and version of a freshly built or reused VSIX.
 fn verify_packaged_vsix(
     vsix_path: &Path,
     notices: &RepositoryLicenseNotices,
 ) -> Result<String, String> {
     let summary = verify_packaged_vsix_inventory(vsix_path)?;
     verify_packaged_vsix_license_notices(vsix_path, notices)?;
+    verify_packaged_vsix_version(vsix_path)?;
     Ok(summary)
 }
 
@@ -3122,7 +3123,7 @@ type WorkflowXtaskInvocation = (String, String);
 
 /// Scans one workflow file and returns the xtask invocations CI enforces:
 /// run-block commands without `|| true` shielding and outside any job or step
-/// marked `continue-on-error: true`. Line-scanning on purpose: check-workflows
+/// marked `continue-on-error: true`, or any step disabled by a literal `if: false`. Line-scanning on purpose: check-workflows
 /// reads workflows the same way and the repo does not take a YAML dependency.
 fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvocation> {
     let mut enforced = BTreeSet::new();
@@ -3177,7 +3178,9 @@ fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvoca
             continue;
         }
         if indent == 8 {
-            if trimmed == "continue-on-error: true" {
+            // A literal `if: false` step never runs, so CI cannot enforce it
+            // (the #1646 publication canary's start and writer steps).
+            if trimmed == "continue-on-error: true" || trimmed == "if: false" {
                 step_continue_on_error = true;
                 continue;
             }
@@ -22758,8 +22761,12 @@ fn local_context_line_findings(line: &str) -> Vec<(String, String)> {
     }
 
     let lower = line.to_ascii_lowercase();
+    // #17573: Codex's project config file is a product path that `ripr init
+    // --agents codex --mcp` writes, not Codex memory or session state. Mask
+    // only that exact path; any other Codex path on the line still matches.
+    let markers_scan = lower.replace(concat!(".", "codex/config.toml"), "");
     for (marker, marker_lower, problem) in local_context_marker_table() {
-        if lower.contains(marker_lower.as_str()) {
+        if markers_scan.contains(marker_lower.as_str()) {
             findings.insert((marker.clone(), problem.clone()));
         }
     }

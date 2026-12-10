@@ -1,5 +1,4 @@
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // Regression guard for #2449: the agent-brief `--files` and `--brief-diff`
 // confinement helpers must reject paths that escape the workspace root.
@@ -13,10 +12,7 @@ struct ScratchDir {
 
 impl ScratchDir {
     fn new(label: &str) -> Self {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let suffix = crate::testing::unique_temp_suffix();
         let path = std::env::temp_dir().join(format!("ripr-agent-brief-{label}-{suffix}"));
         let _ = std::fs::create_dir_all(&path);
         Self { path }

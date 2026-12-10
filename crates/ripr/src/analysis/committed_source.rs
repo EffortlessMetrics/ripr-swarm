@@ -714,12 +714,26 @@ pub(crate) fn untracked_and_ignored_routed_paths(
 /// (for example `target/release/build/*/out/lib.rs`) is never a source file a
 /// developer could stage, so the gitignored-files disclosure leaves it out
 /// rather than naming paths the suggested `git add -f` repair should not apply
-/// to. Cargo marks the directory it generates with `CACHEDIR.TAG`; a `target/`
-/// without that marker is authored content and stays disclosed, as do genuine
-/// ignored sources elsewhere, including a nested `target/` inside a crate.
+/// to. Cargo marks the directory it generates with `CACHEDIR.TAG`, but only
+/// when cargo itself creates `target/`: when ripr's own `target/ripr` cache
+/// came first, cargo writes no tag (#17333). Cargo's `.rustc_info.json` at the
+/// target root (absent under `CARGO_CACHE_RUSTC_INFO=0`) and the
+/// `<profile>/.cargo-lock` every build takes mark the directory too. A
+/// `target/` without any of these markers is authored content and stays
+/// disclosed, as do genuine ignored sources elsewhere, including a nested
+/// `target/` inside a crate.
 fn is_cargo_build_output(root: &Path, path: &str) -> bool {
-    (path == "target" || path.starts_with("target/"))
-        && root.join("target").join("CACHEDIR.TAG").is_file()
+    if path != "target" && !path.starts_with("target/") {
+        return false;
+    }
+    let target = root.join("target");
+    target.join("CACHEDIR.TAG").is_file()
+        || target.join(".rustc_info.json").is_file()
+        || std::fs::read_dir(&target).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().join(".cargo-lock").is_file())
+        })
 }
 
 /// Vendored dependency and generated-output directories (#13597). Files under
@@ -842,10 +856,12 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
         // A bare repository resolves a base and then has no work tree to
         // read status from. That state has its own next action (check out a
-        // work tree), not a probe failure to print raw (#14104).
+        // work tree), not a probe failure to print raw (#14104). A non-bare
+        // repository with a broken `core.worktree` says the same; it gets its
+        // own repair (#17408).
         if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
             return Err(CoreError::repository_root_unusable(
-                crate::analysis::bare_repository_message(root),
+                crate::analysis::no_work_tree_message(root, deadline),
             ));
         }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the

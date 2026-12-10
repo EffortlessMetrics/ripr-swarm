@@ -255,6 +255,29 @@ pub(crate) fn dubious_ownership_message(
     stderr: &[u8],
     outcome: &str,
 ) -> Option<String> {
+    dubious_ownership_message_for_home(root, stderr, outcome, git_global_config_home_exists())
+}
+
+/// Whether Git has a home directory for `git config --global` to write
+/// (#17615). Containers and agent sandboxes often run with `HOME` unset or
+/// pointing at a directory that does not exist, where that command fails
+/// with "could not lock config file". Windows Git does not read `HOME` alone
+/// (it falls back to `USERPROFILE`), so it is always treated as present there.
+fn git_global_config_home_exists() -> bool {
+    cfg!(windows)
+        || std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .is_some_and(|home| Path::new(&home).is_dir())
+}
+
+/// [`dubious_ownership_message`] with the home-directory fact passed in, so
+/// both repairs are testable on any host.
+fn dubious_ownership_message_for_home(
+    root: &Path,
+    stderr: &[u8],
+    outcome: &str,
+    home_exists: bool,
+) -> Option<String> {
     let stderr = String::from_utf8_lossy(stderr);
     let line = stderr
         .lines()
@@ -267,10 +290,29 @@ pub(crate) fn dubious_ownership_message(
     // command to paste: a space splits the `--add` value, and `$()` or a
     // quote would run or break in the user's shell (#4606 review). Any other
     // path names the setting instead of a command.
-    let repair = if repository
+    let pasteable = repository
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | ':'))
-    {
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | ':'));
+    // Without a home directory `git config --global` cannot write, so name
+    // Git's per-process configuration instead: it trusts the path for the
+    // one ripr run and changes no file.
+    let repair = if !home_exists {
+        let value = if pasteable {
+            repository.as_str()
+        } else {
+            "<path>"
+        };
+        format!(
+            "put `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0={value}` \
+             before the ripr command{} (`git config --global` cannot write here: HOME is unset \
+             or not a directory)",
+            if pasteable {
+                ""
+            } else {
+                ", with that exact path quoted for your shell"
+            }
+        )
+    } else if pasteable {
         format!("run `git config --global --add safe.directory {repository}`")
     } else {
         "add that exact path to Git's `safe.directory` setting (`git config --global --add \
@@ -395,8 +437,84 @@ enum RepositoryFilterPins {
 /// answer without touching `.git/config`, and a stale answer would let a
 /// repository program run. `budget` is the caller's own deadline; the listing
 /// never waits longer than it.
-fn repository_filter_pins(root: &Path, budget: Option<Duration>) -> RepositoryFilterPins {
+///
+/// A call whose subcommand never reads a work-tree file through a filter
+/// driver (see [`runs_no_filter_driver`]) starts no listing: a small `check`
+/// made about forty git calls, and half of its processes were listings for
+/// calls such as `rev-parse` and `merge-base` that cannot run a filter.
+fn repository_filter_pins(
+    root: &Path,
+    args: &[&str],
+    budget: Option<Duration>,
+) -> RepositoryFilterPins {
+    if runs_no_filter_driver(args) {
+        return RepositoryFilterPins::Overrides(Vec::new());
+    }
     probe_repository_filter_pins(root, budget)
+}
+
+/// Subcommands that only read refs, objects, configuration or the index's
+/// path list, so Git never passes a work-tree file through a `clean`,
+/// `smudge` or `process` filter for them.
+const FILTER_FREE_SUBCOMMANDS: [&str; 5] = [
+    "rev-parse",
+    "merge-base",
+    "config",
+    "ls-tree",
+    "check-ignore",
+];
+
+/// `ls-files` options that list index or untracked paths without comparing
+/// a work-tree file with the index. `-m`, `-d`, `-k`, `--eol` and every
+/// other option are left out: they can read file content.
+const FILTER_FREE_LS_FILES_OPTIONS: [&str; 9] = [
+    "-z",
+    "--cached",
+    "--stage",
+    "-s",
+    "--others",
+    "-o",
+    "--exclude-standard",
+    "--directory",
+    "--full-name",
+];
+
+/// Whether `args` names a git call that cannot run a filter driver (#14242).
+///
+/// Unknown subcommands, and `ls-files` with any option outside
+/// [`FILTER_FREE_LS_FILES_OPTIONS`], answer `false` and keep the listing.
+fn runs_no_filter_driver(args: &[&str]) -> bool {
+    let index = subcommand_index(args);
+    let Some(subcommand) = args.get(index) else {
+        return false;
+    };
+    if FILTER_FREE_SUBCOMMANDS.contains(subcommand) {
+        return true;
+    }
+    if *subcommand != "ls-files" {
+        return false;
+    }
+    args.get(index + 1..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|arg| **arg != "--")
+        .all(|arg| !arg.starts_with('-') || FILTER_FREE_LS_FILES_OPTIONS.contains(arg))
+}
+
+/// Position of the git subcommand in `args`, after global options such as
+/// `--literal-pathspecs` and `-c key=value`.
+fn subcommand_index(args: &[&str]) -> usize {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if *arg == "-c" || *arg == "-C" {
+            index += 2;
+        } else if arg.starts_with('-') {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    index
 }
 
 const FILTER_CONFIG_PATTERN: &str = r"^filter\..*\.(clean|smudge|process|required)$";
@@ -582,7 +700,7 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
 }
 
 fn git_command(root: &Path, args: &[&str]) -> Command {
-    git_command_with_filter_pins(root, args, &repository_filter_pins(root, None))
+    git_command_with_filter_pins(root, args, &repository_filter_pins(root, args, None))
 }
 
 /// `git_command` for a caller with a deadline: the filter listing runs inside
@@ -597,7 +715,7 @@ fn git_command_within(
     budget: Option<Duration>,
 ) -> (Command, Option<Duration>) {
     let started = std::time::Instant::now();
-    let pins = repository_filter_pins(root, budget);
+    let pins = repository_filter_pins(root, args, budget);
     let remaining = budget.map(|budget| {
         let remaining = budget.saturating_sub(started.elapsed());
         if remaining.is_zero() {
@@ -681,16 +799,7 @@ const SUBMODULE_EXAMINING_SUBCOMMANDS: [&str; 4] = ["status", "diff", "diff-inde
 /// `--ignore-submodules` value before `--` (#15101). A call that forgets the
 /// option must not start a `git status` child inside a submodule.
 fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        if *arg == "-c" || *arg == "-C" {
-            index += 2;
-        } else if arg.starts_with('-') {
-            index += 1;
-        } else {
-            break;
-        }
-    }
+    let index = subcommand_index(args);
     let examines = args
         .get(index)
         .is_some_and(|subcommand| SUBMODULE_EXAMINING_SUBCOMMANDS.contains(subcommand));
@@ -1044,7 +1153,9 @@ fn work_tree_root_probe_error(error: CoreError) -> String {
     let is_timeout = error.is_git_invocation_timeout();
     let rendered = error.to_string();
     if is_timeout && let Some(cause) = rendered.strip_suffix(GIT_TIMEOUT_REPAIR_GUIDANCE) {
-        return cause.to_string();
+        // Callers append `; …` clauses, so drop the sentence stop the
+        // guidance followed rather than print `terminated).;` (#17623).
+        return cause.strip_suffix('.').unwrap_or(cause).to_string();
     }
     rendered
 }

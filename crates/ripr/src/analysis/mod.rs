@@ -9,6 +9,8 @@ pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
@@ -16,6 +18,7 @@ pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
 mod generated_rust_corpus;
+mod generator_header;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
@@ -43,18 +46,20 @@ pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attribute_end};
 // #16977: the MCP empty-scope hint names a deletion-only diff through the
 // same wording owner as the stderr disclosure.
-pub(crate) use diff_intake_disclosure::deletion_only_scope_sentence;
+pub(crate) use diff_intake_disclosure::{
+    deletion_only_scope_sentence, deletion_only_scope_sentence_for,
+};
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
 pub(crate) use facts::enable_process_fact_memo;
 pub(crate) use pipeline::capture_disclosures;
 pub(crate) use pipeline::is_excluded_from_diff_and_workspace_index;
 pub(crate) use pipeline::is_rust_excluded_by_config_detail;
-pub(crate) use pipeline::names_parsed_file_limitation;
 pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
     diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
+pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 mod diff_intake_disclosure;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
 /// Installed by the app progress owner for the duration of one walk; the
@@ -86,6 +91,9 @@ mod syntax;
 mod test_changes;
 mod trybuild_fixtures;
 pub(crate) mod verus;
+/// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
+/// per-change test can budget parse work without judging wall time.
+pub(crate) mod work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -95,17 +103,20 @@ mod witness;
 mod workspace;
 
 pub(crate) use diff::{
-    parse_unified_diff_bounded_with_metadata_core, parse_unified_diff_with_metadata,
+    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+#[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
 /// owner for packet diff presentation, consumed by the product route and the
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
+pub(crate) use diff::no_work_tree_message;
 // The `ci-packet` capture through the same assembly (#9365).
 pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;

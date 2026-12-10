@@ -1,0 +1,11 @@
+# Equally related, equally strong TypeScript tests in the changed owner's own
+# directory rank first, so the verify target names the owner's tests (#15626).
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/tests/typescript_owner_first_related_tests.rs::owner_directory_tests_rank_first_and_name_the_verify_target",
+  "crates/ripr/tests/typescript_owner_first_related_tests.rs::a_sibling_test_alone_stays_related_and_verified",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

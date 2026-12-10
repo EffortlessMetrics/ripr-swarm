@@ -1,0 +1,3 @@
+id = "RIPR-SPEC-0456"
+scope = "out"
+reason = "Mutation spot-check population admission validates the harness input before scoring; no language analyzer verdict or runtime-mutant result is the example oracle."
