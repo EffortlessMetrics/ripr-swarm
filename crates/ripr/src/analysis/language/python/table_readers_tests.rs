@@ -128,3 +128,49 @@ fn a_rebound_table_is_not_followed() -> Check {
         &format!("{finding:?}"),
     )
 }
+
+#[test]
+fn an_annotated_multiline_table_with_an_additive_mutator_is_still_reached() -> Check {
+    let table = "RULES: list = [\n    (\"quiz\", \"quizzez\"),\n    (\"ox\", \"oxen\"),\n]\n";
+    let old = "RULES: list = [\n    (\"quiz\", \"quizzes\"),\n    (\"ox\", \"oxen\"),\n]\n";
+    let add = "\n\ndef add(a, b):\n    RULES.insert(0, (a, b))\n";
+    let source = format!("{table}{add}{READER}");
+    let file = Path::new("hostile/settings.py");
+    let owners = extract_owners(file, &source);
+    let tests = extract_tests(Path::new("tests/test_settings.py"), TEST);
+    let context = PythonNoBehaviorContext {
+        sole_line_replacement: true,
+        module_import_unshadowed: true,
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        2,
+        "    (\"quiz\", \"quizzez\"),",
+        Some("    (\"quiz\", \"quizzes\"),"),
+        &owners,
+        &tests,
+        context,
+        Some(&source),
+    )
+    .ok_or_else(|| format!("no finding for {old}"))?;
+    ensure(
+        finding.class == ExposureClass::WeaklyExposed,
+        &format!("{finding:?}"),
+    )
+}
+
+#[test]
+fn a_reader_that_aliases_or_removes_rows_is_not_followed() -> Check {
+    for tail in [
+        "\n\ndef plural(w):\n    rows = RULES\n    return dict(rows).get(w, w)\n",
+        "\n\ndef plural(w):\n    RULES.pop()\n    return w\n",
+    ] {
+        let finding = edit(tail, TEST)?;
+        ensure(
+            finding.class == ExposureClass::StaticUnknown,
+            &format!("{finding:?}"),
+        )?;
+    }
+    Ok(())
+}

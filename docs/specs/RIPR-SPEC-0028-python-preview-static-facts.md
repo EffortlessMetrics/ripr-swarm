@@ -2739,7 +2739,16 @@ an oracle. The finding is at most `weakly_exposed`; the name-proximity
 abstention for `<module>` owners does not apply while such a row exists. Which
 row a test input selects is not read, so an edit to a row no tested input
 selects is reached, not credited, and exact-value credit stays with the
-module-value evaluator. A table no function reads, a reader no test reaches, a
+module-value evaluator. A reader may iterate the table or test membership (`for row in NAME`,
+`x in NAME`) and may add rows (`NAME.insert`, `append`, `extend`); an alias,
+`pop`, `remove`, `clear`, item store or other use of the bare name withdraws
+the reach. A foreign file that rebinds, writes or names the table, a test that
+replaces a reader's code, and a reflective spelling in the table's own file
+withdraw it too; a reflective file elsewhere that never names the table does
+not (a Sphinx `sys.path` edit must not disable a whole project), which is the
+known residual: a reflective store that builds the table name at runtime is
+reached, not detected, and still reads at most `weakly_exposed`.
+A table no function reads, a reader no test reaches, a
 shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
