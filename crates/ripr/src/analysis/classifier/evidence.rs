@@ -751,14 +751,12 @@ impl ClassifiedProbeEvidence {
         // Pure additions and deletions retain their independent push-presence
         // witness. A paired replacement needs both old and new payloads. An
         // unplaced old side keeps the new contents endorsement unavailable.
-        let old_push = context
-            .probe
-            .before
-            .as_deref()
-            .or(context.owner_sole_change.as_deref());
+        let old_push = context.owner_sole_change.as_deref();
         let paired_push = context.probe.family == ProbeFamily::SideEffect
             && context.probe.after.is_some()
-            && (old_push.is_some() || context.owner_removes_unpaired);
+            && (old_push.is_some()
+                || context.probe.before.is_some()
+                || context.owner_removes_unpaired);
         // A literal comparison can observe the whole vector yet receive the
         // same pushed value from both versions at every tested input (#17496).
         let infect = if infect.state == StageState::Yes

@@ -347,6 +347,40 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
             super::source_runtime_control(version, after, 1, fails)?;
         }
     }
+    // A previous unconditional push may call a function that mutates a scalar
+    // parameter. Its value at the later push is no longer the call argument.
+    let mutated = source_for("4", "", 0)
+        .replace("fn fill(x:", "fn fill(mut x:")
+        .replace(
+            "    v.push(x * 3);",
+            "    v.push(reset(&mut x));\n    v.push(x * 3);",
+        )
+        .replace(
+            "#[cfg(test)]",
+            "fn reset(x: &mut u32) -> u32 { *x = 0; 0 }\n\n#[cfg(test)]",
+        )
+        .replace("vec![0]", "vec![0, 0]");
+    let patch = diff
+        .replace("@@ -1,3 +1,3 @@", "@@ -1,4 +1,4 @@")
+        .replace("fn fill(x:", "fn fill(mut x:")
+        .replace(
+            "-    v.push(x * 2);",
+            "     v.push(reset(&mut x));\n-    v.push(x * 2);",
+        );
+    let report = check(&mutated, &patch)?;
+    let payload = report
+        .findings
+        .iter()
+        .find(|f| f.probe.family == ProbeFamily::SideEffect)
+        .ok_or("missing later payload")?;
+    assert_ne!(payload.class, ExposureClass::Exposed);
+    for (source, fails) in [
+        (mutated.clone(), false),
+        (mutated.replace("x * 3", "x * 2"), false),
+        (mutated.replace("v.push(x * 3);", ""), true),
+    ] {
+        super::source_runtime_control(&source, "mutated input", 1, fails)?;
+    }
     // A one-sided diff changes push presence independently of payload folding.
     for added in [true, false] {
         let after = if added { "v.push(x);" } else { "v.push(3);" };

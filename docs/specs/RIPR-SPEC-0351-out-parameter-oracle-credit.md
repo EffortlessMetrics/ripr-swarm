@@ -94,9 +94,9 @@ push. The function, the integer vector's equality, and both assertion and
 vector macros must resolve. A replacement binding, an intervening write, or
 a count-only read supplies no contents evidence.
 
-For a paired payload replacement, the new contents witness reads both `push`
+For a single-line paired payload replacement, the new contents witness reads both `push`
 arguments from Rust syntax. It compares integer literals and same-element-type
-parameters using checked `+`, `-`, `*`, `/`, `%`, parentheses and unary minus
+immutable parameters using checked `+`, `-`, `*`, `/`, `%`, parentheses and unary minus
 at the actual test input. A same-module literal constant may supply an input.
 An arithmetic identity such as `x * 1` retains the existing neutral-rewrite
 control. Equal values on that call, unknown inputs, unsupported payloads and

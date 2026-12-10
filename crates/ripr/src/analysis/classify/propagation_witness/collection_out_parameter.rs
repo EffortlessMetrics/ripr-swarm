@@ -253,6 +253,9 @@ fn payloads_separate(
         }
         if param.ty()?.syntax().text() == ty
             && let ast::Pat::IdentPat(pattern) = param.pat()?
+            && pattern.mut_token().is_none()
+            && pattern.ref_token().is_none()
+            && pattern.pat().is_none()
         {
             let value =
                 pushed_integer_argument(&arg, test, index).and_then(|n| i128::try_from(n).ok());
