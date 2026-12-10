@@ -99,6 +99,8 @@ pub(super) fn witnesses(
     };
     let old_source = SourceText::new(&old);
     let new_source = SourceText::new(source);
+    let old_raises = Raisable::of(&old, &before.body);
+    let new_raises = Raisable::of(source, &after.body);
     let before = owner_function(owner, &old_source, &before.body);
     let after = owner_function(owner, &new_source, &after.body);
     if line == owner.start_line {
@@ -206,8 +208,8 @@ pub(super) fn witnesses(
                 elements: Default::default(),
                 dict_keys: Default::default(),
             };
-            let old_outcome = outcome(owner, &old_source, &row, &before.body, 0);
-            let new_outcome = outcome(owner, &new_source, &row, &after.body, 0);
+            let old_outcome = outcome(owner, &old_source, &old_raises, &row, &before.body, 0);
+            let new_outcome = outcome(owner, &new_source, &new_raises, &row, &after.body, 0);
             let Some((old, new)) = old_outcome.zip(new_outcome) else {
                 pins.unresolved = true;
                 continue;
@@ -227,7 +229,10 @@ pub(super) fn witnesses(
                     owner,
                     line,
                     &name,
-                    [(before, &old_source), (after, &new_source)],
+                    [
+                        (before, &old_source, &old_raises),
+                        (after, &new_source, &new_raises),
+                    ],
                     row,
                 ) {
                     note.push(' ');
@@ -246,14 +251,17 @@ fn alternate_none_check(
     owner: &PythonOwner,
     line: usize,
     callee: &str,
-    versions: [(&ast::StmtFunctionDef, &SourceText<'_>); 2],
+    versions: [(&ast::StmtFunctionDef, &SourceText<'_>, &Raisable); 2],
     mut row: CallRow,
 ) -> Option<String> {
     if row.bindings.len() != 1 {
         return None;
     }
-    let [(before, old_source), (after, new_source)] = versions;
-    for (function, source) in versions {
+    let [
+        (before, old_source, old_raises),
+        (after, new_source, new_raises),
+    ] = versions;
+    for (function, source, _) in versions {
         let literals = function.body.iter().find_map(|stmt| {
             let Stmt::If(guard) = stmt else { return None };
             let Expr::Compare(compare) = guard.test.as_ref() else {
@@ -297,8 +305,8 @@ fn alternate_none_check(
                 continue;
             }
             row.bindings.values_mut().next()?.value = raw.to_owned();
-            let old = outcome(owner, old_source, &row, &before.body, 0);
-            let new = outcome(owner, new_source, &row, &after.body, 0);
+            let old = outcome(owner, old_source, old_raises, &row, &before.body, 0);
+            let new = outcome(owner, new_source, new_raises, &row, &after.body, 0);
             if let Some((old, new)) = old.zip(new)
                 && old.accepted() != new.accepted()
             {
@@ -358,9 +366,71 @@ impl Outcome {
     }
 }
 
+/// The builtin exception classes a `raise` in the owner can name and still
+/// count as an ordinary test failure: no builtin derives from
+/// `unittest.SkipTest` (or pytest's skip/xfail outcomes), and a module that
+/// binds or may rebind the name drops it. `BaseException` subclasses such as
+/// `SystemExit` and `KeyboardInterrupt` are not ordinary failures and are
+/// absent (#18100 J2 review).
+struct Raisable(Vec<&'static str>);
+
+const FAILING_BUILTIN_EXCEPTIONS: [&str; 16] = [
+    "ArithmeticError",
+    "AssertionError",
+    "AttributeError",
+    "Exception",
+    "FileNotFoundError",
+    "IndexError",
+    "KeyError",
+    "LookupError",
+    "NotImplementedError",
+    "OSError",
+    "OverflowError",
+    "PermissionError",
+    "RuntimeError",
+    "TypeError",
+    "ValueError",
+    "ZeroDivisionError",
+];
+
+impl Raisable {
+    fn of(source: &str, statements: &[Stmt]) -> Self {
+        let facts = ModuleBindingFacts::of(source, statements);
+        Self(
+            FAILING_BUILTIN_EXCEPTIONS
+                .into_iter()
+                .filter(|name| facts.unbound(name))
+                .collect(),
+        )
+    }
+
+    /// `raise <Builtin>` or `raise <Builtin>(<literal>, ..)` with no cause:
+    /// a statement whose only effect is an ordinary failure. Anything else
+    /// (a bare re-raise, `unittest.SkipTest`, `pytest.skip.Exception`, a
+    /// local subclass, a computed argument or cause that could itself raise
+    /// a skip) is not read.
+    fn fails(&self, raise: &ast::StmtRaise) -> bool {
+        let name = match raise.exc.as_deref() {
+            Some(Expr::Name(name)) => name,
+            Some(Expr::Call(call))
+                if call.keywords.is_empty()
+                    && call.args.iter().all(|arg| matches!(arg, Expr::Constant(_))) =>
+            {
+                let Expr::Name(name) = call.func.as_ref() else {
+                    return false;
+                };
+                name
+            }
+            _ => return false,
+        };
+        raise.cause.is_none() && self.0.contains(&name.id.as_str())
+    }
+}
+
 fn outcome(
     owner: &PythonOwner,
     source: &SourceText<'_>,
+    raises: &Raisable,
     row: &CallRow,
     body: &[Stmt],
     depth: usize,
@@ -380,7 +450,7 @@ fn outcome(
                     _ => None,
                 };
             }
-            Stmt::Raise(_) => return Some(Outcome::Other),
+            Stmt::Raise(raise) => return raises.fails(raise).then_some(Outcome::Other),
             Stmt::Pass(_) => {}
             Stmt::Expr(s) if matches!(&*s.value, Expr::Constant(_)) => {}
             Stmt::If(guard) => {
@@ -426,6 +496,7 @@ fn outcome(
                 let result = outcome(
                     owner,
                     source,
+                    raises,
                     row,
                     if taken { &guard.body } else { &guard.orelse },
                     depth + 1,

@@ -8191,6 +8191,70 @@ fn direct_none_identity_never_confuses_a_side_effect_with_the_return() -> Result
     Ok(())
 }
 
+// #18100 J2 review: a guard edit that makes the call raise a runner skip
+// turns the exact None pin into a skipped test, not a failing one, so the
+// raise is not an observed difference. Only an ordinary builtin failure,
+// raised with literal arguments and no cause, from a module that does not
+// rebind the name, counts as the call not returning None.
+#[test]
+fn direct_none_identity_does_not_read_a_skip_raise_as_a_failure() -> Result<(), String> {
+    let shaped = |raise: &str| {
+        format!(
+            "import unittest\nimport pytest\n\nclass Unavailable(unittest.SkipTest):\n    pass\n\ndef validate(region):\n    if region == 'US':\n        {raise}\n    return None\n"
+        )
+    };
+    let positive = shaped("raise ValueError('region unavailable')");
+    let finding = none_identity_case(
+        &positive,
+        8,
+        "    if region == 'CA':",
+        "assert validate('US') is None",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "control: {finding:?}"
+    );
+    for raise in [
+        "raise unittest.SkipTest('region unavailable')",
+        "raise Unavailable('region unavailable')",
+        "raise pytest.skip.Exception('region unavailable')",
+        "raise",
+        "raise ValueError(str(region))",
+        "raise ValueError('x') from Unavailable()",
+        "raise SystemExit(0)",
+    ] {
+        let finding = none_identity_case(
+            &shaped(raise),
+            8,
+            "    if region == 'CA':",
+            "assert validate('US') is None",
+        )?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{raise}: {finding:?}"
+        );
+    }
+    let rebound = positive.replacen(
+        "import pytest\n",
+        "import pytest\nValueError = unittest.SkipTest\n",
+        1,
+    );
+    let finding = none_identity_case(
+        &rebound,
+        9,
+        "    if region == 'CA':",
+        "assert validate('US') is None",
+    )?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "rebound ValueError: {finding:?}"
+    );
+    Ok(())
+}
+
 fn none_identity_case(source: &str, line: usize, old: &str, pin: &str) -> Result<Finding, String> {
     let file = Path::new("src/subject.py");
     let tests = format!(
