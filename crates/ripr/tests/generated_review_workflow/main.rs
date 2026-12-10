@@ -109,6 +109,29 @@ fn generated_workflow_batches_compact_review_comments() -> Result<(), Box<dyn Er
         "{stdout}"
     );
 
+    // #17809: an inline plan that skipped every recommendation and blocked
+    // nothing has nothing to post; it is not reported as unsafe.
+    let all_skipped = serde_json::json!({
+        "mode": "inline",
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 3, "blocked": 0},
+        "operations": [],
+        "skipped": [
+            {"skip_reason": "not_publishable"},
+            {"skip_reason": "not_publishable"},
+            {"skip_reason": "not_publishable"}
+        ],
+        "blocked": []
+    });
+    let (requests, stdout) = run_pr_comments_requests(&root, &all_skipped)?;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(
+        stdout.trim_end(),
+        "No RIPR inline comments to post: 3 recommendations were skipped \
+         (3 not_publishable); see comment-publish-plan.md.",
+        "{stdout}"
+    );
+    assert!(!stdout.contains("not safe"), "{stdout}");
+
     fs::remove_dir_all(root)?;
     Ok(())
 }

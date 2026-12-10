@@ -650,6 +650,11 @@ whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
 settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
+The summary comment and the changed-line annotations list Rust findings. For
+changed Python, TypeScript or JavaScript files, read the job summary: it
+counts their findings and names the first one, and the full list is
+`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
+each also appears as a code-scanning comment on its line).
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
