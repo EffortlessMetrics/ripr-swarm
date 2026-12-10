@@ -574,17 +574,6 @@ const BOOL_METHODS: &[&str] = &[
     "isdisjoint",
 ];
 
-/// Whether a `%` format string carries a precision (`%.1f`, `%5.2s`), which
-/// truncates what the formatted value shows.
-fn format_has_precision(format: &str) -> bool {
-    format.split('%').skip(1).any(|spec| {
-        let spec = spec.trim_start_matches(['-', '+', ' ', '#', '0']);
-        let spec = spec.trim_start_matches(|c: char| c.is_ascii_digit());
-        spec.strip_prefix('.')
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-    })
-}
-
 fn is_number_literal(expr: &Expr) -> bool {
     matches!(
         expr,
@@ -815,26 +804,20 @@ impl Walk<'_> {
                                 ..
                             })
                     );
-                // `"%.1f" % f(x)` shows only the digits the precision keeps.
-                let truncating = matches!(bin_op.op, ast::Operator::Mod)
-                    && matches!(
-                        bin_op.left.as_ref(),
-                        Expr::Constant(ast::ExprConstant {
-                            value: ast::Constant::Str(format),
-                            ..
-                        }) if format_has_precision(format)
-                    );
+                // A precision format (`"%.1f" % f(x)`) or a literal slice
+                // (`f(x)[:3]`) hides only the edits that fall outside what it
+                // keeps; withdrawing credit for every edit would mark a test
+                // that does catch a value edit as weak (#18795 review), so
+                // both keep their verdict.
                 self.visit(bin_op.left.as_ref(), coarse || remainder);
-                self.visit(bin_op.right.as_ref(), coarse || truncating);
+                self.visit(bin_op.right.as_ref(), coarse);
             }
             Expr::Attribute(attribute) => {
                 let coarse = coarse || matches!(attribute.attr.as_str(), "__class__" | "__name__");
                 self.visit(attribute.value.as_ref(), coarse);
             }
             Expr::Subscript(subscript) => {
-                // A literal slice (`f(x)[:3]`) keeps only part of the result.
-                let sliced = matches!(subscript.slice.as_ref(), Expr::Slice(_));
-                self.visit(subscript.value.as_ref(), coarse || sliced);
+                self.visit(subscript.value.as_ref(), coarse);
                 self.visit(subscript.slice.as_ref(), coarse);
             }
             Expr::Tuple(tuple) => tuple.elts.iter().for_each(|e| self.visit(e, coarse)),

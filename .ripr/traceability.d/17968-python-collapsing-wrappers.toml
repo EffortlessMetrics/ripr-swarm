@@ -1,9 +1,9 @@
-# Value-collapsing wrappers (sorted/set/min/max/slice/str methods/precision format) are coarse projections (#17968), RIPR-SPEC-0238 rule 30.
+# Value-collapsing wrappers (sorted/set/assertCountEqual/min/max/str methods) are coarse projections for the edits they hide (#17968), RIPR-SPEC-0238 rule 30.
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::order_and_multiplicity_collapsers_are_coarse_only_for_their_edit",
-  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::clamps_slices_and_precision_formats_fail_closed",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::clamps_fail_closed_but_slices_and_precision_formats_keep_their_verdict",
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::normalizing_methods_are_coarse_only_for_their_edit",
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::bool_returning_methods_read_one_bit",
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::assert_count_equal_hides_only_a_reorder",

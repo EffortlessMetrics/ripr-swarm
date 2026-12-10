@@ -2051,9 +2051,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on
     values the static read cannot see fail closed for every edit, including
     ordinary value edits (a known false gap, accepted over a false
-    `exposed`): `min`/`max` with a numeric literal, a literal slice
-    (`f(x)[:3]`, `f(x)[1:]`), a `%` format with a precision (`"%.1f" %
-    f(x)`) and a bool-returning method (`.startswith(..)`, `.isdigit()`).
+    `exposed`): `min`/`max` with a numeric literal and a bool-returning
+    method (`.startswith(..)`, `.isdigit()`). A literal slice (`f(x)[:3]`)
+    and a `%` format with a precision (`"%.1f" % f(x)`) keep their verdict:
+    `assert f(0)[:2] == [1, 2]` catches `[1, 2, 3]` becoming `[9, 2, 3]`,
+    so withdrawing credit for every edit would mark a discriminating test
+    weak. Reading which indices or digits an edit touches is left open on
+    #17968.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner

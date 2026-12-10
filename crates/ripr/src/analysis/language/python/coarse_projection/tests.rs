@@ -192,22 +192,22 @@ fn order_and_multiplicity_collapsers_are_coarse_only_for_their_edit() {
 }
 
 #[test]
-fn clamps_slices_and_precision_formats_fail_closed() {
+fn clamps_fail_closed_but_slices_and_precision_formats_keep_their_verdict() {
+    for text in ["assert min(f(2), 5) == 5", "assert max(5, f(2)) == 5"] {
+        assert!(coarse(text, false), "{text}");
+    }
+    // A slice or precision format hides only edits outside what it keeps:
+    // `assert f(0)[:2] == [1, 2]` goes red when `[1, 2, 3]` becomes
+    // `[9, 2, 3]`, so withdrawing its credit would be a wrong repair signal.
     for text in [
-        "assert min(f(2), 5) == 5",
-        "assert max(5, f(2)) == 5",
         "assert f(2)[:3] == 'abc'",
+        "assert f(0)[:2] == [1, 2]",
         "assert f(2)[1:] == 'bc'",
         "assert '%.1f' % f(1) == '3.1'",
         "assert '%5.2f' % f(1) == ' 3.14'",
-    ] {
-        assert!(coarse(text, false), "{text}");
-    }
-    for text in [
         "assert min(f(2), g(2)) == 5",
         "assert f(2)[0] == 'a'",
         "assert '%d' % f(1) == '3'",
-        "assert '%5d' % f(1) == '    3'",
         "assert '%s' % f(1) == '3'",
     ] {
         assert!(!coarse(text, false), "{text}");
