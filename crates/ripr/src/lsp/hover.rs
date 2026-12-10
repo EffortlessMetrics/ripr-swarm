@@ -1128,11 +1128,90 @@ const SOURCE_TEXT_AFTER_COLON_PREFIXES: &[&str] = &[
     "Detected test input literal matching changed boundary",
 ];
 
+/// Producer phrases whose "discriminator" or "seam" the hover may rewrite
+/// (#12284). A word is rewritten only inside one of these phrases, so an
+/// unlisted producer that appends source text without backticks is left
+/// verbatim instead of being rewritten: the failure is a producer word shown
+/// as-is, never a name the user's code does not contain. Every phrase has a
+/// space, so no single identifier, test name or path can match one. A new
+/// producer phrase that reaches a fixture stage summary fails
+/// `every_fixture_stage_summary_vocabulary_word_is_rewritten` until listed.
+const PRODUCER_VOCABULARY_PHRASES: &[&str] = &[
+    "Discriminator unconfirmed",
+    "no strong discriminator",
+    "No strong discriminator",
+    "error variant discriminator",
+    "safe Python discriminator claim",
+    "Missing discriminator",
+    "missing discriminator",
+    "missing discriminators",
+    "without a discriminator",
+    "No equality-boundary discriminator",
+    "concrete discriminator",
+    "the changed discriminator",
+    "confirm the discriminator",
+    "ArrayBuffer discriminator",
+    "ArrayBuffer discriminators",
+    "SharedArrayBuffer discriminator",
+    "copy discriminator",
+    "stable-byte discriminators",
+    "TypeScript discriminators",
+    "has discriminators",
+    "wrapper seam's",
+    "the configured Rust seam",
+    "to the Rust seam",
+];
+
+/// The rewritten vocabulary: a phrase word in this set is the one the hover
+/// says in plain words.
+fn is_vocabulary_word(word: &str) -> bool {
+    matches!(
+        word,
+        "discriminator" // user-text-exempt: names the producer word
+            | "Discriminator" // user-text-exempt: names the producer word
+            | "discriminators" // user-text-exempt: names the producer word
+            | "Discriminators" // user-text-exempt: names the producer word
+            | "seam" // user-text-exempt: names the producer word
+            | "Seam" // user-text-exempt: names the producer word
+            | "seams" // user-text-exempt: names the producer word
+            | "Seams" // user-text-exempt: names the producer word
+    )
+}
+
+/// A hyphen joins an id such as `seam-happy`, so it does not end a phrase.
+fn is_phrase_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Byte offsets of the vocabulary words that sit inside a whole-word match of
+/// a [`PRODUCER_VOCABULARY_PHRASES`] entry.
+fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    for phrase in PRODUCER_VOCABULARY_PHRASES {
+        for (at, _) in text.match_indices(phrase) {
+            let before = text[..at].chars().next_back();
+            let after = text[at + phrase.len()..].chars().next();
+            if before.is_some_and(is_phrase_word_char) || after.is_some_and(is_phrase_word_char) {
+                continue;
+            }
+            let mut offset = 0;
+            for word in phrase.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                if is_vocabulary_word(word) {
+                    starts.push(at + offset);
+                }
+                offset += word.len() + 1;
+            }
+        }
+    }
+    starts
+}
+
 /// Hover-only glossary pass over a producer stage summary (#12213). The
 /// summary strings are shared with JSON, SARIF and the CLI Evidence line (which
 /// the glossary exempts), so they are not rewritten at the source; the editor
 /// hover shows "check" where the producer wrote "discriminator". Whole words
-/// only, so identifiers like `missing_discriminators` are never touched.
+/// only, so identifiers like `missing_discriminators` are never touched, and
+/// only inside a known producer phrase (#12284).
 ///
 /// Backticked spans, bracketed literal lists and the source-text tail of the known producer forms
 /// above are never rewritten: a hover must not tell someone to look for a name
@@ -1154,6 +1233,7 @@ fn plain_hover_summary(text: &str) -> String {
     let mut word = String::new();
     let mut in_code = false;
     let mut bracket_depth = 0usize;
+    let phrase_words = producer_vocabulary_word_starts(text);
     let flush = |word: &mut String, out: &mut String, verbatim: bool| {
         match word.as_str() {
             _ if verbatim => out.push_str(word),
@@ -1179,7 +1259,10 @@ fn plain_hover_summary(text: &str) -> String {
         flush(
             &mut word,
             &mut out,
-            in_code || bracket_depth > 0 || word_start >= tail_start,
+            in_code
+                || bracket_depth > 0
+                || word_start >= tail_start
+                || !phrase_words.contains(&word_start),
         );
         match c {
             '`' => in_code = !in_code,
@@ -1194,7 +1277,10 @@ fn plain_hover_summary(text: &str) -> String {
     flush(
         &mut word,
         &mut out,
-        in_code || bracket_depth > 0 || word_start >= tail_start,
+        in_code
+            || bracket_depth > 0
+            || word_start >= tail_start
+            || !phrase_words.contains(&word_start),
     );
     out
 }
