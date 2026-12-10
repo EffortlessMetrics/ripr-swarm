@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `__reversed__`; relation is uncertain
-  - infection unknown: Static limit `dynamic_dispatch` prevents a safe Python infection claim
-  - propagation unknown: Static limit `dynamic_dispatch` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (call target chosen at run time) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (call target chosen at run time) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Static limit `dynamic_dispatch` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (call target chosen at run time) prevents a safe Python discriminator claim
   - related test tests/test_nr.py:4 test_reversed_after_rebinding_the_receiver uses no oracle
 
 Weakness
-  - Static limit `dynamic_dispatch`: `numeric_range.__reversed__` is a dunder method Python invokes through operator or `with` syntax; related tests build `numeric_range` instances, but the preview adapter does not bind the syntax to the instance or evaluate the assertion against the dunder's result, so it does not grade this edit as a gap
+  - Analysis limit (call target chosen at run time): `numeric_range.__reversed__` is a dunder method Python invokes through operator or `with` syntax; related tests build `numeric_range` instances, but the preview adapter does not bind the syntax to the instance or evaluate the assertion against the dunder's result, so it does not grade this edit as a gap
 
 Stop reasons:
   - the path goes through a dynamic call ripr cannot resolve statically (dynamic_dispatch_unresolved)
