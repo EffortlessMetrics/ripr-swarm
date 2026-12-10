@@ -2630,6 +2630,19 @@ fn assert_call_assertion(
     ) {
         (Some(literal), _) => (Some(js_double_quoted(&literal)), false),
         (None, Some(literal)) => (Some(literal.to_string()), false),
+        // #17780: an all-literal array or nested literal object is a fixed
+        // expected value for a deep comparison, as it is for `toEqual`. A
+        // reference comparison (`strictEqual`, loose `equal`) never holds
+        // against a fresh literal, so it keeps the dynamic reading.
+        (None, None)
+            if matches!(method, "deepEqual" | "deepStrictEqual")
+                && expected_arg.is_some_and(is_literal_container_argument) =>
+        {
+            (
+                expected_arg.and_then(|arg| source_text_for_argument(arg, source)),
+                false,
+            )
+        }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
     let oracle_confidence =
