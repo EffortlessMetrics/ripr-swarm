@@ -660,8 +660,10 @@ fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
 enum UnavailablePython {
     /// No `ripr.toml`: refuse and name the missing feature.
     Refuse,
-    /// A `ripr.toml` without a language list: keep the configured Rust run;
-    /// changed Python files stay named in the unavailable-adapter limitation.
+    /// A `ripr.toml` without a language list: keep the configured Rust run
+    /// and leave Python out of the effective set, but record it in
+    /// `uncompiled_configured` so the diff pipeline names changed Python
+    /// files in a `language_adapter_unavailable` limitation (#17502).
     Skip,
 }
 
@@ -680,7 +682,18 @@ fn add_detected_preview_languages(
             if !config.languages.enabled.contains(&LanguageId::Python) {
                 config.languages.enabled.push(LanguageId::Python);
             }
-        } else if unavailable_python == UnavailablePython::Refuse {
+        } else if unavailable_python == UnavailablePython::Skip {
+            if !config
+                .languages
+                .uncompiled_configured
+                .contains(&LanguageId::Python)
+            {
+                config
+                    .languages
+                    .uncompiled_configured
+                    .push(LanguageId::Python);
+            }
+        } else {
             return Err(
                 "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or set `[languages] enabled = [\"rust\"]` in `ripr.toml` to keep Python preview disabled"
                     .to_string(),
