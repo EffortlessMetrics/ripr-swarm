@@ -215,12 +215,16 @@ fn turbofish_err_return_sinks_to_the_error_variant() {
 
 /// #7100: a return-value probe on the payload line of a multi-line
 /// `return Err(..)` sinks to the constructed error variant, not to the
-/// owner's later `Ok(..)` tail; a payload the variant reader cannot name
+/// owner's later `Ok(..)` tail, with the payload text the error-path probe
+/// on that line reads; a payload the variant reader cannot name
 /// keeps the existing return reading.
 #[test]
 fn multi_line_err_payload_sinks_to_the_error_variant() {
     for (constructor, body_line) in [
-        ("return Err::<i64, PayError>(", "            PayError::Other,"),
+        (
+            "return Err::<i64, PayError>(",
+            "            PayError::Other,",
+        ),
         ("return Err(", "            PayError::Other,"),
     ] {
         let mut owner = function(&format!(
@@ -243,7 +247,7 @@ fn multi_line_err_payload_sinks_to_the_error_variant() {
                 .iter()
                 .map(|sink| (sink.kind.clone(), sink.text.as_str(), sink.line))
                 .collect::<Vec<_>>(),
-            vec![(FlowSinkKind::ErrorVariant, "Result::Err(PayError::Other)", 4)],
+            vec![(FlowSinkKind::ErrorVariant, "PayError::Other", 4)],
             "{constructor}"
         );
     }
