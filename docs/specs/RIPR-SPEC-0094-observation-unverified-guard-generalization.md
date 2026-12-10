@@ -469,7 +469,8 @@ This rule uses a closed Rust workspace and a direct, straight-line test with
 one initialization, one owner call and one assertion. The constructor,
 owner, refresh, getter and assertion must resolve. A different receiver,
 replacement, earlier read, quantity at or above the threshold, custom default or ambiguous
-method cannot supply this proof.
+method cannot supply this proof. The existing closed-workspace check also
+withholds this pin for an explicitly rooted macro path such as `::std::assert_eq!`.
 
 ## Name-only relations cannot supply the oracle (#4486)
 

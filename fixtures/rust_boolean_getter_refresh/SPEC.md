@@ -17,3 +17,7 @@ The assertion reads true. Deleting the refresh leaves the flag false and makes t
 ```expected-classes
 probe:src_lib.rs:call_deletion:a3bf6290 -> exposed
 ```
+
+## Must Not
+
+A read before the refresh, a read from another or replaced receiver, and an input at or above ten retain their existing classifications.

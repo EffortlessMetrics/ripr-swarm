@@ -59,7 +59,7 @@ fn boolean_getter_compares_the_active_refresh_on_its_own_receiver() -> Result<()
     for assertion in [
         "assert!(inv.is_low());",
         "assert_eq!(inv.is_low(), true);",
-        "::std::assert_eq!(true, inv.is_low());",
+        "std::assert_eq!(true, inv.is_low());",
     ] {
         check(LIB, "", &format!("{setup}\n{assertion}"), true)?;
     }
@@ -72,6 +72,13 @@ fn boolean_getter_compares_the_active_refresh_on_its_own_receiver() -> Result<()
     ] {
         check(LIB, "", body, false)?;
     }
+    // The shared closed-workspace authority refuses explicitly rooted macro paths.
+    check(
+        LIB,
+        "",
+        &format!("{setup}\n::std::assert_eq!(true, inv.is_low());"),
+        false,
+    )?;
     let body = format!("{setup}\nassert!(inv.is_low());");
     check(
         LIB,
@@ -81,6 +88,9 @@ fn boolean_getter_compares_the_active_refresh_on_its_own_receiver() -> Result<()
     )?;
     let changed_getter = LIB.replace("        self.low\n", "        self.stock == 5\n");
     check(&changed_getter, "", &body, false)?;
+    let duplicate_getter = LIB.to_owned()
+        + "\npub struct Alternate; impl Alternate {pub fn is_low(&self) -> bool { true }}\n";
+    check(&duplicate_getter, "", &body, false)?;
     let custom_default = LIB.replace("#[derive(Default)]", "")
         + "\nimpl Default for Inventory { fn default() -> Self { Self {stock:0,low:true} } }\n";
     check(&custom_default, "", &body, false)

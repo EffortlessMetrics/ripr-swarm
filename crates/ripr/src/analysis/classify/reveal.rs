@@ -3564,7 +3564,7 @@ fn analyze_related_assertions(
                                 || collection_argument_read
                                 || out_parameter_confirmed
                                 || boolean_refresh_read
-                || recording_double_read
+                                || recording_double_read
                                 || (return_admission.captured_log_exact_membership_confirms)(
                                     test, assertion,
                                 )
