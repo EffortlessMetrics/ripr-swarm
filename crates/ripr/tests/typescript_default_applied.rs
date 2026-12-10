@@ -34,6 +34,24 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 struct OwnerFinding {
     class: String,
     text: String,
+    workspace: Workspace,
+}
+
+impl OwnerFinding {
+    fn json(&self) -> Result<Value, String> {
+        serde_json::from_str(&self.text).map_err(|error| error.to_string())
+    }
+}
+
+fn check(root: &Path, format: &str) -> Result<std::process::Output, String> {
+    std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", format, "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))
 }
 
 /// Writes `files` plus a diff that changes line `line` of `owner_file` from
@@ -84,14 +102,7 @@ fn owner_finding(
             "diff --git a/{owner_file} b/{owner_file}\n--- a/{owner_file}\n+++ b/{owner_file}\n@@ -1,{count} +1,{count} @@\n{body}"
         ),
     )?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["check", "--quiet", "--format", "json", "--root"])
-        .arg(root)
-        .arg("--diff")
-        .arg(root.join("change.diff"))
-        .output()
-        .map_err(|error| format!("{label}: run ripr: {error}"))?;
+    let output = check(root, "json")?;
     let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
         format!(
             "{label}: check output is not JSON ({error}): {}",
@@ -116,6 +127,7 @@ fn owner_finding(
     Ok(OwnerFinding {
         class,
         text: finding.to_string(),
+        workspace,
     })
 }
 
@@ -674,22 +686,25 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
     Ok(())
 }
 
-fn property_finding(label: &str, setup: &str, body: &str) -> Result<Value, String> {
+fn property_finding(label: &str, setup: &str, body: &str) -> Result<OwnerFinding, String> {
     let owner = format!(
         "export function limit(options: {{ max?: number }}) {{\n{setup}  return options.max ?? 20;\n}}\n"
     );
-    let line = owner.lines().position(|line| line.contains("??")).unwrap() + 1;
+    let line = setup.lines().count() + 2;
     let test = format!(
         "import {{ expect, test }} from 'vitest';\nimport {{ limit }} from '../src/lib';\ntest('first', () => {{\n{body}\n}});\n"
     );
-    let found = owner_finding(
+    owner_finding(
         label,
-        &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+        &[
+            ("src/lib.ts", &owner),
+            ("tests/lib.test.ts", &test),
+            ("package.json", r#"{"devDependencies":{"vitest":"1.6.0"}}"#),
+        ],
         "src/lib.ts",
         (line, "  return options.max ?? 10;"),
         "limit",
-    )?;
-    serde_json::from_str(&found.text).map_err(|error| error.to_string())
+    )
 }
 
 #[test]
@@ -704,7 +719,23 @@ fn changed_property_fallback_guidance_is_scoped_to_the_asserted_calls() -> Resul
             format!("{filled}\n}});\ntest('second', () => {{\nlimit({{}});"),
         ),
     ] {
-        let found = property_finding(label, "", &body)?;
+        let fixture = property_finding(label, "", &body)?;
+        let found = fixture.json()?;
+        let output = check(&fixture.workspace.0, "human")?;
+        let human = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+        let human = human.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            human.contains("Why unknown: The calls to `limit`"),
+            "{human}"
+        );
+        assert!(
+            human.contains("try the input described in the Next step"),
+            "{human}"
+        );
+        assert!(
+            !human.contains("add or strengthen the test by hand"),
+            "{human}"
+        );
         assert_eq!(found["classification"], "infection_unknown", "{label}");
         assert_eq!(found["ripr"]["infect"]["state"], "unknown", "{label}");
         let facts = found["activation"]["missing_discriminators"]
@@ -744,7 +775,7 @@ fn changed_property_fallback_guidance_requires_a_readable_non_nullish_input() ->
 {
     let filled = "expect(limit({max: 3})).toBe(3);";
     let omitted = "expect(limit({})).toBe(10);";
-    let entered = property_finding("omitted", "", omitted)?;
+    let entered = property_finding("omitted", "", omitted)?.json()?;
     assert_eq!(entered["classification"], "exposed");
     for (label, setup, body) in [
         ("entered", "", omitted.to_string()),
@@ -780,7 +811,7 @@ fn changed_property_fallback_guidance_requires_a_readable_non_nullish_input() ->
             filled.to_string(),
         ),
     ] {
-        let found = property_finding(label, setup, &body)?;
+        let found = property_finding(label, setup, &body)?.json()?;
         assert_eq!(
             found["activation"]["missing_discriminators"],
             serde_json::json!([]),

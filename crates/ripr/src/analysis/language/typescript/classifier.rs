@@ -11550,7 +11550,7 @@ pub(crate) fn classify_resolved_owner(
             // the infection verdict.
             if fallback_unknown && let Some(verdict) = &mut infection {
                 verdict.summary = fact.reason.clone();
-                missing = vec![fact.reason.clone()];
+                missing = vec![fact.value.clone()];
             }
             missing_discriminators.push(fact);
         }
