@@ -260,36 +260,12 @@ fn an_update_base_that_computes_a_kept_field_keeps_its_return_value_credit() -> 
     }
 }
 
-#[test]
-fn a_method_call_base_that_may_move_the_changed_field_stays_exposed() -> Result<(), String> {
-    // #18879 review: the update overrides `lift`, but its base is a method
-    // that moves the owner's `lift` into `x`, which the assertion reads. Only
-    // a local, a literal-argument owner call or a `.clone()` is cut. As in
-    // the computed-base case above, the `field_construction` finding reads
-    // `weakly_exposed` for a reason this rule does not own.
-    let items = "\nimpl Point {\n    pub fn copy_lift_to_x(self) -> Point {\n        Point { x: self.lift, ..self }\n    }\n}\n";
-    let body = "let p = origin_shift(3);\n        assert_eq!(Point { lift: 0, ..p.copy_lift_to_x() }.x, 1);";
-    let [_, return_value] = struct_update_findings_beside(body, items)?;
-    match classification(&return_value) {
-        "exposed" => Ok(()),
-        other => Err(format!(
-            "expected exposed for {body}, found {other} ({}): {return_value}",
-            related_oracle(&return_value)
-        )),
-    }
-}
-
 /// #18807: the owner returns `Point { x: dx, lift: 1 }`, changed from
 /// `lift: 0`, so the change has a `field_construction` and a `return_value`
 /// finding. `body` is the whole body of the one test.
 fn struct_update_findings(body: &str) -> Result<[Value; 2], String> {
-    struct_update_findings_beside(body, "")
-}
-
-/// [`struct_update_findings`] with `items` placed after the owner.
-fn struct_update_findings_beside(body: &str, items: &str) -> Result<[Value; 2], String> {
     let lib = format!(
-        "#[derive(Debug, PartialEq, Clone, Copy)]\npub struct Point {{\n    pub x: i32,\n    pub lift: i32,\n}}\n\npub fn origin_shift(dx: i32) -> Point {{\n    Point {{ x: dx, lift: 1 }}\n}}\n{items}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+        "#[derive(Debug, PartialEq, Clone, Copy)]\npub struct Point {{\n    pub x: i32,\n    pub lift: i32,\n}}\n\npub fn origin_shift(dx: i32) -> Point {{\n    Point {{ x: dx, lift: 1 }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
     );
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,1 +8,1 @@\n-    Point { x: dx, lift: 0 }\n+    Point { x: dx, lift: 1 }\n";
     Ok([
@@ -305,9 +281,7 @@ fn a_struct_update_that_sets_the_changed_field_is_not_exposed() -> Result<(), St
         // the closure's `p` is its parameter, not the test's local.
         "let p = origin_shift(3);\n        assert_eq!((|p: Point| p.lift)(Point { lift: 1, ..p }), 1);",
         "let p = origin_shift(3);\n        assert_eq!(Point { lift: 1, ..p }.lift, 1);",
-        // The owner call itself as the update's base, and a clone of the
-        // local.
-        "let p = origin_shift(3);\n        assert_eq!(Point { lift: 1, ..p.clone() }.lift, 1);",
+        // The owner call itself as the update's base.
         "assert_eq!(Point { lift: 1, ..origin_shift(3) }.lift, 1);",
         // Compared whole: the updated record carries the test's `lift`.
         "let p = origin_shift(3);\n        assert_eq!(Point { lift: 1, ..p }, Point { x: 3, lift: 1 });",

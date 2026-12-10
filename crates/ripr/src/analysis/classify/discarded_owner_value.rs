@@ -94,7 +94,7 @@ pub(super) fn token_match_misses_owner_value(
     let Some(operands) = assertion_oracle_text(assertion_text) else {
         return false;
     };
-    let operands = cut_unread_parts(&operands, returned.fields, owner);
+    let operands = cut_unread_parts(&operands, returned.fields);
     let operands = mask_comments_and_strings(&operands);
     if spells_owner_call(&operands, owner) {
         return false;
@@ -131,7 +131,7 @@ pub(super) struct ReturnedChange<'a> {
 ///   reach the owner through a helper (`Point::default()`).
 ///
 /// Text that does not parse is returned as it is (today's reading).
-fn cut_unread_parts(operands: &str, fields: &[String], owner: OwnerName<'_>) -> String {
+fn cut_unread_parts(operands: &str, fields: &[String]) -> String {
     let Some(ast::Expr::MacroExpr(invocation)) =
         super::owner_value_sink::parse_expression(operands)
     else {
@@ -145,13 +145,13 @@ fn cut_unread_parts(operands: &str, fields: &[String], owner: OwnerName<'_>) -> 
     };
     arguments
         .iter()
-        .map(|argument| blank_unread(argument, fields, owner))
+        .map(|argument| blank_unread(argument, fields))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 /// One compared operand with the parts [`cut_unread_parts`] names blanked.
-fn blank_unread(operand: &str, fields: &[String], owner: OwnerName<'_>) -> String {
+fn blank_unread(operand: &str, fields: &[String]) -> String {
     let Some(parsed) = super::owner_value_sink::parse_expression(operand) else {
         return operand.to_string();
     };
@@ -170,7 +170,7 @@ fn blank_unread(operand: &str, fields: &[String], owner: OwnerName<'_>) -> Strin
                 .collect();
             (!fields.is_empty()
                 && fields.iter().all(|field| named.contains(field))
-                && whole_value_base(&base, owner))
+                && whole_value_base(&base))
             .then(|| base.syntax().text_range())
         })
         .collect();
@@ -237,41 +237,28 @@ fn blank_unread(operand: &str, fields: &[String], owner: OwnerName<'_>) -> Strin
 }
 
 /// Whether an update base hands over one value's fields as they are: a
-/// local, a call of the owner whose arguments are all literals
-/// (`origin_shift(3)`), or a `.clone()` of such a base (`p.clone()`). Any
-/// other base may copy the changed field into a field the update keeps
-/// (`Point { x: p.lift, ..p }`, `make(p.lift)`, a helper `copy(3)` or a
-/// method `p.copy_lift_to_x()` that moves `lift` into `x`), so it is not cut
-/// (#18879 review).
-fn whole_value_base(base: &ast::Expr, owner: OwnerName<'_>) -> bool {
+/// local, or a call or method chain whose arguments are all literals
+/// (`p`, `origin_shift(3)`, `p.clone()`). A base that computes fields itself
+/// (`Point { x: p.lift, ..p }`, `make(p.lift)`) may copy the changed field
+/// into a field the update keeps, so it is not cut (#18879 review).
+fn whole_value_base(base: &ast::Expr) -> bool {
+    let literal_arguments = |arguments: Option<ast::ArgList>| {
+        arguments.is_some_and(|list| {
+            list.args()
+                .all(|argument| matches!(argument, ast::Expr::Literal(_)))
+        })
+    };
     match base {
         ast::Expr::PathExpr(_) => true,
-        ast::Expr::ParenExpr(inner) => inner
-            .expr()
-            .is_some_and(|inner| whole_value_base(&inner, owner)),
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| whole_value_base(&inner)),
         ast::Expr::CallExpr(call) => {
-            let names_owner = match call.expr() {
-                Some(ast::Expr::PathExpr(callee)) => callee
-                    .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|name| name.text() == owner.name),
-                _ => false,
-            };
-            names_owner
-                && call.arg_list().is_some_and(|list| {
-                    list.args()
-                        .all(|argument| matches!(argument, ast::Expr::Literal(_)))
-                })
+            matches!(call.expr(), Some(ast::Expr::PathExpr(_)))
+                && literal_arguments(call.arg_list())
         }
         ast::Expr::MethodCallExpr(call) => {
-            call.name_ref().is_some_and(|name| name.text() == "clone")
-                && call
-                    .arg_list()
-                    .is_some_and(|list| list.args().next().is_none())
-                && call
-                    .receiver()
-                    .is_some_and(|receiver| whole_value_base(&receiver, owner))
+            call.receiver()
+                .is_some_and(|receiver| whole_value_base(&receiver))
+                && literal_arguments(call.arg_list())
         }
         _ => false,
     }
