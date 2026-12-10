@@ -47,8 +47,6 @@ to the test, but the preview adapter does not trace calls through a returned \
 function. This is not a coverage assessment — ripr cannot confirm or deny that \
 the change is observed.";
 
-const NO_STATICALLY_REACHABLE_NESTED_PATH: &str = "No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace.";
-
 const NO_STATICALLY_REACHABLE_PYTHON_PATH: &str = "No statically reachable Python test path was found; a test may construct or call into the owner's class through a method path ripr does not fully trace.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,10 +86,13 @@ pub(super) fn apply_python_no_static_path_limit(
     for line in &mut finding.missing {
         if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
             *line = match route {
-                WitnessRoute::SameClass => NO_STATICALLY_REACHABLE_PYTHON_PATH,
-                WitnessRoute::EnclosingFactory => NO_STATICALLY_REACHABLE_NESTED_PATH,
-            }
-            .to_string();
+                WitnessRoute::SameClass => NO_STATICALLY_REACHABLE_PYTHON_PATH.to_string(),
+                WitnessRoute::EnclosingFactory => [
+                    crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT.0,
+                    crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT.1,
+                ]
+                .join(" "),
+            };
         }
     }
     finding.evidence.push(

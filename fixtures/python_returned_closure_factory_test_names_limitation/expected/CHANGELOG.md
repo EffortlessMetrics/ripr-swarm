@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_returned_closure_factory_test_names_limitation (3)
+
+Reason:
+RIPR-SPEC-0201: enclosing-factory limitation names the returned-function recovery (#17437 review)
+
+Command:
+`cargo xtask goldens bless python_returned_closure_factory_test_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

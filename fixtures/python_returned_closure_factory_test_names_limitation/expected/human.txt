@@ -22,7 +22,9 @@ Start here:
   Gap ID (for scripts): gap:python:src/floats.py:make_safe.safe:predicate_boundary:predicate:isinstance_v_dict
   Changed behavior: if isinstance(v, (dict,)):
   Missing check: No statically reachable Python test path was found; a test may call this nested
-    function through the value its enclosing function returns, which ripr does not trace
+    function through the value its enclosing function returns, which ripr does not trace. Call the
+    enclosing function in a test, call the function it returns, and assert on that call's result or
+    the exception it raises
   Evidence: reach no · infection yes · propagation weak · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `safe`

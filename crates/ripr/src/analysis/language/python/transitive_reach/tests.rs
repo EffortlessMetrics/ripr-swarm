@@ -536,6 +536,17 @@ fn returned_closure_names_the_enclosing_factory_limitation() -> Result<(), Strin
         "{:?}",
         finding.missing
     );
+    // The human limitation section reads its cause and next step from this
+    // line, so the recovery names the returned function, not a class instance.
+    let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with(cause) && line.ends_with(next)),
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }
 

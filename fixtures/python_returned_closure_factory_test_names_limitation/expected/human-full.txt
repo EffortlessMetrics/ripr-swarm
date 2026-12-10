@@ -47,15 +47,15 @@ Evidence
   - local flow reaches unknown sink: if isinstance(v, (dict,)): (line 7) — ripr could not classify where the changed value ends up; propagation confidence is limited
 
 Weakness
-  - No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace
+  - No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace. Call the enclosing function in a test, call the function it returns, and assert on that call's result or the exception it raises
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
     Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
 
 Static limitation
-  python_transitive_reach_unresolved — A Python test may reach this change through another method on the owner's class, a bound-method alias, or a protocol entry point that ripr does not fully trace. This is a named limitation, not a coverage claim.
-  Next: Call the changed method directly on an instance of its class in a test and assert on the result.
+  python_transitive_reach_unresolved — No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace.
+  Next: Call the enclosing function in a test, call the function it returns, and assert on that call's result or the exception it raises.
 
 Where to look
   For example, the test `test_rejects_list` (tests/test_floats.py:6) calls `make_safe`, an entry point that may lead here. Inspect it to judge whether this change is observed.

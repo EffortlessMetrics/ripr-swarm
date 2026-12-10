@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if isinstance(v, (dict,)):","line":7}
       ],
       "evidence": ["owner: make_safe.safe", "owner_kind: function", "ripr saw a Python test related to the function that defines this nested function; the enclosing function does not call it itself, so it may return it to the test, but the preview adapter does not trace calls through a returned function. This is not a coverage assessment — ripr cannot confirm or deny that the change is observed.", "For example, the test `test_rejects_list` (tests/test_floats.py:6) calls `make_safe`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `test_rejects_list` (tests/test_floats.py:6) -> entry `make_safe`", "limitation_first_unresolved_edge: entry `make_safe` -> owner `safe` through the function value the enclosing function returns", "limitation_analyzer_route: analysis/python-enclosing-factory-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change"],
-      "missing": ["No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace."],
+      "missing": ["No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace. Call the enclosing function in a test, call the function it returns, and assert on that call's result or the exception it raises."],
       "assertion_texts": {
       },
       "activation": {
