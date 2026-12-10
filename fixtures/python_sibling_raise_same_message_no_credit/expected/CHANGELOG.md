@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_sibling_raise_same_message_no_credit (4)
+
+Reason:
+RIPR-SPEC-0238: main's shortened human legend pointer; findings unchanged
+
+Command:
+`cargo xtask goldens bless python_sibling_raise_same_message_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
