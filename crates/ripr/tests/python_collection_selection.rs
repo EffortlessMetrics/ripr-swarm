@@ -30,6 +30,9 @@ const PLAIN: &str = "from m import price\n\n\ndef test_p():\n    assert price(2)
 const SLOW_SIBLING: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\ndef test_other():\n    assert True\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const SLOW_CLASS: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass TestP:\n    def test_p(self):\n        assert price(2) == 6\n";
 const SLOW_MODULE: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\n\n\ndef test_p():\n    assert price(2) == 6\n";
+const SLOW_BASE: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
+const IMPORTED_BASE: &str = "from helpers import Base\nfrom m import price\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
+const PLAIN_BASE: &str = "from m import price\n\n\nclass Base:\n    pass\n\n\nclass TestP(Base, object):\n    def test_p(self):\n        assert price(2) == 6\n";
 const RUNSLOW_HOOK: &str = "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--runslow\", action=\"store_true\", default=False)\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--runslow\"):\n        return\n    skip_slow = pytest.mark.skip(reason=\"need --runslow option to run\")\n    for item in items:\n        if \"slow\" in item.keywords:\n            item.add_marker(skip_slow)\n";
 const SKIP_ALL_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const REORDER_HOOK: &str = "def pytest_collection_modifyitems(config, items):\n    items.sort(key=lambda item: item.name)\n";
@@ -143,6 +146,15 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         case("marker-not-slow", Some("-m 'not slow'"), SLOW, None),
         case("marker-on-class", Some("-m 'not slow'"), SLOW_CLASS, None),
         case("marker-on-module", Some("-m 'not slow'"), SLOW_MODULE, None),
+        // pytest applies a base class's marks to the subclass's tests.
+        case("marker-on-base", Some("-m 'not slow'"), SLOW_BASE, None),
+        // A base from another module may carry the mark.
+        case(
+            "marker-unread-base",
+            Some("-m 'not slow'"),
+            IMPORTED_BASE,
+            None,
+        ),
         case("marker-required", Some("-m fast"), PLAIN, None),
         case("marker-attached", Some("-q -m'not slow'"), SLOW, None),
         case("keyword-not", Some("-k 'not test_p'"), PLAIN, None),
@@ -196,6 +208,13 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
             None,
         ),
         case("marker-selected", Some("-m slow"), SLOW, None),
+        case("marker-base-selected", Some("-m slow"), SLOW_BASE, None),
+        case(
+            "marker-unmarked-base",
+            Some("-m 'not slow'"),
+            PLAIN_BASE,
+            None,
+        ),
         case("marker-or", Some("-m 'slow or fast'"), SLOW, None),
         case("keyword-match", Some("-q -k test_p"), PLAIN, None),
         case("keyword-module-name", Some("-k test_m"), PLAIN, None),

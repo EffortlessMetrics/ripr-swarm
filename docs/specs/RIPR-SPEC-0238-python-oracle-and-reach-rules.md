@@ -1723,7 +1723,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
     `addopts`) withholds credit for its scope. An `addopts` `-m` or `-k`
     expression is evaluated against the marks the test file states (on the
-    function, its classes and `pytestmark`) and the names pytest matches
+    function, its classes, their same-file base classes and `pytestmark`;
+    a base from elsewhere other than `object` or `TestCase` leaves the
+    answer unevaluated) and the names pytest matches
     keywords against; a test it rejects is controlled by
     `pytest.collection(-m)` or `pytest.collection(-k)`, and one whose
     answer depends on a computed `pytestmark`, a parametrize id, a

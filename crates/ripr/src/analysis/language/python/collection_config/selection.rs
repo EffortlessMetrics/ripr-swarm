@@ -201,6 +201,9 @@ impl Parser<'_> {
 pub(super) struct FileMarks {
     /// Marks by the test's qualified name (`Class.test_name`).
     by_test: BTreeMap<String, TestMarks>,
+    /// Marks a class carries, own and inherited, by qualified name, for the
+    /// classes that derive from it.
+    by_class: BTreeMap<String, TestMarks>,
     /// The file could not be read or parsed: every answer is unknown.
     unread: bool,
 }
@@ -245,8 +248,11 @@ impl FileMarks {
                 Stmt::AsyncFunctionDef(def) => (def.name.as_str(), &def.decorator_list),
                 Stmt::ClassDef(class) => {
                     let mut marks = inherited.clone();
+                    self.base_marks(&class.bases, prefix, &mut marks);
                     decorator_marks(&class.decorator_list, source, &mut marks);
                     scope_marks(&class.body, source, &mut marks);
+                    self.by_class
+                        .insert(format!("{prefix}{}", class.name), marks.clone());
                     let prefix = format!("{prefix}{}.", class.name);
                     self.collect(&class.body, source, &prefix, &marks);
                     continue;
@@ -256,6 +262,31 @@ impl FileMarks {
             let mut marks = inherited.clone();
             decorator_marks(decorators, source, &mut marks);
             self.by_test.insert(format!("{prefix}{name}"), marks);
+        }
+    }
+
+    /// Adds the marks pytest applies from a class's bases: a same-file class
+    /// defined earlier contributes its own; `object` and `TestCase` carry
+    /// none; any other base may carry marks this pass cannot read.
+    fn base_marks(&self, bases: &[Expr], prefix: &str, marks: &mut TestMarks) {
+        for base in bases {
+            let name = expr_full_name(base).unwrap_or_default();
+            if matches!(name.as_str(), "object" | "TestCase" | "unittest.TestCase") {
+                continue;
+            }
+            let known = [format!("{prefix}{name}"), name.clone()]
+                .into_iter()
+                .find_map(|key| self.by_class.get(&key));
+            match known {
+                Some(base) => {
+                    marks.marks.extend(base.marks.iter().cloned());
+                    marks
+                        .other_decorators
+                        .extend(base.other_decorators.iter().cloned());
+                    marks.computed |= base.computed;
+                }
+                None => marks.computed = true,
+            }
         }
     }
 
