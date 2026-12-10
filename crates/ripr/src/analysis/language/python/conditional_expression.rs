@@ -21,7 +21,7 @@ use super::boundary::{
     CallRow, canonical_decimal, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use super::discriminators::python_string_literal_value;
-use super::guard_activation::{GuardedArmGap, condition_holds, name_rebound_in_owner};
+use super::guard_activation::{GuardedArmGap, condition_holds, name_may_be_rebound_in_owner};
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::domain::ValueContext;
@@ -177,7 +177,7 @@ fn condition_truth(
     if is_identifier(condition) {
         // A bare owner parameter, read from the call's binding only (never a
         // same-named module constant), and only when the owner never rebinds it.
-        if name_rebound_in_owner(owner_source, owner, condition)
+        if name_may_be_rebound_in_owner(owner_source, owner, condition)
             || name_bound_by_statement(owner_source, owner, condition)
         {
             return None;
