@@ -3673,6 +3673,16 @@ assertions. This repair shares the existing callback without that larger migrati
 9. Given a trait default `next_word` and `impl Reader for Fixed` overriding
    it, a test asserting `assert_eq!(reader.next_word(), 7)` on a `Fixed`
    receiver does not confirm a change to the default.
+10. Given `fn over(qty: u32) -> bool { qty >= 10 }` changed from
+    `qty > 10` and a test running
+    `[(10, true), (9, false)].iter().for_each(|(q, e)| assert_eq!(over(*q), *e));`
+    (or `.into_iter()` with `over(q)`), the finding reads `exposed`, as the
+    equivalent `for` table does (#14215): the closure runs once per row of a
+    non-empty literal array. The same closure after `filter`, `take` or
+    `skip`, over an empty array, over a non-literal iterable, or holding a
+    nested closure, `return`, `?`, `break` or `continue` stays below
+    `exposed`. A closure bound with `let` and called with literal rows is not
+    read yet and stays below `exposed`.
 
 ## Test Mapping
 

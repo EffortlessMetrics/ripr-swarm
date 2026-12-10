@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: `[(10, true), (9, false)].iter().for_each(|(q, e)| assert_eq!(over(*q), *e))` and the `.into_iter()` form over a non-empty literal array now read like the equivalent `for` table, so a test that pins both sides of a changed boundary reads `exposed` instead of `reachable_unrevealed`; adaptors (`filter`, `take`, `skip`), empty or non-literal iterables and nested closures stay uncredited. A closure bound with `let` and called with literal rows is not read yet (#14215).
