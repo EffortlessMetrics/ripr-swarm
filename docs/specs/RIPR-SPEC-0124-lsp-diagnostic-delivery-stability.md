@@ -138,8 +138,10 @@ analysis latency, runtime mutation outcomes, test adequacy, or correctness.
 | Surface | Responsibility |
 | --- | --- |
 | `crates/ripr/src/lsp/diagnostics.rs` | identity, canonicalization, normalized digest |
-| `crates/ripr/src/lsp/backend.rs` | per-URI refresh comparison and telemetry |
+| `crates/ripr/src/lsp/backend.rs` | session state and client telemetry |
 | `crates/ripr/src/lsp/backend/refresh_orchestrator.rs` | accepted refresh attempts, pending handoff and cancellation on drop |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` | per-attempt analysis, publication eligibility and generation/root checks |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs` | snapshot preparation, diagnostic delivery plans, commit and rollback |
 | `crates/ripr/src/lsp/tests.rs` | publication-plan regression coverage |
 | `fixtures/boundary_gap/expected/lsp-diagnostics.json` | wire-shape fixture |
 

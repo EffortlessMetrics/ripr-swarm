@@ -1,5 +1,10 @@
 //! Drive accepted LSP refresh attempts through queueing, completion and cancellation.
 
+mod execution;
+mod transaction;
+
+pub(in crate::lsp) use transaction::RefreshTransaction;
+
 use super::{
     AnalysisProgressEnd, Backend, RefreshAttemptOutcome, RefreshDecision, RefreshRequest,
     RefreshScheduler,
@@ -7,6 +12,18 @@ use super::{
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+/// A single session supplies both the scheduling authority and the state to publish.
+pub(in crate::lsp) struct RefreshExecution<'a> {
+    backend: &'a Backend,
+}
+
+#[cfg(test)]
+impl Backend {
+    pub(in crate::lsp) fn refresh_execution_for_test(&self) -> RefreshExecution<'_> {
+        RefreshExecution { backend: self }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct RefreshOrchestrator {
@@ -73,7 +90,8 @@ impl RefreshOrchestrator {
         loop {
             let attempt_started = Instant::now();
             let outcome = {
-                let attempt = backend.run_refresh_request(&request);
+                let execution = RefreshExecution { backend };
+                let attempt = execution.run_refresh_request(&request);
                 let marker = backend.refresh_pending_marker_surfaces();
                 tokio::pin!(attempt, marker);
                 tokio::select! {
