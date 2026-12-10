@@ -115,7 +115,7 @@ fn owner_finding(
     Ok(OwnerFinding { class })
 }
 
-const OWNER: &str = "class Negotiator {\n  constructor(list) { this.list = list; }\n  first() { var set = this.list; return set && set[1]; }\n}\nmodule.exports = Negotiator;\n";
+const OWNER: &str = "class Negotiator {\n  constructor(list) { this.list = list; }\n  first() { var set = this.list; return set && set[1]; }\n  other() { return 1; }\n}\nmodule.exports = Negotiator;\n";
 const OLD_LINE: &str = "  first() { var set = this.list; return set && set[0]; }";
 const CALL: &str =
     "test('first', () => {\n  assert.strictEqual(new Negotiator(['a', 'b']).first(), 'a');\n});\n";
@@ -232,6 +232,24 @@ fn controls_without_a_prototype_write_keep_exposed() -> Result<(), String> {
             // prototype it derives from.
             "genuine-object-create",
             "const derived = Object.create(Negotiator.prototype, { extra: { value: 1 } });",
+        ),
+        // #18840 review: spying on or stubbing a different, literally named
+        // method replaces only that method; `first` keeps its credit.
+        (
+            "jest-spy-other",
+            "const { jest } = require('@jest/globals');\njest.spyOn(Negotiator.prototype, 'other');",
+        ),
+        (
+            "vi-spy-other",
+            "const { vi } = require('vitest');\nvi.spyOn(Negotiator.prototype, 'other').mockReturnValue(2);",
+        ),
+        (
+            "sinon-stub-other",
+            "const sinon = require('sinon');\nsinon.stub(Negotiator.prototype, 'other').returns(2);",
+        ),
+        (
+            "borrowed-has-own",
+            "assert.ok(Object.prototype.hasOwnProperty.call(Negotiator.prototype, 'first'));",
         ),
     ] {
         let class = class_of(label, prelude)?;

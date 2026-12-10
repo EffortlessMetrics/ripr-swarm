@@ -1577,6 +1577,13 @@ prototype first argument from counting as a write (`Object.create`,
 siblings with `assert` bound to Node's assertion module). A bare or aliased
 name (`const create = Object.assign; create(X.prototype, ..)`) or a rebound
 receiver (`const Object = ..`) withholds the relation (#18322).
+A prototype write whose key is a string literal (`jest.spyOn(X.prototype,
+'other')`, `sinon.stub(X.prototype, 'other')`, `Object.defineProperty(X.prototype,
+'m', ..)`, `p['m'] = ..`) names its member, so it withholds only that method's
+relation; a spy on `other` leaves `first` credited. A read-only
+`Object.prototype` method borrowed through `.call` or `.apply`
+(`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`) reads its argument
+and withholds nothing (#18840).
 
 ### Observation guard
 

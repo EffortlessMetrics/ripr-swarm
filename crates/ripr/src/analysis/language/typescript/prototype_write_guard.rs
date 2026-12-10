@@ -53,22 +53,47 @@ const ASSERT_MODULES: [&str; 4] = [
 
 /// `true` when `source` writes members through a prototype-shaped target in a
 /// form that names no member.
+#[cfg(test)]
 pub(crate) fn prototype_written_dynamically(source: &str) -> bool {
+    prototype_writes(source).dynamic
+}
+
+/// Members written through a prototype-shaped target in `source`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrototypeWrites {
+    /// A write that names no member (an object of members, a variable or
+    /// computed key, an assignment to the prototype itself), so any method
+    /// may be replaced.
+    pub(crate) dynamic: bool,
+    /// Members named by a string-literal key (`spyOn(X.prototype, 'm')`,
+    /// `Object.defineProperty(X.prototype, 'm', ..)`, `p['m'] = ..`). Only
+    /// these methods are replaced (#18840 review: spying on `other` must not
+    /// withhold `first`).
+    pub(crate) named: Vec<String>,
+}
+
+/// The prototype writes `source` makes.
+pub(crate) fn prototype_writes(source: &str) -> PrototypeWrites {
+    let mut writes = PrototypeWrites::default();
     // `getPrototypeOf` is spelled with a capital P, so `prototype` alone
     // would skip `Object.assign(Object.getPrototypeOf(x), ..)`.
     if !["prototype", "__proto__", "setPrototypeOf", "getPrototypeOf"]
         .iter()
         .any(|word| source.contains(word))
     {
-        return false;
+        return writes;
     }
     let aliases = prototype_aliases(source);
-    setprototypeof_called(source)
+    // Both scans run so every named member is collected.
+    let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
+    let indexed = prototype_index_written(source, &aliases, &mut writes.named);
+    writes.dynamic = called
+        || indexed
+        || setprototypeof_called(source)
         || proto_assigned(source)
         || prototype_destructured(source)
-        || prototype_assigned(source, &aliases)
-        || prototype_passed_to_call(source, &aliases)
-        || prototype_index_written(source, &aliases)
+        || prototype_assigned(source, &aliases);
+    writes
 }
 
 /// `true` for an expression that evaluates to a prototype object.
@@ -229,31 +254,93 @@ fn prototype_assigned(source: &str, aliases: &[String]) -> bool {
 }
 
 /// A call `callee(<prototype-shaped>, more...)`; the callee may be an alias
-/// (`const spy = vi.spyOn; spy(P, 'm')`).
-fn prototype_passed_to_call(source: &str, aliases: &[String]) -> bool {
-    source.match_indices('(').any(|(idx, _)| {
+/// (`const spy = vi.spyOn; spy(P, 'm')`). A string-literal second argument
+/// names the member, which is pushed to `named`; any other second argument
+/// makes the call a dynamic write (the return value).
+fn prototype_passed_to_call(source: &str, aliases: &[String], named: &mut Vec<String>) -> bool {
+    let mut dynamic = false;
+    for (idx, _) in source.match_indices('(') {
         let callee = source[..idx].trim_end();
         let Some(last) = callee.chars().next_back() else {
-            return false;
+            continue;
         };
         if !(is_javascript_identifier_char(last) || last == '>') {
-            return false;
+            continue;
         }
-        if read_only_intrinsic_call(source, callee) {
-            return false;
+        if read_only_intrinsic_call(source, callee) || intrinsic_method_borrowed(source, callee) {
+            continue;
         }
         let args = &source[idx + 1..];
         let Some(end) = super::classifier::balanced_close_offset(args) else {
-            return true;
+            dynamic = true;
+            continue;
         };
         if end > MAX_ARGUMENT_BYTES {
-            return true;
+            dynamic = true;
+            continue;
         }
-        match first_argument(&args[..end]) {
-            Some(first) => prototype_shaped(first, aliases),
-            None => false,
+        let args = &args[..end];
+        let Some(first) = first_argument(args) else {
+            continue;
+        };
+        if !prototype_shaped(first, aliases) {
+            continue;
         }
-    })
+        match string_literal(next_argument(&args[first.len() + 1..])) {
+            Some(member) => named.push(member.to_string()),
+            None => dynamic = true,
+        }
+    }
+    dynamic
+}
+
+/// Read-only `Object.prototype` methods a test borrows through `.call` or
+/// `.apply` (`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`).
+const BORROWED_READ_ONLY_METHODS: [&str; 6] = [
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toString",
+    "toLocaleString",
+    "valueOf",
+];
+
+/// `true` when `callee` is `<Object|Function|Array>.prototype.<read-only
+/// method>.call` (or `.apply`) with an unrebound receiver: it reads its first
+/// argument (#18840 review).
+fn intrinsic_method_borrowed(source: &str, callee: &str) -> bool {
+    let path_len: usize = callee
+        .chars()
+        .rev()
+        .take_while(|ch| is_javascript_identifier_char(*ch) || *ch == '.')
+        .map(char::len_utf8)
+        .sum();
+    let path = &callee[callee.len() - path_len..];
+    let parts: Vec<&str> = path.split('.').collect();
+    let [receiver, "prototype", method, "call" | "apply"] = parts.as_slice() else {
+        return false;
+    };
+    matches!(*receiver, "Object" | "Function" | "Array")
+        && BORROWED_READ_ONLY_METHODS.contains(method)
+        && !receiver_rebound(source, receiver)
+}
+
+/// The contents of `text` when it is one plain string literal (`'m'`, `"m"`
+/// or a backtick literal without substitutions or escapes).
+fn string_literal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let quote = text
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '\'' | '"' | '`'))?;
+    let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.is_empty() && !inner.contains([quote, '\\']) && !inner.contains("${")).then_some(inner)
+}
+
+/// The top-level argument at the start of `args` (up to the next top-level
+/// comma, or the end).
+fn next_argument(args: &str) -> &str {
+    first_argument(args).unwrap_or(args)
 }
 
 /// `true` when `callee` (the text before a call's `(`) is a qualified
@@ -366,11 +453,14 @@ fn first_argument(args: &str) -> Option<&str> {
     None
 }
 
-/// `base[key] = ...` where `base` is prototype-shaped.
-fn prototype_index_written(source: &str, aliases: &[String]) -> bool {
-    source.match_indices(']').any(|(idx, _)| {
+/// `base[key] = ...` where `base` is prototype-shaped. A string-literal key
+/// names the member (pushed to `named`); any other key is a dynamic write
+/// (the return value).
+fn prototype_index_written(source: &str, aliases: &[String], named: &mut Vec<String>) -> bool {
+    let mut dynamic = false;
+    for (idx, _) in source.match_indices(']') {
         if !assignment_follows(&source[idx + 1..]) {
-            return false;
+            continue;
         }
         let mut depth = 0usize;
         let mut open = None;
@@ -387,12 +477,17 @@ fn prototype_index_written(source: &str, aliases: &[String]) -> bool {
                 _ => {}
             }
         }
-        let Some(open) = open else { return false };
-        if source[open + 1..idx].trim().is_empty() {
-            return false;
+        let Some(open) = open else { continue };
+        let key = &source[open + 1..idx];
+        if key.trim().is_empty() || !prototype_shaped(base_expression(&source[..open]), aliases) {
+            continue;
         }
-        prototype_shaped(base_expression(&source[..open]), aliases)
-    })
+        match string_literal(key) {
+            Some(member) => named.push(member.to_string()),
+            None => dynamic = true,
+        }
+    }
+    dynamic
 }
 
 /// The expression ending `text`: a dotted identifier run, a call chain

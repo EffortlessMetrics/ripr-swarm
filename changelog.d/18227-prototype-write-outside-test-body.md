@@ -10,3 +10,7 @@
   A read-only name bound to a mutator (`const create = Object.assign;
   create(X.prototype, ..)`) also withholds; only `Object.create` and the other
   read-only intrinsics called through their own receiver keep credit (#18322).
+  A spy or stub on a different, literally named method
+  (`jest.spyOn(X.prototype, 'other')`) withholds only that method, and
+  `Object.prototype.hasOwnProperty.call(X.prototype, 'm')` withholds nothing
+  (#18840).
