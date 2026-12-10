@@ -3680,7 +3680,7 @@ fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> 
             .map(|request| (request.method.clone(), request.endpoint.clone()))
             .collect()
     };
-    let patch = ("PATCH".to_string(), "pulls/comments/4847205137".to_string());
+    let patch = || ("PATCH".to_string(), "pulls/comments/4847205137".to_string());
 
     // Push 1: the gap is reported and its card is posted in a review.
     let first = push(&reported, None)?;
@@ -3703,7 +3703,7 @@ fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> 
 
     // Push 2: the test was added. The same comment is rewritten to one line.
     let second = push(&fixed, Some(&card))?;
-    assert_eq!(calls(&second), [patch.clone()]);
+    assert_eq!(calls(&second), [patch()]);
     let resolved = second[0].payload["body"]
         .as_str()
         .ok_or("the PATCH carries no body")?
@@ -3720,7 +3720,7 @@ fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> 
 
     // Push 4: the test was removed again. The comment gets its card back.
     let fourth = push(&reported, Some(&resolved))?;
-    assert_eq!(calls(&fourth), [patch]);
+    assert_eq!(calls(&fourth), [patch()]);
     assert_eq!(fourth[0].payload["body"], card.as_str());
     Ok(())
 }
