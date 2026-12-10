@@ -3307,6 +3307,46 @@ fn changed_rust_line_count_ignores_non_rust_paths() -> Result<(), String> {
     Ok(())
 }
 
+/// #17396: within a language tier the budget reaches production files
+/// before the files the adapter names tests, so a large diff whose test
+/// paths sort first (`src/__tests__/` before `src/logic/`, `tests/` before
+/// `src/`) still analyzes the changed behavior.
+#[test]
+fn partial_selection_admits_production_before_tests_within_a_tier() -> Result<(), String> {
+    let limits = budgets(3, 40);
+    let rust = vec![
+        changed_file("tests/cli.rs", 10, 10),
+        changed_file("src/parse/tests.rs", 10, 0),
+        changed_file("src/parse.rs", 10, 10),
+    ];
+    let scope = select_partial_diff_partition(&rust, &limits, ALL_LANGUAGES)
+        .ok_or("a 50-line diff over a 40-line budget must select a partition")?;
+    assert_eq!(
+        scope.selected_files,
+        vec!["src/parse.rs", "src/parse/tests.rs"]
+    );
+    assert_eq!(scope.unselected_files, vec!["tests/cli.rs"]);
+    assert_eq!(scope.stop_reason, PartialDiffStopReason::LineBudget);
+
+    // The language tier still comes first: a Rust test file is admitted
+    // before a preview-language production file.
+    let mixed = vec![
+        changed_file("src/__tests__/form.test.ts", 15, 0),
+        changed_file("src/logic/form.ts", 15, 0),
+        changed_file("tests/cli.rs", 15, 0),
+    ];
+    let scope = select_partial_diff_partition(&mixed, &limits, ALL_LANGUAGES)
+        .ok_or("a 45-line diff over a 40-line budget must select a partition")?;
+    if cfg!(feature = "lang-typescript") {
+        assert_eq!(
+            scope.selected_files,
+            vec!["tests/cli.rs", "src/logic/form.ts"]
+        );
+        assert_eq!(scope.unselected_files, vec!["src/__tests__/form.test.ts"]);
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_rust_line_guard_measures_the_selected_partition() -> Result<(), String> {
     // #13641: three 2-line files (6 lines) exceed a 4-line guard, but the
@@ -4713,7 +4753,17 @@ fn partition_identity_discriminates_budget_diff_and_version() -> Result<(), Stri
         baseline.partition_identity,
         "the identity must be the sha256 of the canonical form"
     );
-    let bumped = canonical.replacen(PARTIAL_DIFF_SELECTION_VERSION, "partial-diff-v3", 1);
+    // A test-only version string no release will use, so the replacement
+    // stays a real change whatever the production version is.
+    let bumped = canonical.replacen(
+        PARTIAL_DIFF_SELECTION_VERSION,
+        "partial-diff-test-only-bump",
+        1,
+    );
+    assert_ne!(
+        bumped, canonical,
+        "the version bump must change the canonical form"
+    );
     assert_ne!(
         sha256_hex(bumped.as_bytes()),
         baseline.partition_identity,
@@ -5049,6 +5099,8 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "src/generated/model.rs",
         "src/gen/model.rs",
         "target/out/model.rs",
+        "crates/api/src/gen/model.rs",
+        "tools/gen/src/out/model.rs",
     ] {
         assert!(
             is_generated_rust_file(Path::new(path)),
@@ -5061,6 +5113,12 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "tests/behavior.rs",
         "src/proto/generated/data.ts",
         "out/data.py",
+        // #17527: the directory names only mark generated code below `src`.
+        "regex-automata/tests/gen/dense/mod.rs",
+        "crates/a/tests/generated/main.rs",
+        "tools/gen/src/lib.rs",
+        "tools/out/src/main.rs",
+        "examples/gen/demo.rs",
     ] {
         assert!(
             !is_generated_rust_file(Path::new(path)),
