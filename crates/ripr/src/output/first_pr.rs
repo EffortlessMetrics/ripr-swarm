@@ -2510,7 +2510,13 @@ fn latency_report_schema_is_readable(version: Option<&str>) -> bool {
 }
 
 fn repo_exposure_latency_report_summary(root: &Path) -> Option<RepoExposureLatencySummary> {
-    let report = read_json(&resolve_path(root, DEFAULT_REPO_EXPOSURE_LATENCY_JSON)).ok()?;
+    // A fixed path under the checkout: a FIFO there must not block (#19025).
+    let text = crate::bounded_input::read_repository_artifact(resolve_path(
+        root,
+        DEFAULT_REPO_EXPOSURE_LATENCY_JSON,
+    ))
+    .ok()?;
+    let report: Value = serde_json::from_str(&text).ok()?;
     // Every 0.x revision so far only added fields (0.2 the file-fact cache
     // receipt, 0.3 the analyzer's resource cost, 0.4 and 0.5 the output-parity
     // and store receipts); the run status and trace fields read here are
@@ -2542,8 +2548,12 @@ fn repo_exposure_latency_report_summary(root: &Path) -> Option<RepoExposureLaten
     })
 }
 
+/// `xtask/src/command.rs` is a tracked file of the analysed checkout, so it is
+/// read only when it is a regular file: a FIFO there would otherwise block
+/// `ripr first-pr` forever in `open` (#19025). A file it cannot read is not
+/// evidence that the subcommand exists.
 fn repo_exposure_latency_report_available(root: &Path) -> bool {
-    fs::read_to_string(root.join("xtask/src/command.rs"))
+    crate::bounded_input::read_repository_artifact(root.join("xtask/src/command.rs"))
         .is_ok_and(|text| text.contains("\"repo-exposure-latency-report\""))
 }
 
