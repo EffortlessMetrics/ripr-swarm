@@ -1403,6 +1403,7 @@ Examples:
 
 ```text
 Analyze the current diff and name the changed behavior your tests may not catch.
+The default build checks Rust, with Python, TypeScript and JavaScript in preview.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
@@ -1434,7 +1435,7 @@ a CI gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
 Examples:
   ripr check [src/lib.rs]   (a PATH keeps only that changed file, like --path)
   ripr check --base origin/main --json --quiet   (--json on a pipe is already quiet; --quiet also silences a terminal)
-More:
+  ripr capabilities         Language support and limits for this build.
   ripr check --help --all   Every option (--path/--exclude too), format, and env var.
 ```
 
@@ -1442,6 +1443,8 @@ Every option: `ripr help check --all`
 
 ```text
 Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
+The default build checks Rust, with Python, TypeScript and JavaScript in preview.
+Run `ripr capabilities` for this build's language support and limits.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
