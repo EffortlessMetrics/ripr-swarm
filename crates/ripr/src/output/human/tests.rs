@@ -7860,12 +7860,11 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    // Full prints the `Evidence terms:` header and the ten legend lines
-    // after the finding and drops the pointer line, which would tell the
-    // reader to rerun for the legend it already shows; pointer keeps only
-    // the pointer line. (One further line is the legend block's trailing
-    // split.)
-    assert_eq!(full.lines().count() - 10, pointer.lines().count());
+    // Full prints the `Evidence terms:` header and the eleven legend lines
+    // after the finding (12 lines) and drops the pointer line, which would
+    // tell the reader to rerun for the legend it already shows; pointer
+    // keeps only the pointer line. Net: 12 - 1 = 11.
+    assert_eq!(full.lines().count() - 11, pointer.lines().count());
     assert_eq!(full.matches("rerun with `--legend`").count(), 0, "{full}");
 }
 
