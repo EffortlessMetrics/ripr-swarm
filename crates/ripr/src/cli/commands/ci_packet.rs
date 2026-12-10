@@ -55,6 +55,12 @@ use std::process::{Command, Stdio};
 use super::non_empty_string_arg;
 use crate::output::json::CHECK_FINDINGS_BYTES_ENV;
 
+#[path = "ci_packet/sarif_upload.rs"]
+mod sarif_upload;
+
+/// The diff SARIF the workflow uploads to code scanning on a pull request.
+const DIFF_SARIF: &str = "target/ripr/reports/ripr-findings.sarif";
+
 const COMMAND: &str = "reports ci-packet";
 
 const REPORTS: &str = "target/ripr/reports";
@@ -494,6 +500,33 @@ impl PacketRun {
 
     /// `ripr ARGS > OUT`: the file is truncated before the command runs, as
     /// the shell redirect did.
+    /// #17422: code scanning posts each uploaded result on a changed line as
+    /// a review comment, so the uploaded diff SARIF keeps judged findings
+    /// only and states how many it left out (`sarif_upload`). A recorded run
+    /// wrote no file and has nothing to rewrite.
+    fn keep_judged_findings_for_upload(&self) -> StageResult {
+        if self.recorded.is_some() {
+            return Ok(());
+        }
+        let path = self.path(DIFF_SARIF);
+        let text = fs::read_to_string(&path).map_err(|err| {
+            format!("cannot read {DIFF_SARIF}: {err}; rerun the step so `ripr check --format sarif` writes it")
+        })?;
+        let (judged, omitted) = sarif_upload::judged_only(&text)
+            .map_err(|err| format!("{err}; {DIFF_SARIF} was left as written"))?;
+        crate::output::file_write::write(&path, judged.as_bytes()).map_err(|err| {
+            format!(
+                "cannot write {DIFF_SARIF}: {err}; check you can write to that path, then rerun"
+            )
+        })?;
+        if omitted > 0 {
+            println!(
+                "Left {omitted} finding(s) ripr could not judge out of the uploaded SARIF, so code scanning does not comment on them; they stay in target/ripr/pr/check.json and the ripr-reports artifact."
+            );
+        }
+        Ok(())
+    }
+
     fn ripr_to(&self, args: &[String], out: &str) -> StageResult {
         self.ripr_to_env(args, out, &[])
     }
@@ -724,8 +757,9 @@ impl PacketRun {
                         "--format",
                         "sarif",
                     ]),
-                    "target/ripr/reports/ripr-findings.sarif",
-                )
+                    DIFF_SARIF,
+                )?;
+                run.keep_judged_findings_for_upload()
             },
         );
 

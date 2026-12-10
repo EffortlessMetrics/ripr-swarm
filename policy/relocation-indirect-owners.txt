@@ -102,6 +102,8 @@ crates/ripr/src/cli/commands/check_route_budget_tests.rs
 crates/ripr/src/cli/commands/check_tests.rs
 crates/ripr/src/cli/commands/check_write_artifact_stripped_name_tests.rs
 crates/ripr/src/cli/commands/ci_packet.rs
+crates/ripr/src/cli/commands/ci_packet/sarif_upload.rs
+crates/ripr/src/cli/commands/ci_packet/sarif_upload_tests.rs
 crates/ripr/src/cli/commands/ci_packet_tests.rs
 crates/ripr/src/cli/commands/ci_summary.rs
 crates/ripr/src/cli/commands/ci_summary_tests.rs
