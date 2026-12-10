@@ -1,0 +1,19 @@
+name: ripr action quick start
+# The docs' Action quick start, plus SANDBOX: prebuilt ripr download and a push base.
+on:
+  pull_request:
+  push:
+    branches: ['claude/project-thread-iz7lry-sandbox/ts-trunk']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  ripr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.sandbox/provide-ripr
+      - uses: ./.github/actions/ripr-check
+        with:
+          version: 0.11.0
+          base: ${{ github.event_name == 'push' && github.event.before || '' }}
