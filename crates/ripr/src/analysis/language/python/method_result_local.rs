@@ -386,8 +386,9 @@ fn enclosing_callee(blank: &str, idx: usize) -> Option<&str> {
 }
 
 /// Whether the test body can change `local` in place: a mutating method call,
-/// a subscript or attribute store, `del local[...]`, or passing it to a call
-/// outside an assertion line.
+/// a subscript or attribute store, `del local[...]`, passing it to a call that
+/// may change it, or binding it to another name. A body that does not parse
+/// counts as a change.
 pub(super) fn result_local_mutated(
     body: &str,
     local: &str,
@@ -395,9 +396,9 @@ pub(super) fn result_local_mutated(
 ) -> bool {
     // Call arguments are read from the parsed body, so extra parentheses,
     // keywords and multi-line calls cannot hide a helper (#17695 review).
-    // A body that does not parse counts every call argument as a change.
-    let parsed_calls = call_argument_may_change(body, local, builtin_shadowed);
-    if parsed_calls == Some(true) {
+    // A body that does not parse cannot rule out a call or an alias, so the
+    // local counts as changed (#18730 review).
+    if call_argument_may_change(body, local, builtin_shadowed).unwrap_or(true) {
         return true;
     }
     body.lines().any(|line| {
@@ -450,7 +451,7 @@ pub(super) fn result_local_mutated(
             if at > end {
                 return is_store(&blank[at..]);
             }
-            parsed_calls.is_none() && (before.ends_with('(') || before.ends_with(','))
+            false
         })
     })
 }

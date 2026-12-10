@@ -148,6 +148,8 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    alias, other = response, 1\n    normalize(alias)\n",
         "    alias: dict = response\n",
         "    assert (alias := response)\n",
+        // #18730 review: a body that does not parse cannot rule out an alias.
+        "    alias = response\n    normalize(alias\n",
     ] {
         assert!(result_local_mutated(body, "response", &|_| false), "{body}");
     }
