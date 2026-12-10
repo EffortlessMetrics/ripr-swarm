@@ -851,8 +851,8 @@ pub(super) fn admit_dependents(
     // files in this selection can enter, even if another root shares a name.
     if !core_only {
         admitted.extend(
-            withheld
-                .iter()
+            withheld_macro_bindings
+                .confined_roots()
                 .filter(|file| {
                     composition
                         .literal_modules
@@ -1560,7 +1560,8 @@ impl ComposedTargets {
             return;
         }
         let text = String::from_utf8_lossy(bytes);
-        if let Some(directory) = file.strip_prefix(".").unwrap_or(file).parent()
+        if text.contains("path")
+            && let Some(directory) = file.strip_prefix(".").unwrap_or(file).parent()
             && let Some(targets) = crate::analysis::syntax::module_path_targets(&text)
         {
             self.literal_modules

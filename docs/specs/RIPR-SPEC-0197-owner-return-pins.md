@@ -3306,9 +3306,9 @@ method, stays free and keeps the parsed reading.
   withheld bytes: a withheld sibling that would use lexical fallback in the full
   index, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
-  when the full index refuses it (#6919). A literal out-of-line module mount
-  retains its exact target from the full dependent selection, including when
-  it names another package's `src/lib.rs`. The resulting execution contexts
+  when the full index refuses it (#6919). When a literal out-of-line module
+  mount names a withheld root with crate-confined macro bindings, named scope
+  retains that exact file, including another package's `src/lib.rs`. Its execution contexts
   govern its assertion bindings. A separate library with the same filename
   retains its own context. Raw `r#path` mounts participate in the same lookup.
   The admission scan also recognizes the leading `::`
