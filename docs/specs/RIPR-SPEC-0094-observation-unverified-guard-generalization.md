@@ -946,10 +946,12 @@ call's value. Two parts of the compared operands never connect to the owner:
 - the base of a struct update that sets every changed field itself (`..p` in
   `Point { lift: 1, ..p }` for `lift: 0` changed to `lift: 1`), because the
   update takes from `p` only the fields it does not name. The base must hand
-  over one value's fields as they are: a local, or a call or method chain whose
-  arguments are all literals (`origin_shift(3)`, `p.clone()`). A base that
-  computes fields itself (`Point { x: p.lift, ..p }`) may copy the changed
-  field into a kept one, so it is read as before;
+  over one value's fields as they are: a local, a call of the owner whose
+  arguments are all literals (`origin_shift(3)`), or a `.clone()` of such a
+  base (`p.clone()`). Any other base, such as one that computes fields itself
+  (`Point { x: p.lift, ..p }`), a helper call, or a method such as
+  `p.copy_lift_to_x()`, may copy the changed field into a kept one, so it is
+  read as before;
 - the parameters of a closure called on the spot, and the reads of them in its
   body (`(|p: Point| p.lift)(..)` reads the parameter, not the test's `p`),
   when no argument makes a call outside a cut base. A call-bearing argument
