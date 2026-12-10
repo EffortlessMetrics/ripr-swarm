@@ -637,6 +637,7 @@ fn module_bindings_are_exported(
         if require_receiver {
             guarded.push(receiver.as_str());
         }
+        let mut load = super::module_siblings::LoadOrder::new(&parsed.program);
         for statement in &parsed.program.body {
             // Comments are not statements. Other statements sit beside the
             // owner only when they are inert and never name the owner or the
@@ -689,7 +690,7 @@ fn module_bindings_are_exported(
                     _ => {}
                 }
             }
-            if !super::module_siblings::is_inert_sibling(statement, source, &guarded) {
+            if !load.admit(statement, source, &guarded) {
                 return None;
             }
         }

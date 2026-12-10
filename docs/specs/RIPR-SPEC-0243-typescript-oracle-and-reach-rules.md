@@ -2783,8 +2783,17 @@ identifier, function or arrow expression, or an object, array, template,
 unary or type-wrapped form of those, with no call, `new`, assignment, update,
 `await`, `this`, member access, spread or tagged template); a class must carry
 no decorator (on the class or a member, including one written before `export`),
-no static block, no accessor and no non-inert field initializer, computed key
-or `extends` expression; destructuring declarations are refused. Imported
+no static block, no accessor, no `extends` clause (a non-constructor heritage
+throws at load) and no non-inert field initializer or computed key;
+destructuring declarations are refused. Inert also excludes implicit
+conversion and load-time throws: a template interpolation, the operand of unary
+`+`, `-` or `~`, and a computed key coerce their value, which can run an
+object's `toString`, `valueOf` or `Symbol.toPrimitive`, so each must be a
+primitive literal form (`+` also refuses a BigInt, which throws). An identifier
+read at load must already be initialized: an import, a function declaration,
+`undefined`, `NaN`, `Infinity` or a name an earlier admitted sibling declared.
+Any other name can throw a `ReferenceError` (temporal dead zone or an
+undeclared global) when the test imports the module. Imported
 modules are not evaluated by this check: a named or default import of a module
 with load-time side effects is a residual the whitelist does not see. A sibling naming the
 owner or `eval`, `exports`, `module` or `require`, spelling a name with a

@@ -4,5 +4,7 @@
   comment, import or unrelated helper beside the owner turned a correct
   `exposed` into `static_unknown` or `weakly_exposed`. A sibling that names the
   owner or sink, runs code at load (a call or assignment in an initializer, a
-  decorator, a static block, a side-effect-only import), re-exports or reaches
-  for `eval` or `exports` keeps the conservative verdict (#18313).
+  decorator, a static block, a side-effect-only import, an implicit conversion
+  such as a template interpolation of an object, or a read of a name that is
+  not yet initialized), re-exports or reaches for `eval` or `exports` keeps
+  the conservative verdict (#18313).

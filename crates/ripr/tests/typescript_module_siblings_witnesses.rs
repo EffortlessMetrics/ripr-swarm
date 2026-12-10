@@ -127,7 +127,7 @@ fn assert_class(case: &Case, label: &str, before: &str, after: &str, expected: &
 }
 
 /// Siblings that cannot reach the owner, the sink or the module bindings.
-const INERT: [(&str, &str, &str); 7] = [
+const INERT: [(&str, &str, &str); 8] = [
     (
         "inert-initializers",
         "const T = { a: 1, f: () => 2, l: [1, 'x'] };\nlet n = -1;\n",
@@ -147,10 +147,15 @@ const INERT: [(&str, &str, &str); 7] = [
         "\nexport interface Q { a: number }\nexport type R = string;\n",
     ),
     ("crlf-comment", "// c\r\n", ""),
+    (
+        "initialized-names-and-primitive-coercions",
+        "import { x } from './flaky';\nconst a = 1;\nconst b = { a, x, t: `v${1}`, k: typeof x, [`k${2}`]: -1n, n: +'3' };\n",
+        "",
+    ),
 ];
 
 /// Siblings that can rebind, mutate or reach a guarded name, or run at load.
-const HOSTILE: [(&str, &str, &str); 13] = [
+const HOSTILE: [(&str, &str, &str); 20] = [
     (
         "decorated-export-class",
         "",
@@ -180,6 +185,31 @@ const HOSTILE: [(&str, &str, &str); 13] = [
         "\nfunction zz() { \\u0073ink = 1; }\n",
     ),
     ("enum", "", "\nenum E { A }\n"),
+    // Load-time coercion or a throw before the test calls the owner
+    // (#18313 review).
+    (
+        "template-interpolation-runs-to-string",
+        "const metadata = { toString() { throw new Error('unavailable'); } };\nconst label = `${metadata}`;\n",
+        "",
+    ),
+    (
+        "unary-plus-runs-value-of",
+        "const o = { valueOf() { throw new Error('x'); } };\nconst n = +(o as any);\n",
+        "",
+    ),
+    (
+        "computed-key-runs-to-string",
+        "const o = { toString() { throw new Error('x'); } };\nconst t = { [o as any]: 1 };\n",
+        "",
+    ),
+    ("unary-plus-bigint-throws", "const n = +1n;\n", ""),
+    ("temporal-dead-zone", "const a = b;\nconst b = 1;\n", ""),
+    ("undeclared-global", "const a = missingGlobal;\n", ""),
+    (
+        "extends-non-constructor",
+        "",
+        "\nconst base = 1;\nclass A extends (base as any) {}\n",
+    ),
 ];
 
 #[test]
