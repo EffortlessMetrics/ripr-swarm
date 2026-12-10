@@ -1285,6 +1285,14 @@ Candidates come from the first non-empty tier:
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
 
+   A named exported class can also be the terminal importer (#18519). Calling
+   its public static method reaches a named value import that the implementation
+   calls directly. The class, method and helper must retain their identities
+   through imports, aliases and barrels. A replaced member, escaped class,
+   computed member, type-only import or call inside a deferred function adds no
+   edge. This indirect helper reach carries `static_unknown` and supplies no
+   repair packet.
+
 Relation rank, `uses_oracle` and reason:
 
 | Relation | Rank | Oracle | `relation_reason` |

@@ -307,11 +307,22 @@ fn extract_tests_expanding_suite_factories(
         withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<String> = mocks.into();
+        let named_imports = imports
+            .iter()
+            .filter(|import| !import.namespace && import.imported.is_some())
+            .map(|import| import.local.as_str());
+        let stable_classes: Shared<String> =
+            static_class_receivers::stable_classes(&ret.program.body, named_imports)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+                .into();
         let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
             test.mocks_in_file = shared_mocks.clone();
+            test.stable_static_class_imports = stable_classes.clone();
             test.imports_in_file = shared_imports.clone();
         }
         let code = blank_ranges(source, &masked);
@@ -3836,6 +3847,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),

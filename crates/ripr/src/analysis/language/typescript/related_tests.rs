@@ -561,8 +561,10 @@ impl ReExportIndex {
                 closure: entry.closure,
             });
         }
-        let mut best: std::collections::BTreeMap<(String, String), TypeScriptModuleEntry> =
-            std::collections::BTreeMap::new();
+        let mut best: std::collections::BTreeMap<
+            (String, String, Option<String>),
+            TypeScriptModuleEntry,
+        > = std::collections::BTreeMap::new();
         while let Some(frame) = frontier.pop_front() {
             let target_module = normalized_module_path(&frame.stand_in.file);
             let mut imported_names: BTreeSet<&str> = BTreeSet::from([frame.stand_in.name.as_str()]);
@@ -595,7 +597,11 @@ impl ReExportIndex {
                 };
                 for exported in &call.entries {
                     let total = frame.hops + 1 + usize::from(exported.hops);
-                    let key = (normalized_module_path(file), exported.name.clone());
+                    let key = (
+                        normalized_module_path(file),
+                        exported.name.clone(),
+                        call.static_class.clone(),
+                    );
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
@@ -632,6 +638,7 @@ impl ReExportIndex {
                         hops: u8::try_from(total).unwrap_or(u8::MAX),
                         cross_module: Some(TypeScriptCrossModuleLink {
                             file: file.clone(),
+                            static_class: call.static_class.clone(),
                             via_modules: via.iter().cloned().collect(),
                             chain_names: names.iter().cloned().collect(),
                         }),
@@ -644,6 +651,11 @@ impl ReExportIndex {
                             entries: Vec::new(),
                             over_fan_in_limit: true,
                         };
+                    }
+                    // The exported value is the class. An unrelated function
+                    // imported under the method's spelling cannot continue it.
+                    if call.static_class.is_some() {
+                        continue;
                     }
                     frontier.push_back(Frame {
                         stand_in: module_entry_owner(&skeleton, &entry),
@@ -790,6 +802,7 @@ impl ReExportIndex {
                         hops: 0,
                         cross_module: Some(TypeScriptCrossModuleLink {
                             file: file.clone(),
+                            static_class: None,
                             via_modules: chain.iter().cloned().collect(),
                             chain_names: Vec::new(),
                         }),
@@ -3765,6 +3778,34 @@ fn reaching_module_entry_positions(
             {
                 return false;
             }
+            if entry
+                .cross_module
+                .as_ref()
+                .is_some_and(|link| link.static_class.is_some())
+            {
+                let view = test.reach_view();
+                let test = view.as_ref().unwrap_or(test);
+                let receiver_names =
+                    class_names_for_class_method_owner(test, stand_in, alias_map, workspace_root);
+                let masked = classifier::ts_mask_literals_and_comments(&test.body_text);
+                if !receiver_names.iter().any(|name| {
+                    test.stable_static_class_imports
+                        .iter()
+                        .any(|stable| stable == name)
+                        && mock_payload_guard::identifier_offsets(&masked, name)
+                            .into_iter()
+                            .any(|at| {
+                                let tail = &masked[at + name.len()..];
+                                [".", "?.", "!."].into_iter().any(|dot| {
+                                    tail.strip_prefix(dot)
+                                        .and_then(|member| member.strip_prefix(&stand_in.name))
+                                        .is_some_and(|rest| rest.starts_with('('))
+                                })
+                            })
+                }) {
+                    return false;
+                }
+            }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
         })
@@ -3813,6 +3854,10 @@ pub(crate) fn module_entry_owner(
             ..owner.clone()
         };
     }
+    let static_class = entry
+        .cross_module
+        .as_ref()
+        .and_then(|link| link.static_class.clone());
     TypeScriptOwner {
         name: entry.name.clone(),
         // A cross-module entry is an export of the importing module.
@@ -3820,8 +3865,12 @@ pub(crate) fn module_entry_owner(
             .cross_module
             .as_ref()
             .map_or_else(|| owner.file.clone(), |link| link.file.clone()),
-        owner_kind: OwnerKind::Function,
-        class_name: None,
+        owner_kind: if static_class.is_some() {
+            OwnerKind::ClassMethod
+        } else {
+            OwnerKind::Function
+        },
+        class_name: static_class,
         exported_as_default: entry.exported_as_default,
         class_default_export: false,
         default_object_member: false,

@@ -1,0 +1,172 @@
+//! Direct calls to imported helpers from public, exported static methods (#18519).
+
+use super::*;
+use oxc_ast::ast::{Class, Function, MethodDefinitionKind, PropertyKey, TSAccessibility};
+use oxc_ast_visit::Visit;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The declaration must already be an ordinary method owner. This reuses the
+/// same overwritten-member and top-level class reassignment decisions as a
+/// change to the method itself.
+pub(super) fn outbound(
+    program: &oxc_ast::ast::Program<'_>,
+    source: &SourceText<'_>,
+    owners: &[TypeScriptOwner],
+    imports: &[TypeScriptImport],
+    repeated_classes: &BTreeSet<String>,
+) -> Vec<OutboundImportCall> {
+    let eligible: BTreeSet<_> = owners
+        .iter()
+        .filter(|owner| {
+            owner.owner_kind == OwnerKind::ClassMethod
+                && owner.method_kind == TypeScriptMethodKind::Ordinary
+                && !owner.decorated
+        })
+        .filter_map(|owner| {
+            Some((
+                owner.class_name.as_deref()?,
+                owner.name.as_str(),
+                owner.start_line,
+                owner.end_line,
+            ))
+        })
+        .collect();
+    if eligible.is_empty() || imports.is_empty() {
+        return Vec::new();
+    }
+    let class_names = eligible.iter().map(|(name, _, _, _)| *name);
+    let stable = static_class_receivers::stable_classes(&program.body, class_names);
+    let assigned = module_entries::reassigned_names(&program.body);
+    let mut bindings: BTreeMap<&str, Option<&TypeScriptImport>> = BTreeMap::new();
+    for import in imports.iter().filter(|import| {
+        !import.namespace && import.imported.is_some() && !assigned.contains(import.local.as_str())
+    }) {
+        bindings
+            .entry(&import.local)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(import));
+    }
+    // A TypeScript namespace can merge runtime members into a class.
+    let merged: BTreeSet<_> = program
+        .body
+        .iter()
+        .filter_map(|stmt| {
+            let declaration = match stmt {
+                Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
+                other => other.as_declaration(),
+            };
+            match declaration? {
+                Declaration::TSModuleDeclaration(ns) if !ns.declare => match &ns.id {
+                    oxc_ast::ast::TSModuleDeclarationName::Identifier(id) => Some(id.name.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .collect();
+    let mut calls = Vec::new();
+    for statement in &program.body {
+        let Statement::ExportNamedDeclaration(export) = statement else {
+            continue;
+        };
+        let Some(Declaration::ClassDeclaration(class)) = &export.declaration else {
+            continue;
+        };
+        let Some(id) = &class.id else { continue };
+        let class_name = id.name.as_str();
+        if !stable.contains(class_name) || merged.contains(class_name) || class.super_class.is_some() || class.declare || !class.decorators.is_empty() || repeated_classes.contains(class_name)
+            || assigned.contains(class_name) || class.body.body.iter().any(|element|
+                matches!(element, ClassElement::StaticBlock(_)) || (element.r#static() && (element.computed() || static_receiver_access(element)))
+                    || matches!(element, ClassElement::MethodDefinition(method) if !method.decorators.is_empty()))
+        { continue; }
+        for element in &class.body.body {
+            let ClassElement::MethodDefinition(method) = element else {
+                continue;
+            };
+            let PropertyKey::StaticIdentifier(key) = &method.key else {
+                continue;
+            };
+            let Some(body) = &method.value.body else {
+                continue;
+            }; // an overload signature
+            let name = key.name.as_str();
+            if !method.r#static
+                || method.computed
+                || method.value.generator
+                || method.kind != MethodDefinitionKind::Method
+                || matches!(
+                    method.accessibility,
+                    Some(TSAccessibility::Private | TSAccessibility::Protected)
+                )
+                || !eligible.contains(&(
+                    class_name,
+                    name,
+                    source.line_for_offset(method.span.start as usize),
+                    source.line_for_offset(method.span.end as usize),
+                ))
+            {
+                continue;
+            }
+            let scope = &source[method.span.start as usize..method.span.end as usize];
+            let mut reader = ImportedCalls {
+                bindings: &bindings,
+                found: BTreeSet::new(),
+            };
+            reader.visit_function_body(body);
+            for local in reader.found {
+                let Some(Some(binding)) = bindings.get(local.as_str()) else {
+                    continue;
+                };
+                if module_entries::every_mention_is_a_bare_call(scope, &local) {
+                    calls.push(OutboundImportCall {
+                        import: (*binding).clone(),
+                        static_class: Some(class_name.to_owned()),
+                        entries: vec![module_entries::export_entry(name)],
+                    });
+                }
+            }
+        }
+    }
+    calls
+}
+
+struct ImportedCalls<'a> {
+    bindings: &'a BTreeMap<&'a str, Option<&'a TypeScriptImport>>,
+    found: BTreeSet<String>,
+}
+impl<'a> Visit<'a> for ImportedCalls<'_> {
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        if let Expression::Identifier(id) = call.callee.get_inner_expression()
+            && self
+                .bindings
+                .get(id.name.as_str())
+                .is_some_and(Option::is_some)
+        {
+            self.found.insert(id.name.to_string());
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+    // Creating a nested function, callback or class does not run its body.
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &oxc_ast::ast::ArrowFunctionExpression<'a>) {}
+    fn visit_class(&mut self, _: &Class<'a>) {}
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+}
+
+/// A static `this` or `super` can expose or replace another static method,
+/// without mentioning the exported class binding.
+fn static_receiver_access(element: &ClassElement<'_>) -> bool {
+    #[derive(Default)]
+    struct Receiver(bool);
+    impl<'a> Visit<'a> for Receiver {
+        fn visit_this_expression(&mut self, _: &oxc_ast::ast::ThisExpression) {
+            self.0 = true;
+        }
+        fn visit_super(&mut self, _: &oxc_ast::ast::Super) {
+            self.0 = true;
+        }
+    }
+    let mut receiver = Receiver::default();
+    receiver.visit_class_element(element);
+    receiver.0
+}

@@ -1,0 +1,127 @@
+use super::*;
+
+const CLASS: &str = "import { decodeThing as decode } from './a';\nexport class Codec {\n  static normalize(p: string) { return decode(p); }\n}\n";
+const TEST: &str = "import { test, expect } from 'vitest';\nimport { Codec as C } from '../src/b';\ntest('decode', () => { expect(C.normalize('a%252Fb')).toBe('a/b'); });\n";
+
+fn cases(class: &str, test: &str) -> Files<'static> {
+    with(
+        with(base(), "src/b.ts", class.to_owned()),
+        "tests/b.test.ts",
+        test.to_owned(),
+    )
+}
+
+#[test]
+fn named_static_method_reaches_its_bound_import_through_a_barrel() -> Result<(), String> {
+    assert_related("direct-class-import", &cases(CLASS, TEST))?;
+    let files = cases(CLASS, &TEST.replace("../src/b", "../src/api"));
+    assert_related(
+        "barrel-class-import",
+        &with(
+            files,
+            "src/api.ts",
+            "export { Codec } from './b';".to_owned(),
+        ),
+    )?;
+    let overloaded = CLASS.replace(
+        "  static normalize",
+        "  static normalize(p: string): string;\n  static normalize",
+    );
+    assert_related("concrete-overload", &cases(&overloaded, TEST))
+}
+
+#[test]
+fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Result<(), String> {
+    assert_related("static-class-twin", &cases(CLASS, TEST))?;
+    for (label, class) in [
+        ("instance", CLASS.replace("static normalize", "normalize")),
+        (
+            "private",
+            CLASS.replace("static normalize", "private static normalize"),
+        ),
+        (
+            "generator",
+            CLASS.replace("static normalize", "static *normalize"),
+        ),
+        (
+            "deferred",
+            CLASS.replace("return decode(p)", "return () => decode(p)"),
+        ),
+        (
+            "shadowed-helper",
+            CLASS.replace(
+                "return decode(p)",
+                "const decode = (s: string) => s; return decode(p)",
+            ),
+        ),
+        (
+            "type-only-helper",
+            CLASS.replace("import {", "import type {"),
+        ),
+        (
+            "object-assign",
+            format!("{CLASS}Object.assign(Codec, {{ normalize: () => '' }});"),
+        ),
+        (
+            "static-this",
+            CLASS.replace(
+                "  static normalize",
+                "  static reset() { this.normalize = () => ''; }\n  static normalize",
+            ),
+        ),
+        (
+            "computed",
+            CLASS.replace("static normalize", "static ['normalize']"),
+        ),
+        (
+            "merged",
+            format!("{CLASS}export namespace Codec {{ export const extra = 1; }}"),
+        ),
+    ] {
+        assert_no_static_path(label, &cases(&class, TEST))?;
+    }
+    for (label, test) in [
+        (
+            "type-only-class",
+            TEST.replace("import { Codec", "import type { Codec"),
+        ),
+        (
+            "different-receiver",
+            TEST.replace("C.normalize", "other. /* member */ C.normalize"),
+        ),
+        ("bare-namesake", TEST.replace("C.normalize", "normalize")),
+        (
+            "rebound",
+            TEST.replace("expect(C.normalize", "const C = other; expect(C.normalize"),
+        ),
+        (
+            "class-escape",
+            TEST.replace(
+                "test('decode'",
+                "beforeEach(() => Object.assign(C, { normalize: fake }));\ntest('decode'",
+            ),
+        ),
+        (
+            "spied",
+            TEST.replace(
+                "test('decode'",
+                "vi.spyOn(C, 'normalize').mockReturnValue('a/b');\ntest('decode'",
+            ),
+        ),
+        (
+            "module-mock",
+            TEST.replace("test('decode'", "vi.mock('../src/a');\ntest('decode'"),
+        ),
+    ] {
+        assert_no_static_path(label, &cases(CLASS, &test))?;
+    }
+    let wrong = cases(CLASS, &TEST.replace("../src/b", "../src/other"));
+    assert_no_static_path(
+        "same-class-other-module",
+        &with(
+            wrong,
+            "src/other.ts",
+            "export class Codec { static normalize(s: string) { return s; } }".to_owned(),
+        ),
+    )
+}

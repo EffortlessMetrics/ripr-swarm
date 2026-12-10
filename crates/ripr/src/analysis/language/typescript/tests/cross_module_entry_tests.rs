@@ -966,3 +966,6 @@ fn cross_module_reach_wording_names_the_other_module() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[path = "static_class_imported_helpers.rs"]
+mod static_class_imported_helpers;

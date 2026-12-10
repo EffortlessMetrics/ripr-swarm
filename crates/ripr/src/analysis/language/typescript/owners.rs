@@ -101,11 +101,9 @@ pub(crate) fn owners_from_program(
     // #7812: keep the original owner when `export default ident`
     // snapshots the binding before that reassignment.
     owners = without_reassigned_esm_bindings(&program.body, owners);
-    let (entries, outbound, value_names) = module_entries_and_outbound(
-        &program.body,
-        source,
-        &extract_imports_for_test_file(&program.body),
-    );
+    let entry_imports = extract_imports_for_test_file(&program.body);
+    let (entries, mut outbound, value_names) =
+        module_entries_and_outbound(&program.body, source, &entry_imports);
     // A CommonJS whole-export entry (#16369) stands for the function the
     // owner side proved is the whole export; any other is dropped.
     let whole_exports: std::collections::BTreeSet<String> = owners
@@ -160,6 +158,13 @@ pub(crate) fn owners_from_program(
     }
     let instance_fields = class_instance_field_names(program);
     let repeated_names = repeated_class_names(program);
+    outbound.extend(static_method_imports::outbound(
+        program,
+        source,
+        &owners,
+        &entry_imports,
+        &repeated_names,
+    ));
     assign_class_entries(&mut owners, &instance_fields, &repeated_names);
     // A method of a module-private class an exported entry constructs
     // (`Class.method` graph node, #15928) also carries those entries.
