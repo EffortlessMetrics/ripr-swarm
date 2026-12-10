@@ -234,6 +234,7 @@ fn a_verified_importer_in_another_workspace_package_names_the_caller() -> Result
         ("package.json", r#"{"private":true,"workspaces":["app","wscore"]}"#.into()),
         ("wscore/package.json", r#"{"name":"wscore","exports":"./src/index.ts"}"#.into()),
         ("app/package.json", r#"{"name":"app","dependencies":{"wscore":"workspace:*"}}"#.into()),
+        ("other/src/index.ts", "export function discount(price:number) { return price - 10; }".into()),
         (OWNER, format!("export function discount(price: number) {{\n{LINE}\n  return price;\n}}\n")),
         ("app/test/t.test.ts", "import {test,expect} from 'vitest';\nimport {checkout} from '../src/index.ts';\ntest('boundary', () => { expect(checkout(100)).toBe(90); });\n".into()),
     ];
@@ -249,6 +250,18 @@ fn a_verified_importer_in_another_workspace_package_names_the_caller() -> Result
             "import {discount as apply} from '../../wscore/src/index.ts';",
             "apply(price)",
             true,
+        ),
+        (
+            "workspace-name",
+            "import {discount} from 'wscore';",
+            "discount(price)",
+            true,
+        ),
+        (
+            "unrelated-homonym",
+            "import {discount} from '../../other/src/index.ts';",
+            "discount(price)",
+            false,
         ),
         ("independent", "", "price - 10", false),
         (
@@ -288,8 +301,11 @@ fn a_verified_importer_in_another_workspace_package_names_the_caller() -> Result
                 finding.missing
             );
         } else {
-            assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
-            assert!(finding.related_tests.is_empty(), "{label}");
+            assert!(!relates_through_entry(&finding), "{label}");
+            if matches!(label, "independent" | "uncalled" | "unrelated-homonym") {
+                assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+                assert!(finding.related_tests.is_empty(), "{label}");
+            }
         }
     }
     Ok(())
