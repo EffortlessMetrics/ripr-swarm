@@ -351,6 +351,14 @@ credit on either tail path: the unary-tail reading's own refusals catch some
 `macro_rules!`-emitted gated `pub use` beside a stand-in that is not a
 function.
 
+When a test calls a changed trait default through a `const` or `static`,
+a single-name block, literal array index, or numbered tuple field can select
+the overriding receiver (#17315). The reader binds the name to a visible declaration and uses the selected
+value's concrete nominal type declared beside that constant. The other
+field of a heterogeneous tuple can keep the default. A local binding, an
+imported alias, an erased type, or a user-defined indexing operation
+supplies no such proof.
+
 ## Required Evidence
 
 Parser-confirmed Rust where clauses and generic type/lifetime bounds without
