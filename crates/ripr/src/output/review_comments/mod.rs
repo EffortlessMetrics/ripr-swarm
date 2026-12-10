@@ -569,9 +569,6 @@ pub(crate) fn gap_ledger_analysis_scope_json(
 
 pub(crate) const LLM_PROMPT_VERIFY_SENTENCE: &str = "Verify with ripr agent verify.";
 
-#[cfg(test)]
-mod tests;
-
 /// Whether the brief cap can have dropped a seam on a changed line (#17806).
 /// The selection ranks explicit and changed-line seams ahead of every other
 /// why-now reason, and a cap or retention drop removes only seams ranked at
@@ -591,3 +588,6 @@ fn cap_may_omit_changed_line_seams(selection: &AgentBriefSelection<'_>) -> bool 
             )
         })
 }
+
+#[cfg(test)]
+mod tests;
