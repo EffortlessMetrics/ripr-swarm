@@ -5,7 +5,6 @@ use crate::output::start_here_state::start_here_output_state_is_known;
 use crate::testing::cwd_placeholder::{project_cwd_text, project_renderer_cwd, project_root_text};
 use serde_json::Value;
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const SCHEMA_VERSION: &str = "0.1";

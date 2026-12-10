@@ -68,6 +68,7 @@ use crate::output::review_comments::{
 };
 use crate::output::start_here_state::START_HERE_PREVIEW_LIMITED;
 use serde_json::json;
+use std::fs;
 use std::time::Duration;
 
 fn start_here_cli_summary(packet: &Value, json_path: &Path, markdown_path: &Path) -> String {
