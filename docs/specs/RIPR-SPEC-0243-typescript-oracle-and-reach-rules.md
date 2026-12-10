@@ -793,7 +793,11 @@ fail-closed direction. Not covered: collapses to a non-boolean expected
 (`Math.sign(x) === 1`, `String(x).length === 1`; #17980). Owner:
 `demote_boolean_projection` in `typescript/boolean_projection_guard.rs`,
 called from the Jest/Vitest, `node:assert`, chai and AVA assertion builders in
-`typescript/oracle.rs`.
+`typescript/oracle.rs`. The `assert(<actual> === <literal>)` reading (#17786,
+`typescript/assert_strict_equality.rs`) asks the same owner: when `<actual>`
+is such a projection and the literal is `true` or `false`
+(`assert(Boolean(get(x)) === true)`, `assert((get(x) > 0) === true)`), the
+call keeps its plain truthiness reading, `smoke_only` / smoke.
 
 ### Other assertion tables
 

@@ -330,6 +330,52 @@ fn the_jest_and_other_spellings_follow_the_same_rule() -> Result<(), String> {
     )
 }
 
+/// `assert(<projection> === true)` (#17786's form) follows the same rule:
+/// it keeps the truthiness reading and never reads `exposed`.
+#[test]
+fn a_bare_assert_of_a_projection_compared_with_a_boolean_is_not_exact() -> Result<(), String> {
+    assert_rows(
+        GET,
+        &[
+            (
+                "assert-boolean-call",
+                Style::NodeAssert,
+                "assert(Boolean(get({ a: 1 }, 'a')) === true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "assert-greater-than",
+                Style::NodeAssert,
+                "assert((get({ a: 1 }, 'a') > 0) === true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "assert-ok-not-false",
+                Style::NodeAssert,
+                "assert.ok(!get({ a: 1 }, 'a') === false);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "assert-literal-first",
+                Style::NodeAssert,
+                "assert(true === Number.isInteger(get({ a: 1 }, 'a')));",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "assert-exact-value-control",
+                Style::NodeAssert,
+                "assert(get({ a: 1 }, 'a') === 2);",
+                "exact_value",
+                "exposed",
+            ),
+        ],
+    )
+}
+
 #[test]
 fn exact_comparisons_keep_their_credit() -> Result<(), String> {
     assert_rows(
