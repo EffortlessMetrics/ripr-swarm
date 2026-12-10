@@ -976,12 +976,18 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 items: candidates
                     .iter()
                     .take(MAX_LISTED)
-                    .map(|id| {
+                    .map(|candidate| {
                         crate::output::refusal::RefusalChoice::new(
-                            format!("repair attempt {id}"),
+                            format!(
+                                "repair attempt {} ({})",
+                                candidate.attempt_id,
+                                continue_candidate_subject(candidate)
+                            ),
                             format!(
                                 "ripr continue --attempt {} --root {root}",
-                                crate::agent::loop_commands::shell_arg(id.as_str())
+                                crate::agent::loop_commands::shell_arg(
+                                    candidate.attempt_id.as_str()
+                                )
                             ),
                         )
                     })
@@ -991,8 +997,12 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 "ripr: {} current attempts under {root}; select one explicitly:\n",
                 candidates.len()
             );
-            for id in candidates.iter().take(MAX_LISTED) {
-                rendered.push_str(&format!("  {id}\n"));
+            for candidate in candidates.iter().take(MAX_LISTED) {
+                rendered.push_str(&format!(
+                    "  {}  {}\n",
+                    candidate.attempt_id,
+                    continue_candidate_subject(candidate)
+                ));
             }
             if candidates.len() > MAX_LISTED {
                 rendered.push_str(&format!("  (and {} more)\n", candidates.len() - MAX_LISTED));
@@ -1007,6 +1017,21 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 choices,
             ))
         }
+    }
+}
+
+/// What an attempt offered for selection repairs (#15266): the changed
+/// `file:line` from its retained packet, else its seam id with the missing
+/// location said plainly.
+fn continue_candidate_subject(candidate: &crate::app::task_first::ContinueCandidate) -> String {
+    match &candidate.location {
+        // Repository-derived text: escape control and bidi characters once so
+        // the stderr line and the JSON label agree.
+        Some(location) => format!("repairs {}", crate::terminal_text::single_line(location)),
+        None => format!(
+            "seam {}; changed location not retained",
+            crate::terminal_text::single_line(&candidate.seam_id)
+        ),
     }
 }
 

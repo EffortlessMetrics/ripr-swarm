@@ -2262,7 +2262,9 @@ runnable field. The step is in `message`. A
 selection refusal also carries `choices` (#14980): `several_eligible_seams`
 lists one `ripr repair <seam> --root <root>` per eligible seam, and
 `ambiguous_attempts` one `ripr continue --attempt <id> --root <root>` per
-current attempt. Each item has a plain-words `label`, a runnable `command`
+current attempt (#15266: its stderr line and `label` also name the changed
+`file:line` read from the attempt's retained `agent_packet`, or the seam id
+with a note that the location was not retained). Each item has a plain-words `label`, a runnable `command`
 (for seams, exactly the command stderr prints; for attempts, the stderr retry
 line with that listed attempt's id filled in), and a `powershell_command`
 only when PowerShell needs a different line and an honest translation exists;

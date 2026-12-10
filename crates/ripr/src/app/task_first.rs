@@ -4936,7 +4936,52 @@ pub(crate) enum ContinueSelection {
         trust_bound: usize,
     },
     /// Several current attempts exist: select one explicitly.
-    Ambiguous { candidates: Vec<String> },
+    Ambiguous { candidates: Vec<ContinueCandidate> },
+}
+
+/// One current attempt offered for explicit selection (#15266): its id plus
+/// what it repairs, so the list needs no separate `ripr status` call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ContinueCandidate {
+    pub(crate) attempt_id: String,
+    pub(crate) seam_id: String,
+    /// `file:line` of the changed code, read from the attempt's retained
+    /// `agent_packet` artifact; `None` when that packet is missing,
+    /// unreadable or carries no location for the attempt's seam.
+    pub(crate) location: Option<String>,
+}
+
+/// An eligible attempt as tallied, before its location is resolved. The
+/// packet read is deferred until selection is actually ambiguous.
+struct EligibleAttempt {
+    attempt_id: String,
+    seam_id: String,
+    manifest: Box<RepairAttemptManifest>,
+}
+
+/// The `file:line` the retained packet names for `seam_id`, if any.
+/// The packet is read through the store's verified, bounded artifact reader.
+fn retained_packet_location(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    seam_id: &str,
+) -> Option<String> {
+    let bytes = crate::app::repair_attempt::read_attempt_artifact_by_role(
+        root,
+        manifest,
+        "agent_packet",
+        crate::app::repair_attempt::ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT,
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let packet = value.get("packets")?.as_array()?.iter().find(|packet| {
+        packet.get("seam_id").and_then(serde_json::Value::as_str) == Some(seam_id)
+    })?;
+    let file = packet
+        .get("file")?
+        .as_str()
+        .filter(|file| !file.is_empty())?;
+    let line = packet.get("line")?.as_u64()?;
+    Some(format!("{file}:{line}"))
 }
 
 /// Tally of the attempts an implicit `ripr continue` sees. The newest attempt
@@ -4946,7 +4991,7 @@ pub(crate) enum ContinueSelection {
 /// and no prepared or trust-bound attempt exists anywhere in the store.
 #[derive(Default)]
 struct ContinueTally {
-    eligible: Vec<String>,
+    eligible: Vec<EligibleAttempt>,
     prepared: usize,
     terminal: usize,
     trust_bound: usize,
@@ -4989,8 +5034,11 @@ impl ContinueTally {
                     // the attempt is ended, not a continue candidate.
                     self.terminal += 1;
                 } else {
-                    self.eligible
-                        .push(manifest.repair_attempt_id.as_str().to_string());
+                    self.eligible.push(EligibleAttempt {
+                        attempt_id: manifest.repair_attempt_id.as_str().to_string(),
+                        seam_id: manifest.seam_id.clone(),
+                        manifest: Box::new(manifest.clone()),
+                    });
                 }
             }
             RepairAttemptState::Prepared => self.prepared += 1,
@@ -5110,13 +5158,19 @@ pub(crate) fn select_continue_attempt(
         ..
     } = tally;
     if eligible.len() > 1 {
-        return Ok(ContinueSelection::Ambiguous {
-            candidates: eligible,
-        });
+        let candidates = eligible
+            .into_iter()
+            .map(|attempt| ContinueCandidate {
+                location: retained_packet_location(root, &attempt.manifest, &attempt.seam_id),
+                attempt_id: attempt.attempt_id,
+                seam_id: attempt.seam_id,
+            })
+            .collect();
+        return Ok(ContinueSelection::Ambiguous { candidates });
     }
     match eligible.into_iter().next() {
-        Some(id) => Ok(ContinueSelection::Proceed {
-            attempt_id: RepairAttemptId::parse(id)
+        Some(attempt) => Ok(ContinueSelection::Proceed {
+            attempt_id: RepairAttemptId::parse(attempt.attempt_id)
                 .map_err(|error| format!("continue selection: {error}"))?,
         }),
         None => {
