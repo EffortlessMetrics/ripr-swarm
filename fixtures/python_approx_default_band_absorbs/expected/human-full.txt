@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `rounding_by_fmt`
-  - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
-  - propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (syntax ripr does not model) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (syntax ripr does not model) prevents a safe Python discriminator claim
   - related test tests/test_fmt.py:10 test_rounding_by_fmt uses strong exact value oracle: assert rounding_by_fmt(fmt, value) == pytest.approx(expected)
 
 Weakness
-  - Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance
+  - Analysis limit (syntax ripr does not model): a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
