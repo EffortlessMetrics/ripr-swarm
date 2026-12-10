@@ -6,9 +6,18 @@
 //! Every scenario compares against one cold reference run on the same
 //! fixture, so a drift in result bytes, not just a crash, fails the test.
 //!
-//! The fixture's `ripr check` writes only the file-facts cache layer; the
-//! seam, compact-classified, fingerprint and sharded layers are not
-//! exercised here (#6663 tracks widening this).
+//! The diff-mode `ripr check` fixture writes only the file-facts cache layer.
+//! The `seam` tests (#17995) drive `ripr check --format repo-exposure-json`
+//! (and the compact `repo-exposure-summary-json`) over a repository-wide
+//! fixture, asserting before any interruption that the seam-facts,
+//! compact-classified and corpus-fingerprint layers exist, in both the
+//! single-entry shape and the sharded-generation shape (a lowered shard
+//! ceiling). The corrupt, terminated, publish-window and concurrent/snapshot
+//! oracles each cover all of those layers. Not covered: park/restore of a
+//! competing single entry during a sharded publish, which no command line
+//! reaches without a concurrent writer holding the single entry under the same
+//! key (store unit tests own it), and the other layers (scoped-classified,
+//! module-tree scans, TypeScript/Python facts).
 //!
 //! The delay-based termination sweeps cannot say where in a write the kill
 //! landed (a 0 microsecond kill precedes any temporary file). The
@@ -43,6 +52,33 @@ const MANIFEST: &str = "[package]\nname = \"fx\"\nversion = \"0.0.0\"\nedition =
 const DIFF_GE_12: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(price: u32, qty: u32) -> u32 {\n-    if qty >= 10 { price * qty * 9 / 10 } else { price * qty }\n+    if qty >= 12 { price * qty * 9 / 10 } else { price * qty }\n }\n";
 const DIFF_GE_11: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(price: u32, qty: u32) -> u32 {\n-    if qty >= 10 { price * qty * 9 / 10 } else { price * qty }\n+    if qty >= 11 { price * qty * 9 / 10 } else { price * qty }\n }\n";
 
+const SHARD_BYTES_ENV: &str = "RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES";
+/// Seam-inventory output formats the chaos runs drive: the classified walk
+/// (writes seam-facts, compact-classified and fingerprint on a cold run) and
+/// the compact summary (reads and writes only the compact-classified layer).
+const SEAM_FORMAT: &str = "repo-exposure-json";
+const SEAM_SUMMARY_FORMAT: &str = "repo-exposure-summary-json";
+
+/// How the seam layers are published. `Sharded` lowers the encoded shard
+/// ceiling so the `new_seam` fixture's inventory is split across generation
+/// shards behind a manifest (`store.rs` `publish_sharded_generation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeamMode {
+    Single,
+    Sharded,
+}
+
+impl SeamMode {
+    const BOTH: [Self; 2] = [Self::Single, Self::Sharded];
+
+    fn shard_bytes(self) -> Option<&'static str> {
+        match self {
+            Self::Single => None,
+            Self::Sharded => Some("6000"),
+        }
+    }
+}
+
 type Corruption = fn(&Path) -> std::io::Result<()>;
 
 // Exact product binary or this developer-owned test executable only. No
@@ -60,6 +96,23 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Result<Self, String> {
+        Self::with_lib(label, LIB_RS)
+    }
+
+    /// A fixture whose repository-wide seam inventory is large enough that a
+    /// small shard ceiling splits it into several shards (#17995).
+    fn new_seam(label: &str) -> Result<Self, String> {
+        let mut lib = LIB_RS.to_string();
+        for index in 1..=4 {
+            lib.push_str(&format!(
+                "pub fn f{index}(price: u32, qty: u32) -> u32 {{\n    if qty >= {} {{ price * qty * 9 / 10 }} else {{ price * qty }}\n}}\n",
+                index + 10
+            ));
+        }
+        Self::with_lib(label, &lib)
+    }
+
+    fn with_lib(label: &str, lib: &str) -> Result<Self, String> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -73,7 +126,7 @@ impl Fixture {
         fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
         fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
         write(&root.join("Cargo.toml"), MANIFEST)?;
-        write(&root.join("src/lib.rs"), LIB_RS)?;
+        write(&root.join("src/lib.rs"), lib)?;
         write(&root.join("tests/discount.rs"), TEST_RS)?;
         write(&base.join("ge12.diff"), DIFF_GE_12)?;
         write(&base.join("ge11.diff"), DIFF_GE_11)?;
@@ -116,8 +169,13 @@ impl Fixture {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        let text = String::from_utf8(output.stdout)
-            .map_err(|error| format!("result is not UTF-8: {error}"))?;
+        self.masked(output.stdout)
+    }
+
+    /// Mask this fixture's temporary directory in result bytes.
+    fn masked(&self, stdout: Vec<u8>) -> Result<Vec<u8>, String> {
+        let text =
+            String::from_utf8(stdout).map_err(|error| format!("result is not UTF-8: {error}"))?;
         // The result is JSON, so mask the fixture path as the serializer
         // spells it (escaped backslashes on Windows, escaped quotes or
         // control characters anywhere), then the portable forward-slash
@@ -135,6 +193,112 @@ impl Fixture {
             .replace(&portable, "<fixture>")
             .replace(&base, "<fixture>")
             .into_bytes())
+    }
+
+    /// `ripr check --format <format>` over the whole repository, the command
+    /// that drives the seam inventory (#17995). It takes no diff, so the
+    /// classified walk runs and writes the seam-facts, compact-classified and
+    /// corpus-fingerprint layers beside the file-facts layer.
+    fn seam_command(&self, mode: SeamMode, format: &str) -> Command {
+        let mut command = owned_test_command(Path::new(env!("CARGO_BIN_EXE_ripr")));
+        command
+            .args(["check", "--root"])
+            .arg(&self.root)
+            .args(["--format", format])
+            .env(CACHE_DIR_ENV, &self.cache)
+            // The artifact stamps a generation time; pin it so result bytes
+            // can be compared across runs.
+            .env("RIPR_GENERATED_AT", "unix_ms:1700000000000");
+        if let Some(bytes) = mode.shard_bytes() {
+            command.env(SHARD_BYTES_ENV, bytes);
+        }
+        command
+    }
+
+    fn seam_result(&self, mode: SeamMode, format: &str) -> Result<Vec<u8>, String> {
+        let output = self
+            .seam_command(mode, format)
+            .output()
+            .map_err(|error| format!("run ripr check --format {format}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr check --format {format} failed: {}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        self.masked(output.stdout)
+    }
+
+    /// Published (non-temporary, non-lock) files of one cache layer.
+    fn layer_entries(&self, layer: &str) -> Vec<PathBuf> {
+        let layer_dir = self.cache.join(layer);
+        let mut files = self.cache_files();
+        files.retain(|path| {
+            path.starts_with(&layer_dir)
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+        });
+        files
+    }
+
+    /// Assert the layers a cold seam-inventory run must have written for
+    /// `mode`: the corpus fingerprint, then the seam-facts and
+    /// compact-classified layers in the mode's publication shape (one entry
+    /// file, or a manifest plus generation shards). The other shape's
+    /// directories must hold no published entry, so a mode that quietly wrote
+    /// the wrong shape fails here.
+    fn assert_seam_layers_written(&self, mode: SeamMode) {
+        let fingerprint = self.layer_entries("repo-corpus-fingerprint");
+        assert!(
+            !fingerprint.is_empty(),
+            "no corpus-fingerprint entry was written"
+        );
+        for (single, sharded) in [
+            ("repo-seam-facts", "repo-seam-facts-sharded"),
+            (
+                "repo-compact-classified-seams",
+                "repo-compact-classified-seams-sharded",
+            ),
+        ] {
+            let (written, absent) = if mode == SeamMode::Sharded {
+                (sharded, single)
+            } else {
+                (single, sharded)
+            };
+            let entries = self.layer_entries(written);
+            assert!(
+                !entries.is_empty(),
+                "no entry was written under {written} for {mode:?}"
+            );
+            assert!(
+                self.layer_entries(absent).is_empty(),
+                "{absent} holds an entry although {mode:?} publishes {written}"
+            );
+            if mode == SeamMode::Sharded {
+                let named = |name: &str| {
+                    entries.iter().any(|path| {
+                        path.file_name()
+                            .and_then(|file| file.to_str())
+                            .is_some_and(|file| file.starts_with(name))
+                    })
+                };
+                assert!(named("manifest"), "{sharded} has no manifest");
+                assert!(
+                    entries
+                        .iter()
+                        .filter(|path| {
+                            path.file_name()
+                                .and_then(|file| file.to_str())
+                                .is_some_and(|file| file.starts_with("shard-"))
+                        })
+                        .count()
+                        > 1,
+                    "{sharded} generation holds fewer than two shards"
+                );
+            }
+        }
     }
 
     fn cache_files(&self) -> Vec<PathBuf> {
@@ -2178,4 +2342,376 @@ exit 66
             Ok(())
         }
     }
+}
+
+// Seam-inventory layers (#17995). `ripr check --format repo-exposure-json`
+// without a diff runs the classified walk, which writes the seam-facts,
+// compact-classified and corpus-fingerprint layers; a lowered shard ceiling
+// makes the same walk publish the sharded generation paths instead of single
+// entries. Park/restore of a single entry into a generation
+// (`park_competing_single_entry`) needs a store that already holds the single
+// entry under the same key when a sharded publish starts; no command line
+// reaches that state without a competing writer, so it stays covered by the
+// store unit tests rather than by this built-binary suite.
+
+/// The cold reference for `mode` and `format` on `fixture` itself, taken from
+/// an empty cache and with the written layers asserted so a reference that
+/// skipped the seam layers cannot stand in for one that wrote them. The result
+/// embeds a content digest over the fixture path, so the reference must come
+/// from the same fixture the later runs use; the cache is left empty again.
+fn seam_cold_reference(fixture: &Fixture, mode: SeamMode, format: &str) -> Result<Vec<u8>, String> {
+    let _ = fs::remove_dir_all(&fixture.cache);
+    let cold = fixture.seam_result(mode, format)?;
+    if format == SEAM_FORMAT {
+        fixture.assert_seam_layers_written(mode);
+    }
+    let _ = fs::remove_dir_all(&fixture.cache);
+    Ok(cold)
+}
+
+#[test]
+fn seam_inventory_writes_every_layer_in_both_publication_shapes() -> Result<(), String> {
+    let fixture = Fixture::new_seam("seam-layers")?;
+    for mode in SeamMode::BOTH {
+        let _ = fs::remove_dir_all(&fixture.cache);
+        let cold = fixture.seam_result(mode, SEAM_FORMAT)?;
+        fixture.assert_seam_layers_written(mode);
+        same_result(
+            &format!("{mode:?} warm"),
+            &cold,
+            &fixture.seam_result(mode, SEAM_FORMAT)?,
+        )?;
+        // Single and sharded publication must not change the analysis.
+        let other = if mode == SeamMode::Single {
+            SeamMode::Sharded
+        } else {
+            SeamMode::Single
+        };
+        let _ = fs::remove_dir_all(&fixture.cache);
+        same_result(
+            &format!("{mode:?} against {other:?}"),
+            &cold,
+            &fixture.seam_result(other, SEAM_FORMAT)?,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn corrupt_seam_layers_never_change_the_result() -> Result<(), String> {
+    let corruptions: [(&str, Corruption); 4] = [
+        ("truncated", |path| {
+            let bytes = fs::read(path)?;
+            fs::write(path, &bytes[..bytes.len() / 2])
+        }),
+        ("garbage", |path| fs::write(path, b"{\"schema\":")),
+        ("empty", |path| fs::write(path, b"")),
+        ("non-utf8", |path| fs::write(path, [0xff, 0xfe, 0x00, 0x80])),
+    ];
+    let fixture = Fixture::new_seam("corrupt-seam")?;
+    for mode in SeamMode::BOTH {
+        let cold = seam_cold_reference(&fixture, mode, SEAM_FORMAT)?;
+        let cold_summary = seam_cold_reference(&fixture, mode, SEAM_SUMMARY_FORMAT)?;
+        same_result("warm", &cold, &fixture.seam_result(mode, SEAM_FORMAT)?)?;
+        for (label, corrupt) in corruptions {
+            // Re-warm so every mode starts from the same intact entries.
+            fixture.seam_result(mode, SEAM_FORMAT)?;
+            fixture.assert_seam_layers_written(mode);
+            for path in fixture.cache_files() {
+                corrupt(&path).map_err(|error| format!("{label}: {}: {error}", path.display()))?;
+            }
+            let label = format!("{mode:?} {label}");
+            // The compact summary reads the compact-classified layer the
+            // corruption just damaged.
+            same_result(
+                &format!("{label}, summary"),
+                &cold_summary,
+                &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+            )?;
+            same_result(&label, &cold, &fixture.seam_result(mode, SEAM_FORMAT)?)?;
+            same_result(
+                &format!("{label}, second rerun"),
+                &cold,
+                &fixture.seam_result(mode, SEAM_FORMAT)?,
+            )?;
+        }
+        // Recovery rewrites every layer.
+        fixture.assert_seam_layers_written(mode);
+    }
+    Ok(())
+}
+
+#[test]
+fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(), String> {
+    let fixture = Fixture::new_seam("terminated-seam")?;
+    for mode in SeamMode::BOTH {
+        let cold = seam_cold_reference(&fixture, mode, SEAM_FORMAT)?;
+        let cold_summary = seam_cold_reference(&fixture, mode, SEAM_SUMMARY_FORMAT)?;
+        // Prove the sweep's own fixture writes the layers before killing it.
+        fixture.seam_result(mode, SEAM_FORMAT)?;
+        fixture.assert_seam_layers_written(mode);
+
+        let mut interrupted = 0usize;
+        for delay_micros in [0u64, 1_000, 10_000, 30_000, 60_000, 100_000, 160_000] {
+            let _ = fs::remove_dir_all(&fixture.cache);
+            let mut command = fixture.seam_command(mode, SEAM_FORMAT);
+            command
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE);
+            let status = terminate_tree_after(command, delay_micros)?;
+            if !status.success() {
+                interrupted += 1;
+            }
+            let label = format!("{mode:?} terminated after {delay_micros}us");
+            same_result(&label, &cold, &fixture.seam_result(mode, SEAM_FORMAT)?)?;
+            same_result(
+                &format!("{label}, second rerun"),
+                &cold,
+                &fixture.seam_result(mode, SEAM_FORMAT)?,
+            )?;
+            // A kill between the classified and compact-classified publishes
+            // leaves only the former, and a warm classified run does not
+            // republish the latter; the compact summary reader does, and must
+            // agree with its own cold result while repairing the layer.
+            same_result(
+                &format!("{label}, summary"),
+                &cold_summary,
+                &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+            )?;
+            fixture.assert_seam_layers_written(mode);
+        }
+        assert!(
+            interrupted > 0,
+            "{mode:?}: no run was interrupted before it exited; the sweep proved nothing"
+        );
+    }
+    Ok(())
+}
+
+/// One publish-window kill of a seam-layer write. The hook fires on the first
+/// atomic publish of the run, and a warm run first refreshes a build-use
+/// marker and the corpus fingerprint, so the test makes those two best-effort
+/// writes fail (a plain file where each needs a directory) and removes only
+/// the layers under test. The first publish left is then that layer's.
+#[cfg(debug_assertions)]
+struct SeamWindowKill {
+    label: &'static str,
+    mode: SeamMode,
+    format: &'static str,
+    /// Layers removed after the warm run so the killed run republishes them.
+    republished: &'static [&'static str],
+    /// Make the fingerprint write fail so the kill reaches the layer after it.
+    block_fingerprint: bool,
+    /// The layer whose publish the kill must land in.
+    killed_layer: &'static str,
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold()
+-> Result<(), String> {
+    let kills = [
+        SeamWindowKill {
+            label: "corpus fingerprint",
+            mode: SeamMode::Single,
+            format: SEAM_FORMAT,
+            republished: &["repo-corpus-fingerprint"],
+            block_fingerprint: false,
+            killed_layer: "repo-corpus-fingerprint",
+        },
+        SeamWindowKill {
+            label: "seam facts",
+            mode: SeamMode::Single,
+            format: SEAM_FORMAT,
+            republished: &["repo-seam-facts", "repo-compact-classified-seams"],
+            block_fingerprint: true,
+            killed_layer: "repo-seam-facts",
+        },
+        SeamWindowKill {
+            label: "compact classified",
+            mode: SeamMode::Single,
+            format: SEAM_SUMMARY_FORMAT,
+            republished: &["repo-compact-classified-seams"],
+            block_fingerprint: true,
+            killed_layer: "repo-compact-classified-seams",
+        },
+        SeamWindowKill {
+            label: "sharded seam facts generation",
+            mode: SeamMode::Sharded,
+            format: SEAM_FORMAT,
+            republished: &[
+                "repo-seam-facts-sharded",
+                "repo-compact-classified-seams-sharded",
+            ],
+            block_fingerprint: true,
+            killed_layer: "repo-seam-facts-sharded",
+        },
+        SeamWindowKill {
+            label: "sharded compact classified generation",
+            mode: SeamMode::Sharded,
+            format: SEAM_SUMMARY_FORMAT,
+            republished: &["repo-compact-classified-seams-sharded"],
+            block_fingerprint: true,
+            killed_layer: "repo-compact-classified-seams-sharded",
+        },
+    ];
+    for kill in kills {
+        let SeamWindowKill {
+            label,
+            mode,
+            format,
+            republished,
+            block_fingerprint,
+            killed_layer,
+        } = kill;
+        let fixture = Fixture::new_seam("window-seam")?;
+        let cold = seam_cold_reference(&fixture, mode, format)?;
+        fixture.seam_result(mode, SEAM_FORMAT)?;
+        fixture.assert_seam_layers_written(mode);
+
+        for layer in republished {
+            fs::remove_dir_all(fixture.cache.join(layer)).map_err(|error| error.to_string())?;
+        }
+        let build_use = fixture.cache.join("repo-file-facts/.build-use");
+        let fingerprint_dir = fixture.cache.join("repo-corpus-fingerprint");
+        let mut blocked = vec![build_use];
+        if block_fingerprint {
+            blocked.push(fingerprint_dir);
+        }
+        for path in &blocked {
+            let _ = fs::remove_dir_all(path);
+            write(path, "blocks the directory this best-effort write needs")?;
+        }
+
+        let marker = fixture.base.join("window.marker");
+        terminate_tree_in_publish_window(fixture.seam_command(mode, format), &marker)?;
+        let layer_dir = fixture.cache.join(killed_layer);
+        let stranded: Vec<PathBuf> = fixture
+            .cache_files()
+            .into_iter()
+            .filter(|path| {
+                path.starts_with(&layer_dir)
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with(".ripr-atomic-") && name.ends_with(".tmp")
+                        })
+            })
+            .collect();
+        assert!(
+            !stranded.is_empty(),
+            "{label}: the kill did not land in the {killed_layer} publish window"
+        );
+        assert!(
+            fixture.layer_entries(killed_layer).is_empty(),
+            "{label}: {killed_layer} holds a published entry although its publish was killed"
+        );
+
+        for path in &blocked {
+            fs::remove_file(path).map_err(|error| error.to_string())?;
+        }
+        same_result(
+            &format!("{label}: after a publish-window kill"),
+            &cold,
+            &fixture.seam_result(mode, format)?,
+        )?;
+        same_result(
+            &format!("{label}: after a publish-window kill, second rerun"),
+            &cold,
+            &fixture.seam_result(mode, format)?,
+        )?;
+        fixture.assert_seam_layers_written(mode);
+    }
+    Ok(())
+}
+
+#[test]
+fn concurrent_seam_runs_on_one_cache_agree_with_the_cold_result() -> Result<(), String> {
+    let fixture = Fixture::new_seam("concurrent-seam")?;
+    for mode in SeamMode::BOTH {
+        let cold = seam_cold_reference(&fixture, mode, SEAM_FORMAT)?;
+        let cold_summary = seam_cold_reference(&fixture, mode, SEAM_SUMMARY_FORMAT)?;
+        for round in 0..2 {
+            // Every round races over an empty cache.
+            let _ = fs::remove_dir_all(&fixture.cache);
+            // Full and summary runs race over the same cold layers, so the
+            // classified writer and the compact-classified writer overlap.
+            let results: Vec<(bool, Result<Vec<u8>, String>)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..6)
+                    .map(|index| {
+                        let summary = index % 3 == 2;
+                        let fixture = &fixture;
+                        let handle = scope.spawn(move || {
+                            fixture.seam_result(
+                                mode,
+                                if summary {
+                                    SEAM_SUMMARY_FORMAT
+                                } else {
+                                    SEAM_FORMAT
+                                },
+                            )
+                        });
+                        (summary, handle)
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|(summary, handle)| {
+                        let result = handle
+                            .join()
+                            .unwrap_or_else(|_| Err("run thread panicked".to_string()));
+                        (summary, result)
+                    })
+                    .collect()
+            });
+            for (summary, result) in results {
+                let bytes = result.map_err(|error| format!("{mode:?} round {round}: {error}"))?;
+                same_result(
+                    &format!("{mode:?} round {round}"),
+                    if summary { &cold_summary } else { &cold },
+                    &bytes,
+                )?;
+            }
+            let stranded = fixture.stranded_temp_files();
+            assert!(
+                stranded.is_empty(),
+                "{mode:?} round {round}: stranded temporary files: {stranded:?}"
+            );
+            // Snapshot the layers the race left before any rerun, because a
+            // rerun silently repairs a malformed or missing entry.
+            fixture.assert_seam_layers_written(mode);
+            let raced = fixture.cache_snapshot()?;
+            same_result(
+                &format!("{mode:?} round {round}, post-race rerun"),
+                &cold,
+                &fixture.seam_result(mode, SEAM_FORMAT)?,
+            )?;
+            same_result(
+                &format!("{mode:?} round {round}, post-race summary rerun"),
+                &cold_summary,
+                &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+            )?;
+            let rerun = fixture.cache_snapshot()?;
+            let mut changed: Vec<&PathBuf> = raced
+                .iter()
+                .filter(|entry| !rerun.contains(entry))
+                .map(|(path, _)| path)
+                .chain(
+                    rerun
+                        .iter()
+                        .filter(|entry| !raced.contains(entry))
+                        .map(|(path, _)| path),
+                )
+                .collect();
+            changed.sort();
+            changed.dedup();
+            assert!(
+                changed.is_empty(),
+                "{mode:?} round {round}: a warm rerun rewrote or added entries the race left: {changed:?}"
+            );
+        }
+    }
+    Ok(())
 }
