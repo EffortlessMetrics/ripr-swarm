@@ -1125,36 +1125,6 @@ fn classify_change_for_owner_inner<'a>(
         },
         None => alignment,
     };
-    // An exception assertion whose body builds the owner's class runs a
-    // constructor dunder the class calls on construction (#17856).
-    let constructor_raise = (module_value.is_empty() && !alignment.observes())
-        .then(|| {
-            owner_source.and_then(|source| {
-                super::constructor_raise::constructor_raise_credit(
-                    owner,
-                    source,
-                    &focus,
-                    &related_candidates,
-                )
-            })
-        })
-        .flatten();
-    let alignment = match constructor_raise {
-        Some(credit) => SinkAlignment {
-            changed_sink: alignment.changed_sink,
-            observed_sink: Some(credit.assertion.text.clone()),
-            oracle_alignment: "direct".to_string(),
-            alignment_reason: "strong_oracle_observes_constructor_call".to_string(),
-            superseded_alignment_reason: None,
-            credited: Some(CreditedAssertion {
-                test_name: credit.test.name.clone(),
-                test_file: credit.test.file.clone(),
-                text: credit.assertion.text.clone(),
-                kind: OracleKind::ExactErrorVariant,
-            }),
-        },
-        None => alignment,
-    };
     let log_evidence = python_log_evidence(
         old_line_text,
         line_text,

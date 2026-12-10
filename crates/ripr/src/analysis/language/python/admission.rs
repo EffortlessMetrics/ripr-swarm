@@ -924,7 +924,7 @@ fn is_inert_pytest_member(qualified: &str) -> bool {
 /// Built-ins that compute values and cannot fail a test by themselves.
 /// `exit`, `quit`, `eval`, `exec`, `compile`, `breakpoint` and `__import__`
 /// are deliberately absent.
-pub(in crate::analysis::language::python) const INERT_BUILTINS: &[&str] = &[
+const INERT_BUILTINS: &[&str] = &[
     "abs",
     "all",
     "any",
