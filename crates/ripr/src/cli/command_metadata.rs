@@ -2315,7 +2315,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:diff",
-        summary: "Analyze the diff between two revisions and write the JSON result to stdout.",
+        summary: "Print the same changed-code analysis as check as a smaller report; prefer check.",
         task: "Inspect one change",
         workflows: &["inspect-change"],
         operation: CommandOperation::ReadOnly,
