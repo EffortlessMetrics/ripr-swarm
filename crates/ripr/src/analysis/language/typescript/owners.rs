@@ -3460,29 +3460,41 @@ fn lines_outside(
     held: &[oxc_span::Span],
 ) -> Vec<oxc_span::Span> {
     let text = source.text();
-    let line_start = |line: usize| {
-        if line <= 1 {
-            0
-        } else {
-            text.match_indices('\n')
-                .nth(line - 2)
-                .map_or(text.len(), |(offset, _)| offset + 1)
-        }
-    };
-    let line_end = |line: usize| {
-        let start = line_start(line);
-        text.get(start..)
-            .and_then(|rest| rest.find('\n'))
-            .map_or(text.len(), |offset| start + offset)
-    };
-    let covered = |line: usize| {
-        held.iter().any(|held| {
-            source.line_for_offset(held.start as usize) <= line
-                && line <= source.line_for_offset(held.end as usize)
-        })
-    };
     let first = source.line_for_offset(span.start as usize);
     let last = source.line_for_offset(span.end as usize);
+    // Start offsets of lines `first..=last + 1`, found in one pass over the
+    // statement's own text (gemini review on #18704: scanning the file from
+    // its start for every line was quadratic).
+    let mut starts = vec![span.start as usize];
+    let statement_start = span.start as usize;
+    if let Some(statement) = text.get(statement_start..) {
+        starts.extend(
+            statement
+                .match_indices('\n')
+                .map(|(offset, _)| statement_start + offset + 1)
+                .take(last - first + 1),
+        );
+    }
+    let line_start = |line: usize| starts.get(line - first).copied().unwrap_or(text.len());
+    let line_end = |line: usize| {
+        starts
+            .get(line + 1 - first)
+            .map_or(text.len(), |next| next.saturating_sub(1))
+    };
+    let held_lines: Vec<(usize, usize)> = held
+        .iter()
+        .map(|held| {
+            (
+                source.line_for_offset(held.start as usize),
+                source.line_for_offset(held.end as usize),
+            )
+        })
+        .collect();
+    let covered = |line: usize| {
+        held_lines
+            .iter()
+            .any(|&(start, end)| start <= line && line <= end)
+    };
     let mut pieces = Vec::new();
     let mut run: Option<usize> = None;
     for line in first..=last + 1 {
