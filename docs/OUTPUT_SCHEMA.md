@@ -504,6 +504,15 @@ omitted bytes instead of embedding in the card. The card carries
 unavailable item counts, sorted omission classes), and a
 `complete_evidence_digest` binding the semantic card id with the routed
 families' content digests.
+A reference writes only the fields that state something (#17485): `route`
+is present exactly when the family has one, `unavailable_reason` exactly when
+it does not, `omitted_bytes` when it is above zero, and `detail_digest` when
+the family has content. A reader treats an absent `route` or
+`unavailable_reason` as `null`, an absent `omitted_bytes` as `0`, and an
+absent `detail_digest` as the sha256 of the serialized `null`
+(`74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b`), so the
+card value and `repair_card_id` are the same as before; the schema stays
+`repair_card.v1`.
 Stale, malformed, wrong-root, missing and unavailable evidence states stay
 visible on the references; the card never upgrades them and never lets
 budgeting change readiness, target selection or actionability. The
