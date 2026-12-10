@@ -391,3 +391,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_replaced_block_non_delta_operand (32)
+
+Reason:
+RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_adversarial_replaced_block_non_delta_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`

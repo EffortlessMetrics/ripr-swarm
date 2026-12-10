@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_multiline_def_boundary_off (6)
+
+Reason:
+RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_multiline_def_boundary_off --reason "..."`
+
+Updated:
+- `expected/human.txt`

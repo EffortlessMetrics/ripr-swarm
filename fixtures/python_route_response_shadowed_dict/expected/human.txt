@@ -40,7 +40,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_route_response_shadowed_dict/input --diff <cwd>/fixtures/python_route_response_shadowed_dict/diff.patch --mode fast probe:shop_app.py:python_preview:9f9c87d1
   ripr context --root <cwd>/fixtures/python_route_response_shadowed_dict/input --diff <cwd>/fixtures/python_route_response_shadowed_dict/diff.patch --mode fast --at probe:shop_app.py:python_preview:9f9c87d1
-  no repair start offered: this check read a patch (`--diff`), and a Python repair start needs a Git base; `ripr check --base <base>` prints one when the finding's repair packet is complete, or add the missing check by hand as the steps above say
+  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

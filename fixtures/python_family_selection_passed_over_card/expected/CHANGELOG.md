@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_family_selection_passed_over_card (4)
+
+Reason:
+RIPR-SPEC-0224: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_family_selection_passed_over_card --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -272,3 +272,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_guarded_write_fstring_escape (23)
+
+Reason:
+RIPR-SPEC-0260: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_guarded_write_fstring_escape --reason "..."`
+
+Updated:
+- `expected/human.txt`

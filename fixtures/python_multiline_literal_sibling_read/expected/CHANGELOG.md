@@ -221,3 +221,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_multiline_literal_sibling_read (19)
+
+Reason:
+RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_multiline_literal_sibling_read --reason "..."`
+
+Updated:
+- `expected/human.txt`

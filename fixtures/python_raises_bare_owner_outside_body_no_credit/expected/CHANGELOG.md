@@ -111,3 +111,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_raises_bare_owner_outside_body_no_credit (11)
+
+Reason:
+RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_raises_bare_owner_outside_body_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

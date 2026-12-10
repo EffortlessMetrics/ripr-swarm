@@ -257,3 +257,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_dynamic_namespace_reload (21)
+
+Reason:
+RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_reload --reason "..."`
+
+Updated:
+- `expected/human.txt`
