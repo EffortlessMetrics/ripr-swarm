@@ -1404,9 +1404,10 @@ fn predicate_boundary_off_boundary_exact_oracle_is_weakly_exposed() -> Result<()
         finding.activation.missing_discriminators
     );
     assert!(
-        finding.missing.iter().any(|line| line.contains(
-            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary"
-        )),
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("cannot bind `item.on_hand` to a test input")),
         "{:?}",
         finding.missing
     );

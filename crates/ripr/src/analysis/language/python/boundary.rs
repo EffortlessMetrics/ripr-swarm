@@ -564,7 +564,7 @@ pub(super) fn python_boundary_evidence(
         });
     // An unresolved operand no call binds (a rebound module constant such
     // as `DISCOUNT_THRESHOLD`) is not an unplaced call: the calls are
-    // placed, and the observed-values reason below names that operand as
+    // placed, and the boundary diagnostic below names that operand as
     // unresolved (#11103). Only a gap in the calls themselves, or an
     // unresolved call-bound operand (a parameter, its attribute, or a
     // comprehension local over a parameter), makes placement unknown.

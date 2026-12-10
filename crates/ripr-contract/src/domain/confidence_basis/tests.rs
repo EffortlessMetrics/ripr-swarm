@@ -106,6 +106,7 @@ fn stage_named_caps_map_to_their_ripr_stage_key() {
         ConfidenceCap::SyntaxFirstNoTypeResolution,
         ConfidenceCap::OracleBelowStrong,
         ConfidenceCap::BoundaryInputNotMatched,
+        ConfidenceCap::BoundaryInputNotEstablished,
     ] {
         assert_eq!(cap.capped_stage(), None, "{cap:?}");
     }
