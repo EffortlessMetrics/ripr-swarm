@@ -3566,6 +3566,17 @@ fn gap_bound_after_phase_closes_the_gap_on_positive_evidence() -> Result<(), Str
     let status_doc: serde_json::Value =
         serde_json::from_str(&status).map_err(|error| format!("status json: {error}\n{status}"))?;
     let attempt_view = &status_doc["repair_attempts"][0];
+    assert_eq!(attempt_view["attempt_id"], attempt.attempt_id);
+    assert_eq!(attempt_view["head_current"], true);
+    assert_eq!(status_doc["status"], "complete");
+    assert_eq!(status_doc["test_run"]["status"], "not_recorded");
+    let (ok, human) = ripr(
+        &attempt.decoy,
+        &["agent", "status", "--root", &attempt.root_arg],
+    )?;
+    expect_exit(ok, true, "human status after a gap-bound finish")?;
+    need(&human, "Status: complete\n", "aggregate completion")?;
+    need(&human, "Test run: none recorded", "test-run disclosure")?;
     if attempt_view["receipt"]["issued_for_attempt"] != true
         || attempt_view["receipt"]["shows_gap_closed"] != true
         || attempt_view["receipt"]["status"] != "advisory"
@@ -6050,6 +6061,49 @@ fn changed_typeof_kind_with_no_kind_input_still_starts() -> Result<(), String> {
         return Err(format!(
             "an accepted start must publish one attempt:\n{before}"
         ));
+    }
+    Ok(())
+}
+
+/// #17115 control for the positive above: the oracle only reads `result`, so
+/// the start introduces a new `resolveValue(...)` call. A sibling test that
+/// declares its own `resolveValue` means the bare name is not the import
+/// everywhere in the file, so the packet is withheld and no start is printed.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn changed_typeof_kind_withholds_the_start_when_the_owner_name_is_rebound() -> Result<(), String> {
+    let number_only_test = TYPEOF_CITTY_TEST.replace(
+        "\n  it(\"should resolve a function value correctly\", () => {\n    const value: Resolvable<number> = () => 42;\n    const result = resolveValue(value);\n    expect(result).toBe(42);\n  });\n",
+        "\n  it(\"keeps a local helper\", () => {\n    const resolveValue = (x: unknown) => x;\n    expect(resolveValue(1)).toBe(1);\n  });\n",
+    );
+    if number_only_test == TYPEOF_CITTY_TEST {
+        return Err("the control must replace the function-value test".to_string());
+    }
+    let base = [
+        ("package.json", TYPEOF_PACKAGE_JSON),
+        ("ripr.toml", TYPEOF_RIPR_TOML),
+        ("src/types.ts", TYPEOF_TYPES),
+        ("src/_utils.ts", TYPEOF_BASE_UTILS),
+        ("test/utils.test.ts", number_only_test.as_str()),
+    ];
+    let kind_edit = TYPEOF_BASE_UTILS.replace("=== \"function\"", "=== \"object\"");
+    let head = [("src/_utils.ts", kind_edit.as_str())];
+    let (_guard, launch, root, base_sha) =
+        inline_typescript_repo("ts-typeof-kind-rebound", &base, &head)?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let (ok, check) = ripr(
+        &launch,
+        &["check", "--root", &root_arg, "--base", &base_sha],
+    )?;
+    expect_exit(ok, true, "check of the kind edit")?;
+    need(
+        &check,
+        "Related test: test/utils.test.ts:6",
+        "the value-only oracle row",
+    )?;
+    need(&check, "no repair start offered", "withheld start")?;
+    if gap_start_tokens(&check).is_some() {
+        return Err(format!("check printed a repair start:\n{check}"));
     }
     Ok(())
 }

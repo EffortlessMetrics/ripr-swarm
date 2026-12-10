@@ -587,14 +587,51 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         .map_err(|err| config_load_refusal(&options.root, err))?;
 
     let working_set = resolve_agent_brief_working_set(&input.root, &options.working_set)?;
-    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+    let policy = AgentBriefPolicy::from_config(&config);
+    // #17504: a diff, base or file working set is answered from the
+    // diff-scoped inventory, the route review-comments uses (#12940). The
+    // complete inventory classified every seam in the repository (36 of 41 s
+    // on tokio) and was cut at the repo seam limit before scoping, so a
+    // changed file past the cut read as unmatched. It stays the route for an
+    // explicit seam id and for the repo-wide fallback when nothing in scope
+    // is visible.
+    let scoped = if working_set.seam_id.is_none() && !working_set.files.is_empty() {
+        let mut builder =
+            app::agent_brief::BoundedAgentBrief::new(&working_set, options.max_seams, policy)
+                .map_err(CoreError::from)?;
+        let changed_owner_names = working_set
+            .changed_owners
+            .iter()
+            .map(|owner| owner.owner.clone())
+            .collect::<Vec<_>>();
+        let inventory = analysis::inventory_diff_scoped_streamed_seams_at_with_config(
+            &input.root,
+            &config,
+            &working_set.files,
+            &changed_owner_names,
+            &mut builder,
+        )
         .map_err(CoreError::from)?;
-    let mut selection = select_agent_brief_seams(
-        &classified,
-        &working_set,
-        options.max_seams,
-        AgentBriefPolicy::from_config(&config),
-    );
+        builder
+            .matched_scope()
+            .then_some((builder, inventory.unevaluated_seams))
+    } else {
+        None
+    };
+    let complete;
+    let mut selection = match &scoped {
+        Some((builder, unevaluated)) => {
+            let mut selection = builder.selection().map_err(CoreError::from)?;
+            note_unevaluated_agent_brief_seams(&mut selection, *unevaluated);
+            selection
+        }
+        None => {
+            complete = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+                .map_err(CoreError::from)?
+                .0;
+            select_agent_brief_seams(&complete, &working_set, options.max_seams, policy)
+        }
+    };
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
@@ -604,6 +641,32 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         output::agent_brief::render_agent_brief_json
     };
     render(&input.root, &input.mode, &config, &working_set, &selection).map_err(CoreError::from)
+}
+
+/// A scoped brief whose changed lines and changed owners already filled the
+/// cap leaves the other scoped seams unevaluated (#12940), so the cap count
+/// covers only evaluated seams: it is a floor, and the brief says how many
+/// were skipped instead of implying they were looked at.
+fn note_unevaluated_agent_brief_seams(selection: &mut AgentBriefSelection<'_>, unevaluated: usize) {
+    if unevaluated == 0 {
+        return;
+    }
+    for warning in &mut selection.warnings {
+        if warning.ends_with("omitted by the brief cap") {
+            *warning = format!("at least {warning}");
+        }
+    }
+    let (noun, verb) = if unevaluated == 1 {
+        ("seam", "was")
+    } else {
+        ("seams", "were")
+    };
+    selection.warnings.push(format!(
+        "{unevaluated} scoped {noun} outside changed lines and changed owner functions {verb} \
+         not evaluated: seams on changed lines and in changed owners already filled all {} \
+         brief slots",
+        selection.returned
+    ));
 }
 
 /// #13791: an empty brief over a scope whose changed code is TypeScript or
@@ -978,11 +1041,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             let root_arg = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
             );
-            if matches!(surface, SeamIdSurface::Repair)
-                && let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id)
-            {
+            // A static_unknown finding or gap ID is current but never gains a
+            // seam, so every surface names that terminal state and the
+            // inspection route instead of calling the ID stale (#17156).
+            if let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id) {
+                let state = match surface {
+                    SeamIdSurface::Repair => "cannot start a repair",
+                    SeamIdSurface::Card | SeamIdSurface::Packet => "names no seam",
+                };
                 return Err(SeamIdTranslateError::Refused(format!(
-                    "{label} --seam-id `{seam_id}` cannot start a repair: {hint}"
+                    "{label} --seam-id `{seam_id}` {state}: {hint}"
                 )));
             }
             let list = format!("`ripr pilot --root {root_arg}` to list current repair IDs");
@@ -1023,6 +1091,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             } else if seam_id.starts_with("probe:") || seam_id.starts_with("repo-probe:") {
                 format!(
                     "{label} --seam-id `{seam_id}` names no current seam in the selected root; the `ripr check` finding ID is stale or maps to no current seam; run {list}"
+                )
+            } else if seam_id.starts_with("gap:") {
+                // #16355: a `gap:` value is the canonical gap ID shape, so the
+                // reader likely copied it from `ripr check --format json` or a
+                // log. Say which spellings this flag takes instead of only
+                // pointing at another listing. The explanation stays outside
+                // backticks so `RefusalRemedy::from_prose` keeps the pilot
+                // listing as the one instructed step.
+                format!(
+                    "{label} --seam-id `{seam_id}` names no current seam in the selected root; a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown). This flag takes the bare repair ID that ripr pilot prints after gap, a current canonical gap ID, or a file:line location; run {list}"
                 )
             } else {
                 format!(
@@ -1625,9 +1703,27 @@ pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<()
     if let Some(dir) = &options.out_dir {
         let requested = resolve_agent_start_out_dir(&options.root, dir);
         let default_dir = options.root.join("target/ripr/workflow");
-        if crate::agent::loop_commands::lexically_clean(&requested)
-            != crate::agent::loop_commands::lexically_clean(&default_dir)
-        {
+        let matches_default = if dir.is_absolute() && options.root.is_relative() {
+            let cwd = std::env::current_dir()
+                .map_err(|err| format!(
+                    "read the current directory to resolve agent status --root failed: {err}; pass an absolute --root, or run from an existing directory"
+                ))?;
+            // The root exists, but the workflow directory need not. Anchor
+            // the root without collapsing a symlink followed by `..`.
+            let expected = crate::agent::loop_commands::clean_bound_path(&cwd.join(&default_dir));
+            // A mixed spelling is new acceptance. Only cancel `..` in the
+            // supplied absolute path if it actually pops a directory.
+            crate::agent::loop_commands::lexically_clean(dir) == expected
+                && dir.ancestors().filter(|p| p.ends_with("..")).all(|p| {
+                    p.parent().is_some_and(|popped| {
+                        popped.symlink_metadata().is_ok_and(|entry| entry.is_dir())
+                    })
+                })
+        } else {
+            crate::agent::loop_commands::lexically_clean(&requested)
+                == crate::agent::loop_commands::lexically_clean(&default_dir)
+        };
+        if !matches_default {
             return Err(format!(
                 "agent status --out {} is not supported: agent status reads the workflow artifacts under {}; omit --out, or pass the default workflow directory",
                 dir.display(),
@@ -2775,6 +2871,18 @@ fn run_agent_repair_phase(
                 &before_config,
                 "agent before phase",
             )?;
+            // The task-first facade carries an automatic-selection base here;
+            // when that base is unreadable the facade has already fallen back
+            // to an honestly unscoped repository selection. Strict validation
+            // is only for the explicit `agent repair --gap-id` comparison.
+            if !facade_start && let Some(base) = base.as_deref() {
+                crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
+                    .map_err(|error| {
+                        format!(
+                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started. Pass a Git ref that exists in this repository to `--base` (or omit `--base` for a Rust gap id) and rerun `ripr agent repair`."
+                        )
+                    })?;
+            }
             if let Some(reason) = app::task_first::changed_seam_no_path_start_refusal(
                 &before_input.root,
                 base.as_deref(),
@@ -4031,7 +4139,7 @@ fn run_agent_repair_phase(
             // `repair_after_failure` envelope, because a success-shaped
             // verify document beside a terminal attempt is exactly the green
             // repair story the driver cannot trust.
-            let after_tail = |refusal: &mut AfterPhaseRefusalContext| -> Result<String, String> {
+            let after_tail = |refusal: &mut AfterPhaseRefusalContext| -> Result<_, String> {
                 // A failure past this point leaves the phase's fresh
                 // projections standing when the attempt stays retryable
                 // (the outcome resolver keys on this flag).
@@ -4521,10 +4629,12 @@ fn run_agent_repair_phase(
                     );
                 }
 
-                Ok(status_rendered)
+                let restart = open_attempt_restart(&status_report, attempt.attempt_id.as_str())
+                    .map(str::to_owned);
+                Ok((status_rendered, restart))
             };
-            let status_rendered = match after_tail(&mut *refusal) {
-                Ok(status_rendered) => status_rendered,
+            let (status_rendered, restart) = match after_tail(&mut *refusal) {
+                Ok(finish) => finish,
                 Err(error) => {
                     // #6033: a cage-refused attempt must not read as a green
                     // repair on the documented stdout channel. The typed
@@ -4586,6 +4696,7 @@ fn run_agent_repair_phase(
             summary_lines.extend(repair_after_summary_lines(
                 &receipt_path,
                 reported_run.as_ref(),
+                restart.as_deref(),
             ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
@@ -4767,15 +4878,29 @@ fn publish_agent_snapshot(
     })
 }
 
+/// Use the same admitted restart as status, scoped to the attempt that just finished.
+fn open_attempt_restart<'a>(
+    report: &'a app::agent_status::AgentStatusReport,
+    attempt_id: &str,
+) -> Option<&'a str> {
+    report
+        .repair_attempts
+        .iter()
+        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?
+        .command
+        .as_deref()
+}
+
 /// Narration for the repair after phase: the receipt's summary, or a line
 /// naming the receipt that could not be read so the gap is visible rather
 /// than silently empty.
 fn repair_after_summary_lines(
     receipt_path: &Path,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
+    restart: Option<&str>,
 ) -> Vec<String> {
     match std::fs::read_to_string(receipt_path) {
-        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run),
+        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, restart),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
             crate::output::path::human_path(receipt_path)
@@ -5435,30 +5560,6 @@ fn run_gap_bound_before_phase(
     let root_display = bound_root(&root.to_string_lossy());
     let store_flag = crate::app::repair_attempt::quoted_store_flag(store_ref);
     let restart = gap_bound_start_command(&root_display, &store_flag, gap_id, base);
-    // #11458: policy-free dirty-premise preflight, mirroring the seam arm:
-    // refuse an obviously production dirty file before the gap snapshot;
-    // any doubt falls through to the exact policy check below.
-    if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
-        && let Ok(preflight_attempt) =
-            crate::app::repair_attempt::RepairAttemptId::parse(identity.attempt_id())
-        && let Ok(preflight_violations) =
-            crate::app::repair_attempt::conservative_dirty_premise_violations(
-                root,
-                &preflight_head,
-                store_ref,
-                Some(&preflight_attempt),
-            )
-        && !preflight_violations.is_empty()
-    {
-        return Err(dirty_premise_hold(
-            refusal,
-            crate::app::repair_attempt::dirty_premise_refusal(
-                root,
-                &restart,
-                &preflight_violations,
-            ),
-        ));
-    }
     // The snapshot is produced against the commit the base resolves to, and
     // the after phase uses the same commit: the two artifacts record the same
     // base revision, and a relative spelling cannot drift between them.
@@ -5491,9 +5592,19 @@ fn run_gap_bound_before_phase(
         }
         GapStartLookup::NotReady { reason } => {
             refusal.start_refused = true;
-            return Err(format!(
-                "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap, test node and verify command `ripr check` prints remain the manual route; no repair attempt was started."
-            ));
+            // Python check output prints the gap and test node as its
+            // manual route, and a verify command only when it has one;
+            // TypeScript prints a Next step. Each message is one literal so
+            // the refusal floor test reads its next step.
+            return Err(if python {
+                format!(
+                    "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself; no repair attempt was started."
+                )
+            } else {
+                format!(
+                    "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
+                )
+            });
         }
     };
     // An unknown or not-ready gap keeps its own, more specific refusal; a
@@ -5510,6 +5621,33 @@ fn run_gap_bound_before_phase(
             "agent repair --gap-id `{gap_id}`: analysis is incomplete ({limitation}). Resolve the limitation and rerun `ripr check --root {} --base {}`; no repair attempt was started.",
             shell_arg(&root_display),
             shell_arg(base)
+        ));
+    }
+    // #11458: policy-free dirty-premise preflight, mirroring the seam arm:
+    // refuse an obviously production dirty file before the packet; any doubt
+    // falls through to the exact policy check below. #16958: this runs only
+    // after the gap lookup and analysis-completeness refusals, so a gap that
+    // can never start reports its own `not_repairable` text instead of a
+    // "commit your source changes first" hold that a commit cannot satisfy.
+    if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
+        && let Ok(preflight_attempt) =
+            crate::app::repair_attempt::RepairAttemptId::parse(identity.attempt_id())
+        && let Ok(preflight_violations) =
+            crate::app::repair_attempt::conservative_dirty_premise_violations(
+                root,
+                &preflight_head,
+                store_ref,
+                Some(&preflight_attempt),
+            )
+        && !preflight_violations.is_empty()
+    {
+        return Err(dirty_premise_hold(
+            refusal,
+            crate::app::repair_attempt::dirty_premise_refusal(
+                root,
+                &restart,
+                &preflight_violations,
+            ),
         ));
     }
     let before_snapshot_display = format!("target/ripr/workflow/{GAP_BOUND_BEFORE_SNAPSHOT_FILE}");
@@ -5767,6 +5905,7 @@ fn recovered_focused_after_output(
     summary.extend(repair_after_summary_lines(
         &receipt_path,
         reported_run.as_ref(),
+        open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,
@@ -5864,6 +6003,14 @@ fn before_phase_summary(
             None if inline_module_target => lines.push(format!(
                 "  add one new test function inside the existing `#[cfg(test)]` module of {test_file}; leave production code, the module declaration, and existing tests unchanged"
             )),
+            // #17030: a Rust test-file target is caged as a pure insertion of
+            // new test functions (#8710), like the inline module above.
+            Some(name) if test_file.ends_with(".rs") => lines.push(format!(
+                "  add one new test function (suggested `{name}`) to {test_file}; leave production code and existing tests unchanged"
+            )),
+            None if test_file.ends_with(".rs") => lines.push(format!(
+                "  add one new test function to {test_file}; leave production code and existing tests unchanged"
+            )),
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"
             )),
@@ -5919,6 +6066,7 @@ fn short_head(head: &str) -> &str {
 fn repair_receipt_summary_lines(
     receipt: &str,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
+    restart: Option<&str>,
 ) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(receipt) else {
         return Vec::new();
@@ -5971,7 +6119,23 @@ fn repair_receipt_summary_lines(
     // `advisory` receipt recommends including it in review, and any other
     // status states that it is not review evidence and how to recover. A
     // receipt without a status is not vouched for, so nothing is forwarded.
-    if text("/status").is_some()
+    if let Some(restart) = restart
+        && text("/status") == Some(crate::output::agent_receipt::AGENT_RECEIPT_STATUS_ADVISORY)
+        && text("/provenance/movement") == Some("unchanged")
+        && let Some(target) = text("/test_changed")
+    {
+        if let Some(note) = text("/seam/guidance_note") {
+            lines.push(crate::terminal_text::single_line(note));
+        }
+        let target = crate::terminal_text::single_line(target);
+        lines.push(format!(
+            "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
+        ));
+        lines.push(format!("restart: {restart}"));
+        if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
+            lines.push(format!("restart (PowerShell): {variant}"));
+        }
+    } else if text("/status").is_some()
         && let Some(action) = text("/summary/next_action/recommended_action")
     {
         let action = crate::app::agent_status::test_run::next_step_after_reported_run(

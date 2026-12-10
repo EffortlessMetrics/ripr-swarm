@@ -38,13 +38,9 @@ use crate::domain::{
 use std::env::VarError;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-rust-adapter-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -5053,6 +5049,8 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "src/generated/model.rs",
         "src/gen/model.rs",
         "target/out/model.rs",
+        "crates/api/src/gen/model.rs",
+        "tools/gen/src/out/model.rs",
     ] {
         assert!(
             is_generated_rust_file(Path::new(path)),
@@ -5065,6 +5063,12 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "tests/behavior.rs",
         "src/proto/generated/data.ts",
         "out/data.py",
+        // #17527: the directory names only mark generated code below `src`.
+        "regex-automata/tests/gen/dense/mod.rs",
+        "crates/a/tests/generated/main.rs",
+        "tools/gen/src/lib.rs",
+        "tools/out/src/main.rs",
+        "examples/gen/demo.rs",
     ] {
         assert!(
             !is_generated_rust_file(Path::new(path)),
@@ -5349,6 +5353,7 @@ fn no_path_finding_with_infection_summary(summary: &str, evidence: Vec<String>) 
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }

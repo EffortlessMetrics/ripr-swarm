@@ -16,9 +16,11 @@ Options:
                    `ripr` entry is kept unless --force; a symlink or a file
                    that is not a JSON object is refused. The file is rewritten
                    with sorted keys. Like --ci, --mcp keeps an existing
-                   ripr.toml and --force does not reset it. Codex config is
-                   user-global and is never written: init prints the
-                   `codex mcp add` command.
+                   ripr.toml and --force does not reset it. With codex,
+                   --mcp also writes .codex/config.toml, which Codex loads
+                   in a trusted project; an existing file is only appended
+                   to, and an existing `ripr` server is kept, even with
+                   --force.
   --agents TARGET  Also add a short ripr loop (find a gap, write a test, verify,
                    explicit done and stop rules) for your coding agent: claude
                    -> CLAUDE.md, codex -> AGENTS.md, cursor ->
@@ -75,12 +77,14 @@ target, languages.*.handwritten_files) must each name a file under the root.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level; `--root .` pins this directory.
+  --base REV        Base for the current change, as `ripr check --base`
+                    takes it. Defaults to the detected default branch.
   --out PATH        Output directory for the pilot packet. Defaults to
                     target/ripr/pilot under the resolved root (`--root .` pins
                     this directory).
@@ -173,23 +177,18 @@ unchanged, regressed, new, and removed gaps or seams. Rust `ripr check --json`
 findings carry canonical_gap_id and are compared by it. Check output whose
 findings carry no canonical_gap_id is refused rather than compared; repo
 exposure carries no Python or TypeScript seams, so preview findings without a
-canonical_gap_id have no comparable receipt. When head-identity verification
-matters, capture both snapshots with `ripr check --format repo-exposure-json`,
-because check JSON carries no repository head. The
+canonical_gap_id have no comparable receipt. The
 review receipt summarizes what changed, what RIPR flagged before, which focused
 proof signals moved, what remains weak or unknown, and what reviewers should
 inspect or avoid inferring. It does not run analysis, edit source, generate
 tests, run mutation testing, claim runtime correctness or coverage adequacy,
 approve merges, or decide CI policy.
 
-Limitation: the comparison matches seams/findings by id. Whether ripr can say
-anything about provenance depends on the artifacts. A snapshot written through
-the artifact-identity path, such as `ripr check --format repo-exposure-json`,
-carries the repository head, and ripr reports on stderr whether the two
-snapshots name the same head. A snapshot written without that identity,
-including the `repo-exposure.json` that `ripr pilot` writes, carries no head;
-ripr then says so and cannot verify the pair came from the same repository or
-adjacent commits. Matching heads still do not mean matching working trees.
+The comparison matches seams/findings by id. It reports the commit named by
+head.commit in check JSON or artifact.repository.head in repo-exposure JSON.
+A matching SHA alone cannot establish repository identity or identical working
+trees. Missing, malformed, and conflicting heads are disclosed in the receipt
+and on stderr.
 "#;
 /// The one-screen default for `ripr check --help` (#8158 item 2). The
 /// exhaustive reference stays in [`CHECK_HELP`], reachable with `--help --all`;
@@ -209,8 +208,8 @@ Common options:
                     drill-in commands; json (or --json) for scripts and CI;
                     json-compact keeps the same JSON with less whitespace;
                     agent gives compact triage; github/sarif for annotations.
-  --mode MODE       instant, draft (default), fast, deep, or ready: how much
-                    of the workspace is indexed (never changes a class).
+  --mode MODE       instant, draft (default), fast (same as draft), deep, or
+                    ready: how much is indexed (never changes a class).
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level (never past the repository); `--root .` pins
@@ -584,7 +583,12 @@ Examples:
   ripr check --base origin/main --json --suppression-policy policy/ripr-suppressions.toml
   ripr check --diff d.patch --write-artifact target/ripr/last-check.json
 "#;
-pub(super) const DIFF_HELP: &str = r#"Analyze the changed surface first and report full-repo context as an explicit bounded state.
+pub(super) const DIFF_HELP: &str = r#"Print the same changed-code analysis as `ripr check` as a smaller report.
+
+For everyday use run `ripr check` (or `ripr check --json` for scripts): it
+selects one finding to start from and prints the explain, context and repair
+commands. `ripr diff` lists every changed file and finding without that
+selection, in its own `ripr_diff` JSON schema.
 
 Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
 
@@ -603,8 +607,9 @@ Options:
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context
-status, and a receipt path hint. It does not run mutation testing, edit files,
-or turn the full-repo limitation into a success state.
+status, and a receipt status (`ripr diff` writes no receipt file). It does not
+run mutation testing, edit files, or turn the full-repo limitation into a
+success state.
 
 Exit status:
   Complete and partial_with_limitations reports exit 0, regardless of findings.
@@ -698,7 +703,7 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -805,9 +810,9 @@ Usage: ripr completions <bash|zsh|fish|powershell>
 Options:
   --help  Show this help.
 
-The script completes ripr command names and the word after a command, such as
-`cache status`. It does not complete flags. It prints to stdout and changes
-nothing on your machine.
+The script completes ripr command names, subcommands such as `cache status`,
+per-command flags, and closed flag values (for example `--format` and `--ci`).
+It prints to stdout and changes nothing on your machine.
 
 Try it in the current shell:
   bash        source <(ripr completions bash)
@@ -913,7 +918,6 @@ Start-here next step (analysis profile; not printed for --profile source-build):
   - to compose or refresh the packet, run
     `ripr first-pr --root . --base <ref> --head HEAD`
     or `ripr start-here --root . --base <ref> --head HEAD`
-    or this repo's `cargo xtask first-pr` wrapper
   - safe next action means repair one named gap, regenerate missing or malformed
     evidence, refresh stale evidence, fix wrong-root setup, or stop on no-action
   - treat missing artifact, stale evidence, wrong root, malformed artifact,

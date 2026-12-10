@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[cfg(test)]
+mod bound_receiver_tests;
+#[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
 mod verify_command_tests;
@@ -29,6 +31,7 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+use project_names::project_name_binds_rival_definition;
 pub(super) use project_names::{
     ProjectNameIndex, apply_project_module_names, apply_project_module_names_with,
     owner_import_modules_for,
@@ -351,6 +354,111 @@ pub(super) fn sort_related_candidates(candidates: &mut [PythonRelatedCandidate<'
             .then_with(|| left.test.file.cmp(&right.test.file))
             .then_with(|| left.test.name.cmp(&right.test.name))
     });
+}
+
+/// Order candidates for one changed line (#15292). Inside a run of
+/// candidates that share relation and strongest-assertion rank, a test that
+/// passes a keyword argument named like an owner parameter the changed line
+/// reads (`max_age=10` for `if age > max_age:`) leads: first one that passes
+/// it on a call spelled like the owner, then one that passes it on any other
+/// call (a caller that forwards it). The incoming order is kept otherwise, so
+/// the first row and the repair placement name a test that supplies the
+/// changed input when one exists. Order only: no relation, oracle or class is
+/// read from it.
+pub(super) fn prefer_candidates_passing_changed_parameters(
+    candidates: &mut [PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) {
+    let names: Vec<&str> = owner
+        .parameters
+        .iter()
+        .filter(|parameter| !parameter.positional_only)
+        .map(|parameter| parameter.name.as_str())
+        .filter(|name| !matches!(*name, "self" | "cls"))
+        .filter(|name| {
+            reads_python_name(line_text, name)
+                || old_line_text.is_some_and(|old| reads_python_name(old, name))
+        })
+        .collect();
+    if names.is_empty() || candidates.len() < 2 {
+        return;
+    }
+    let owner_name = owner.name.rsplit('.').next().unwrap_or(&owner.name);
+    // Only adjacent candidates of equal rank are reordered, so a rank that
+    // moved after the owner-level sort does not move its row here.
+    let rank = |candidate: &PythonRelatedCandidate<'_>| {
+        (candidate.relation.rank(), strongest_rank(candidate.test))
+    };
+    for tie in candidates.chunk_by_mut(|left, right| rank(left) == rank(right)) {
+        if tie.len() > 1 {
+            tie.sort_by_cached_key(|candidate| {
+                keyword_pass_order(&candidate.test.body_text, &names, owner_name)
+            });
+        }
+    }
+}
+
+/// Whether `text` mentions `name` as a bare name. An attribute of the same
+/// spelling (`policy.max_age`) is another value, not the parameter.
+fn reads_python_name(text: &str, name: &str) -> bool {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    !name.is_empty()
+        && text.match_indices(name).any(|(start, _)| {
+            let before = &text.as_bytes()[..start];
+            let attribute = before
+                .iter()
+                .rev()
+                .find(|byte| !byte.is_ascii_whitespace())
+                .is_some_and(|byte| *byte == b'.');
+            !attribute
+                && !before.last().is_some_and(|byte| is_ident(*byte))
+                && !text
+                    .as_bytes()
+                    .get(start + name.len())
+                    .is_some_and(|byte| is_ident(*byte))
+        })
+}
+
+/// 0 when a call spelled like the owner (`unsign(...)`, `signer.unsign(...)`)
+/// passes a keyword argument named one of `names`, 1 when only another call
+/// does, 2 when none does. An unparseable body passes none.
+fn keyword_pass_order(body_text: &str, names: &[&str], owner_name: &str) -> u8 {
+    use rustpython_parser::ast::Expr;
+    if !names
+        .iter()
+        .any(|name| super::mentions_python_name(body_text, name))
+    {
+        return 2;
+    }
+    let Ok(rustpython_parser::ast::Mod::Module(module)) =
+        super::source_facts::parse_module_result(Path::new("<related-keywords>"), body_text)
+    else {
+        return 2;
+    };
+    let mut order = 2;
+    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let passes = call.keywords.iter().any(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| names.contains(&arg.as_str()))
+        });
+        if !passes {
+            return;
+        }
+        let on_owner = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str() == owner_name,
+            Expr::Attribute(attribute) => attribute.attr.as_str() == owner_name,
+            _ => false,
+        };
+        order = order.min(if on_owner { 0 } else { 1 });
+    });
+    order
 }
 
 /// Most caller hops followed from a changed helper (#4568, #12955).
@@ -1422,10 +1530,11 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && owner
+            && ((owner
                 .rival_definition_modules
                 .contains(&import.source_module)
-            && !may_be_owners_module(&import.source_module)
+                && !may_be_owners_module(&import.source_module))
+                || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
     });
     // An import only counts as reaching the owner when it binds the owner's
     // name (or everything) from its module, or the test calls the owner
@@ -3107,6 +3216,11 @@ pub(super) struct AmbiguousSrcModule {
     /// name identifies neither and no test location resolves it.
     #[serde(default)]
     shadowed: bool,
+    /// A project-relative name of an installable project that no other
+    /// workspace file produces (#17534): an installed package name such as
+    /// `liba.mathx`, which a test of another project imports the same way.
+    #[serde(default)]
+    installed_package: bool,
 }
 
 /// The src-layout short names of `file`, each with its project root (the
@@ -3204,6 +3318,7 @@ impl SrcModuleIndex {
                         owner_root: owner_root.clone(),
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3229,6 +3344,7 @@ impl SrcModuleIndex {
                         owner_root: PathBuf::new(),
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3270,6 +3386,7 @@ impl SrcModuleIndex {
                         owner_root,
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3344,6 +3461,9 @@ pub(super) fn module_name_identifies_owner_for(
     };
     if ambiguous.shadowed {
         return false;
+    }
+    if ambiguous.installed_package {
+        return true;
     }
     let owner_depth = ambiguous.owner_root.components().count();
     path_is_under(test_file, &ambiguous.owner_root)
@@ -4013,17 +4133,16 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     {
         return true;
     }
-    // Pattern 3: `v = Local(...); v.method(` — a single unambiguous local binding
-    // (reuses the LocalBinding guards: one construction, direct assignment, one
-    // assignment of the bound local) then a method call on that local.
-    if constructions.len() == 1
-        && let Some(var) = binding_target_for_construction(body, constructions[0])
-        && assignment_count(body, &var) == 1
-        && contains_attribute_call(body, &var, method)
-    {
-        return true;
-    }
-    false
+    // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
+    // (direct assignment, one assignment of the bound local) then a method
+    // call on that local. Other constructions of the class do not make the
+    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
+    // operand, #17495): the bound local's single assignment fixes its class.
+    constructions.iter().any(|&idx| {
+        binding_target_for_construction(body, idx).is_some_and(|var| {
+            assignment_count(body, &var) == 1 && contains_attribute_call(body, &var, method)
+        })
+    })
 }
 
 /// Locals `v` the test binds once to a construction of the owner's class
@@ -4048,14 +4167,18 @@ pub(super) fn owner_method_bound_locals(
             })
             .map(|(idx, _)| idx)
             .collect();
-        if constructions.len() == 1
-            && let Some(var) = binding_target_for_construction(body, constructions[0])
-            && assignment_count(body, &var) == 1
-            && !binds_other_than_assignment(test, &var)
-            && contains_attribute_call(body, &var, method)
-            && !locals.contains(&var)
-        {
-            locals.push(var);
+        // Every construction is read, not only a lone one: a second
+        // construction elsewhere (`expected = Cls(...)`, #17495) leaves this
+        // local's single assignment to the class unambiguous.
+        for &construction in &constructions {
+            if let Some(var) = binding_target_for_construction(body, construction)
+                && assignment_count(body, &var) == 1
+                && !binds_other_than_assignment(test, &var)
+                && contains_attribute_call(body, &var, method)
+                && !locals.contains(&var)
+            {
+                locals.push(var);
+            }
         }
     }
     for path in instance_bound_receivers(test, owner, class, method) {

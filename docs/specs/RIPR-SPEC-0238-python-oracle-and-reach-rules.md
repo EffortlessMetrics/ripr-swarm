@@ -167,6 +167,22 @@ any of them. Python reads fixed strengths; the `[oracle]` policy settings
 (`mock_expectation_strength`, `broad_error_strength`) do not apply to
 Python today.
 
+### Related-test order for one changed line
+
+Candidates are ordered per owner by relation rank, strongest assertion, file
+and test name. For one changed line, adjacent candidates of equal relation
+rank and strength are reordered by whether the test passes, by keyword, a
+parameter of the owner that the changed line (or the line it replaces) reads:
+for `if age > max_age:`, a test calling `unsign(signed, max_age=10)` leads one
+that never passes `max_age` (#15292). A keyword on a call spelled like the
+owner leads a keyword on another call (a caller that forwards it), which leads
+none. An attribute of the same spelling (`policy.max_age`) is not a read of
+the parameter. The first row, the `Related test` headline, the repair
+placement and, among equally credited assertions, the one reported as
+observed follow that order. It is display and placement order only:
+positional arguments are not matched, the callee is matched by spelling, a
+weaker test never leads a stronger one, and the class does not depend on it.
+
 ### Assertion table
 
 Only the test function's own body is read. The walker enters `if`, `for`,
@@ -286,10 +302,40 @@ one changed raise only (#12952); the general class-only table row stays weak.
    a literal pattern made of literal characters (`.` is read as the regex
    wildcard) that matches both messages, the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
-   `message "<new message>"`. One pattern that rejects the old message, regex
-   syntax in a pattern, a non-literal pattern, a comparison of `str(exc.value)`,
-   an f-string message and an exception class change fail open and keep the
-   existing verdict.
+   `message "<new message>"`. A literal pattern that matches NEITHER message
+   cannot pass against the changed raise before or after the edit, so it pins
+   a different raise of the owner (a sibling `raise` whose
+   `assertRaisesRegex` shares the owner, #16972) and counts with the
+   non-discriminating patterns; this reading applies only when the raised
+   class is a builtin exception other than `KeyError` that neither the owner
+   module nor the owner's own scope binds, so `str()` of the exception is its
+   one message argument, and only when the owner's own body holds another
+   `raise` and no `try` or `with` block that could re-raise the changed
+   message wrapped in text the pattern matches (the owner must be a
+   module-level or class-level `def`; any other owner fails open), and only
+   when no related test may rebind the class, since a rebound class can give
+   `str()` other text. Only syntactic writes count: the test's file assigns
+   that attribute anywhere (top level, `setUp` or the test,
+   `subject.ValueError = Tagged`); the test carries a `patch` decorator; or
+   its body or a requested fixture assigns the attribute or calls a writer
+   whose own arguments name the class (`setattr(subject, "ValueError", ...)`,
+   `monkeypatch.setattr("mod.ValueError", ...)`, `patch("mod.ValueError")`,
+   `patch.object(subject, "ValueError", ...)`, `patch.multiple(subject,
+   ValueError=...)`, `vars(subject)["ValueError"] = ...`). A regex literal
+   `"ValueError"`, a read such as `alias = builtins.ValueError`, a callee such
+   as `dispatch` and a writer's name used as a message string (`msg="patch"`)
+   are not writes. A writer call outside the test body and its requested
+   fixtures (at module level, in `setUp`, in an unrequested autouse or
+   `conftest.py` fixture), a class decorator and a computed name are not read. A wrapper
+   outside the owner (a calling function or a decorator that re-raises the
+   message with a prefix) is not read, so a pattern on that wrapped text can
+   still read as matching neither; that residual can read `weakly_exposed`
+   for a test that does discriminate (a missed credit), never `exposed` for
+   one that does not. One pattern that matches exactly one of the two
+   messages, regex syntax in a pattern, a non-literal pattern, a comparison of
+   `str(exc.value)`, an f-string message, an exception class change and a
+   matches-neither pattern under any other raised class fail open and keep
+   the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -600,6 +646,21 @@ one changed raise only (#12952); the general class-only table row stays weak.
    passes against both raises and stays weak, as does the same spelling
    imported from another module, a second production use of the class, a
    class body other than `pass`, or any name the scan cannot count.
+   An exact context with a literal `match=` pattern on an imported new
+   class does not need the sole construction site, but it credits the swap
+   only when the class's one defining module holds the same per-file
+   admission and binds the name once by an undecorated, keyword-free class
+   statement whose bases are builtin exceptions the module leaves unbound
+   (`BaseException` and every builtin subclass), or same-module classes of
+   that shape, and neither that module nor another workspace file may
+   rebind the old raise's builtin name (`builtins.ValueError =
+   InvalidVersion` makes the old raise construct the new class). A builtin
+   instance is then never an instance of the new class. An alias of a builtin
+   (`InvalidVersion = ValueError`, `from builtins import ValueError as
+   InvalidVersion`), a decorator, a metaclass keyword, a base imported from
+   another module or an unread module keeps the finding `weakly_exposed`,
+   and the gap says static evidence cannot show the class is one of its own
+   (#15356 residual).
    Module identity needs a separate positive per-file admission, defaulting
    to false and computed from the raw foreign-module view before legacy path
    refusal flags. Every supported dotted spelling is checked at all known
@@ -1094,7 +1155,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
-   `v = Cls(...)` then `v.m(`), through `changed_sink_token` as today, or
+   `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
+   construction of the class in the test, such as `expected = Cls(...)`,
+   leaves that binding intact, #17495), through `changed_sink_token` as
+   today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit

@@ -70,7 +70,15 @@ pub(crate) fn render_selected_context_packet(
             stop_reasons.push(reason.to_string());
         }
     }
-    let mut packet = ContextPacket::from_finding(finding, max_related_tests, stop_reasons, root);
+    // Reconcile provisional preview-actionability messages before the DTO
+    // adds packet-specific disclosures, including an absent headline.
+    let mut packet = ContextPacket::from_finding_with_missing(
+        finding,
+        max_related_tests,
+        stop_reasons,
+        root,
+        projected_preview_actionability_missing(finding),
+    );
     // #8743: resolve severity through the caller's config so the packet
     // matches `ripr check --json` exactly, including user overrides. The
     // DTO's `from_finding` seed is the class profile default for callers
@@ -79,10 +87,6 @@ pub(crate) fn render_selected_context_packet(
         .severity_for_file(&finding.probe.location.file)
         .for_exposure(&finding.class)
         .as_str();
-    // The DTO starts with raw analysis evidence; resolve the provisional preview
-    // packet-availability message using the same validator-backed projection as
-    // the check surface and next-step reconciliation. Keep real missing facts.
-    packet.missing = projected_preview_actionability_missing(finding);
     if let (Some(witness), Some(command)) = (packet.witness.as_mut(), explain_command) {
         witness.explain_command = command;
     }
@@ -190,8 +194,19 @@ pub(crate) fn render_context_packet_dto(packet: &ContextPacket) -> String {
         out.push('\n');
     }
     out.push_str("  ],\n");
-    value_array(&mut out, 1, "observed_values", &packet.observed_values);
+    // The packet's values come from every matched related test, not just the
+    // displayed window, so one finding can carry hundreds of unrelated
+    // literals. Project the same bounded subset `ripr check --json` and SARIF
+    // render, and disclose the pre-cap count when values were dropped.
+    let rendered_values =
+        crate::output::observed_values::bounded_observed_values(&packet.observed_values);
+    value_array(&mut out, 1, "observed_values", &rendered_values);
     out.push_str(",\n");
+    if let Some(total) =
+        crate::output::observed_values::elided_observed_values_total(&packet.observed_values)
+    {
+        number_field(&mut out, 1, "observed_values_total", total, true);
+    }
     discriminator_array(
         &mut out,
         1,
@@ -236,7 +251,7 @@ pub(crate) fn render_context_packet_dto(packet: &ContextPacket) -> String {
     out
 }
 
-fn value_array(out: &mut String, indent: usize, name: &str, values: &[ValueFact]) {
+fn value_array(out: &mut String, indent: usize, name: &str, values: &[&ValueFact]) {
     out.push_str(&format!("{}\"{name}\": [", "  ".repeat(indent)));
     for (idx, value) in values.iter().enumerate() {
         if idx > 0 {

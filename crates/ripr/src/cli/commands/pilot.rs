@@ -12,7 +12,6 @@ use crate::core_error::CoreError;
 use crate::output;
 use crate::output::human::terminal_safe;
 use crate::output::repo_exposure::RepoExposureLimit;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -142,6 +141,9 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         .unwrap_or(Some(app::default_cli_git_timeout()));
     let mut input = CheckInput {
         root: options.root.clone(),
+        // #17423: the current change uses the caller's base (ci-packet passes
+        // the pull request's), not default-branch detection, when one is given.
+        base: options.base.clone(),
         mode: options.mode.clone(),
         ..CheckInput::default()
     };
@@ -201,7 +203,8 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                     // The loaded change selects both the generated-source view
                     // and later change-first ranking, inside the same deadline.
                     let load_started = Instant::now();
-                    let change = load_pilot_current_change(&input, &cfg, git_timeout);
+                    let (change, rescope_check) =
+                        load_pilot_current_change(&input, &cfg, git_timeout);
                     let load_ms = elapsed_ms(load_started);
                     let inventory_started = Instant::now();
                     // #10727: the inventory already reports its phases through
@@ -225,6 +228,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                     Ok((
                         report,
                         change,
+                        rescope_check,
                         PilotStageTimes {
                             load_ms,
                             inventory_ms,
@@ -236,7 +240,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         )?
     } else {
         let load_started = Instant::now();
-        let change = load_pilot_current_change(&input, &config, git_timeout);
+        let (change, rescope_check) = load_pilot_current_change(&input, &config, git_timeout);
         PilotAnalysisResult::Complete((
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
@@ -250,6 +254,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 evidence_limitations: Vec::new(),
             },
             change,
+            rescope_check,
             PilotStageTimes {
                 load_ms: elapsed_ms(load_started),
                 inventory_ms: 0,
@@ -264,7 +269,8 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     let spent_timeout_ms = options.timeout_ms.saturating_add(extension_ms.unwrap_or(0));
     let (complete_timeout_ms, complete_timeout_extension_ms) =
         pilot_complete_summary_timeout(options.timeout_ms, extension_ms, deadline_extended.get());
-    let PilotAnalysisResult::Complete((report, current_change, stage_times)) = analysis_result
+    let PilotAnalysisResult::Complete((report, current_change, rescope_check, stage_times)) =
+        analysis_result
     else {
         // #7425: a timeout overwrites only the two summaries. Remove leftover
         // repo-exposure and seam-packet files from an earlier complete run so
@@ -426,7 +432,9 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         |entry| current_change.touches(entry),
         || {
             check_findings_within_deadline(
+                rescope_check,
                 &input.root,
+                input.base.as_deref(),
                 &config,
                 spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
             )
@@ -820,7 +828,9 @@ fn name_diff_only_files(
 /// `None`, which pilot reports as unconfirmed rather than as agreement. The
 /// miss is reported on stderr even under `--quiet`.
 fn check_findings_within_deadline(
+    rescope_check: Option<app::diff_source::DefaultBranchCheck>,
     root: &Path,
+    base: Option<&str>,
     config: &RiprConfig,
     remaining_ms: u64,
 ) -> Option<Vec<crate::domain::Finding>> {
@@ -833,12 +843,20 @@ fn check_findings_within_deadline(
     if remaining_ms == 0 {
         return missed();
     }
-    let (root, config) = (root.to_path_buf(), config.clone());
+    let (root, base, config) = (root.to_path_buf(), base.map(str::to_owned), config.clone());
     match run_pilot_analysis_with_timeout(
         remaining_ms,
         None,
         || {},
-        move || crate::app::task_first::default_check_findings(&root, &config),
+        move || {
+            app::diff_source::check_for_loaded_change(
+                &root,
+                base.as_deref(),
+                &config,
+                rescope_check,
+            )
+            .map(|output| output.findings)
+        },
     ) {
         Ok(PilotAnalysisResult::Complete(findings)) => Some(findings),
         Ok(PilotAnalysisResult::TimedOut) | Err(_) => missed(),
@@ -860,7 +878,7 @@ fn pilot_progress_sink(quiet: bool, machine_format: bool) -> Option<Arc<CliProgr
         return None;
     }
     Some(Arc::new(CliProgressSink::for_stderr(
-        std::io::stderr().is_terminal(),
+        crate::cli::progress::stderr_interactive(),
         ProgressPolicy::STANDARD,
     )))
 }
@@ -938,7 +956,11 @@ fn load_pilot_current_change(
     input: &CheckInput,
     config: &RiprConfig,
     git_timeout: Option<std::time::Duration>,
-) -> output::pilot::PilotCurrentChange {
+) -> (
+    output::pilot::PilotCurrentChange,
+    Option<app::diff_source::DefaultBranchCheck>,
+) {
+    let mut rescope_check = None;
     let mut from_working_tree = false;
     // Resolve the base first: a root with no resolvable base (outside a Git
     // work tree, say) is `unavailable` without running the working-tree
@@ -975,18 +997,14 @@ fn load_pilot_current_change(
                     // #16082: on a clean checkout of the comparison base, a
                     // bare `ripr check` analyzes the last commit; pilot's
                     // change and its printed check command follow it.
-                    if input.base.is_none()
-                        && let Some(text) = app::diff_source::last_commit_fallback_diff(
+                    if input.base.is_none() {
+                        rescope_check = app::diff_source::apply_last_commit_fallback(
                             &input.root,
-                            &loaded.text,
-                            loaded.effective_base.as_deref(),
+                            &mut loaded,
                             config,
                             git_timeout,
-                        )
-                    {
-                        loaded.text = text;
-                        loaded.effective_base =
-                            Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+                            None,
+                        );
                     }
                     loaded
                 })
@@ -994,8 +1012,11 @@ fn load_pilot_current_change(
             .map_err(|err| current_change_unavailable_reason(&err, "git diff failed"))
         })
         .map(|loaded| (loaded.text, loaded.effective_base));
-    output::pilot::PilotCurrentChange::from_diff_load(&input.root, loaded)
-        .with_working_tree(from_working_tree)
+    (
+        output::pilot::PilotCurrentChange::from_diff_load(&input.root, loaded)
+            .with_working_tree(from_working_tree),
+        rescope_check,
+    )
 }
 
 /// The typed package-scope limitation pilot inherits from the same
@@ -1142,6 +1163,7 @@ fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
     let mut options = PilotOptions {
         root: PathBuf::from("."),
         root_explicit: false,
+        base: None,
         out_dir: PathBuf::from(DEFAULT_PILOT_OUT_DIR),
         out_explicit: false,
         mode: Mode::Draft,
@@ -1166,6 +1188,10 @@ fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
                 )?;
                 options.root = reconciled;
                 options.root_explicit = true;
+            }
+            "--base" => {
+                i += 1;
+                options.base = Some(expect_value(args, i, "--base")?.to_string());
             }
             "--out" => {
                 i += 1;

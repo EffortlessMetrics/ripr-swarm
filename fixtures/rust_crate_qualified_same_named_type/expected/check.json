@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: 2"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"weak","confidence":"low"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling digit; tests share only a name token", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: 2", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: 2 (line 4)", "related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(10), 2);", "related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(9), 1);", "source assertion argument value 2 at line 4", "source function argument value base = 10 at line 4", "source function argument value base == 10 at line 4", "source assertion argument value 1 at line 5", "source function argument value base = 9 at line 5"],
+      "evidence_path": ["reach weak: No test is seen calling digit; tests share only a name token", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: 2", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: 2 (line 4)", "related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(10), 2);", "related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(9), 1);", "source assertion argument value 2 at line 4", "source function argument value base = 10 at line 4", "source function argument value base == 10 at line 4", "source assertion argument value 1 at line 5", "source function argument value base = 9 at line 5"],
       "flow_sinks": [
         {"kind":"return_value","text":"2","line":4}
       ],
-      "evidence": ["Changed behavior appears to influence returned value: 2", "Detected related test input at the changed boundary", "No assertion found on related tests", "No test is seen calling digit; tests share only a name token", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "evidence": ["Changed behavior appears to influence returned value: 2", "Detected related test input at the changed boundary", "No test is seen calling digit; tests share only a name token", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
       "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "4": "assert_eq!(rng.digit(10), 2);",
@@ -148,8 +148,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
       "suggested_next_action": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
       "language": "rust",
