@@ -135,12 +135,6 @@ pub(crate) fn forwarded_callback_params(helper_text: &str) -> Option<Vec<Forward
     Some(forwarded)
 }
 
-/// Whether the free function in `function_text` never names its parameter at
-/// `position`: a `_` pattern, or a plain identifier (no `@` subpattern) with
-/// no identifier token of that name in the body, so the argument passed there
-/// is never used and a closure passed there never runs (#9981). `Some(false)`
-/// for any other pattern or a mentioned name; `None` for a method (`self`),
-/// a missing parameter or an unparsable text.
 /// Names of the parameters of the free function in `function_text` that are
 /// plain identifier patterns (`f`, `mut f`; no `ref`, no `@` subpattern)
 /// bound nowhere else in the function (#9478). A call spelled with such a
@@ -185,6 +179,126 @@ pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSe
     Some(names)
 }
 
+/// Names in the free function in `function_text` that may hold a value one of
+/// the `called` names produced (#9478): the `called` names themselves, then,
+/// to a fixed point, every identifier bound by a `let`, `for`, `if let` /
+/// `while let` or `match` whose scrutinee, initializer or iterable mentions a
+/// tainted name, every name assigned (`x = ..`, `x += ..`) from one, and every
+/// name a `called` call borrows mutably (`f(&mut s)`). A shared borrow
+/// (`f(&value)`) is not tainted: a write through interior mutability is a
+/// documented residual. An
+/// assertion that mentions any of them may compare what an opaque parameter
+/// call returned (`let got = f(v); assert_eq!(got, owner(v))` with `f` the
+/// owner is a self-comparison), so the helper-credit pass does not lend it.
+/// Scope is ignored: a shadowed or out-of-scope name stays tainted, which
+/// only withholds. `None` for an unparsable text.
+pub(crate) fn names_fed_by_calls(
+    function_text: &str,
+    called: &[String],
+) -> Option<BTreeSet<String>> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let mut tainted: BTreeSet<String> = called.iter().cloned().collect();
+    let mentions_tainted = |node: &ra_ap_syntax::SyntaxNode, tainted: &BTreeSet<String>| {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                token.kind() == ra_ap_syntax::SyntaxKind::IDENT && tainted.contains(token.text())
+            })
+    };
+    let bound_names = |pattern: &ast::Pat| {
+        pattern
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|ident| ident.name().map(|name| name.text().to_string()))
+            .collect::<Vec<_>>()
+    };
+    loop {
+        let before = tainted.len();
+        for node in function.syntax().descendants() {
+            let mut fed: Vec<String> = Vec::new();
+            if let Some(statement) = ast::LetStmt::cast(node.clone()) {
+                if let (Some(pattern), Some(initializer)) =
+                    (statement.pat(), statement.initializer())
+                    && mentions_tainted(initializer.syntax(), &tainted)
+                {
+                    fed = bound_names(&pattern);
+                }
+            } else if let Some(each) = ast::ForExpr::cast(node.clone()) {
+                if let (Some(pattern), Some(iterable)) = (each.pat(), each.iterable())
+                    && mentions_tainted(iterable.syntax(), &tainted)
+                {
+                    fed = bound_names(&pattern);
+                }
+            } else if let Some(binding) = ast::LetExpr::cast(node.clone()) {
+                if let (Some(pattern), Some(scrutinee)) = (binding.pat(), binding.expr())
+                    && mentions_tainted(scrutinee.syntax(), &tainted)
+                {
+                    fed = bound_names(&pattern);
+                }
+            } else if let Some(choice) = ast::MatchExpr::cast(node.clone()) {
+                if let (Some(scrutinee), Some(arms)) = (choice.expr(), choice.match_arm_list())
+                    && mentions_tainted(scrutinee.syntax(), &tainted)
+                {
+                    fed = arms
+                        .arms()
+                        .filter_map(|arm| arm.pat())
+                        .flat_map(|pattern| bound_names(&pattern))
+                        .collect();
+                }
+            } else if let Some(call) = ast::CallExpr::cast(node.clone())
+                && single_segment_callee(&call).is_some_and(|name| called.contains(&name))
+                && let Some(arguments) = call.arg_list()
+            {
+                // `f(&mut s)` may write anything into `s`.
+                fed = arguments
+                    .args()
+                    .filter_map(|argument| match argument {
+                        ast::Expr::RefExpr(borrow) if borrow.mut_token().is_some() => Some(borrow),
+                        _ => None,
+                    })
+                    .flat_map(|borrow| {
+                        borrow
+                            .syntax()
+                            .descendants_with_tokens()
+                            .filter_map(|element| element.into_token())
+                            .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                            .map(|token| token.text().to_string())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+            } else if let Some(binary) = ast::BinExpr::cast(node.clone())
+                && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+                && let (Some(target), Some(value)) = (binary.lhs(), binary.rhs())
+                && mentions_tainted(value.syntax(), &tainted)
+            {
+                fed = target
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .map(|token| token.text().to_string())
+                    .collect();
+            }
+            tainted.extend(fed);
+        }
+        if tainted.len() == before {
+            return Some(tainted);
+        }
+    }
+}
+
+/// Whether the free function in `function_text` never names its parameter at
+/// `position`: a `_` pattern, or a plain identifier (no `@` subpattern) with
+/// no identifier token of that name in the body, so the argument passed there
+/// is never used and a closure passed there never runs (#9981). `Some(false)`
+/// for any other pattern or a mentioned name; `None` for a method (`self`),
+/// a missing parameter or an unparsable text.
 pub(crate) fn param_never_mentioned(function_text: &str, position: usize) -> Option<bool> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse

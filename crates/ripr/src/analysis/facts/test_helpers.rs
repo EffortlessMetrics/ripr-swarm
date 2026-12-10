@@ -140,8 +140,9 @@ use crate::analysis::syntax::{
     ForwardedCallbackParam, InvokedCallbackParam, ModuleItemScopes, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
     invoked_callback_params, invoked_callback_params_many, macro_call_columns, module_item_scopes,
-    opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
-    parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
+    names_fed_by_calls, opaque_callable_param_names, param_never_mentioned,
+    parser_oracles_for_function, parser_oracles_for_functions_many, passes_call_making_closure,
+    passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -424,9 +425,9 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             let assertions = if callback_names.is_empty() {
                 assertions
             } else if opaque_calls {
-                // An assertion that reads a parameter call, or a value one
-                // may have produced, observes a function this pass cannot
-                // name. Only an assertion that itself calls a function the
+                // An assertion that reads a parameter call, or a binding a
+                // parameter call may have fed (`let got = f(v)`), observes a
+                // function this pass cannot name. Only an assertion that itself calls a function the
                 // helper names, and mentions no parameter call, is lent.
                 let named: Vec<String> = helper
                     .calls
@@ -434,10 +435,14 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .filter(|call| !callback_names.contains(&call.name))
                     .map(|call| call.name.clone())
                     .collect();
+                let Some(fed) = names_fed_by_calls(&helper.body, &callback_names) else {
+                    continue;
+                };
+                let fed: Vec<String> = fed.into_iter().collect();
                 assertions
                     .into_iter()
                     .filter(|assertion| {
-                        !mentions_any(&assertion.text, &callback_names, false)
+                        !mentions_any(&assertion.text, &fed, false)
                             && mentions_any(&assertion.text, &named, true)
                     })
                     .collect::<Vec<_>>()

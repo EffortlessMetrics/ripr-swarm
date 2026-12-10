@@ -2862,7 +2862,14 @@ helper's parser-backed assertions that call a function the helper names and
 mention no parameter call are copied. `assert_eq!(*expected,
 Flags::contains(&value, *input))` is copied; `assert_eq!(*expected,
 inherent(&value, *input))` and `let got = f(v); assert_eq!(got, want)` are
-not. A local `let check = Flags::contains;` called in the helper is not a
+not. Any name a parameter call may have fed is tainted to a fixed point: the
+bindings of a `let`, `for`, `if let`/`while let` or `match` whose initializer,
+iterable or scrutinee mentions a tainted name, names assigned from one, and
+names the call borrows mutably (`f(&mut s)`). An assertion mentioning a
+tainted name is not lent, so `let got = f(v); assert_eq!(got, owner(v))`,
+a self-comparison when the test passes the owner as `f`, earns nothing. A
+write through interior mutability behind a shared borrow (`f(&value)`) is a
+documented residual. A local `let check = Flags::contains;` called in the helper is not a
 parameter and keeps the helper closed.
 
 This adds reach and observation facts only. The function value is not read
@@ -3778,8 +3785,8 @@ assertions. This repair shares the existing callback without that larger migrati
 - Opaque parameter calls (#9478): the controls in
   `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
   (bitflags-shaped positive; call-making closure, assertion on a parameter
-  result and called non-parameter binding negatives; the parameter-name
-  reader's `mut`, rebinding, `ref` and method cases).
+  result, parameter-fed self-comparison, mutably borrowed argument and called
+  non-parameter binding negatives; the parameter-name and taint readers).
 
 - Forwarded closure callbacks (#9981 forwarding residual):
   `plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_assertion`

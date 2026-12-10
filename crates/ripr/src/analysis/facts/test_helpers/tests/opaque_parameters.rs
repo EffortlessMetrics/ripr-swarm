@@ -93,3 +93,56 @@ fn opaque_callable_param_names_admit_mut_and_refuse_rebound_or_ref_patterns() {
     );
     assert_eq!(names("fn h(&self, f: fn()) { f(); }"), None);
 }
+
+#[test]
+fn assertion_comparing_a_parameter_fed_binding_with_the_owner_is_not_lent()
+-> Result<(), Box<dyn Error>> {
+    // Review of #18633: with `f` the owner, `got` is `owner(v)` and the
+    // assertion compares the owner with itself.
+    let helper = "    fn run(value: F, input: F, f: impl Fn(&F, F) -> bool) {\n        let got = f(&value, input);\n        let seen = !got;\n        assert_eq!(!seen, Flags::contains(&value, input));\n    }\n";
+    let index = index_for(&flags_source(
+        "        run(F(3), F(1), F::contains);\n",
+        helper,
+    ))?;
+    let test = test_named(&index, "cases")?;
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn assertion_reading_a_mutably_borrowed_argument_is_not_lent() -> Result<(), Box<dyn Error>> {
+    let helper = "    fn run(value: F, input: F, f: impl Fn(&mut bool, &F, F)) {\n        let mut got = false;\n        f(&mut got, &value, input);\n        assert_eq!(got, Flags::contains(&value, input));\n    }\n";
+    let index = index_for(&flags_source("        run(F(3), F(1), fill);\n", helper))?;
+    let test = test_named(&index, "cases")?;
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn names_fed_by_calls_follow_lets_loops_matches_and_assignments() {
+    let fed = |text: &str| {
+        crate::analysis::syntax::names_fed_by_calls(text, &["f".to_string()])
+            .map(|names| names.into_iter().collect::<Vec<_>>())
+    };
+    assert_eq!(
+        fed("fn h(f: fn() -> u8, v: u8) { let a = f(); let b = a + 1; let c = v; }"),
+        Some(vec!["a".to_string(), "b".to_string(), "f".to_string()])
+    );
+    assert_eq!(
+        fed(
+            "fn h(f: fn() -> Vec<u8>) { for x in f() {} if let Some(y) = f().pop() {} match f().len() { n => {} } }"
+        ),
+        Some(vec![
+            "f".to_string(),
+            "n".to_string(),
+            "x".to_string(),
+            "y".to_string()
+        ])
+    );
+    assert_eq!(
+        fed(
+            "fn h(f: fn(&mut u8, &u8)) { let mut m = 0; let mut k = 1; let r = 2; f(&mut m, &r); k = f2(r); }"
+        ),
+        Some(vec!["f".to_string(), "m".to_string()])
+    );
+}

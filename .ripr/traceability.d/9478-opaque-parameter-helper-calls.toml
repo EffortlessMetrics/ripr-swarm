@@ -7,6 +7,9 @@ tests = [
   "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_on_a_parameter_result_is_not_lent",
   "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::called_local_binding_that_is_not_a_parameter_keeps_the_helper_closed",
   "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::opaque_callable_param_names_admit_mut_and_refuse_rebound_or_ref_patterns",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_comparing_a_parameter_fed_binding_with_the_owner_is_not_lent",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_reading_a_mutably_borrowed_argument_is_not_lent",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::names_fed_by_calls_follow_lets_loops_matches_and_assignments",
 ]
 code = [
   "crates/ripr/src/analysis/facts/test_helpers.rs",
