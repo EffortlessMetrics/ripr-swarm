@@ -6953,10 +6953,11 @@ Field contract:
 - `inputs.mutation_calibration` - optional imported calibration report path;
   `null` when not provided. The file must be `ripr calibrate cargo-mutants`
   JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
-  object, or a legacy `summary` object that carries at least one calibration
-  total (`mutants_total`, `matched_total`, `static_seams_total`,
+  (or legacy `summary`) object that carries at least one calibration total
+  (`mutants_total`, `matched_total`, `static_seams_total`,
   `static_without_runtime_total`, `ambiguous_file_line_total` or
-  `unmatched_mutants_total`), so a gate decision's `summary` does not pass.
+  `unmatched_mutants_total`), so a gate decision's `summary` or an
+  evidence-health report's `metrics` does not pass.
   Any other file is refused with the
   regenerate command instead of reporting `calibration.status: "loaded"`
   (#16527). Gate evaluation warns and ignores a calibration with an incompatible

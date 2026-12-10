@@ -222,7 +222,7 @@ fn front_panel_refuses_a_mutation_calibration_of_the_wrong_shape() -> Result<(),
         input.mutation_calibration_json = Some(Ok(contents.to_string()));
         build_pr_review_front_panel_report(input)
     };
-    let refused = panel(r#"{"schema_version":"0.4","metrics":{},"matches":[]}"#);
+    let refused = panel(r#"{"schema_version":"0.4","metrics":{"matched_total":0},"matches":[]}"#);
     assert_eq!(refused.calibration.mutation, "not_available");
     let warning = refused
         .warnings
@@ -238,7 +238,7 @@ fn front_panel_refuses_a_mutation_calibration_of_the_wrong_shape() -> Result<(),
         warning.source_artifact.as_deref(),
         Some("mutation-calibration.json")
     );
-    let loaded = panel(r#"{"schema_version":"0.3","metrics":{},"matches":[]}"#);
+    let loaded = panel(r#"{"schema_version":"0.3","metrics":{"matched_total":0},"matches":[]}"#);
     assert_eq!(loaded.calibration.mutation, "available");
     assert!(
         loaded

@@ -12,10 +12,10 @@ pub(crate) const MUTATION_CALIBRATION_SCHEMA_VERSION: &str = "0.3";
 
 const READABLE_CALIBRATION_SCHEMAS: [&str; 3] = ["0.1", "0.2", MUTATION_CALIBRATION_SCHEMA_VERSION];
 
-/// Totals a calibration producer wrote under the legacy `summary` object;
-/// evidence-health reads these names. A `summary` without any of them is not
-/// calibration output.
-const LEGACY_SUMMARY_TOTALS: [&str; 6] = [
+/// Totals every calibration producer writes (under `metrics`, or the legacy
+/// `summary`); evidence-health reads these names. A totals object without any
+/// of them is not calibration output.
+const CALIBRATION_TOTALS: [&str; 6] = [
     "mutants_total",
     "matched_total",
     "static_seams_total",
@@ -47,23 +47,26 @@ pub(crate) fn check_calibration_context_shape(value: &Value) -> Result<(), Strin
         None => Err(
                 "has no schema_version; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string()),
     }?;
-    // `metrics` is what every producer writes. A legacy `summary` counts only
-    // when it carries a calibration total: a gate decision also has schema
-    // 0.1 and a `summary` object (advisory/blocking counts), and must not
-    // load as calibration (#16890 review).
-    let has_metrics = value.get("metrics").is_some_and(Value::is_object);
-    let has_legacy_summary =
+    // A calibration carries its totals under `metrics` (current producers) or
+    // the legacy `summary`. The container counts only when it holds at least
+    // one calibration total: a gate decision (schema 0.1, `summary` of
+    // advisory/blocking counts) and an evidence-health report (schema 0.2,
+    // `metrics` of seam counts) must not load as calibration (#16890 review).
+    let carries_totals = |section: &str| {
         value
-            .get("summary")
+            .get(section)
             .and_then(Value::as_object)
-            .is_some_and(|summary| {
-                LEGACY_SUMMARY_TOTALS
+            .is_some_and(|totals| {
+                CALIBRATION_TOTALS
                     .iter()
-                    .any(|total| summary.contains_key(*total))
-            });
+                    .any(|total| totals.contains_key(*total))
+            })
+    };
+    let has_metrics = carries_totals("metrics");
+    let has_legacy_summary = carries_totals("summary");
     if !has_metrics && !has_legacy_summary {
         return Err(
-            "has no metrics object to read calibration totals from; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string());
+            "has no metrics object with calibration totals (such as `mutants_total`); regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string());
     }
     Ok(())
 }

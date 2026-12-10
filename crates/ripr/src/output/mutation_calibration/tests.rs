@@ -2203,9 +2203,10 @@ fn markdown_tables_show_imported_text_literally() -> Result<(), String> {
 }
 
 /// #16890 review: a real gate decision has schema 0.1 and a `summary` object
-/// of advisory/blocking counts. It must not pass as a legacy calibration,
-/// while a genuine legacy `summary` with calibration totals and the committed
-/// calibration fixture still do.
+/// of advisory/blocking counts, and an evidence-health report has schema 0.2
+/// and a `metrics` object. Neither may pass as calibration, while a genuine
+/// legacy `summary` with calibration totals and the committed calibration
+/// fixture still do.
 #[test]
 fn calibration_shape_refuses_a_gate_decision_in_the_calibration_slot() -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2230,5 +2231,12 @@ fn calibration_shape_refuses_a_gate_decision_in_the_calibration_slot() -> Result
     check_calibration_context_shape(&legacy)?;
     let empty_summary = serde_json::json!({"schema_version": "0.1", "summary": {}});
     assert!(check_calibration_context_shape(&empty_summary).is_err());
+    // An evidence-health report (schema 0.2) carries `metrics` of seam
+    // counts, not calibration totals.
+    let evidence_health = serde_json::json!({
+        "schema_version": crate::output::evidence_health::EVIDENCE_HEALTH_SCHEMA_VERSION,
+        "metrics": {"seams_total": 3, "exposed_total": 1}
+    });
+    assert!(check_calibration_context_shape(&evidence_health).is_err());
     Ok(())
 }

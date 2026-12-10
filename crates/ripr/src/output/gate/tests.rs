@@ -3628,7 +3628,7 @@ fn gate_calibration_can_keep_candidates_advisory() -> Result<(), String> {
         "mutation.json",
         r#"{
               "schema_version": "0.3",
-              "metrics": {},
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "other-seam"},
@@ -4205,7 +4205,7 @@ fn given_mutation_calibration_with_unknown_outcome_then_confidence_effect_is_unk
         "mutation.json",
         r#"{
               "schema_version": "0.3",
-              "metrics": {},
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4240,7 +4240,7 @@ fn given_mutation_calibration_match_without_outcome_then_confidence_effect_is_no
         "mutation.json",
         r#"{
               "schema_version": "0.3",
-              "metrics": {},
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4274,7 +4274,7 @@ fn given_mutation_calibration_match_without_seam_id_then_match_is_skipped() -> R
         "mutation.json",
         r#"{
               "schema_version": "0.3",
-              "metrics": {},
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {},
@@ -4419,7 +4419,7 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
         "mutation.json",
         r#"{
               "schema_version": "0.3",
-              "metrics": {},
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},

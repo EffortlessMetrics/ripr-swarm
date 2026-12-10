@@ -1,6 +1,8 @@
 {
   "schema_version": "0.1",
-  "metrics": {},
+  "metrics": {
+    "matched_total": 0
+  },
   "matches": [],
   "static_only_findings": [
     {

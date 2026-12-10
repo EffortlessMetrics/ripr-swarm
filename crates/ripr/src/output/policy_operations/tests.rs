@@ -171,8 +171,9 @@ fn wrong_mutation_calibration_blocks_only_calibrated_gate() -> Result<(), String
     let mut input = with_core_inputs(input(Some(Ok(readiness("ready_for_calibrated_gate")))));
     let path = "mutation-calibration.json".to_string();
     input.mutation_calibration_path = Some(path.clone());
-    input.mutation_calibration_json =
-        Some(Ok(r#"{"schema_version":"0.4","metrics":{}}"#.to_string()));
+    input.mutation_calibration_json = Some(Ok(
+        r#"{"schema_version":"0.4","metrics":{"matched_total":0}}"#.to_string(),
+    ));
     let report = build_policy_operations_report(input);
     assert!(
         report
