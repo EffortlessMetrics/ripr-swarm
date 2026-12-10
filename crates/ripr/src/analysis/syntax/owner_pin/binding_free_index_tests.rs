@@ -95,3 +95,51 @@ fn wrapper_definition_facts_are_answered_once_per_definition_not_per_call() {
         "a call outside the wrapper's scope must stay a site"
     );
 }
+
+/// Every file-level call of a wrapper asks whether a call between the
+/// definition and itself may shadow the wrapper. The calls that could are
+/// read once per file and query, not once per asking call, which re-read
+/// every earlier call's tokens and was quadratic in a file of many wrapper
+/// calls (#11738).
+#[test]
+fn wrapper_shadow_candidates_are_read_once_per_query_not_per_call() {
+    let file_level_calls = |between: &str, at: usize| {
+        let mut src = String::from("macro_rules! wrap { ($e:expr) => { $e }; }\n");
+        for i in 0..40 {
+            if i == at {
+                src.push_str(between);
+            }
+            src.push_str(&format!("wrap!(format!(\"{i}\"));\n"));
+        }
+        if at >= 40 {
+            src.push_str(between);
+        }
+        src
+    };
+    let sites_of = |src: &str| {
+        trusted_macro_binding_sites(
+            src,
+            &BTreeSet::new(),
+            &["assert_eq", "assert", "format"],
+            &|_, _| true,
+            &|_| false,
+        )
+    };
+    let _ = WRAPPER_SHADOW_QUERIES.with(|count| count.replace(0));
+    let _ = WRAPPER_SHADOW_SCANS.with(|count| count.replace(0));
+    let sites = sites_of(&file_level_calls("", 40));
+    let queries = WRAPPER_SHADOW_QUERIES.with(|count| count.replace(0));
+    let scans = WRAPPER_SHADOW_SCANS.with(|count| count.replace(0));
+    assert!(sites.is_empty(), "{sites:?}");
+    assert!(queries >= 40, "every call asks: {queries}");
+    assert_eq!(scans, 1, "one scan of the calls for {queries} asks");
+    // The remembered candidates keep the answer: a foreign call between the
+    // definition and later calls may shadow the wrapper, so those later
+    // calls stay sites; after the last call it shadows none of them.
+    let shadowed = sites_of(&file_level_calls("other!(x);\n", 20));
+    let after = sites_of(&file_level_calls("other!(x);\n", 40));
+    assert!(
+        shadowed.len() > after.len(),
+        "a file-level foreign call between must keep the later calls sites: {shadowed:?} vs {after:?}"
+    );
+}
