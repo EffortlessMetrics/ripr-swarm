@@ -32,9 +32,10 @@
 //!   shares, in the same package, is followed.
 //!
 //! The argument is read only where the test runs it: not in a nested item, a
-//! closure, an unpolled `async` block or an `if false` body. A free entry's
+//! closure, an unpolled `async` block or a branch a literal `if false` or
+//! `if true` never takes. A free entry's
 //! call must be the bare name, not one the test file imports from a crate
-//! outside the workspace; a name a glob import may bring in stays unread (a
+//! outside the workspace or a local binding that shadows it; a name a glob import may bring in stays unread (a
 //! named limitation). A method entry's receiver gate answers for the whole
 //! test, so the test must hold exactly one call of that name.
 //!
@@ -486,12 +487,18 @@ impl Model {
             // name the test file imports from a crate outside the workspace
             // is that crate's function, which the index cannot see (#16041
             // review). A glob import stays unread: a named limitation.
+            // A local binding of the name (`let encode = |..| ..;`) in a
+            // scope holding the call is not the workspace function either.
             if entry.self_ty.is_none()
-                && super::related_tests::file_imports_name_from_external_crate(
+                && (super::related_tests::file_imports_name_from_external_crate(
                     index,
                     &test.file,
                     &entry.name,
-                )
+                ) || super::related_tests::body_pattern_shadows_a_call(
+                    &test.body,
+                    &entry.name,
+                    None,
+                ))
             {
                 continue;
             }
@@ -751,7 +758,7 @@ fn bare_type_param(ty: &ast::Type) -> Option<String> {
 
 /// The argument texts at `entry`'s parameter position of every executed call
 /// of it in the test: not in a nested item, a closure, an unpolled `async`
-/// block or the body of an `if false`. A free entry's callee is the bare name;
+/// block or a branch a literal `if false`/`if true` never takes. A free entry's callee is the bare name;
 /// a qualified path (`dep::encode(..)`) may name another crate's function,
 /// which the index cannot count.
 fn entry_call_arguments(root: &SyntaxNode, entry: &Entry) -> Vec<String> {
@@ -767,7 +774,7 @@ fn entry_call_arguments(root: &SyntaxNode, entry: &Entry) -> Vec<String> {
         .descendants()
         .filter(|node| {
             super::related_tests::node_executes_in(node, &function)
-                && !inside_if_false(node, &function)
+                && !inside_dead_branch(node, &function)
         })
         .filter_map(|node| {
             if entry.self_ty.is_some() {
@@ -790,18 +797,26 @@ fn entry_call_arguments(root: &SyntaxNode, entry: &Entry) -> Vec<String> {
         .collect()
 }
 
-/// Whether `node` sits in the taken branch of an `if false` inside `function`.
-fn inside_if_false(node: &SyntaxNode, function: &SyntaxNode) -> bool {
+/// Whether `node` sits in a branch a literal condition never takes: the
+/// `then` body of `if false` or the `else` of `if true`.
+fn inside_dead_branch(node: &SyntaxNode, function: &SyntaxNode) -> bool {
+    let holds = |branch: Option<SyntaxNode>| {
+        branch.is_some_and(|branch| branch.text_range().contains_range(node.text_range()))
+    };
     node.ancestors()
         .take_while(|scope| scope != function)
         .filter_map(ast::IfExpr::cast)
         .any(|branch| {
-            branch
-                .condition()
-                .is_some_and(|condition| condition.syntax().text() == "false")
-                && branch.then_branch().is_some_and(|then| {
-                    then.syntax().text_range().contains_range(node.text_range())
-                })
+            let Some(condition) = branch.condition() else {
+                return false;
+            };
+            let literal = condition.syntax().text();
+            (literal == "false" && holds(branch.then_branch().map(|then| then.syntax().clone())))
+                || (literal == "true"
+                    && holds(branch.else_branch().map(|other| match other {
+                        ast::ElseBranch::Block(block) => block.syntax().clone(),
+                        ast::ElseBranch::IfExpr(nested) => nested.syntax().clone(),
+                    })))
         })
 }
 

@@ -12,8 +12,9 @@
 //! literal reaches nothing, and a method name that a second bound trait also
 //! declares reaches nothing. The argument is read only from the one call the
 //! entry's identity is about: a second same-named call on a receiver ripr does
-//! not type, a call in dead code (an `if false`, an uncalled closure, a nested
-//! `fn`), and a free call through another crate's path or import read nothing.
+//! not type, a call in dead code (an `if false` body, the `else` of `if true`,
+//! an uncalled closure, a nested `fn`), a free call through another crate's
+//! path or import, and a shadowed free name read nothing.
 
 #![cfg(feature = "lang-rust")]
 
@@ -394,6 +395,10 @@ fn call_in_dead_code_reaches_nothing() -> Result<(), String> {
             "    let mut buffer = itoa_shape::Buffer::new();\n    if false {\n        buffer.format(0u128);\n    }",
         ),
         (
+            "else of if true",
+            "    let mut buffer = itoa_shape::Buffer::new();\n    if true {\n    } else {\n        buffer.format(0u128);\n    }",
+        ),
+        (
             "uncalled closure",
             "    let mut buffer = itoa_shape::Buffer::new();\n    let _later = || buffer.format(0u128);",
         ),
@@ -458,4 +463,38 @@ fn free_entry_name_from_another_crate_reaches_nothing() -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+/// The live branches of the same literal conditions still run the call.
+#[test]
+fn call_in_a_taken_literal_branch_reaches_the_impl() -> Result<(), String> {
+    let lib = lib(SOURCE_IMPLS);
+    for body in [
+        "    let mut buffer = itoa_shape::Buffer::new();\n    if true {\n        let offset = buffer.format(0u128);\n        assert_eq!(offset, 39);\n    }",
+        "    let mut buffer = itoa_shape::Buffer::new();\n    if false {\n    } else {\n        let offset = buffer.format(0u128);\n        assert_eq!(offset, 39);\n    }",
+    ] {
+        let fixture = Fixture::with_test(&lib, &test_body(body))?;
+        assert_dispatch_reach(&fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?)?;
+    }
+    Ok(())
+}
+
+/// A local binding that shadows the imported entry is not the workspace
+/// function, so its call selects no impl.
+#[test]
+fn shadowed_free_entry_name_reaches_nothing() -> Result<(), String> {
+    let lib = format!("{}{FREE_ENTRY}", lib(SOURCE_IMPLS));
+    let fixture = Fixture::with_test(
+        &lib,
+        &format!(
+            "use itoa_shape::encode;\n\n{}",
+            test_body(
+                "    let encode = |_: u128| 39usize;\n    let offset = encode(0u128);\n    assert_eq!(offset, 39);"
+            )
+        ),
+    )?;
+    assert_no_dispatch_reach(
+        &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
+        "a local binding that shadows encode must not select an impl",
+    )
 }

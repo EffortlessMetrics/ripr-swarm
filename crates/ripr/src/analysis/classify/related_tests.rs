@@ -3911,7 +3911,11 @@ thread_local! {
 /// a direct call of `name`: only such a binding can shadow the imported entry.
 /// A binding whose scope holds no call (`let _u = |name: u32| name + 1;`) does
 /// not. An unparsable body refuses.
-fn body_pattern_shadows_a_call(body: &str, name: &str, call_line_in_body: Option<usize>) -> bool {
+pub(in crate::analysis::classify) fn body_pattern_shadows_a_call(
+    body: &str,
+    name: &str,
+    call_line_in_body: Option<usize>,
+) -> bool {
     use ra_ap_syntax::{AstNode, TextRange, ast, ast::HasName};
     let name = name.strip_prefix("r#").unwrap_or(name);
     let wrapped = format!("fn __ripr_test_body() {{\n{body}\n}}\n");
