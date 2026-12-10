@@ -103,10 +103,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `36`: a class-body function records whether it is an alternate constructor
 /// of its class (`constructs_own_class`, #17883); `35` entries lack it, so a
 /// receiver built through one would stay unbound.
-/// `43`: a plain function records the one class every return constructs
-/// (`returns_only_class`, #18216); older entries lack it, so a module-level
-/// factory receiver would stay unbound. (`37`-`42` are reserved on #17949.)
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "43";
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "36";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
