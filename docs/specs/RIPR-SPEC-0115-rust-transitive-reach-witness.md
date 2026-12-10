@@ -215,13 +215,16 @@ matched by its last segment name only and is never resolved to a definition.
 ### Non-ASCII call names (#18124)
 
 Rust accepts non-ASCII identifiers (`fn prëis`, `fn 日本`). A call fact names
-the whole identifier before the `(`: the scan walks back over alphanumeric
-characters and `_`, ASCII or not, so `prëis(x)` records a call to `prëis`, not
-to its ASCII tail `is`. Any other character ends the name, including the
-non-ASCII whitespace Rust accepts (U+0085, U+200E, U+200F, U+2028, U+2029), so
-`return<U+0085>price(1)` still records `price` (#18138 review). A caller such as `fn price(x) { prëis(x) }` therefore
-keeps its hop to a changed `prëis`, and a test that calls `price` reaches it
-as it would an ASCII-named owner. ASCII names read exactly as before.
+the whole identifier before the `(`: the scan walks back by character, keeping
+ASCII alphanumerics, `_` and every non-ASCII character except whitespace, so
+`prëis(x)` (or its decomposed spelling with U+0308) records a call to `prëis`,
+not to its ASCII tail `is`. The non-ASCII whitespace Rust accepts (U+0085,
+U+200E, U+200F, U+2028, U+2029) ends the name, so `return<U+0085>price(1)`
+still records `price`. Non-ASCII punctuation glued to a name (`x→foo(`) makes
+a name that matches no owner: a missed call, never another owner's. A caller
+such as `fn price(x) { prëis(x) }` therefore keeps its hop to a changed
+`prëis`, and a test that calls `price` reaches it as it would an ASCII-named
+owner. ASCII names read exactly as before.
 
 ## Non-Goals
 

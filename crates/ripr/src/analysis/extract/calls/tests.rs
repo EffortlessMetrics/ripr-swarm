@@ -547,14 +547,18 @@ fn non_ascii_call_name_is_read_whole() {
         call_name_bounds_before_paren("    prëis(x)", "    prëis".len()),
         Some((4, "    prëis".len()))
     );
-    // Non-identifier characters end the name, as ASCII punctuation does:
-    // `x→foo(y)` reads `foo`, never the glued `x→foo`.
+    // Non-ASCII punctuation glues on and names no real owner: `x→foo(y)`
+    // records no call to `foo`.
     let names = alias_call_names("fn t() {\n    x→foo(y);\n}\n");
-    assert!(names.contains(&(2, "foo".to_string())), "{names:?}");
+    assert!(!names.iter().any(|(_, name)| name == "foo"), "{names:?}");
+    // A decomposed identifier (`e` + U+0308 combining diaeresis) is read
+    // whole, never as its ASCII tail `is`.
+    let names = alias_call_names("fn t() {\n    pre\u{308}is(x);\n}\n");
     assert!(
-        !names.iter().any(|(_, name)| name.contains('→')),
+        names.contains(&(2, "pre\u{308}is".to_string())),
         "{names:?}"
     );
+    assert!(!names.iter().any(|(_, name)| name == "is"), "{names:?}");
 }
 
 #[test]
