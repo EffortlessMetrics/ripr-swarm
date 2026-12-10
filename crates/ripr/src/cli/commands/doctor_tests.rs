@@ -5767,7 +5767,7 @@ fn human_screens_disclose_a_partial_unanalyzed_source_scan() -> Result<(), Strin
 /// #16387: a cancelled token interrupts `doctor` promptly with `Interrupted`
 /// (exit code 130) instead of running through the rest of the workspace walk.
 #[test]
-fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() {
+fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() -> Result<(), String> {
     use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 
     let token = AnalysisCancellationToken::new();
@@ -5779,8 +5779,9 @@ fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() {
                 message.contains("doctor interrupted"),
                 "unexpected message: {message}"
             );
+            Ok(())
         }
-        other => panic!("expected CommandError::Interrupted, got {other:?}"),
+        other => Err(format!("expected CommandError::Interrupted, got {other:?}")),
     }
 }
 
