@@ -23,11 +23,11 @@ Changed
   after:              pre = "0"
 
 Change type
-  a returned value changed
-  family: return_value
-  delta:  value (changes a computed value)
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
   owner:  python:src/ver.py::Version.bump_pre
-  gap id (for scripts): gap:python:src/ver.py:Version.bump_pre:return_value:return_value:pre=0
+  gap id (for scripts): gap:python:src/ver.py:Version.bump_pre:predicate_boundary:predicate:pre=0
 
 Language
   language: python
@@ -40,21 +40,46 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `bump_pre`
-  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `pre = "0"`
+  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
   - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
-  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: pre = "0" (line 11) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_ver.py:4 test_bump_pre_token uses strong exact value oracle: assert v.bump_pre("rc") == expected; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/test_ver.py:4 test_bump_pre_token uses strong exact value oracle: assert v.bump_pre("rc") == expected
+  - source function argument value token = "rc" at line 7
 
 Weakness
-  - A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `bump_pre`, but static evidence does not place a related test input inside the guarding arm `token == ""`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
+  - missing discriminator token == "": no strong related test input satisfies `token == ""`; observed token values: "rc"; the changed line never executes under an observed input
 
-Repair placement
+Next step
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `token == ""`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/ver.py:Version.bump_pre:predicate_boundary:predicate:pre=0
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: Version.bump_pre
+  changed behavior: predicate_boundary changed at src/ver.py:11: `pre = "0"`
+  current test evidence: tests/test_ver.py:4 test_bump_pre_token currently has oracle_strength=strong, oracle_kind=exact_value: assert v.bump_pre("rc") == expected
+  missing discriminator: token == ""
+  recommended test shape: Strengthen the existing pytest boundary assertion for `token == ""`.
+  suggested assertion: Assert the owner result or effect at the boundary `token == ""`.
   suggested file: tests/test_ver.py
   suggested test: test_bump_pre_token
   pytest node: tests/test_ver.py::test_bump_pre_token
   verify (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_branch_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_token) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_local_receiver_other_branch_weak/input --diff <cwd>/fixtures/python_local_receiver_other_branch_weak/diff.patch --mode fast probe:src_ver.py:python_preview:29cea518

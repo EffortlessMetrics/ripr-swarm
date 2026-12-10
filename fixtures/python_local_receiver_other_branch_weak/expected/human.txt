@@ -12,28 +12,30 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
   File: src/ver.py:11
   Language: python
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:python:src/ver.py:Version.bump_pre:return_value:return_value:pre=0
+  Gap ID (for scripts): gap:python:src/ver.py:Version.bump_pre:predicate_boundary:predicate:pre=0
   Changed behavior: pre = "0"
-  Missing check: A strong Python oracle reaches `bump_pre`, but its assertion does not observe the
-    changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
-    Add an assertion on the changed owner's output
-  Related test: tests/test_ver.py:4 test_bump_pre_token (ripr could not confirm that this assertion observes the changed behavior)
+  Missing check (1 of 2): A strong Python oracle reaches `bump_pre`, but static evidence does not
+    place a related test input inside the guarding arm `token == ""`; every observed input leaves
+    the changed line unexecuted (observation_unverified). Add a test input that satisfies the
+    guarding condition
+  Related test: tests/test_ver.py:4 test_bump_pre_token
   Suggested test file: tests/test_ver.py
   Suggested test: test_bump_pre_token
   Test node: tests/test_ver.py::test_bump_pre_token
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_branch_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_token) (high)
-  Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
+  Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `token == ""`
+  Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `bump_pre`
-    - infection yes: Changed Python expression can alter preview-classified predicate behavior: `pre = "0"`
-    - 5 more detail line(s) in --format human-full
+    - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
+    - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
