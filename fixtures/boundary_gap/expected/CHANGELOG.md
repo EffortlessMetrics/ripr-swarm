@@ -1,5 +1,10 @@
 # Golden Output Changes
 
+## Pending - malformed packet-index receipt (#18535)
+
+The new packet contains a JSON array in place of an agent receipt. The index
+keeps the artifact unavailable, reports its regeneration command and warns.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an
