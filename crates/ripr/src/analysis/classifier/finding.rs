@@ -1467,7 +1467,7 @@ fn occurrence_in_arm_body(text: &str, at: usize) -> bool {
         let byte = bytes[index - 1];
         match byte {
             b'>' if index >= 2 && bytes[index - 2] == b'=' => {
-                return !boundary_at_level;
+                return !boundary_at_level && plain_code_span(text, index - 2, at);
             }
             b')' | b']' | b'}' => {
                 if byte == b'}' {
@@ -1492,7 +1492,9 @@ fn occurrence_in_arm_body(text: &str, at: usize) -> bool {
             // other block stays unproven so an outer arm's `=>` is never
             // reached.
             b'{' => {
-                return !boundary_at_level && text[..index - 1].trim_end().ends_with("=>");
+                return !boundary_at_level
+                    && text[..index - 1].trim_end().ends_with("=>")
+                    && plain_code_span(text, index - 1, at);
             }
             b',' => boundary_at_level = true,
             _ => {}
@@ -1500,6 +1502,16 @@ fn occurrence_in_arm_body(text: &str, at: usize) -> bool {
         index -= 1;
     }
     false
+}
+
+/// The scanned span, from the start of the line holding the arrow or brace at
+/// `from` up to the occurrence at `at`, holds no comment, string or char
+/// literal, whose `=>` or unbalanced bracket could fake an arm boundary. A span
+/// that does is unproven, so the arm-body scan fails closed (#18365 review).
+fn plain_code_span(text: &str, from: usize, at: usize) -> bool {
+    let line_start = text[..from].rfind('\n').map_or(0, |newline| newline + 1);
+    let span = &text[line_start..at];
+    !(span.contains("//") || span.contains("/*") || span.contains('"') || span.contains('\''))
 }
 
 /// The occurrence ending at `from` sits in a match-arm pattern (`Some(name)

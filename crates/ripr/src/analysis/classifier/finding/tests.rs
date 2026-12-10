@@ -1529,6 +1529,9 @@ fn name_in_an_earlier_arm_body_is_not_a_match_arm_pattern() {
         "match a { X => match b { Some(amount) => 1, _ => {} }, _ => {} }",
         "match a { X => {} Y => match b { (amount, y) => 1, _ => {} }, _ => {} }",
         "match a { X => f(|v| match v { Some(amount) => 1, _ => 2 }), _ => {} }",
+        // A comment `=>` or a string bracket must not fake an arm boundary.
+        "match x {\n A => 1, // x => y\n Some(amount) => 2,\n}",
+        "match x {\n A => f(\"(\"),\n Some(amount) => 2,\n}",
     ] {
         let at = head.find("amount").unwrap_or(0);
         assert!(!occurrence_in_arm_body(head, at), "{head}");
