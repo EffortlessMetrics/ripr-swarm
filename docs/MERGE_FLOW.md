@@ -336,12 +336,13 @@ exact reviewed head immediately before issuing it:
    `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
    about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
    from before them, and six groups of one wave reported its drift.
-5. The bot reviewers have finished on that head. On December 10, 2026 the two
-   that review this repository each published a check run on the head:
-   `CodeRabbit` and `Graphite / AI Reviews`. Read them on every page:
+5. The bot reviewers have finished on that head. On December 10, 2026 two of
+   them each published a check run on the head: `CodeRabbit` and
+   `Graphite / AI Reviews`. Read them on every page (the filter also prints
+   Graphite's `mergeability_check` run, which is not a review):
 
    ```bash
-   gh api -X GET "repos/EffortlessMetrics/ripr-swarm/commits/<full reviewed head sha>/check-runs" -f per_page=100 --jq '.check_runs[] | select(.app.slug == "coderabbitai" or .app.slug == "graphite-app") | [.name, .status, .conclusion, .output.title] | @tsv'
+   gh api --paginate -X GET "repos/EffortlessMetrics/ripr-swarm/commits/<full reviewed head sha>/check-runs" -f per_page=100 --jq '.check_runs[] | select(.app.slug == "coderabbitai" or .app.slug == "graphite-app") | [.name, .status, .conclusion, .output.title] | @tsv'
    ```
 
    Wait while either is `queued` or `in_progress`, then read the review
