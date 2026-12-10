@@ -274,6 +274,33 @@ fn function_local_assignment_target<'a>(
     (!value.starts_with('=')).then_some(name)
 }
 
+/// The names a function owner declares `global` or `nonlocal` in its body
+/// (`global code`, `nonlocal a, b`): an assignment to one writes module or
+/// enclosing state, not a local (#17644).
+pub(super) fn owner_scope_declared_names(owner_source: &str, owner: &PythonOwner) -> Vec<String> {
+    owner_source
+        .lines()
+        .skip(owner.start_line)
+        .take(owner.end_line.saturating_sub(owner.start_line))
+        .filter_map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("global ")
+                .or_else(|| line.strip_prefix("nonlocal "))
+        })
+        .flat_map(|names| {
+            let names = names.split('#').next().unwrap_or_default();
+            names
+                .split([',', ';'])
+                .map(str::trim)
+                .take_while(|name| {
+                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                })
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -892,10 +919,15 @@ pub(super) fn classify_sink_alignment_with_old(
         &prep,
         guard_entered,
         literal_pair,
+        &[],
     )
 }
 
 /// Row-level sink-alignment states aligned with `related` order (#5574).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the guard, enclosing literal and scope declarations are independent facts the caller reads from the owner source"
+)]
 pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     owner: &PythonOwner,
     line_text: &str,
@@ -904,6 +936,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
     literal_pair: Option<&(String, String)>,
+    scope_declared: &[String],
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
         owner,
@@ -913,6 +946,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         prep,
         guard_entered,
         literal_pair,
+        scope_declared,
     )
     .1
 }
@@ -1131,6 +1165,10 @@ fn row_sink_alignments_for_evaluated_related<'a>(
         .collect()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the guard, enclosing literal and scope declarations are independent facts the caller reads from the owner source"
+)]
 pub(super) fn classify_sink_alignment_prepared(
     owner: &PythonOwner,
     line_text: &str,
@@ -1139,6 +1177,7 @@ pub(super) fn classify_sink_alignment_prepared(
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
     literal_pair: Option<&(String, String)>,
+    scope_declared: &[String],
 ) -> SinkAlignment {
     sink_alignment_and_rows(
         owner,
@@ -1148,10 +1187,15 @@ pub(super) fn classify_sink_alignment_prepared(
         prep,
         guard_entered,
         literal_pair,
+        scope_declared,
     )
     .0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the guard, enclosing literal and scope declarations are independent facts the caller reads from the owner source"
+)]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     line_text: &str,
@@ -1160,6 +1204,7 @@ pub(super) fn sink_alignment_and_rows(
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
     literal_pair: Option<&(String, String)>,
+    scope_declared: &[String],
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1349,7 +1394,10 @@ pub(super) fn sink_alignment_and_rows(
                     // (`code = 200 if ok else 503`) writes a name no test can
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
-                    let local_target = function_local_assignment_target(line_text, owner);
+                    // A name the owner declares `global` or `nonlocal` is
+                    // module or enclosing state a test can read, not a local.
+                    let local_target = function_local_assignment_target(line_text, owner)
+                        .filter(|name| !scope_declared.iter().any(|declared| declared == name));
                     change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))

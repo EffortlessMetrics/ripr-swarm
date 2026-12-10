@@ -1,0 +1,11 @@
+diff --git a/app/status.py b/app/status.py
+index 676921e..c91940d 100644
+--- a/app/status.py
++++ b/app/status.py
+@@ -3,5 +3,5 @@ code = 0
+ 
+ def refresh(ok):
+     global code
+-    code = 200 if ok else 500
++    code = 200 if ok else 503
+     return ok
