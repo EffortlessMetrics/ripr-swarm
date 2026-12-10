@@ -3597,3 +3597,93 @@ fn use_item_first_segment_marks_a_leading_separator() {
     let at = body.find("tax").unwrap_or_default();
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", false)));
 }
+
+/// #18913: the raw scan in front of the `include!` parse. A miss means the
+/// file holds no token sequence `include !`, so it is answered without a
+/// parse; every invocation spelling still reaches the parser.
+#[test]
+fn only_a_spelled_include_invocation_is_parsed_for_include() {
+    use crate::analysis::syntax::nesting_parse_calls;
+    for prose in [
+        "// this file includes helpers\nfn f() {}\n",
+        "const A: &str = include_str!(\"a.txt\");\nconst B: &[u8] = include_bytes!(\"b\");\n",
+        "fn includes(include_dirs: usize) -> usize { include_dirs }\n",
+        "fn preinclude() {}\nfn include_all() {}\nstruct S { include: bool }\n",
+        // Does not parse cleanly, and spells no invocation.
+        "// include the rest\nfn broken( {\n",
+    ] {
+        let before = nesting_parse_calls();
+        assert!(!source_includes_a_file(prose), "{prose}");
+        assert_eq!(nesting_parse_calls(), before, "{prose}");
+    }
+    for invocation in [
+        "include!(\"generated.rs\");\n",
+        "include !(\"generated.rs\");\n",
+        "include\n\t!(\"generated.rs\");\n",
+        "include\u{b}!(\"generated.rs\");\n",
+        "r#include!(\"generated.rs\");\n",
+        "include/* why */!(\"generated.rs\");\n",
+        "mod m { include! { \"generated.rs\" } }\n",
+    ] {
+        assert!(spells_include_invocation(invocation), "{invocation}");
+        assert!(source_includes_a_file(invocation), "{invocation}");
+    }
+    // A spelled invocation in a source that does not parse cleanly counts.
+    assert!(source_includes_a_file(
+        "include!(\"generated.rs\");\nfn broken( {\n"
+    ));
+    // A non-ASCII neighbour is left to the parser, which reads another name.
+    assert!(spells_include_invocation("fn f() { \u{e9}include!(); }\n"));
+    assert!(spells_include_invocation("fn f() { include\u{e9}(); }\n"));
+    // The scan only decides whether to parse: an invocation spelled in a
+    // string reaches the parser, which finds no macro call.
+    let quoted = "const HELP: &str = \"use include!(path)\";\n";
+    let before = nesting_parse_calls();
+    assert!(spells_include_invocation(quoted));
+    assert!(!source_includes_a_file(quoted));
+    assert_eq!(nesting_parse_calls(), before + 1);
+}
+
+/// #18913: a package flag only ever turns on, so once a `#[path]` of the
+/// package has switched module-path remapping on, its other `#[path]` files
+/// are not parsed again for it. The control package keeps the flag off
+/// (every `#[path]` there selects a `cfg` alternative), so each of its
+/// files is still read.
+#[test]
+fn a_settled_remap_flag_stops_the_per_file_path_parse() {
+    use crate::analysis::syntax::nesting_parse_calls;
+    const MOUNTED_TESTS: &str = "#[cfg(test)]\n#[path = \"unit_tests.rs\"]\nmod tests;\n";
+    let mounted = index(&[
+        ("src/a.rs", MOUNTED_TESTS),
+        ("src/b.rs", MOUNTED_TESTS),
+        ("src/c.rs", MOUNTED_TESTS),
+    ]);
+    let package = package_key_in(&mounted, Path::new("src/a.rs"));
+    let before = nesting_parse_calls();
+    let shape = call_identity_shape(&mounted, package.as_deref());
+    assert!(shape.remaps_module_paths);
+    assert!(!shape.remaps_test_modules);
+    assert!(!shape.mounts_outside_directory);
+    assert!(!shape.includes_source);
+    assert_eq!(nesting_parse_calls(), before + 1);
+
+    let pairs = index(&[
+        ("src/a.rs", PAIR_ROOT),
+        ("src/b.rs", PAIR_ROOT),
+        ("src/c.rs", PAIR_ROOT),
+    ]);
+    let before = nesting_parse_calls();
+    let shape = call_identity_shape(&pairs, package.as_deref());
+    assert!(!shape.remaps_module_paths);
+    assert_eq!(nesting_parse_calls(), before + 3);
+
+    // A `tests/` file can still turn on the test-module flag after a
+    // `src/` file turned on the any-module flag, so it is still read.
+    let mixed = index(&[
+        ("src/a.rs", MOUNTED_TESTS),
+        ("tests/it.rs", "#[path = \"support.rs\"]\nmod support;\n"),
+    ]);
+    let shape = call_identity_shape(&mixed, package.as_deref());
+    assert!(shape.remaps_module_paths);
+    assert!(shape.remaps_test_modules);
+}
