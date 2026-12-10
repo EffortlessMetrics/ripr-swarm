@@ -28,6 +28,7 @@ SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
 VERIFY = f"{TESTS} / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
+FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -208,6 +209,11 @@ def judge(run, jobs, result):
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
+    # The routed workflow added both failure stops together. Green runs from
+    # that generation include both skipped rows; earlier runs have neither.
+    if not FAILURE_STOPS.isdisjoint(jobs):
+        require(not legacy, "failure_stops_on_retired_execution_route")
+        skipped.update(FAILURE_STOPS)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")

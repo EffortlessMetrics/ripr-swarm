@@ -2,15 +2,20 @@
 //!
 //! Cargo's executable and ordinary registry-cache integrity are instrument
 //! assumptions. This does not certify arbitrary CLI configuration or a compiler.
+mod provider_pass;
+pub(crate) use provider_pass::ProviderPass;
 mod registry;
+#[cfg(test)]
+use registry::eligible_json_root;
+pub(crate) use registry::locked_at_audited_version;
+#[cfg(test)]
+pub(crate) use registry::verified_bolero_identity;
+#[cfg(test)]
+use registry::verified_json_identity;
 #[cfg(test)]
 use registry::{JSON_MEMBER_BUDGET, json_manifest_digests};
 use registry::{
     JsonRootDeclaration, json_member_declares, json_member_manifests, json_root_declaration,
-};
-pub(crate) use registry::{
-    LiteralJsonIdentity, eligible_json_root, eligible_proptest_root, locked_at_audited_version,
-    verified_bolero_identity, verified_json_identity, verified_proptest_identity_result,
 };
 
 #[cfg(test)]
@@ -27,7 +32,7 @@ pub(crate) struct JsonRootEligibilityMemo {
 type MemberManifests = Option<Vec<Vec<u8>>>;
 
 impl JsonRootEligibilityMemo {
-    /// Same verdict as [`eligible_json_root`], reusing a parse only for
+    /// Same verdict as [`registry::eligible_json_root`], reusing a parse only for
     /// byte-identical current inputs.
     pub(crate) fn eligible(&self, root: &Path) -> bool {
         // Read before locking or consulting the memo. Absence and read errors
@@ -102,6 +107,7 @@ pub(crate) struct AnyhowIdentity {
     pub(crate) semantic_digest: String,
     pub(crate) validation_digest: String,
     pub(crate) library_root: PathBuf,
+    pub(crate) config_digest: String,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -726,6 +732,7 @@ pub(crate) fn verified_anyhow_identity(package_root: &Path) -> Option<AnyhowIden
     }
     Some(AnyhowIdentity {
         semantic_digest: digest(format!("SPEC-0197-7a:{package_id}:{CHECKSUM}").as_bytes()),
+        config_digest: digest(&serde_json::to_vec(&after).ok()?),
         validation_digest: digest(&serde_json::to_vec(&(after, digest(&bytes))).ok()?),
         library_root,
     })

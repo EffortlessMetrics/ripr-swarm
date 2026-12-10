@@ -133,7 +133,7 @@ fn assert_repair_ready(case: &str, old_src: &str, new_src: &str, test: &str) -> 
     assert!(ok, "{case}: repair must start:\n{repair}");
     assert!(repair.contains("Ready to repair."), "{case}: {repair}");
     assert!(
-        repair.contains("edit one test file: tests/t.rs"),
+        repair.contains("to tests/t.rs; leave production code and existing tests unchanged"),
         "{case}: repair must name the test edit target:\n{repair}"
     );
     assert!(!repair.contains("producer-owned"), "{case}: {repair}");
@@ -183,7 +183,8 @@ fn err_variant_with_is_err_assert_reaches_repair() -> Result<(), String> {
     let (ok, repair) = repo.repair_text(&[&seam])?;
     assert!(ok, "{repair}");
     assert!(
-        repair.contains("Ready to repair.") && repair.contains("edit one test file: tests/t.rs"),
+        repair.contains("Ready to repair.")
+            && repair.contains("to tests/t.rs; leave production code and existing tests unchanged"),
         "{repair}"
     );
     Ok(())
@@ -1766,7 +1767,9 @@ fn long_literal_gap_round_trips_through_explain_repair_and_receipt() -> Result<(
         );
         let (ready, repair) = repo.repair_text(&[gap])?;
         assert!(
-            ready && repair.contains("edit one test file: tests/t.rs"),
+            ready
+                && repair
+                    .contains("to tests/t.rs; leave production code and existing tests unchanged"),
             "{repair}"
         );
         if literal.len() == 30_000 {

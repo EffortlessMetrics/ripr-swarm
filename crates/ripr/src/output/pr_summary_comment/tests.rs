@@ -3,6 +3,7 @@ use super::*;
 fn row(file: &str, line: u64) -> Value {
     json!({
         "seam": { "file": file, "line": line },
+        "placement": {"path":file, "line":line, "mode":"exact_seam_line"},
         "owner": "src/lib.rs::discount",
         "kind": "predicate_boundary",
         "missing_discriminator": "5 (equality boundary)",
@@ -15,6 +16,39 @@ fn guidance(rows: Vec<Value>) -> Value {
 }
 
 const RUN: &str = "https://github.com/o/r/actions/runs/1";
+const RECORDED_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[test]
+fn guidance_head_identity_is_compared_only_when_both_sides_are_comparable() {
+    let guidance = json!({
+        "head": "HEAD",
+        "run_receipt": { "head_sha": RECORDED_HEAD },
+    });
+    assert_eq!(head_identity_mismatch(&guidance, RECORDED_HEAD), None);
+    assert_eq!(head_identity_mismatch(&guidance, "aaaaaaaa"), None);
+    assert_eq!(head_identity_mismatch(&guidance, "AAAAAAAA"), None);
+    let mismatch = head_identity_mismatch(&guidance, OTHER_HEAD);
+    assert!(
+        mismatch.as_deref().is_some_and(|err| {
+            err.contains("pr identity mismatch")
+                && err.contains(OTHER_HEAD)
+                && err.contains(RECORDED_HEAD)
+        }),
+        "mismatch was not named: {mismatch:?}"
+    );
+
+    let fallback = json!({ "head": RECORDED_HEAD });
+    assert!(head_identity_mismatch(&fallback, OTHER_HEAD).is_some());
+    for recorded in ["HEAD", "main", "aaaaaaaa"] {
+        let symbolic = json!({ "run_receipt": { "head_sha": recorded } });
+        assert_eq!(
+            head_identity_mismatch(&symbolic, OTHER_HEAD),
+            None,
+            "{recorded} is not a resolved full head"
+        );
+    }
+}
 
 #[test]
 fn a_clean_pull_request_gets_no_comment() {
@@ -207,8 +241,8 @@ fn an_array_only_summary_is_not_reported_as_clean() -> Result<(), String> {
     let request = summary_request(&g, &json!([]), "7", "ab", RUN, &GateState::default())
         .ok_or("expected a comment")?;
     let body = request.payload["body"].as_str().ok_or("body")?;
-    assert!(body.contains("2 changed-behavior spot(s)"));
-    assert!(body.contains("The items are in the full report."));
+    assert!(body.contains("2 item(s) lack verified changed-line placement"));
+    assert!(!body.contains("more in the full report"));
     assert!(!body.contains("| --- |"));
     assert!(!body.contains("found no weak-evidence"));
     Ok(())
@@ -220,8 +254,9 @@ fn summary_only_items_are_counted_beyond_the_shown_rows() -> Result<(), String> 
     let request = summary_request(&g, &json!([]), "7", "ab", RUN, &GateState::default())
         .ok_or("expected a comment")?;
     let body = request.payload["body"].as_str().ok_or("body")?;
-    assert!(body.contains("4 changed-behavior spot(s)"));
-    assert!(body.contains("…and 3 more"));
+    assert!(body.contains("1 changed-behavior spot(s)"));
+    assert!(body.contains("3 item(s) lack verified changed-line placement"));
+    assert!(!body.contains("…and"));
     Ok(())
 }
 
@@ -359,5 +394,25 @@ fn gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions() -> Resu
         body.contains("is set to `x' @\u{200b}team`, so this check"),
         "{body}"
     );
+    Ok(())
+}
+
+#[test]
+fn changed_line_limitation_survives_off_line_context_and_a_bounded_report() -> Result<(), String> {
+    let mut g = guidance(vec![]);
+    g["summary_only"] = json!([{"summary_reason":"no_safe_changed_line_placement"}]);
+    g["suppressed"] = json!([
+        {"reason":"static_limitation","file":"src/a.rs","line":7,"on_changed_line":true,"message":"no_static_path in is_stable"},
+        {"reason":"suppressed_by_policy","file":"src/a.rs","line":9,"on_changed_line":true,"message":"hidden by policy"}
+    ]);
+    let body = body_for(&g, &GateState::default())?;
+    assert!(body.contains("Changed-line findings requiring manual review: 1"));
+    assert!(body.contains("no_static_path in is_stable"));
+    assert!(body.contains("Repository context outside the changed lines: 1"));
+    assert!(!body.contains("hidden by policy") && !body.contains("…and"));
+    let mut capped = guidance(vec![]);
+    capped["analysis_scope"] = json!({"cap_omitted_seams":2});
+    let body = body_for(&capped, &GateState::default())?;
+    assert!(body.contains("reported subset") && !body.contains("found no weak-evidence"));
     Ok(())
 }

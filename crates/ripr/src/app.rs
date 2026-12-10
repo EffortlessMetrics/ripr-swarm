@@ -403,6 +403,10 @@ pub struct CheckOutput {
     /// does not link Python tests to Rust changes. Never serialized; no
     /// verdict, class or gate reads it.
     pub(crate) unlinked_python_tests: Option<crate::analysis::UnlinkedPythonTests>,
+    /// Repository changes outside an empty nested analysis root (#16956),
+    /// computed once by the check use case. Human-output and stderr context
+    /// only: never serialized; no verdict, class or gate reads it.
+    pub(crate) outside_root_changes: Option<crate::git::OutsideRootChanges>,
     /// Findings withheld because their changed owner opted out (#13819):
     /// `#[mutants::skip]` on the owner function, directly or through
     /// `cfg_attr`. Like suppressed findings, they stay in `findings` (marked

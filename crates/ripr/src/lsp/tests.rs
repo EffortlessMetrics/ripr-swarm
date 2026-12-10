@@ -99,6 +99,7 @@ mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
+mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -1157,6 +1158,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     };
@@ -5441,11 +5443,11 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     snapshot.classified_seams = vec![seam.clone()];
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let command_root = crate::agent::loop_commands::bound_root(&workspace);
-    let actions = code_action_response(
-        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -6327,7 +6329,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         eligible.seam.id().as_str()
     );
 
-    let eligible_commands = seam_code_action_commands_for(&eligible)?;
+    let eligible_commands = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_code_action_commands_for(&eligible)
+    })?;
     let repair_actions = eligible_commands
         .iter()
         .filter(|(_, command, _)| command == COPY_AGENT_REPAIR_COMMAND)
@@ -6356,7 +6360,9 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
         "the repair start leads the agent loop"
     );
 
-    let eligible_hover = seam_hover_markdown_for(&eligible)?;
+    let eligible_hover = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        seam_hover_markdown_for(&eligible)
+    })?;
     assert!(
         eligible_hover.contains(&format!("- repair (start here): `{expected}`")),
         "{eligible_hover}"
@@ -9581,11 +9587,11 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
         vec![sample_finding()],
     );
     snapshot.classified_seams = vec![seam.clone()];
-    let actions = code_action_response(
-        &code_action_params(vec![seam_diagnostic, finding_diagnostic])?,
-        Some(&snapshot),
-        &vscode_client_features()?,
-    );
+    let params = code_action_params(vec![seam_diagnostic, finding_diagnostic])?;
+    let client = vscode_client_features()?;
+    let actions = super::actions::test_premise::with_pinned_premise(Vec::new(), || {
+        code_action_response(&params, Some(&snapshot), &client)
+    });
 
     let commands = code_action_commands(&actions)?;
     assert_eq!(
@@ -18667,6 +18673,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -23135,6 +23142,7 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
                     && reason.contains("`ripr check --root .`")
+                    && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
                     && reason.contains("`ripr repair <id> --root .` for Rust")
                     && !reason.contains("ripr pilot")
@@ -28651,7 +28659,15 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
             ));
         }
 
-        // hover responds — content or an honest status payload.
+        // hover on the saved-state diagnostic answers with its evidence.
+        let evidence_character = saved_items
+            .iter()
+            .find(|item| {
+                item.get("source").and_then(serde_json::Value::as_str) == Some("ripr")
+                    && item["range"]["start"]["line"].as_u64() == Some(1)
+            })
+            .and_then(|item| item["range"]["start"]["character"].as_u64())
+            .ok_or_else(|| format!("line 1 diagnostic carried no start character: {re_served}"))?;
         write_lsp_message(
             &mut client_write,
             serde_json::json!({
@@ -28660,7 +28676,7 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
                 "method": "textDocument/hover",
                 "params": {
                     "textDocument": { "uri": text_uri },
-                    "position": { "line": 1, "character": 4 }
+                    "position": { "line": 1, "character": evidence_character }
                 }
             }),
         )
@@ -28671,7 +28687,34 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
             .as_str()
             .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
         if hover_value.is_empty() {
-            return Err("hover must answer with content or an honest status".to_string());
+            return Err("hover on the saved-state diagnostic must carry its evidence".to_string());
+        }
+
+        // Paired control (#17338): the `if` keyword sits before the
+        // diagnostic's range on the same analyzed line, so it has no
+        // evidence; the server answers null rather than the generic
+        // "ripr estimates static RIPR exposure" pointer.
+        if evidence_character > 4 {
+            write_lsp_message(
+                &mut client_write,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": next_id,
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": { "uri": text_uri },
+                        "position": { "line": 1, "character": 4 }
+                    }
+                }),
+            )
+            .await?;
+            let quiet = read_lsp_response(&mut client_read, next_id).await?;
+            next_id += 1;
+            if !quiet["result"].is_null() {
+                return Err(format!(
+                    "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
+                ));
+            }
         }
 
         // Explicit refresh: the full scope runs the deferred seam inventory
@@ -37503,6 +37546,7 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,

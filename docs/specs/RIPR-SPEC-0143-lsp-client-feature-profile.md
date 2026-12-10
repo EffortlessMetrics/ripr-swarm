@@ -81,10 +81,19 @@ profile fields.
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
-  root gap ledger and root `.git/HEAD` watchers register as a
+  root gap ledger and `.git/HEAD` watchers, plus `.git/reftable/tables.list`
+  in a primary reftable checkout, register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
-  metacharacters), and are re-registered on every root transition. The same
+  metacharacters), and are re-registered on every root transition. If the
+  initial Git format probe is inconclusive, each ordinary analysis attempt
+  can retry it. The primary stack has its own registration ID. If the client
+  rejects that registration, the ordinary watchers stay installed and the next
+  analysis attempts the missing registration again. Root transitions release
+  the registrations the client accepted. A stack
+  event refreshes when the active HEAD name or commit or the effective analysis
+  base changes, or when that identity cannot be read. Other diagnostic inputs
+  in the same notification retain their own refresh rules. The same
   registration carries a change watcher for analyzed source files and a
   delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
   the bytes the committed snapshot consumed (deleted, renamed away, or

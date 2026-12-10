@@ -88,7 +88,7 @@ fn absent_changed_file_markdown_keeps_markup_inert() {
         "absent_changed_files": ["src/@octocat/`tick`.rs"]
     });
     let mut lines = Vec::new();
-    push_analysis_scope_summary(&mut lines, Some(&scope));
+    push_analysis_scope_summary(&mut lines, Some(&scope), None);
     let rendered = lines.join("\n");
     assert!(
         rendered.contains(&format!(
@@ -116,7 +116,7 @@ fn parser_declined_files_markdown_names_the_limitation_and_stays_inert() {
         "parser_declined_files": ["src/@octocat/`deep`.rs", "src/b.rs"]
     });
     let mut lines = Vec::new();
-    push_analysis_scope_summary(&mut lines, Some(&scope));
+    push_analysis_scope_summary(&mut lines, Some(&scope), None);
     let rendered = lines.join("\n");
     assert!(
         rendered.contains(&format!(
@@ -136,7 +136,7 @@ fn parser_declined_files_markdown_names_the_limitation_and_stays_inert() {
         let mut scope = scope.clone();
         scope["parser_declined_files"] = empty;
         none.clear();
-        push_analysis_scope_summary(&mut none, Some(&scope));
+        push_analysis_scope_summary(&mut none, Some(&scope), None);
         assert!(
             !none.join("\n").contains("parser_declined_files"),
             "{none:?}"
@@ -2146,8 +2146,14 @@ fn review_comments_markdown_fails_closed_when_source_location_is_missing() {
         "suppressed": []
     });
 
-    let rendered =
-        render_review_comments_markdown_value(Path::new("."), "main", "HEAD", &Mode::Draft, &value);
+    let rendered = render_review_comments_markdown_value(
+        Path::new("."),
+        "main",
+        "HEAD",
+        &Mode::Draft,
+        &value,
+        false,
+    );
 
     assert!(rendered.contains("`seam:unknown` @ `unknown:unknown`"));
     assert!(rendered.contains("state: `unknown`"));
@@ -2383,15 +2389,23 @@ fn typescript_review_verify_uses_the_confined_package_root() -> Result<(), Strin
         .map_err(|err| err.to_string())?;
     let raw = "npx --no-install vitest run test/price.test.ts";
     let nested = "(cd -- './web/price app' && npx --no-install vitest run test/price.test.ts)";
-    for (package, expected) in [
-        ("web/price app", Some(nested)),
-        (".", Some(raw)),
-        ("web/missing", None),
-        ("../outside", None),
-        ("linked", None),
-    ] {
+    // #16581: JavaScript records carry the same package root and confinement.
+    for (language, (package, expected)) in
+        ["typescript", "javascript"]
+            .into_iter()
+            .flat_map(|language| {
+                [
+                    ("web/price app", Some(nested)),
+                    (".", Some(raw)),
+                    ("web/missing", None),
+                    ("../outside", None),
+                    ("linked", None),
+                ]
+                .map(move |case| (language, case))
+            })
+    {
         let mut record = eligible_gap_record_json("gap:ts", "dedupe:ts");
-        record["language"] = json!("typescript");
+        record["language"] = json!(language);
         record["typescript_package_root"] = json!(package);
         record["verification_commands"] = json!([raw]);
         let records = crate::output::gap_decision_ledger::parse_gap_records_json(
