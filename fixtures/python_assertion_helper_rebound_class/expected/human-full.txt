@@ -49,12 +49,6 @@ Evidence
 
 Weakness
   - A strong Python oracle reaches `record_write`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
-
-Repair placement
-  suggested file: tests/test_stats.py
-  suggested test: test_writes
-  pytest node: tests/test_stats.py::test_writes
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_assertion_helper_rebound_class/input && python -m pytest tests/test_stats.py::test_writes) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_assertion_helper_rebound_class/input --diff <cwd>/fixtures/python_assertion_helper_rebound_class/diff.patch --mode fast probe:src_stats.py:python_preview:1fd9a5f2

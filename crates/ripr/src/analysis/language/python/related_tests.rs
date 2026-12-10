@@ -4350,6 +4350,12 @@ fn test_calls_method_on_bound_receiver(
 ) -> bool {
     owner_class_locals(test, owner, class)
         .iter()
+        // A class name the test module binds again (`Stats = Other` after the
+        // import) may construct another class at run time (#18806 review).
+        .filter(|local| {
+            let root = local.split('.').next().unwrap_or(local);
+            !test.constant_rebinding.module_rebinds(root)
+        })
         .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, method))
         || !instance_bound_receivers(test, owner, class, method).is_empty()
 }
