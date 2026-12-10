@@ -1,0 +1,75 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_const_branch_reader_transitive_limit/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+NOTE ./src/lib.rs:4
+  id: probe:src_lib.rs:static_unknown:d155b675
+
+Changed
+  before: const MAX_ITEMS: usize = 3;
+  after:  const MAX_ITEMS: usize = 4;
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+  owner:  src/lib.rs::count
+
+Static exposure
+  static_unknown (note, confidence 0.20)
+
+Evidence
+  - reach no: No static test path found for the changed owner
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
+  - local flow reaches unknown sink (line 4) — ripr could not classify where the changed value ends up; propagation confidence is limited
+
+Weakness
+  - No relevant oracle was detected
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+  - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
+    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
+
+Static limitation
+  rust_integration_public_api_path_unresolved — An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
+  Next: Call the changed owner directly from a test if tests can name it; if it is a private helper reached only through the public API, ripr cannot trace that edge, so it stays unresolved even when the public-API assertion is exact.
+
+Where to look
+  For example, the test `rejects_too_many_items` (tests/req.rs:4) calls `parse`, an entry point that may lead here. Inspect it to judge whether this change is observed.
+
+Limitation detail
+  last established edge: test `rejects_too_many_items` (tests/req.rs:4) -> entry `parse`
+  first unresolved edge: entry `parse` -> owner `count` through a transitive Rust helper path
+  analyzer route: analysis/rust-public-api-transitive-reach
+  non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
+
+Next step
+  Tests cannot close this static-analysis limitation: ripr cannot trace entry `parse` -> owner `count` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_const_branch_reader_transitive_limit/input --diff <cwd>/fixtures/rust_const_branch_reader_transitive_limit/diff.patch --mode fast probe:src_lib.rs:static_unknown:d155b675
+  ripr context --root <cwd>/fixtures/rust_const_branch_reader_transitive_limit/input --diff <cwd>/fixtures/rust_const_branch_reader_transitive_limit/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:d155b675
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed Rust file(s), 1 changed expression(s), and
+  0 statically linked related test(s). This is not a coverage assessment. A test may already
+  exercise these changes through macros, helper-call chains, or integration tests that ripr's static
+  model does not yet trace; if none does, add co-located tests that observe the changed behavior.

@@ -2064,6 +2064,15 @@ fn needs_no_static_path_limit(finding: &Finding) -> bool {
         && finding.static_limit_kind.is_none()
 }
 
+/// #19011: a `static_unknown` finding with no related test and no limit yet.
+/// Its reach stage reads no test path, the same unresolved negative a
+/// `no_static_path` finding has, so a transitive witness names the limit.
+fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::StaticUnknown
+        && finding.related_tests.is_empty()
+        && finding.static_limit_kind.is_none()
+}
+
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
 /// related test shares the owner's file, module or a name token (an
@@ -2134,6 +2143,19 @@ fn apply_rust_no_static_path_limit(
         {
             apply_rust_macro_reach_limit(finding, &owner, &witness);
             unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, &owner);
+        }
+        return;
+    }
+    if needs_static_unknown_reach_limit(finding) {
+        // #19011: a `static_unknown` change with no related test, such as a
+        // changed `const` read by a branch condition, names the test a
+        // name-only call chain reaches its owner from. The class stays.
+        if let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file)
+            && let Some(witness) = transitive_reach
+                .transitive_witness(&owner_name)
+                .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
+        {
+            apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         }
         return;
     }

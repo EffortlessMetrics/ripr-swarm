@@ -8,6 +8,7 @@ Created: 2026-06-15
 
 Linked issues:
 
+- [#19011](https://github.com/EffortlessMetrics/ripr-swarm/issues/19011) - a `static_unknown` const change with no related test names its transitive test path.
 - [#11719](https://github.com/EffortlessMetrics/ripr-swarm/issues/11719) - trait-dispatch ambiguity limit for a helper called from `impl Trait for X { fn fmt }` (semver `display::pad`).
 - dtolnay/semver dogfood: `pub(crate) matches_greater` reached only via `VersionReq::matches`
   (pub → pub(crate) helper chain) — ripr returned bare `no_static_path` with empty stop_reasons,
@@ -129,6 +130,17 @@ all proximity-only; RIPR-SPEC-0117 states the rule. The class stays
 #10127 extends it to `reachable_unrevealed` findings, but only when a witness test lives in a different workspace package than the owner (a cross-crate wrapper). A witness counts only when its package (attributed through the discovered manifests, so a declared `[lib] path` root is not misread as foreign) directly declares the owner's package as a dependency, the path-dependency graph is complete, and that package defines no other function of the owner's name. Same-package, unrelated, transitive-dependent, unattributable and shadowing witnesses keep the existing reading. The class stays `reachable_unrevealed`; the finding gains the named limit. One exception (#14968, RIPR-SPEC-0094): a finding that reads `reachable_unrevealed` only because every related test asserts nothing but dropped literal-only assertions keeps the `weakly_exposed` admission it had with that credit.
 
 #11481 extends it to `infection_unknown` findings with `weak` reach whose related tests are all proximity-only or related only by an owner-named test (`owner_named_test`, which never has to call the owner). A private helper reached only through a public entry (the `numeric_identifier` -> `Version::from_str` -> `Version::parse` shape) now names the same limit. The class stays `infection_unknown`; reach stays `weak`; the witness is a candidate path, not a related test. No witness leaves the finding unchanged. RIPR-SPEC-0117 ("`infection_unknown` with an owner-named test") states the admission rule. `weakly_exposed` with only `owner_named_test` is deliberately not limited (decided under #11481: its credited weak assertion is a real gap the repo-wide witness cannot replace), and a mixed set holding a non-proximity relation stays unlimited. Known limit: the witness walk is name-only, so a same-named function in another module can name the limit (advisory only).
+
+#19011 extends it to `static_unknown` findings with no related test and no
+limit yet: a change the probe layer cannot map to a change type, such as a
+changed `const` whose reader is a branch condition
+(`const MAX_COMPARATORS: usize = 32;` in dtolnay/semver's `version_req`).
+Such a finding used to read a bare unknown that named no test. The bounded
+walk (and past it the deep walk) from the owner now names the witness test,
+its entry and the owner, so the user has a path to inspect. The class stays
+`static_unknown`, nothing is related and no credit is added; the finding no
+longer carries a canonical gap, as for every other witnessed limit. Fixture:
+`fixtures/rust_const_branch_reader_transitive_limit/`.
 
 For a weak-reach `infection_unknown` finding, the human digest labels the transitive witness's limitation description **Analyzer limit**. Direct-call and unwitnessed findings keep their existing guidance.
 
