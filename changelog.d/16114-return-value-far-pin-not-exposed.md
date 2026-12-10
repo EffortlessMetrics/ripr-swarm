@@ -1,0 +1,8 @@
+<!-- section: Fixed -->
+- Rust: a returned comparison changed from `>` to `>=` no longer reads
+  `exposed` when the only exact whole-return assertion is on a far input
+  (`assert_eq!(gate(100), true)`) and the boundary inputs are called without
+  an oracle, or asserted only on a same-named sibling owner. The
+  `return_value` finding now pairs like its `predicate` twin and reads
+  `weakly_exposed`; a test that asserts both sides of the edge stays
+  `exposed` (#16114).
