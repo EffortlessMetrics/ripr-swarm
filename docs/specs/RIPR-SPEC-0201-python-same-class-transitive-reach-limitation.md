@@ -147,7 +147,11 @@ relates through that dunder (#13776, example 7):
    or not. A plain or annotated assignment target (`self.output` in
    `self.output = self.limit`) is a store, not a read; an augmented target
    (`self.count += 1`) reads. A changed line that only stores names no
-   attribute and leaves the order as it was. The keyword-argument preference
+   attribute and leaves the order as it was. A changed line that is a piece
+   of a longer statement (its code ends with `,` outside its own brackets, or
+   it closes a bracket it did not open, as in the keyword line
+   `width=self.width,` of a call) or that starts with `return`, `yield`,
+   `assert` or `raise` stores nothing, so all its attributes read. The keyword-argument preference
    (#15292) applies inside each group and never moves a helper row that names
    no such attribute ahead of one that does (#18375). No row gains or loses a
    relation or an oracle. Consumers that take the first

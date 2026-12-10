@@ -3454,7 +3454,8 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// `self.output: int = ...`, `self.a, self.b = ...`) is a store, not a read
 /// (#18375 review); an augmented target (`self.count += 1`) reads the
 /// attribute first and stays. A line that only stores gives no names, so it
-/// leaves the row order as it was.
+/// leaves the row order as it was. A continuation line of a longer statement
+/// stores nothing as far as this line shows, so all its attributes read.
 fn self_attribute_names(line: &str) -> Vec<String> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let targets_end = assignment_targets_end(line);
@@ -3518,7 +3519,12 @@ fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usi
     }
     match targets_end {
         Some(end) => index < end,
-        None => rest.starts_with(':') && starts_statement && !line.trim_end().ends_with(':'),
+        None => {
+            rest.starts_with(':')
+                && starts_statement
+                && !line.trim_end().ends_with(':')
+                && !ends_like_statement_piece(line)
+        }
     }
 }
 
@@ -3526,8 +3532,26 @@ fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usi
 /// string (not `==`, `!=`, `<=`, `>=`, `:=` or an augmented `+=`), which
 /// ends the assignment targets of the line; `None` when the line assigns
 /// nothing.
+///
+/// A line that cannot be told from a piece of a longer statement is read as
+/// assigning nothing, so its attributes stay reads: one whose code ends with
+/// `,` outside its own brackets or closes a bracket it did not open (a
+/// continuation line of a call
+/// such as `width=self.width, indent=self.indent,`, where `=` binds a
+/// keyword argument), and one that starts with `return`, `yield`, `assert`
+/// or `raise` (`return self.a, lambda v=1: v`).
 fn assignment_targets_end(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
+    let first_word = line
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    if matches!(first_word, Some("return" | "yield" | "assert" | "raise")) {
+        return None;
+    }
+    if ends_like_statement_piece(line) {
+        return None;
+    }
     let mut end = None;
     scan_line_code(line, |offset, byte, depth| {
         if byte == b'=' && depth == 0 {
@@ -3542,6 +3566,24 @@ fn assignment_targets_end(line: &str) -> Option<usize> {
         true
     });
     end
+}
+
+/// Whether the code of `line` ends with a `,` outside any bracket the line
+/// opened, or closes a bracket it did not open: a piece of a statement that
+/// spans lines, not the start of one (`self.out = call(a,` starts one).
+fn ends_like_statement_piece(line: &str) -> bool {
+    let mut ends_with_open_comma = false;
+    let mut closes_unopened_bracket = false;
+    scan_line_code(line, |_, byte, depth| {
+        if !byte.is_ascii_whitespace() {
+            ends_with_open_comma = byte == b',' && depth == 0;
+        }
+        if depth == 0 && matches!(byte, b')' | b']' | b'}') {
+            closes_unopened_bracket = true;
+        }
+        true
+    });
+    closes_unopened_bracket || ends_with_open_comma
 }
 
 /// Visits each byte of `line` outside string literals, up to a `#` comment,

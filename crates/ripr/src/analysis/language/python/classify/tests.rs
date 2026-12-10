@@ -8085,6 +8085,33 @@ fn self_attribute_names_skips_store_targets_and_keeps_reads() {
 }
 
 #[test]
+fn self_attribute_names_reads_attributes_on_continuation_lines() {
+    let names = |line: &str| super::self_attribute_names(line);
+    // Keyword arguments on a continuation line of a call are not targets.
+    assert_eq!(
+        names("    width=self.width, indent=self.indent,"),
+        vec!["width".to_string(), "indent".to_string()]
+    );
+    assert_eq!(names("    self.b, key=1,"), vec!["b".to_string()]);
+    assert_eq!(names("    self.b, key=1)"), vec!["b".to_string()]);
+    assert_eq!(
+        names("    self.k: self.v,  # entry"),
+        vec!["k".to_string(), "v".to_string()]
+    );
+    assert_eq!(names("return self.a, lambda v=1: v"), vec!["a".to_string()]);
+    // Controls: a whole assignment statement still stores its targets.
+    assert_eq!(names("self.a, self.b = self.c, 1"), vec!["c".to_string()]);
+    assert_eq!(
+        names("self.out = call(self.limit,"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("self.out = call(self.limit)  # note,"),
+        vec!["limit".to_string()]
+    );
+}
+
+#[test]
 fn text_names_identifier_matches_whole_identifiers_only() {
     assert!(super::text_names_identifier(
         "t.max_table_width = 5",
