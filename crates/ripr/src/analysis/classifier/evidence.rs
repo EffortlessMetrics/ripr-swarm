@@ -3104,8 +3104,16 @@ impl ClassifiedProbeEvidence {
         self.reach = stage(
             StageState::Yes,
             format!(
-                "`{}` calls `{}`, which returns the changed binding `{}`: {}",
-                detail.test, detail.owner, detail.binding, call
+                "`{}` calls `{}`, which returns the changed binding `{}`{}: {}",
+                detail.test,
+                detail.owner,
+                detail.binding,
+                if detail.tuple_element {
+                    " as a tuple element"
+                } else {
+                    ""
+                },
+                call
             ),
         );
         self.infect = stage(

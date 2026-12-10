@@ -51,25 +51,11 @@ Updated:
 ## Pending — typescript_array_is_array_guard_skipped_input (5)
 
 Reason:
-RIPR-SPEC-0246: unentered guard and catch-arm notes use static wording instead of claiming the line never runs (#17342)
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
 
 Command:
 `cargo xtask goldens bless typescript_array_is_array_guard_skipped_input --reason "..."`
 
 Updated:
 - `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`
-
-## Pending — typescript_array_is_array_guard_skipped_input (6)
-
-Reason:
-RIPR-SPEC-0246: unentered guard note says no related test input is statically seen to enter the guard instead of saying no related test reaches the changed line (#17342)
-
-Command:
-`cargo xtask goldens bless typescript_array_is_array_guard_skipped_input --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
 - `expected/human-full.txt`
