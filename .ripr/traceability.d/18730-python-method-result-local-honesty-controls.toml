@@ -6,6 +6,7 @@ fixtures = [
   "fixtures/python_method_result_local_nested_tuple_alias_weak",
   "fixtures/python_method_result_local_tuple_rebind_weak",
   "fixtures/python_method_result_local_unchanged_key_weak",
+  "fixtures/python_method_result_local_copied_dict_exposed",
 ]
 
 [[extend]]
@@ -15,4 +16,5 @@ fixtures = [
   "fixtures/python_method_result_local_nested_tuple_alias_weak",
   "fixtures/python_method_result_local_tuple_rebind_weak",
   "fixtures/python_method_result_local_unchanged_key_weak",
+  "fixtures/python_method_result_local_copied_dict_exposed",
 ]
