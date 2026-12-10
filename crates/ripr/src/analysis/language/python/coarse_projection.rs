@@ -437,10 +437,32 @@ fn is_whole_value(line: &str, display: &Display) -> bool {
     }
 }
 
+/// [`display_edit_once`], also reading a bare tuple return (`return a, b`
+/// to `return b, a`) as the parenthesised display it evaluates to.
+fn display_edit(old: &str, new: &str) -> (bool, bool) {
+    let shape = display_edit_once(old, new);
+    if shape != (false, false) {
+        return shape;
+    }
+    match (parenthesize_return(old), parenthesize_return(new)) {
+        (Some(old), Some(new)) => display_edit_once(&old, &new),
+        _ => shape,
+    }
+}
+
+/// `return <value>` / `yield <value>` with the value in parentheses, so a
+/// top-level comma there becomes a tuple display.
+fn parenthesize_return(line: &str) -> Option<String> {
+    ["return ", "yield "].iter().find_map(|keyword| {
+        line.strip_prefix(keyword)
+            .map(|value| format!("{keyword}({})", value.trim()))
+    })
+}
+
 /// `(reorder_only, multiplicity_only)`: whether the edit only rearranges
 /// (or, for the second, also repeats or drops) top-level elements of one
 /// list/tuple/set display, leaving everything else on the line as it was.
-fn display_edit(old: &str, new: &str) -> (bool, bool) {
+fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
     let prefix: usize = old
         .chars()
         .zip(new.chars())

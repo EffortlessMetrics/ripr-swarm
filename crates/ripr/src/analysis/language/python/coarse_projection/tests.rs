@@ -438,3 +438,24 @@ fn reordering_elements_that_run_code_is_not_a_reorder() {
         assert!(EditShape::of(Some(old), new).reorder_only, "{old} -> {new}");
     }
 }
+
+#[test]
+fn a_bare_tuple_return_is_a_display() {
+    let reorder = EditShape::of(Some("return a, b"), "return b, a");
+    assert!(reorder.reorder_only && reorder.multiplicity_only);
+    assert!(coarse_with("assert sorted(f(1)) == [1, 2]", reorder));
+    assert!(EditShape::of(Some("yield n, 1"), "yield 1, n").reorder_only);
+    // Controls: a value edit, an operand swap, a reorder nested in one
+    // element and code-running elements are not reorders.
+    for (old, new) in [
+        ("return a, b", "return a, c"),
+        ("return a - b", "return b - a"),
+        ("return [a, b][:1], c", "return [b, a][:1], c"),
+        ("return g(), h()", "return h(), g()"),
+    ] {
+        assert!(
+            !EditShape::of(Some(old), new).reorder_only,
+            "{old} -> {new}"
+        );
+    }
+}

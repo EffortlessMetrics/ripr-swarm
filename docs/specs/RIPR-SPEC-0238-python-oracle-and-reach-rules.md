@@ -2030,6 +2030,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     (optionally under `sorted`, `list`, `tuple`, `set` or `frozenset`); a
     display inside a slice, call, method call or assignment (`[a, b][:1]`,
     `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of the value.
+    A bare tuple return (`return a, b` to `return b, a`) is read as the
+    tuple display it evaluates to.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
     no code of its own (no call, `await`, `yield`, `:=` or f-string field):
@@ -2042,8 +2044,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     and `sorted(.., key=..)`, stay `weakly_exposed` under the older
     opaque-wrapper rule for every edit, not because of this one. Known
     gaps, unchanged from before and still read `exposed` for an edit the
-    wrapper hides: an unparenthesised tuple return (`return a, b` to `return
-    b, a`), a character reorder inside one string under `set(..)`, and a
+    wrapper hides: a character reorder inside one string under `set(..)`, and a
     conditional permutation (`return [a, b] if c else [b, a]`); and, for
     whitespace, an edge literal that is parenthesised, followed by a
     comment, repeated, inside an f-string, `%` format, implicit

@@ -179,10 +179,14 @@ fn partial_or_lossy_consumers_do_not_claim_a_walked_boundary() -> Result<(), Str
         let test =
             format!("from src.steps import countdown\n\ndef test_steps():\n    {assertion}\n");
         let finding = classify_test_source(DOWN, &test)?;
-        if !finding
+        // A lossy consumer either leaves the boundary unresolved or, when the
+        // assertion reads the result through a coarse projection such as a
+        // literal slice (rule 30, #17968), withdraws exact credit outright.
+        let unresolved = finding
             .evidence
             .iter()
-            .any(|line| line.starts_with("boundary_activation_unresolved: "))
+            .any(|line| line.starts_with("boundary_activation_unresolved: "));
+        if !(unresolved || finding.class != ExposureClass::Exposed)
             || finding
                 .activation
                 .observed_values
