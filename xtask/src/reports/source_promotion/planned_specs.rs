@@ -5,7 +5,7 @@ use crate::command::PLANNED_SPEC_COMPARISON;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-type Family = BTreeMap<String, Vec<toml::Value>>;
+pub(super) type Family = BTreeMap<String, Vec<toml::Value>>;
 const FIRST: usize = 391;
 const LAST: usize = 406;
 
@@ -34,7 +34,12 @@ pub(super) fn compare(args: &[String]) -> Result<(), String> {
 }
 
 /// Renders one family's comparison line and whether it needs controller review.
-fn family_status(id: &str, expected: &Family, actual: &Family, inventory: bool) -> (String, bool) {
+pub(super) fn family_status(
+    id: &str,
+    expected: &Family,
+    actual: &Family,
+    inventory: bool,
+) -> (String, bool) {
     let docs = expected
         .keys()
         .filter(|p| p.starts_with("docs/specs/"))
@@ -73,7 +78,7 @@ fn family_status(id: &str, expected: &Family, actual: &Family, inventory: bool) 
     }
 }
 
-fn inventory(repo: &Path, sha: &str) -> Result<BTreeMap<String, Family>, String> {
+pub(super) fn inventory(repo: &Path, sha: &str) -> Result<BTreeMap<String, Family>, String> {
     validate_sha("comparison input", "commit", sha)?;
     if !git(repo, &["rev-parse", "--show-prefix"])?
         .trim()

@@ -631,6 +631,8 @@ a planning comparison of main heads cannot select a release candidate.
 # [READ-ONLY] From the reviewed swarm checkout. Both objects may be in one clone.
 cargo xtask source-promotion compare-planned-specs inventory \
   "$SWARM_ROOT" "$SWARM_PARENT" "$SOURCE_ROOT" "$SOURCE_PARENT"
+# Integrated phase only, once the reviewed integration commit exists.
+INTEGRATED_COMMIT="${INTEGRATED_COMMIT:?set to the reviewed integration commit SHA from the resolution manifest}"
 cargo xtask source-promotion compare-planned-specs integrated \
   "$SWARM_ROOT" "$SWARM_PARENT" "$SOURCE_ROOT" "$INTEGRATED_COMMIT"
 ```
