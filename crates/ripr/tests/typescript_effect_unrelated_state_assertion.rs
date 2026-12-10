@@ -296,7 +296,8 @@ fn an_inherited_or_ambiguous_method_keeps_the_side_channel_reading() -> Result<(
 fn a_spy_call_record_keeps_the_side_channel_reading() -> Result<(), String> {
     // #18323 review: a spy's recorded calls are written by the call it wraps
     // (`console.log`), which no name path of `spy` follows.
-    let old = "export function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let old =
+        "export function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
     let new = old.replace("  console.log('x');\n", "  ;\n");
     for observed in ["spy.mock.calls.length", "spy.mock.calls[0].length"] {
         let test = format!(
