@@ -152,6 +152,9 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
+        || finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
