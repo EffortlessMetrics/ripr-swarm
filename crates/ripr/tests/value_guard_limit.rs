@@ -189,6 +189,22 @@ fn trap_tally_twin_not_credited_note_names_value_guard_not_standard_macro() -> R
     Ok(())
 }
 
+/// #7044: a guard that returns only at the expected value names that, and
+/// does not claim to spare the expected value.
+#[test]
+fn equal_expected_guard_note_says_it_returns_only_at_the_expected_value() -> Result<(), String> {
+    let body = "if weight(2) == 18 { return; }\n        assert_eq!(weight(2), 18);";
+    let finding = finding_on_line_two(body)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{body}");
+    let reason = not_credited_reason(&finding)?;
+    assert!(
+        reason.contains("returns only at the value the assertion expects")
+            && !reason.contains("spares"),
+        "{reason}"
+    );
+    Ok(())
+}
+
 /// trap-steps-early-return twin (#6541, #6687).
 #[test]
 fn trap_steps_twin_not_credited_note_names_guarded_return_not_standard_macro() -> Result<(), String>
@@ -213,6 +229,7 @@ fn trap_twins_human_why_line_does_not_blame_standard_macro() -> Result<(), Strin
     for body in [
         "if weight(2) > 1000 { return; }\n        assert_eq!(weight(2), 18);",
         "if weight(2) < 1000 { return; }\n        assert_eq!(weight(2), 18);",
+        "if weight(2) == 18 { return; }\n        assert_eq!(weight(2), 18);",
     ] {
         let repo = TempRepo::create(&source(body))?;
         let output = check_workspace(CheckInput {

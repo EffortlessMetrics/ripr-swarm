@@ -7276,6 +7276,28 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         "{taken}"
     );
     assert!(described("if weight(4) > 1000 { return; }").contains("spares the value"));
+    // Negative and underscored literals read the same; `assert_ne!` and a
+    // non-literal expected value stay out of the rule.
+    let negative = refusal("if weight(4) == -3 { return; }\nassert_eq!(weight(4), -3);");
+    assert!(negative.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    let underscored = refusal("if weight(4) == 1_2 { return; }\nassert_eq!(weight(4), 12);");
+    assert!(underscored.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    for (guard, pin) in [
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_ne!(weight(4), 12);",
+        ),
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_eq!(weight(4), TWELVE);",
+        ),
+    ] {
+        let found = refusal(&format!("{guard}\n{pin}"));
+        assert!(
+            found.is_none_or(|refusal| refusal.value_guard_subject().is_none()),
+            "{guard} {pin}"
+        );
+    }
     // The guard reads the call the assertion compares, against a literal.
     let found = refusal("if weight(4) > 1000 { return; }\nassert_eq!(weight(4), TWELVE);");
     assert!(found.is_some_and(|refusal| refusal.value_guard_subject().is_none()));
