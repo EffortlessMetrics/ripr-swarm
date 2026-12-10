@@ -3881,6 +3881,7 @@ tests = [
   "crates/ripr/src/config.rs::tests::inherited_language_policy_omits_only_uncompiled_languages",
   "crates/ripr/tests/inherited_config_reduced_build.rs::inherited_policy_keeps_rust_analysis_and_discloses_uncompiled_preview",
   "crates/ripr/tests/inherited_config_reduced_build.rs::direct_policy_still_names_the_missing_feature",
+  "crates/ripr/tests/inherited_config_reduced_build.rs::list_less_policy_names_detected_python_the_build_cannot_read",
   "xtask/src/reports/pr_evidence.rs::tests::repository_language_policy_admits_real_mixed_language_change",
   "crates/ripr-contract/src/analysis/source_kind.rs::tests::ts_js_extension_authority_classifies_exactly_the_routed_surface",
   "crates/ripr-contract/src/analysis/source_kind/tests.rs::ts_js_extension_authority_classifies_exactly_the_routed_surface",
