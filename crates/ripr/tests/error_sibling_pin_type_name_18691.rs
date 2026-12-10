@@ -230,3 +230,21 @@ fn readings_without_a_sibling_pin_also_match_across_type_names() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn an_exact_pin_at_the_changed_exit_keeps_its_return_value_credit() -> Result<(), String> {
+    // Positive control: an exact pin of the changed `Code(..)` exit names the
+    // changed variant, so the qualifier rule must not withhold its credit.
+    for name in NAMES {
+        let assertion = format!("assert_eq!(pay(2000), Err({name}::Code(7)));");
+        let found = changed_line_readings(name, &assertion)?;
+        assert!(
+            found
+                .iter()
+                .filter(|(family, _)| family == "return_value")
+                .all(|(_, class)| class == "exposed" || class == "weakly_exposed"),
+            "{name}: `{assertion}` pins the changed exit: {found:?}"
+        );
+    }
+    Ok(())
+}

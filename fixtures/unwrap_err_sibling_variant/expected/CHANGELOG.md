@@ -735,3 +735,4 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt` (added for the #18691 honesty-corpus case)
