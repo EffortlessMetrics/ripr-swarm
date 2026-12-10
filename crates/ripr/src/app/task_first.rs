@@ -4857,13 +4857,23 @@ pub(crate) struct ContinueCandidate {
 struct EligibleAttempt {
     attempt_id: String,
     seam_id: String,
-    packet_path: Option<String>,
+    manifest: Box<RepairAttemptManifest>,
 }
 
 /// The `file:line` the retained packet names for `seam_id`, if any.
-fn retained_packet_location(root: &Path, packet_path: &str, seam_id: &str) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(packet_path)).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+/// The packet is read through the store's verified, bounded artifact reader.
+fn retained_packet_location(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    seam_id: &str,
+) -> Option<String> {
+    let bytes = crate::app::repair_attempt::read_attempt_artifact_by_role(
+        root,
+        manifest,
+        "agent_packet",
+        crate::app::repair_attempt::ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT,
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let packet = value.get("packets")?.as_array()?.iter().find(|packet| {
         packet.get("seam_id").and_then(serde_json::Value::as_str) == Some(seam_id)
     })?;
@@ -4928,8 +4938,7 @@ impl ContinueTally {
                     self.eligible.push(EligibleAttempt {
                         attempt_id: manifest.repair_attempt_id.as_str().to_string(),
                         seam_id: manifest.seam_id.clone(),
-                        packet_path: find_manifest_artifact_by_role(manifest, "agent_packet")
-                            .map(|artifact| artifact.path.clone()),
+                        manifest: Box::new(manifest.clone()),
                     });
                 }
             }
@@ -5053,10 +5062,7 @@ pub(crate) fn select_continue_attempt(
         let candidates = eligible
             .into_iter()
             .map(|attempt| ContinueCandidate {
-                location: attempt
-                    .packet_path
-                    .as_deref()
-                    .and_then(|path| retained_packet_location(root, path, &attempt.seam_id)),
+                location: retained_packet_location(root, &attempt.manifest, &attempt.seam_id),
                 attempt_id: attempt.attempt_id,
                 seam_id: attempt.seam_id,
             })

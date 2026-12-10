@@ -1025,8 +1025,13 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
 /// location said plainly.
 fn continue_candidate_subject(candidate: &crate::app::task_first::ContinueCandidate) -> String {
     match &candidate.location {
-        Some(location) => format!("repairs {location}"),
-        None => format!("seam {}; changed location not retained", candidate.seam_id),
+        // Repository-derived text: escape control and bidi characters once so
+        // the stderr line and the JSON label agree.
+        Some(location) => format!("repairs {}", crate::terminal_text::single_line(location)),
+        None => format!(
+            "seam {}; changed location not retained",
+            crate::terminal_text::single_line(&candidate.seam_id)
+        ),
     }
 }
 
