@@ -1,6 +1,7 @@
 //! A changed literal fallback in os.environ.get is observable only when the
 //! test establishes that the key is absent. A write of that key masks it.
 
+use super::admission::dotted_name;
 use super::approx_band::parse_expression;
 use super::fixtures::fixture_injects_parameter;
 use super::module_constants::ModuleBindingFacts;
@@ -8,7 +9,7 @@ use super::module_value::keep_unshadowed;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind, owner_module_callees};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, test_body};
-use super::{PythonFramework, PythonOwner, expr_full_name};
+use super::{PythonFramework, PythonOwner};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 
@@ -65,7 +66,7 @@ fn returned_lookup(line: &str) -> Option<ReturnedLookup> {
     let [key, default] = call.args.as_slice() else {
         return None;
     };
-    if !call.keywords.is_empty() || expr_full_name(&call.func)?.as_str() != "os.environ.get" {
+    if !call.keywords.is_empty() || dotted_name(&call.func)?.as_str() != "os.environ.get" {
         return None;
     }
     Some(ReturnedLookup {
@@ -174,7 +175,7 @@ fn row_distinguishes(
         return None;
     };
     let (key, value) = match (
-        expr_full_name(&setup.func)?.as_str(),
+        dotted_name(&setup.func)?.as_str(),
         setup.args.as_slice(),
         setup.keywords.as_slice(),
     ) {
@@ -203,7 +204,7 @@ fn row_distinguishes(
         (Expr::Call(call), literal) | (literal, Expr::Call(call)) => (call, string(literal)?),
         _ => return None,
     };
-    let callee = expr_full_name(&call.func)?;
+    let callee = dotted_name(&call.func)?;
     if !call.args.is_empty()
         || !call.keywords.is_empty()
         || !keep_unshadowed(test, owner_module_callees(test, owner)).contains(&callee)
@@ -336,6 +337,19 @@ mod tests {
             ),
             ("monkeypatch", delete, "assert config() == 'unrelated'", ""),
             ("monkeypatch", delete, "assert config()", ""),
+            ("monkeypatch", delete, "assert config()() == 'old'", ""),
+            (
+                "monkeypatch",
+                "monkeypatch.setenv()('APP_KEY', 'real')",
+                "assert config() == 'real'",
+                "",
+            ),
+            (
+                "monkeypatch",
+                "monkeypatch.setenv('APP_KEY', '\\x00')",
+                "assert config() == '\\x00'",
+                "",
+            ),
             (
                 "monkeypatch",
                 delete,

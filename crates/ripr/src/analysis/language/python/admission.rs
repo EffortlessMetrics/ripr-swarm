@@ -1141,7 +1141,7 @@ fn binding_roots(target: &Expr, out: &mut Vec<String>) {
 /// A plain dotted name. Unlike `expr_full_name`, a call inside the chain
 /// (`type(self)._check`) yields `None`: the call's result, not the callee's
 /// name, decides what runs.
-fn dotted_name(expr: &Expr) -> Option<String> {
+pub(super) fn dotted_name(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name(name) => Some(name.id.to_string()),
         Expr::Attribute(attribute) => dotted_name(attribute.value.as_ref())
