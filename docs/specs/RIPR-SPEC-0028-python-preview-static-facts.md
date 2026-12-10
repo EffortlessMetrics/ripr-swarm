@@ -2300,7 +2300,7 @@ not followed. The receiver must be one bare name that is not a parameter of
 the caller, that the caller's body does not bind, that no other top-level
 import, `def` or `class` of the file binds, and that no module-level
 statement may rebind; a longer dotted receiver (`pkg.matrix.helper(`) makes
-no edge. The calls are a persisted per-file fact (file-fact schema 40).
+no edge. The calls are a persisted per-file fact.
 Pinned by `python_module_qualified_helper_caller` and
 `python_module_qualified_helper_param_receiver`.
 
