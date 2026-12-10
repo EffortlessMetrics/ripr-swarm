@@ -89,7 +89,7 @@ and `confirmed_by_family` for over-credit, wrong-target, invalid-command and
 limitation-promotion judgments (#3564). Each confirmed family has its own
 proposal; a case can confirm more than one family. The original over-credit
 filename and fields remain available. Additional files are named
-`<case-slug>.<family>.proposal.json`. A wrong target or invalid command
+`<case-slug>~<family>.proposal.json`. A wrong target or invalid command
 requires the corresponding independently agreed axis to be true. A
 `should_limit` case confirms a promoted limitation when the adjudicators
 agree on an over-credit or false actionable claim. Imprecise wording alone

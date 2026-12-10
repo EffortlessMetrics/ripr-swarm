@@ -270,7 +270,9 @@ fn derive_staging(report: &Value) -> Result<StagedFeedback, String> {
             let file_name = if family == FailureFamily::OverCredit {
                 format!("{slug}.proposal.json")
             } else {
-                format!("{slug}.{name}.proposal.json")
+                // A case slug may contain dots. The slugger never emits '~',
+                // so a family proposal cannot overwrite another case's legacy file.
+                format!("{slug}~{name}.proposal.json")
             };
             files.push((
                 file_name.clone(),
