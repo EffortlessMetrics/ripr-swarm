@@ -733,6 +733,13 @@ struct PythonOwner {
     /// response model; an unannotated handler keeps its credit.
     #[serde(default)]
     route_dict_annotation: bool,
+    /// A class-method owner decorated with a pydantic validator whose
+    /// decorator resolves to a `pydantic` import and whose class derives,
+    /// within its own module, from `pydantic.BaseModel`
+    /// (`decorator_guidance.rs`, #18099). Building the model then runs it.
+    /// `false` for every lookalike, which keeps construction reach closed.
+    #[serde(default)]
+    pydantic_validator: bool,
 }
 
 /// One declared parameter of a Python function owner.

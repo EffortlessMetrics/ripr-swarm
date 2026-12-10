@@ -708,6 +708,7 @@ fn owner_from_function(
         route_returns_body,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        pydantic_validator: false,
     }
 }
 
@@ -846,6 +847,7 @@ fn owner_from_class(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        pydantic_validator: false,
     }
 }
 
@@ -895,6 +897,7 @@ pub(super) fn module_owner(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        pydantic_validator: false,
     }
 }
 

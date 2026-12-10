@@ -62,6 +62,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        pydantic_validator: false,
     }
 }
 

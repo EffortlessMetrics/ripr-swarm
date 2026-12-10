@@ -779,6 +779,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
+    super::decorator_guidance::mark_pydantic_validators(source, &module.body, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
         source,
         &module.body,

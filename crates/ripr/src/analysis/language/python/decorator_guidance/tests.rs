@@ -1,4 +1,7 @@
 use super::*;
+use crate::analysis::language::python::source_facts::parse_module_result;
+use rustpython_parser::ast::Mod;
+use std::path::Path;
 
 fn owner(decorators: &[&str], class_path: &str) -> PythonOwner {
     let mut owner = super::super::static_limits::tests::owner_with(decorators, Vec::new());
@@ -6,32 +9,76 @@ fn owner(decorators: &[&str], class_path: &str) -> PythonOwner {
     owner
 }
 
+/// Runs the marker over `source` for one owner of class `class` decorated
+/// with `decorators`, and returns its flag.
+fn marked(source: &str, decorators: &[&str], class: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<m>"), source) else {
+        return false;
+    };
+    let mut owners = vec![owner(decorators, class)];
+    mark_pydantic_validators(source, &module.body, &mut owners);
+    owners[0].pydantic_validator
+}
+
+const MODEL: &str = "from pydantic import BaseModel, field_validator\n\n\nclass Food(BaseModel):\n    description: str = \"\"\n\n    @field_validator(\"description\", mode=\"before\")\n    def none_to_empty(cls, v):\n        return \"\" if v is None else v\n";
+
 #[test]
-fn validator_methods_get_construction_advice() {
-    for decorator in [
-        "field_validator",
-        "pydantic.model_validator",
-        "validator",
-        "root_validator",
-    ] {
-        let validator = owner(&["classmethod", decorator], "Food");
-        assert_eq!(
-            model_validator_class(&validator),
-            Some("Food"),
-            "{decorator}"
-        );
-        assert_eq!(
-            decorator_guidance(decorator, &validator),
-            Some(crate::domain::PYTHON_MODEL_VALIDATOR_LIMIT),
-            "{decorator}"
-        );
-    }
+fn pydantic_validator_on_a_model_is_marked() {
+    assert!(marked(MODEL, &["field_validator"], "Food"));
+    let qualified = "import pydantic\n\n\nclass Food(pydantic.BaseModel):\n    @pydantic.model_validator(mode=\"after\")\n    def check(self):\n        return self\n";
+    assert!(marked(qualified, &["pydantic.model_validator"], "Food"));
+    let local_base = MODEL.replace(
+        "class Food(BaseModel)",
+        "class Base(BaseModel):\n    pass\n\n\nclass Food(Base)",
+    );
+    assert!(marked(&local_base, &["field_validator"], "Food"));
+    let v1 = MODEL.replace("from pydantic import", "from pydantic.v1 import");
+    assert!(marked(&v1, &["field_validator"], "Food"));
 }
 
 #[test]
-fn module_level_validator_name_is_not_a_model_validator() {
+fn lookalike_validators_are_not_marked() {
+    // A local identity decorator spelled like pydantic's runs nothing at
+    // construction (review of #18590).
+    let local = "def field_validator(f):\n    return f\n\n\nclass Plain:\n    @field_validator\n    def check(self):\n        return 1\n";
+    assert!(!marked(local, &["field_validator"], "Plain"));
+    let shadowed = format!("{MODEL}\n\ndef field_validator(f):\n    return f\n");
+    assert!(!marked(&shadowed, &["field_validator"], "Food"));
+    let foreign = MODEL.replace("from pydantic import", "from myvalidators import");
+    assert!(!marked(&foreign, &["field_validator"], "Food"));
+    let aliased = MODEL.replace("field_validator\n", "field_validator as field_validator\n");
+    assert!(!marked(&aliased, &["field_validator"], "Food"));
+    assert!(!marked(MODEL, &["foreign.field_validator"], "Food"));
+}
+
+#[test]
+fn validator_on_a_class_that_is_not_a_model_is_not_marked() {
+    let plain = MODEL.replace("class Food(BaseModel)", "class Food(object)");
+    assert!(!marked(&plain, &["field_validator"], "Food"));
+    let imported_base = MODEL.replace("class Food(BaseModel)", "class Food(SharedBase)");
+    assert!(!marked(&imported_base, &["field_validator"], "Food"));
+    let nested = owner(&["field_validator"], "Outer.Food");
+    assert!(!nested.pydantic_validator);
+    assert!(!marked(MODEL, &["field_validator"], "Outer.Food"));
+}
+
+#[test]
+fn marked_validator_gets_construction_advice() {
+    let mut validator = owner(&["classmethod", "field_validator"], "Food");
+    validator.pydantic_validator = true;
+    assert_eq!(model_validator_class(&validator), Some("Food"));
+    assert_eq!(
+        decorator_guidance("field_validator", &validator),
+        Some(crate::domain::PYTHON_MODEL_VALIDATOR_LIMIT)
+    );
+}
+
+#[test]
+fn unmarked_validator_name_keeps_the_generic_advice() {
+    let lookalike = owner(&["field_validator"], "Plain");
+    assert_eq!(model_validator_class(&lookalike), None);
+    assert_eq!(decorator_guidance("field_validator", &lookalike), None);
     let function = owner(&["validator"], "");
-    assert_eq!(model_validator_class(&function), None);
     assert_eq!(decorator_guidance("validator", &function), None);
 }
 

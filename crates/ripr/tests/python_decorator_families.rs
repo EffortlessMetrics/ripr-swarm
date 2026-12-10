@@ -136,6 +136,33 @@ fn pydantic_validator_is_reached_by_model_construction_with_its_own_next_step() 
 }
 
 #[test]
+fn lookalike_validator_is_not_reached_by_construction() -> Result<(), String> {
+    // Control: a local identity decorator spelled like pydantic's on a plain
+    // class never runs at construction, so building the class is no reach and
+    // the model advice does not apply.
+    let schemas = "def field_validator(f):\n    return f\n\n\nclass Plain:\n    @field_validator\n    def check(self):\n        return 2\n";
+    let tests =
+        "from app.schemas import Plain\n\n\ndef test_plain():\n    assert Plain() is not None\n";
+    let diff = one_line_diff("app/schemas.py", 8, "        return 1", "        return 2");
+    let root = workspace(
+        "lookalike",
+        &[
+            ("app/schemas.py", schemas),
+            ("tests/test_schemas.py", tests),
+            ("change.diff", &diff),
+        ],
+    )?;
+    let out = check(&root)?;
+    if out.contains("reach yes") || out.contains("Next: Build the model") {
+        return Err(format!(
+            "lookalike validator was credited as a model validator:\n{out}"
+        ));
+    }
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn permission_decorated_view_names_a_request_test() -> Result<(), String> {
     let views = "from flask import Flask\nfrom app.auth import admins_only\n\napp = Flask(__name__)\n\n\n@app.route(\"/flags\")\n@admins_only\ndef flags():\n    return {\"count\": 4}\n";
     let auth = "def admins_only(fn):\n    return fn\n";

@@ -1356,11 +1356,16 @@ values defined in RIPR-SPEC-0026:
   `from django import template` or to `Library()` from
   `from django.template import Library`, because they return the function
   unchanged (#18099). A pydantic validator (`field_validator`,
-  `model_validator`, `validator`, `root_validator` on a class method) keeps the
-  limit, is reached by a test that builds its model (`Model(...)` or a
-  validating class method such as `Model.model_validate(...)`) as
-  `constructor_call` reach evidence, and names the model-construction next
-  step; a view or permission decorator (`login_required`, `*_required`,
+  `model_validator`, `validator`, `root_validator` on a method of a top-level
+  class, the decorator bound once by an unaliased `from pydantic import` /
+  `from pydantic.v1 import` or spelled `pydantic.<name>` after `import
+  pydantic`, and the class deriving from pydantic's `BaseModel` directly or
+  through at most four same-module classes) keeps the limit, is reached by a
+  test that builds that exact model (`Model(...)` or a validating class method
+  such as `Model.model_validate(...)`) as `constructor_call` reach evidence,
+  and names the model-construction next step; a lookalike decorator or a
+  model of unestablished ancestry gets neither, and construction of a subclass
+  that inherits the validator is not yet read as reach; a view or permission decorator (`login_required`, `*_required`,
   `require_*`, `csrf_exempt`, `authorize`, `admins_only` and similar) keeps the
   limit and names a request-client next step instead of calling the
   undecorated function)
