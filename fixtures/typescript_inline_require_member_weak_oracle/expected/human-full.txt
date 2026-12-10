@@ -71,7 +71,7 @@ JavaScript preview card (advisory)
   oracle: relational_check (weak)
   missing discriminator: return value == result === null
   suggested assertion shape: Add an exact return-value assertion for the changed output.
-  verify: npx --no-install jest src/__tests__/utils.test.js
+  verify: npx --no-install jest --coverage=false src/__tests__/utils.test.js
   repair packet ready: false
   why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
   repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available

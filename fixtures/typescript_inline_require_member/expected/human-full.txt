@@ -68,7 +68,7 @@ JavaScript preview card (advisory)
   related test: src/__tests__/utils.test.js:5 hasLocalConfig is false with no config
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest src/__tests__/utils.test.js
+  verify: npx --no-install jest --coverage=false src/__tests__/utils.test.js
   repair packet ready: false
   why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
