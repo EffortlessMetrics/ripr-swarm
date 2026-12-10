@@ -12,7 +12,6 @@ use crate::core_error::CoreError;
 use crate::output;
 use crate::output::human::terminal_safe;
 use crate::output::repo_exposure::RepoExposureLimit;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -869,7 +868,7 @@ fn pilot_progress_sink(quiet: bool, machine_format: bool) -> Option<Arc<CliProgr
         return None;
     }
     Some(Arc::new(CliProgressSink::for_stderr(
-        std::io::stderr().is_terminal(),
+        crate::cli::progress::stderr_interactive(),
         ProgressPolicy::STANDARD,
     )))
 }
