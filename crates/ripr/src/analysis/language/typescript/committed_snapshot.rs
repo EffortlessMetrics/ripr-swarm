@@ -592,6 +592,14 @@ fn json_preset_is_unread(preset: Option<&serde_json::Value>) -> bool {
     preset.is_some_and(|value| !value.as_str().is_some_and(is_known_non_relocating_preset))
 }
 
+/// An escaped JSON property name can still decode to `jest`.
+fn manifest_preset_is_unread(text: &str) -> bool {
+    (text.contains("jest") || text.contains("\\u"))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|manifest| {
+            json_preset_is_unread(manifest.get("jest").and_then(|config| config.get("preset")))
+        })
+}
+
 /// JS line terminators: LF, CR, U+2028 and U+2029 (#8895).
 fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
@@ -1056,9 +1064,8 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
             // Vitest reads `update` from its own config only; a
             // `package.json` script may be named `update`.
             || (file_name != "package.json" && mentions_update_key(&text))
-            || (file_name == "package.json" && (passes_config_by_path(&text)
-                || serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|manifest|
-                    json_preset_is_unread(manifest.get("jest").and_then(|jest| jest.get("preset"))))))
+            || (file_name == "package.json"
+                && (passes_config_by_path(&text) || manifest_preset_is_unread(&text)))
             // A Jest/Vitest config that names other configs is not walked.
             || (file_name != "package.json" && delegates_beyond_plain_projects(file_name, &text))
         {

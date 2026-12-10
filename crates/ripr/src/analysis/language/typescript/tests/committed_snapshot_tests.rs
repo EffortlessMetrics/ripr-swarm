@@ -2724,6 +2724,11 @@ fn snapshot_preset_must_be_known_on_the_exported_jest_config() -> Result<(), Str
     let snap = jest_snap(&[("price 1", "140")]);
     for (file, text, expected) in [
         (
+            "package.json",
+            r#"{"\u006aest":{"preset":"custom-project"}}"#,
+            OracleStrength::Medium,
+        ),
+        (
             "jest.config.cjs",
             "Object.assign(exports, {preset:'custom-project'});",
             OracleStrength::Medium,

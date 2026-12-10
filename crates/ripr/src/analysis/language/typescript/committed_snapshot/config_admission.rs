@@ -400,7 +400,9 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
         }
     }
     // Runner JSON configs have no exported expression to follow.
-    if let Ok(serde_json::Value::Object(config)) = serde_json::from_str(text) {
+    if text.trim_start().starts_with('{')
+        && let Ok(serde_json::Value::Object(config)) = serde_json::from_str(text)
+    {
         return jest && json_preset_is_unread(config.get("preset"));
     }
     super::super::parse::parse_on_worker(
