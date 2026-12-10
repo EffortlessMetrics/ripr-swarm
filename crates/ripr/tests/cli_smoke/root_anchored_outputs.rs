@@ -577,19 +577,40 @@ fn policy_artifact_commands_anchor_outputs_to_the_resolved_root() -> Result<(), 
     fixture.run_ok(
         &foreign,
         &[
-            "baseline", "diff", "--root", &root, "--baseline", &baseline, "--current", &gate,
+            "baseline",
+            "diff",
+            "--root",
+            &root,
+            "--baseline",
+            &baseline,
+            "--current",
+            &gate,
         ],
     )?;
     fixture.assert_file("target/ripr/reports/baseline-debt-delta.json")?;
     fixture.assert_file("target/ripr/reports/baseline-debt-delta.md")?;
-    let delta = text(&fixture.root.join("target/ripr/reports/baseline-debt-delta.json"))?;
+    let delta = text(
+        &fixture
+            .root
+            .join("target/ripr/reports/baseline-debt-delta.json"),
+    )?;
 
     // A relative `--out` is root-relative too.
     fixture.run_ok(
         &foreign,
         &[
-            "baseline", "diff", "--root", &root, "--baseline", &baseline, "--current", &gate,
-            "--out", "out/delta.json", "--out-md", "out/delta.md",
+            "baseline",
+            "diff",
+            "--root",
+            &root,
+            "--baseline",
+            &baseline,
+            "--current",
+            &gate,
+            "--out",
+            "out/delta.json",
+            "--out-md",
+            "out/delta.md",
         ],
     )?;
     fixture.assert_file("out/delta.json")?;
@@ -648,7 +669,11 @@ fn policy_artifact_commands_anchor_outputs_to_the_resolved_root() -> Result<(), 
         &foreign,
         &["plus", "--root", &root, "--gap-ledger", &text(&ledger)?],
     )?;
-    assert_eq!(plus.status.code(), Some(2), "plus on a missing ledger exits 2");
+    assert_eq!(
+        plus.status.code(),
+        Some(2),
+        "plus on a missing ledger exits 2"
+    );
     fixture.assert_file("target/ripr/reports/ripr-plus.json")?;
     let plus_stdout = String::from_utf8_lossy(&plus.stdout);
     assert!(
@@ -659,8 +684,12 @@ fn policy_artifact_commands_anchor_outputs_to_the_resolved_root() -> Result<(), 
 
     // From a subdirectory without `--root`, the workspace root is resolved
     // and named on stderr.
-    std::fs::remove_file(fixture.root.join("target/ripr/reports/ripr-zero-status.json"))
-        .map_err(|error| format!("clear zero status: {error}"))?;
+    std::fs::remove_file(
+        fixture
+            .root
+            .join("target/ripr/reports/ripr-zero-status.json"),
+    )
+    .map_err(|error| format!("clear zero status: {error}"))?;
     let from_subdir = fixture.run(&fixture.subdir, &["zero", "status", "--delta", &delta])?;
     let stderr = String::from_utf8_lossy(&from_subdir.stderr);
     assert!(

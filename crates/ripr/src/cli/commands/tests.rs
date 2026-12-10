@@ -1842,7 +1842,8 @@ fn pr_evidence_ledger_requires_identity_and_evidence() {
             "ledger.json",
             "--out-jsonl",
             "ledger.json",
-        ])),
+        ]))
+        .and_then(|options| refuse_pr_ledger_output_naming_input(&options)),
         Err(
             "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                 .to_string()
@@ -1862,7 +1863,8 @@ fn pr_evidence_ledger_requires_identity_and_evidence() {
             "./ledger.json",
             "--out-jsonl",
             "ledger.json",
-        ])),
+        ]))
+        .and_then(|options| refuse_pr_ledger_output_naming_input(&options)),
         Err(
             "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                 .to_string()
@@ -1880,7 +1882,8 @@ fn pr_evidence_ledger_requires_identity_and_evidence() {
             "gap-ledger.json",
             "--out-jsonl",
             "gap-ledger.json",
-        ])),
+        ]))
+        .and_then(|options| refuse_pr_ledger_output_naming_input(&options)),
         Err(
             "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                 .to_string()
