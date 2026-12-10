@@ -645,7 +645,26 @@ mod recent_premise {
         // start's own surface check is asked too (#16645), so a dirty
         // selected test file names its commit instead of a start that
         // refuses.
-        let files = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)?;
+        let mut files = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)?;
+        // #16499: the premise reads the worktree against HEAD, so an
+        // index-only edit to the seam's selected inline target (staged, its
+        // worktree copy back at HEAD) names no file there, yet the start
+        // refuses it (`require_inline_target_at_head` reads the index too).
+        // Ask the same held-target predicate `ripr check` and `ripr pilot`
+        // use. Its hazard (`StagedDiffers`) then withholds both the commit
+        // and the start: a path commit would record the worktree copy and
+        // drop the staged edit.
+        if let Some(held) = crate::app::task_first::held_inline_start_file(
+            root,
+            seam_id,
+            std::slice::from_ref(entry),
+        ) && !files.contains(&held)
+        {
+            files.push(held);
+        }
+        // A held target whose name breaks a line gets the same withheld
+        // start as a dirty premise file of that kind (#16381).
+        let files = crate::app::repair_attempt::refuse_line_break_paths(files)?;
         // #16518: the hazards are read only when a commit would be printed.
         let hazards = if files.is_empty() {
             Vec::new()
@@ -2750,15 +2769,44 @@ fn open_related_test_action(
 ) -> Option<CodeActionOrCommand> {
     // A code action keeps offering the client-side command to a client that
     // advertised neither route (the integration may register it without
-    // advertising it); a showDocument client whose snapshot cannot bind the
-    // server command gets no action.
+    // advertising it). A showDocument client whose snapshot cannot bind the
+    // server command keeps a visible inert action instead of silently
+    // losing the navigation route: the disabled form names the stale
+    // snapshot as the reason and executes nothing.
     let (command_id, action_name, arguments) =
         match related_test_navigation_route(target.clone(), snapshot, client_features) {
             Some(route) => route,
             None if !client_features.show_document => {
                 (OPEN_RELATED_TEST_COMMAND, "open_related_test", target)
             }
-            None => return None,
+            None => {
+                // The inert form is only for clients that advertised
+                // disabled-code-action support; other clients keep the
+                // fail-closed omission, matching the #1892 pattern.
+                if !client_features.code_action_disabled {
+                    return None;
+                }
+                let mut action = CodeAction {
+                    title: OPEN_RELATED_TEST_TITLE.to_string(),
+                    kind: Some(CodeActionKind::new("quickfix.ripr.navigate")),
+                    diagnostics: Some(vec![diagnostic.clone()]),
+                    command: Some(Command {
+                        title: OPEN_RELATED_TEST_TITLE.to_string(),
+                        command: SHOW_RELATED_TEST_COMMAND.to_string(),
+                        arguments: Some(vec![target]),
+                    }),
+                    data: Some(action_data_payload(
+                        "quickfix.ripr.navigate",
+                        "show_related_test",
+                        SHOW_RELATED_TEST_COMMAND,
+                        Some(diagnostic),
+                        snapshot,
+                    )),
+                    ..CodeAction::default()
+                };
+                disable_action_in_place(&mut action, ActionDisabledReason::StaleSnapshot);
+                return Some(CodeActionOrCommand::CodeAction(action));
+            }
         };
     Some(CodeActionOrCommand::CodeAction(CodeAction {
         title: OPEN_RELATED_TEST_TITLE.to_string(),
@@ -2865,6 +2913,7 @@ fn is_delivery_limitation(diagnostic: &Diagnostic) -> bool {
         Some(tower_lsp_server::ls_types::NumberOrString::String(code))
             if code == super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
+                || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_FAILED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE

@@ -12,6 +12,7 @@
   "findings": [
     {
       "id": "probe:shop_src_cart.js:typescript_preview:f1c538a8",
+      "canonical_gap_id": "gap:typescript:typescript_preview:f1c538a8",
       "classification": "no_static_path",
       "severity": "warning",
       "confidence": 0.40,
@@ -146,5 +147,6 @@
       "category": "preview_language_advisory",
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
-  ]
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"shop/src/cart.js","digest":"sha256:a8a38efda4f97398b34fac573ba5714d2cdb63254fbcd36605beaefac23e8cc5"}]}
 }

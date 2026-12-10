@@ -45,7 +45,7 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair,
+    enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -73,6 +73,13 @@ use crate::domain::{
     indefinite_article,
 };
 use std::path::Path;
+
+/// Opening of the `no_static_path` Missing line when no related Python test
+/// was found. It says what ripr could not find, not that no test exists:
+/// real mutation runs kill most changes ripr reads this way (#2379), so the
+/// line asks the user to check existing tests before adding one.
+pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
+    "ripr found no Python test that references ";
 
 #[cfg(test)]
 mod tests;
@@ -181,6 +188,11 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// one unshadowed source and named by no other production source
     /// (`exception_variant::imported_raise_class_sole_site`, #15356).
     pub(super) imported_raise_class_sole_site: bool,
+    /// The changed line raises a class its module imports plainly, and the
+    /// workspace scan found that class bound once in one unshadowed source by
+    /// a class statement over builtin exceptions, never an alias of a builtin
+    /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
+    pub(super) imported_raise_class_distinct: bool,
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
@@ -387,6 +399,21 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
+    // changed to `return x * 3` returns `0` both ways on every call, so the
+    // edit has no behavior delta and no test could notice it.
+    if let Some(old) = old_line_text
+        && !no_behavior.new_line_in_multiline_string
+        && super::constant_arithmetic::changed_expression_is_equivalent(
+            old,
+            line_text,
+            line,
+            owner,
+            owner_source,
+        )
+    {
+        return None;
+    }
     classify_change_for_owner_with_value_origins(
         ChangeSite {
             file,
@@ -966,7 +993,7 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
-    let alignment = classify_sink_alignment_prepared(
+    let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,
         old_line_text,
@@ -1341,6 +1368,32 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            // A changed numeric literal inside arithmetic over stable
+            // parameters (#16973) differs only for inputs the two
+            // expressions evaluate differently.
+            .or_else(|| {
+                super::constant_arithmetic::python_constant_arithmetic_evidence(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        })
+        // The rows read only direct owner calls: a helper, the owner passed
+        // as a value, or another call may reach it with an input no row
+        // shows, so either gate holds only when every path is a direct call
+        // (#16973 review). Checked last: it scans the run's tests.
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            )
         });
 
     // A changed relational predicate (`qty > on_hand` -> `qty >= on_hand`) only
@@ -1647,6 +1700,7 @@ fn classify_change_for_owner_inner<'a>(
                         owner_source,
                         &related_candidates,
                         &focus,
+                        no_behavior.imported_raise_class_distinct,
                     )
                 })?
             })
@@ -1877,7 +1931,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::No,
             StageState::No,
             vec![format!(
-                "No Python test references {}; add a pytest or unittest test that calls the changed owner.",
+                "{NO_PYTHON_TEST_REFERENCE_PREFIX}{}; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner.",
                 owner.missing_test_reference()
             )],
         )
@@ -2865,6 +2919,17 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
+    if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
+        if let Some(boundary) = &boundary {
+            evidence.extend(boundary.headline_observers(
+                &related,
+                &row_alignments,
+                &related_candidates,
+            ));
+        } else {
+            surfaced_alignment.append_headline_observers(&related, &row_alignments, &mut evidence);
+        }
+    }
     if !owner.decorators.is_empty() {
         evidence.push(format!("owner_decorators: {}", owner.decorators.join(", ")));
     }
@@ -3282,7 +3347,7 @@ fn classify_change_for_owner_inner<'a>(
 /// #11069: keep `no_static_path`, but when a test that imports the owner's
 /// package runs commands through a recognised `CliRunner.invoke(...)`, say so
 /// instead of asking for a new test the project may already have. Only
-/// replaces the generic "No Python test references" line; never changes class.
+/// replaces the generic [`NO_PYTHON_TEST_REFERENCE_PREFIX`] line; never changes class.
 fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[PythonTest]) {
     if !(finding.class == ExposureClass::NoStaticPath
         && finding.related_tests.is_empty()
@@ -3296,7 +3361,7 @@ fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[P
     let Some(line) = finding
         .missing
         .iter_mut()
-        .find(|line| line.starts_with("No Python test references"))
+        .find(|line| line.starts_with(NO_PYTHON_TEST_REFERENCE_PREFIX))
     else {
         return;
     };

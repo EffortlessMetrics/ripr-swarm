@@ -1557,6 +1557,11 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         findings
             .push("shards: guide help must remain optional and bound to native preparation".into());
     }
+    // A queue group with a failed shard is already red; stopping the sibling at
+    // once lets the hosted stop job cancel the gates and eject the entry.
+    if !shards.contains("      fail-fast: ${{ github.event_name == 'merge_group' }}\n") {
+        findings.push("shards: queue runs must stop the sibling shard on failure".to_owned());
+    }
     if !shards.contains("        shard: [1, 2]\n") {
         findings.push("shards: the matrix must stay shards 1 to 2".to_owned());
     }
@@ -1799,7 +1804,14 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
             SHARDED_TEST_COMMAND,
             "cargo nextest run --workspace --profile ci",
         ),
-        ("fail-fast: false", "continue-on-error: true"),
+        (
+            "fail-fast: ${{ github.event_name == 'merge_group' }}",
+            "continue-on-error: true",
+        ),
+        (
+            "fail-fast: ${{ github.event_name == 'merge_group' }}",
+            "fail-fast: false",
+        ),
         ("shard: [1, 2]", "shard: [1]"),
         ("-- verify-test-shards", "-- other-command"),
         ("            --require-native-list-supervision \\\n", ""),
@@ -2459,7 +2471,7 @@ fn failed_group_stop_violations(routed: &str) -> Vec<String> {
             continue;
         };
         let expected_if = format!(
-            "    if: github.event_name == 'merge_group' && needs.{lane}.result == 'failure'\n"
+            "    if: ${{{{ !cancelled() && github.event_name == 'merge_group' && needs.{lane}.result == 'failure' }}}}\n"
         );
         for required in [
             format!("    needs: [{lane}]\n"),
@@ -2498,15 +2510,26 @@ fn failed_group_stop_violations(routed: &str) -> Vec<String> {
 #[test]
 fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert_eq!(failed_group_stop_violations(ROUTED), Vec::<String>::new());
-    let gate_if =
-        "    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'\n";
+    let gate_if = "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}\n";
     for (from, to) in [
+        // No explicit status function means GitHub implicitly checks success().
+        (
+            gate_if,
+            "    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'\n",
+        ),
+        (
+            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}\n",
+            "    if: github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure'\n",
+        ),
         // Admission or manual diagnostics would lose their complete outcome.
-        (gate_if, "    if: needs.rust-github.result == 'failure'\n"),
+        (
+            gate_if,
+            "    if: ${{ !cancelled() && needs.rust-github.result == 'failure' }}\n",
+        ),
         // A lane that has not failed must never be stopped.
         (
             gate_if,
-            "    if: github.event_name == 'merge_group' && needs.rust-github.result != 'success'\n",
+            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result != 'success' }}\n",
         ),
         // The stop job must not run candidate code with a write token.
         (

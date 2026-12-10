@@ -283,21 +283,33 @@ const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
     AnalysisLimitationKind::RequestedScopeExcluded,
 ];
 
+/// Fails to compile when an ordinal has no slot in
+/// `ALL_ANALYSIS_LIMITATION_KINDS`, so a new kind cannot take the next
+/// ordinal without joining the list.
+const fn listed_limitation_ordinal(ordinal: usize) -> usize {
+    assert!(ordinal < ALL_ANALYSIS_LIMITATION_KINDS.len());
+    ordinal
+}
+
 fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
     match kind {
-        AnalysisLimitationKind::CombinedHunkUnsupported => 0,
-        AnalysisLimitationKind::UnresolvedConflictMarkers => 1,
-        AnalysisLimitationKind::MalformedDiff => 2,
-        AnalysisLimitationKind::DiffScopeOversized => 3,
-        AnalysisLimitationKind::LanguageAdapterUnavailable => 4,
-        AnalysisLimitationKind::LanguageScopeUnsupported => 5,
-        AnalysisLimitationKind::ChangedFileAbsentFromWorktree => 6,
-        AnalysisLimitationKind::ProducerTimeout => 7,
-        AnalysisLimitationKind::ProducerFailure => 8,
-        AnalysisLimitationKind::EolOnlyChurn => 9,
-        AnalysisLimitationKind::VerificationOnlyChange => 10,
-        AnalysisLimitationKind::UnevaluatedCondition => 11,
-        AnalysisLimitationKind::RequestedScopeExcluded => 12,
+        AnalysisLimitationKind::CombinedHunkUnsupported => const { listed_limitation_ordinal(0) },
+        AnalysisLimitationKind::UnresolvedConflictMarkers => const { listed_limitation_ordinal(1) },
+        AnalysisLimitationKind::MalformedDiff => const { listed_limitation_ordinal(2) },
+        AnalysisLimitationKind::DiffScopeOversized => const { listed_limitation_ordinal(3) },
+        AnalysisLimitationKind::LanguageAdapterUnavailable => {
+            const { listed_limitation_ordinal(4) }
+        }
+        AnalysisLimitationKind::LanguageScopeUnsupported => const { listed_limitation_ordinal(5) },
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree => {
+            const { listed_limitation_ordinal(6) }
+        }
+        AnalysisLimitationKind::ProducerTimeout => const { listed_limitation_ordinal(7) },
+        AnalysisLimitationKind::ProducerFailure => const { listed_limitation_ordinal(8) },
+        AnalysisLimitationKind::EolOnlyChurn => const { listed_limitation_ordinal(9) },
+        AnalysisLimitationKind::VerificationOnlyChange => const { listed_limitation_ordinal(10) },
+        AnalysisLimitationKind::UnevaluatedCondition => const { listed_limitation_ordinal(11) },
+        AnalysisLimitationKind::RequestedScopeExcluded => const { listed_limitation_ordinal(12) },
     }
 }
 
@@ -393,33 +405,21 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
         assert_eq!(stage.as_str(), expected);
     }
 
-    let recoveries = [
-        (AnalysisRecoveryKind::NarrowDiff, "narrow_diff"),
-        (AnalysisRecoveryKind::UseTwoWayDiff, "use_two_way_diff"),
-        (AnalysisRecoveryKind::ResolveConflicts, "resolve_conflicts"),
-        (AnalysisRecoveryKind::EnableLanguage, "enable_language"),
-        (
-            AnalysisRecoveryKind::IncreaseConfiguredLimit,
-            "increase_configured_limit",
-        ),
-        (AnalysisRecoveryKind::Retry, "retry"),
-        (AnalysisRecoveryKind::InspectFailure, "inspect_failure"),
-        (
-            AnalysisRecoveryKind::DeclareHandwrittenFiles,
-            "declare_handwritten_files",
-        ),
-        (
-            AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
-            "declare_preview_excluded_patterns",
-        ),
-        (
-            AnalysisRecoveryKind::RenameGeneratedMarkedSource,
-            "rename_generated_marked_source",
-        ),
-    ];
-    for (recovery, expected) in recoveries {
-        assert_eq!(recovery.as_str(), expected);
-        assert_eq!(exhaustive_recovery_wire_token(recovery), expected);
+    let recovery_ordinals: Vec<usize> = ALL_ANALYSIS_RECOVERY_KINDS
+        .iter()
+        .copied()
+        .map(analysis_recovery_kind_ordinal)
+        .collect();
+    assert_eq!(
+        recovery_ordinals,
+        (0..ALL_ANALYSIS_RECOVERY_KINDS.len()).collect::<Vec<_>>(),
+        "ALL_ANALYSIS_RECOVERY_KINDS must list every variant once"
+    );
+    let mut producer_recoveries = BTreeSet::new();
+    for recovery in ALL_ANALYSIS_RECOVERY_KINDS {
+        let expected = exhaustive_recovery_wire_token(recovery);
+        assert_eq!(recovery.as_str(), expected, "{recovery:?}");
+        producer_recoveries.insert(expected);
     }
 
     // Every recovery token the producer can emit must be accepted by the
@@ -438,7 +438,6 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
             return Err(format!("analysis_recovery.kind enum repeats {token}"));
         }
     }
-    let producer_recoveries: BTreeSet<&str> = recoveries.iter().map(|(_, token)| *token).collect();
     if producer_recoveries != schema_recoveries {
         return Err(format!(
             "analysis_recovery.kind enum mismatch: producer {producer_recoveries:?}; schema {schema_recoveries:?}"
@@ -447,8 +446,10 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     Ok(())
 }
 
-/// Exhaustive over `AnalysisRecoveryKind`: a new recovery stops this compiling.
-/// Add it here, to the list in the wire-token test above, and to the schema.
+/// Wildcard-free match: a new `AnalysisRecoveryKind` is a compile error
+/// until this test lists its wire token. Then give it the next ordinal below
+/// and add it to `ALL_ANALYSIS_RECOVERY_KINDS`, `RECOVERY_KIND_COUNT` and the
+/// review-comments schema.
 fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
     match kind {
         AnalysisRecoveryKind::NarrowDiff => "narrow_diff",
@@ -461,6 +462,46 @@ fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
         AnalysisRecoveryKind::DeclareHandwrittenFiles => "declare_handwritten_files",
         AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+    }
+}
+
+const RECOVERY_KIND_COUNT: usize = 10;
+
+const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] = [
+    AnalysisRecoveryKind::NarrowDiff,
+    AnalysisRecoveryKind::UseTwoWayDiff,
+    AnalysisRecoveryKind::ResolveConflicts,
+    AnalysisRecoveryKind::EnableLanguage,
+    AnalysisRecoveryKind::IncreaseConfiguredLimit,
+    AnalysisRecoveryKind::Retry,
+    AnalysisRecoveryKind::InspectFailure,
+    AnalysisRecoveryKind::DeclareHandwrittenFiles,
+    AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
+    AnalysisRecoveryKind::RenameGeneratedMarkedSource,
+];
+
+/// Fails to compile when an ordinal has no slot in
+/// `ALL_ANALYSIS_RECOVERY_KINDS`, so a new kind cannot take the next
+/// ordinal without joining the list.
+const fn listed_recovery_ordinal(ordinal: usize) -> usize {
+    assert!(ordinal < ALL_ANALYSIS_RECOVERY_KINDS.len());
+    ordinal
+}
+
+fn analysis_recovery_kind_ordinal(kind: AnalysisRecoveryKind) -> usize {
+    match kind {
+        AnalysisRecoveryKind::NarrowDiff => const { listed_recovery_ordinal(0) },
+        AnalysisRecoveryKind::UseTwoWayDiff => const { listed_recovery_ordinal(1) },
+        AnalysisRecoveryKind::ResolveConflicts => const { listed_recovery_ordinal(2) },
+        AnalysisRecoveryKind::EnableLanguage => const { listed_recovery_ordinal(3) },
+        AnalysisRecoveryKind::IncreaseConfiguredLimit => const { listed_recovery_ordinal(4) },
+        AnalysisRecoveryKind::Retry => const { listed_recovery_ordinal(5) },
+        AnalysisRecoveryKind::InspectFailure => const { listed_recovery_ordinal(6) },
+        AnalysisRecoveryKind::DeclareHandwrittenFiles => const { listed_recovery_ordinal(7) },
+        AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => {
+            const { listed_recovery_ordinal(8) }
+        }
+        AnalysisRecoveryKind::RenameGeneratedMarkedSource => const { listed_recovery_ordinal(9) },
     }
 }
 

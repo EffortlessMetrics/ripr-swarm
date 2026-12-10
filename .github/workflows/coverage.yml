@@ -55,6 +55,22 @@ jobs:
       - name: Pre-build spawned binaries
         run: cargo build -p ripr
 
+      # #16128: run 47615212931 was lost when the instrumented workspace build
+      # drained memory (16 GiB host, 4 GB image swap at 8.8 MB free) with 61 GB
+      # of disk still free. Same bounded headroom as the test shards (#12719):
+      # it adds memory only, relaxes no check, and a setup failure still builds.
+      # The image's active /mnt/swapfile cannot be reused (fallocate: ETXTBSY).
+      - name: Add swap headroom for the coverage build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the coverage build runs without extra headroom (#16128)"
+          fi
+          free -m
+
       - name: Generate coverage
         id: generate-coverage
         env:

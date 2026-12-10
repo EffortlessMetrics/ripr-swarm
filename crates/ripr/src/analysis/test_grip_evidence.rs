@@ -409,6 +409,14 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
     .all(|stage| stage.summary == SEAM_EVIDENCE_INCOMPLETE)
 }
 
+/// Whether `evidence` was withdrawn because a file the pass read changed
+/// before the pass finished (#4292). Like the stand-in, that describes one
+/// run's filesystem timing, not the inputs a cache key names, so a result
+/// holding it is never stored or replayed as a later stable run's answer.
+pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
+    evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
+}
+
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
 /// on this thread until the guard drops, and force the warm even for a stage
 /// below [`WARM_MIN_SEAMS`]. Lets a test drive a cached entry point, which
@@ -612,6 +620,11 @@ pub(crate) struct EvidencePass<'index> {
     /// pass-wide (the memos are shared), so this is the scope of the pass's
     /// stand-ins, not the file whose input caused the panic.
     incomplete_scope: std::sync::Mutex<IncompleteScope>,
+    /// Evidence records this pass has handed out. Review windows compare it
+    /// with what their consumer has observed, so the live-payload trace
+    /// counts records the producer issued rather than the caller's own
+    /// window arithmetic (#4292).
+    issued_evidence: std::sync::atomic::AtomicUsize,
     /// Test-only fault injection: 1 panics before any table is built, 2 panics
     /// after the macro-site scan memo is populated and before the rest.
     #[cfg(test)]
@@ -666,6 +679,7 @@ impl<'index> EvidencePass<'index> {
             pass_filesystem,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
+            issued_evidence: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             inject_warm_panic: std::sync::atomic::AtomicU8::new(
                 THREAD_WARM_PANIC.with(|slot| slot.get()),
@@ -889,6 +903,11 @@ impl<'index> EvidencePass<'index> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn tracked_path_count(&self) -> usize {
+        self.pass_filesystem.tracked_path_count()
+    }
+
     /// Recapture every path admitted during this pass and emit the latency
     /// receipt naming `pass_capture_terminal` granularity (#4292).
     pub(crate) fn finalize_filesystem_currentness(&self) -> bool {
@@ -957,7 +976,16 @@ impl<'index> EvidencePass<'index> {
     /// could not be built. Carries the same cancellation contract as
     /// [`evidence_for_seams`].
     pub(crate) fn evidence_for(&self, seams: &[RepoSeam]) -> Vec<TestGripEvidence> {
-        self.evidence_for_traced(seams, latency_trace_enabled())
+        let evidence = self.evidence_for_traced(seams, latency_trace_enabled());
+        self.issued_evidence
+            .fetch_add(evidence.len(), std::sync::atomic::Ordering::Relaxed);
+        evidence
+    }
+
+    /// Evidence records [`Self::evidence_for`] has returned over this pass.
+    pub(crate) fn issued_evidence(&self) -> usize {
+        self.issued_evidence
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// [`Self::evidence_for`] with explicit per-seam cost collection
@@ -1443,21 +1471,11 @@ fn evidence_for_seam_with_context<'a>(
         .count();
 
     // For a changed match arm: which related tests run the arm through their
-    // one call of the owner, passing the arm's own literal in the argument
-    // the arm's match reads (aligned with `related_tests`). Empty when the arm
-    // is not a plain literal arm of the owner's top-level match on a bare
-    // parameter, so the start withholds.
+    // one call of the owner (aligned with `related_tests`). Empty when
+    // neither reading below can say so, so the start withholds.
     let arm_literal_tests: Vec<bool> = owner_fn
         .filter(|_| seam.kind() == SeamKind::MatchArm)
-        .and_then(|owner| arm_scrutinee_argument(seam, owner).map(|arm| (owner, arm)))
-        .map(|(owner, (parameter, literal))| {
-            related_with_reason
-                .iter()
-                .map(|(indexed, _)| {
-                    test_runs_arm_in_its_one_owner_call(indexed.test, owner, parameter, &literal)
-                })
-                .collect()
-        })
+        .map(|owner| arm_selecting_one_call_tests(seam, owner, &related, context.index))
         .unwrap_or_default();
     if activate.state == StageState::Yes {
         let reaching: Vec<&TestSummary> = related_with_reason
@@ -1548,7 +1566,9 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// A changed match arm under the same gates, and only when a related test
 /// passes the arm's own literal pattern, so the test is known to select the
 /// changed arm rather than a sibling one.
-const MATCH_ARM_START_REASON: &str =
+/// The packet's match-arm assertion template reads this reason to name the
+/// arm only for a started repair (`agent_seam_packets`).
+pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
 
 /// The related tests of one seam, aligned by position: each test's grip, its
@@ -2253,6 +2273,55 @@ fn same_literal_value(left: &str, right: &str) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => true,
     }
+}
+
+/// For each related test, whether it runs the changed match arm through its
+/// one call of `owner`. Empty when the arm cannot be read, so the start
+/// withholds.
+///
+/// A plain literal arm of the owner's whole-body `match` on a bare parameter
+/// is answered by the arm table ([`arm_scrutinee_argument`]): the call must
+/// pass that literal in the parameter. That read is linear in the arm count,
+/// so a generated lookup of thousands of literal arms stays inside the check
+/// budget. Any other arm (a qualified enum variant such as `Tier::Gold =>`,
+/// or a literal arm after an arm the table cannot read) is answered by the
+/// shared arm reading `check` uses
+/// ([`super::classify::repo_seam_arm_direct_selections`]), for a tail
+/// `match` on a named parameter whose result is the owner's return value.
+/// The call must still be the test's one owner call in a shape
+/// [`arm_owner_call_argument`] admits, so the result an assertion reads can
+/// only be that call's.
+fn arm_selecting_one_call_tests(
+    seam: &RepoSeam,
+    owner: &FunctionSummary,
+    related: &[&TestSummary],
+    index: &RustIndex,
+) -> Vec<bool> {
+    if let Some((parameter, literal)) = arm_scrutinee_argument(seam, owner) {
+        return related
+            .iter()
+            .map(|test| test_runs_arm_in_its_one_owner_call(test, owner, parameter, &literal))
+            .collect();
+    }
+    let Some((scrutinee, selections)) = super::classify::repo_seam_arm_direct_selections(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        index,
+    ) else {
+        return Vec::new();
+    };
+    let Some(parameter) = arm_owner_signature(owner)
+        .and_then(|(_, parameters)| parameters.iter().position(|name| *name == scrutinee))
+    else {
+        return Vec::new();
+    };
+    related
+        .iter()
+        .zip(selections)
+        .map(|(test, selects)| selects && arm_owner_call_argument(test, owner, parameter).is_some())
+        .collect()
 }
 
 /// Whether `test` runs the changed arm through its one call of `owner`: the
@@ -5772,7 +5841,7 @@ fn discriminate_evidence(
             // `Weak` — the disagreement this PR exists to remove.
             let branch_withheld = branch_gate_withholds(seam, oracle, test, owner_fn, index);
             let owner_value_masked =
-                owner_value_is_masked(oracle, test, owner_fn, boolean_pin.is_some(), index);
+                owner_value_is_masked(oracle, test, seam, owner_fn, boolean_pin.is_some(), index);
             let graded = if (branch_withheld || owner_value_masked)
                 && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             {
@@ -6361,11 +6430,13 @@ pub(crate) const OWNER_VALUE_MASKED_SEAM_NOTE: &str =
 fn owner_value_is_masked(
     oracle: &OracleFact,
     test: &TestSummary,
+    seam: &RepoSeam,
     owner: Option<&FunctionSummary>,
     boolean_tail: bool,
     index: &RustIndex,
 ) -> bool {
-    let Some(owner) = owner.filter(|_| boolean_tail) else {
+    let Some(owner) = owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner))
+    else {
         return false;
     };
     crate::analysis::classify::owner_field_value_flow(
@@ -6374,7 +6445,253 @@ fn owner_value_is_masked(
         &owner.name,
         None,
         Some(index),
+        &|name| {
+            index.files().get(&test.file).is_some_and(|facts| {
+                crate::analysis::classify::helper_ignores_its_argument(
+                    facts.data().source.as_ref(),
+                    name,
+                )
+            })
+        },
     ) == crate::analysis::classify::OwnerValueFlow::Masked
+}
+
+/// #17066: `seam` is a predicate of `owner`, a `bool` function whose whole
+/// body is one `if` / `else if` / `else` chain, every branch a statement-free
+/// block, and no call, method call, macro or assignment anywhere in the
+/// chain (`if qty > 10 { true } else { false }`,
+/// `if qty > 10 { qty % 2 == 0 } else { false }`). The changed condition then
+/// only selects which side-effect-free branch value is returned, so the
+/// returned value is the one place a test can observe it, as for the
+/// unconditional boolean tail the boundary pin reads.
+///
+/// Read from the owner's own syntax only; any statement, call or macro, a
+/// missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
+/// `x: &mut T`: a channel besides the returned value), a seam that is not one
+/// of the chain's conditions, or, outside the changed condition, any
+/// expression that may panic ([`panic_free_chain_expr`]) answers `false`, and
+/// the seam keeps its existing oracle admission. The gate only lets the
+/// masked reading lower credit; it never raises it.
+fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    if seam.kind() != SeamKind::PredicateBoundary
+        || owner.file != seam.file()
+        || owner.id.0.replace('\\', "/") != seam.owner()
+    {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(&owner.body) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut items = tree.syntax().descendants().filter_map(ast::Fn::cast);
+    let (Some(item), None) = (items.next(), items.next()) else {
+        return false;
+    };
+    if item
+        .name()
+        .is_none_or(|name| name.text() != owner.name.as_str())
+        || item
+            .ret_type()
+            .and_then(|returned| returned.ty())
+            .is_none_or(|ty| ty.syntax().text() != "bool")
+    {
+        return false;
+    }
+    let Some(params) = item.param_list() else {
+        return false;
+    };
+    // Any `mut` in the parameter list (`&mut self`, `x: &mut T`, even a
+    // by-value `mut` binding) refuses: the gate stays on the plain shape.
+    if params
+        .syntax()
+        .descendants_with_tokens()
+        .any(|token| token.kind() == ra_ap_syntax::SyntaxKind::MUT_KW)
+    {
+        return false;
+    }
+    let Some(body) = item.body().and_then(|body| body.stmt_list()) else {
+        return false;
+    };
+    if body.statements().next().is_some() {
+        return false;
+    }
+    let Some(ast::Expr::IfExpr(mut branch)) = body.tail_expr() else {
+        return false;
+    };
+    let effectful = branch.syntax().descendants().any(|node| {
+        ast::CallExpr::can_cast(node.kind())
+            || ast::MethodCallExpr::can_cast(node.kind())
+            || ast::MacroExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+            || ast::AwaitExpr::can_cast(node.kind())
+            || ast::BinExpr::cast(node).is_some_and(|binary| {
+                matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+            })
+    });
+    if effectful {
+        return false;
+    }
+    let value_block = |block: Option<ast::BlockExpr>| {
+        block
+            .and_then(|block| block.stmt_list())
+            .is_some_and(|list| list.statements().next().is_none() && list.tail_expr().is_some())
+    };
+    let chain = branch.clone();
+    let mut conditions = Vec::new();
+    loop {
+        if !value_block(branch.then_branch()) {
+            return false;
+        }
+        conditions.extend(branch.condition());
+        match branch.else_branch() {
+            Some(ast::ElseBranch::IfExpr(next)) => branch = next,
+            Some(ast::ElseBranch::Block(block)) if value_block(Some(block.clone())) => break,
+            _ => return false,
+        }
+    }
+    // The seam is one of the chain's conditions, named by its exact text.
+    let spelled = |text: &str| text.split_whitespace().collect::<String>();
+    let wanted = spelled(seam.expression());
+    let mut changed = conditions
+        .iter()
+        .filter(|condition| spelled(&condition.syntax().text().to_string()) == wanted);
+    let (Some(changed), None) = (changed.next(), changed.next()) else {
+        return false;
+    };
+    // #17276: an operator on a user type can be overloaded and panic, so an
+    // operand must be one the owner's syntax types as primitive.
+    let primitive_params = params
+        .params()
+        .filter_map(|param| {
+            let ast::Pat::IdentPat(pattern) = param.pat()? else {
+                return None;
+            };
+            (pattern.pat().is_none()
+                && pattern.ref_token().is_none()
+                && param.ty().is_some_and(|ty| primitive_type(&ty)))
+            .then(|| pattern.name().map(|name| name.text().to_string()))
+            .flatten()
+        })
+        .collect::<Vec<_>>();
+    // #17066 review: a branch value or later condition that can panic
+    // (`T[i]`, `100 / (q - 10)`, `q - 11`) is a second channel: the mutant
+    // that selects it turns a masked test red. Outside the changed
+    // condition, which runs the same in both versions, only expressions
+    // that cannot panic on primitive operands are admitted.
+    chain
+        .syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .filter(|expr| {
+            !expr
+                .syntax()
+                .ancestors()
+                .any(|ancestor| &ancestor == changed.syntax())
+        })
+        .all(|expr| panic_free_chain_expr(&expr, &primitive_params))
+}
+
+/// Whether `ty` is a primitive scalar or string slice (`u32`, `bool`,
+/// `&str`), or a shared reference to one: a type whose operators cannot be
+/// user-overloaded.
+fn primitive_type(ty: &ra_ap_syntax::ast::Type) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    const PRIMITIVES: [&str; 17] = [
+        "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
+        "i64", "i128", "isize", "f32", "f64",
+    ];
+    match ty {
+        ast::Type::PathType(path) => {
+            PRIMITIVES.contains(&path.syntax().text().to_string().as_str())
+        }
+        ast::Type::RefType(reference) => {
+            reference.mut_token().is_none() && reference.ty().is_some_and(|ty| primitive_type(&ty))
+        }
+        ast::Type::ParenType(inner) => inner.ty().is_some_and(|ty| primitive_type(&ty)),
+        _ => false,
+    }
+}
+
+/// Whether `expr` has a primitive type the owner's syntax establishes: a
+/// literal, a cast, a parameter in `primitive_params`, or `!`, `%` / `/` by a
+/// positive literal, or a parenthesis over one.
+fn primitive_operand(expr: Option<ra_ap_syntax::ast::Expr>, primitive_params: &[String]) -> bool {
+    use ra_ap_syntax::ast::{self, ArithOp, BinaryOp, HasGenericArgs};
+    match expr {
+        Some(ast::Expr::Literal(_) | ast::Expr::CastExpr(_)) => true,
+        Some(ast::Expr::ParenExpr(inner)) => primitive_operand(inner.expr(), primitive_params),
+        Some(ast::Expr::PathExpr(path)) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .filter(|segment| segment.generic_arg_list().is_none())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| {
+                let name = name.text().to_string();
+                primitive_params.contains(&name)
+            }),
+        Some(ast::Expr::PrefixExpr(prefix)) => {
+            prefix.op_kind() == Some(ast::UnaryOp::Not)
+                && primitive_operand(prefix.expr(), primitive_params)
+        }
+        Some(ast::Expr::BinExpr(binary)) => match binary.op_kind() {
+            Some(BinaryOp::CmpOp(_) | BinaryOp::LogicOp(_)) => true,
+            Some(BinaryOp::ArithOp(ArithOp::Rem | ArithOp::Div)) => {
+                primitive_operand(binary.lhs(), primitive_params)
+                    && matches!(binary.rhs(), Some(ast::Expr::Literal(literal)) if positive_decimal(&literal))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `expr`, one node of a [`pure_if_chain_condition`] chain outside its
+/// changed condition, is a shape that cannot panic on primitive operands:
+/// a literal, path, field, cast, parenthesis, block or `if`, `&&` / `||`,
+/// and, over [`primitive_operand`]s only (#17276: a user `PartialEq`,
+/// `PartialOrd`, `Not` or `Rem` can panic), a comparison, `!`, or `%` / `/`
+/// by a positive decimal literal. Indexing, other arithmetic (overflow,
+/// underflow, division by a computed value), unary minus and deref refuse.
+fn panic_free_chain_expr(expr: &ra_ap_syntax::ast::Expr, primitive_params: &[String]) -> bool {
+    use ra_ap_syntax::ast::{self, ArithOp, BinaryOp};
+    match expr {
+        ast::Expr::Literal(_)
+        | ast::Expr::PathExpr(_)
+        | ast::Expr::ParenExpr(_)
+        | ast::Expr::FieldExpr(_)
+        | ast::Expr::CastExpr(_)
+        | ast::Expr::BlockExpr(_)
+        | ast::Expr::IfExpr(_) => true,
+        ast::Expr::PrefixExpr(_) => primitive_operand(Some(expr.clone()), primitive_params),
+        ast::Expr::BinExpr(binary) => match binary.op_kind() {
+            Some(BinaryOp::LogicOp(_)) => true,
+            Some(BinaryOp::CmpOp(_)) => {
+                primitive_operand(binary.lhs(), primitive_params)
+                    && primitive_operand(binary.rhs(), primitive_params)
+            }
+            Some(BinaryOp::ArithOp(ArithOp::Rem | ArithOp::Div)) => {
+                primitive_operand(Some(expr.clone()), primitive_params)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// A decimal integer literal greater than zero (`2`, `1_000u32`).
+fn positive_decimal(literal: &ra_ap_syntax::ast::Literal) -> bool {
+    use ra_ap_syntax::AstNode;
+    let text = literal.syntax().text().to_string();
+    let digits: String = text
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '_')
+        .filter(|ch| *ch != '_')
+        .collect();
+    let rest = text.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '_');
+    (rest.is_empty() || rest.starts_with(['u', 'i']))
+        && digits.parse::<u128>().is_ok_and(|value| value > 0)
 }
 
 fn oracle_discriminates_seam(seam: &RepoSeam, oracle: &super::facts::OracleFact) -> bool {
@@ -7315,8 +7632,14 @@ fn best_oracle(
         // agree when the call misses this branch or masks the owner value.
         let strength = if matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             && (branch_gate_withholds(seam, oracle, test, owner_fn, index)
-                || owner_value_is_masked(oracle, test, owner_fn, boolean_pin.is_some(), index))
-        {
+                || owner_value_is_masked(
+                    oracle,
+                    test,
+                    seam,
+                    owner_fn,
+                    boolean_pin.is_some(),
+                    index,
+                )) {
             OracleStrength::Weak
         } else {
             strength

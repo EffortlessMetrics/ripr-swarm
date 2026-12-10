@@ -33,7 +33,9 @@ use std::path::Path;
 
 mod dependent_test_hosts;
 mod dispatch_target;
-pub(in crate::analysis::classify) use dispatch_target::declared_unrestricted_pub;
+pub(in crate::analysis::classify) use dispatch_target::{
+    declared_unrestricted_pub, path_may_be_alias,
+};
 mod drop_dispatch;
 mod equality_dispatch;
 mod generic_sibling;
@@ -46,6 +48,7 @@ mod path_arg;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
+pub(in crate::analysis::classify) mod tuple_receiver;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
@@ -1906,14 +1909,19 @@ fn find_related_tests_with_candidates<'a>(
             && !property_only_owner_call
             && test_in_owner_package
             && method_entry_hops.iter().any(|entry| {
-                method_entry_uses_plain_receiver(test, &entry.caller.name, &entry.self_type, index)
+                method_entry_uses_plain_receiver(test, entry.caller, &entry.self_type, index)
                     && entry.identity.binds_inherent_entry_type(test, index)
-                    && method_call_resolves_to_impl(
+                    && (method_call_resolves_to_impl(
                         test,
                         &entry.caller.name,
                         &entry.self_type,
                         None,
                     )
+                        // #16976: a receiver built by another associated fn
+                        // of the impl (`Req::parse("3")`, `..unwrap()`) is
+                        // typed by the shared owner-pin receiver reader the
+                        // #9638 method-entry route already uses.
+                        || method_entry_receivers_typed(test, entry.caller, index))
                     && !impl_identity_is_shadowed(
                         test,
                         entry.caller,
@@ -6092,23 +6100,78 @@ fn free_fn_returns_type(index: &RustIndex, name: &str, ty: &str) -> bool {
 }
 
 fn declared_return_names_type(function: &FunctionSummary, index: &RustIndex, ty: &str) -> bool {
+    declared_return_type(function, index, ty).is_some_and(|returned| {
+        let returned = returned.syntax().text().to_string();
+        let returned = returned.trim();
+        returned == "Self" || base_type_name(returned) == ty
+    })
+}
+
+/// A unique free `fn name` whose declared return type is a tuple of `arity`
+/// elements with `ty` at `position` (#17397): `fn bounded<T>(..) ->
+/// (Sender<T>, Receiver<T>)` types `s` in `let (s, _r) = bounded(1);`.
+fn free_fn_returns_tuple_element(
+    index: &RustIndex,
+    name: &str,
+    ty: &str,
+    element: (usize, usize),
+) -> bool {
+    free_fn_tuple_element_type(index, name, element).as_deref() == Some(ty)
+}
+
+/// The unqualified type name at `position` of the `arity`-tuple that the
+/// workspace's only `fn name` declares as its return type. The declaration
+/// checks are [`free_fn_returns_type`]'s: a free function with a body, not
+/// `async`, and no type parameter spelled like the element (`fn f<Sender>()`
+/// returns a type parameter, not the workspace `Sender`). A qualified or
+/// generic-parameter element, a different arity, a second declaration of the
+/// name or no index answer reads `None`.
+pub(in crate::analysis::classify) fn free_fn_tuple_element_type(
+    index: &RustIndex,
+    name: &str,
+    (position, arity): (usize, usize),
+) -> Option<String> {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let functions = index.functions();
+    let mut declarations = index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| functions.get(position));
+    let (Some(function), None) = (declarations.next(), declarations.next()) else {
+        return None;
+    };
+    if function.item.container != FunctionContainer::Free || function.item.has_self_param {
+        return None;
+    }
+    let returned = declared_return_type(function, index, "")?;
+    let element = tuple_receiver::tuple_type_element(&returned, position, arity)?;
+    let element = unqualified_annotation_type_name(&element.syntax().text().to_string())?;
+    declared_return_type(function, index, &element).map(|_| element)
+}
+
+/// The declared return type of an indexed, synchronous function with a body
+/// and no type parameter spelled `ty`; anything unknown fails closed.
+fn declared_return_type(
+    function: &FunctionSummary,
+    index: &RustIndex,
+    ty: &str,
+) -> Option<ast::Type> {
     if !function.item.has_body {
-        return false;
+        return None;
     }
     // Read the declared return type from the parsed signature: a textual
     // `->` search can land on a where-bound (`F: Fn() -> Self`) instead.
-    let Some(parse) = index.source_syntax.parse_fragment(&function.body) else {
-        return false;
-    };
+    let parse = index.source_syntax.parse_fragment(&function.body)?;
     let tree = parse.tree();
     let mut fns = tree.syntax().children().filter_map(ast::Fn::cast);
     let (Some(declared), None) = (fns.next(), fns.next()) else {
-        return false;
+        return None;
     };
     // Indexed bodies start at `fn` and omit qualifiers such as `async`, so
     // read the complete source declaration. Unknown/ambiguous fails closed.
     if super::function_declaration_is_async(function, index) != Some(false) {
-        return false;
+        return None;
     }
     // A type parameter named like the impl type is not that type.
     if ast::HasGenericParams::generic_param_list(&declared).is_some_and(|params| {
@@ -6119,14 +6182,9 @@ fn declared_return_names_type(function: &FunctionSummary, index: &RustIndex, ty:
             _ => false,
         })
     }) {
-        return false;
+        return None;
     }
-    let Some(returned) = declared.ret_type().and_then(|ret| ret.ty()) else {
-        return false;
-    };
-    let returned = returned.syntax().text().to_string();
-    let returned = returned.trim();
-    returned == "Self" || base_type_name(returned) == ty
+    declared.ret_type().and_then(|ret| ret.ty())
 }
 
 /// `Site<T>` -> `Site`: generic arguments never change the nominal head.
@@ -6784,11 +6842,12 @@ fn matching_open(bytes: &[u8], close: usize, open_byte: u8, close_byte: u8) -> O
 /// their final type segment; neither establishes this entry's type identity.
 fn method_entry_uses_plain_receiver(
     test: &TestSummary,
-    method: &str,
+    entry: &FunctionSummary,
     self_type: &str,
     index: &RustIndex,
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+    let method = entry.name.as_str();
     if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, index) {
         return false;
     }
@@ -6811,6 +6870,10 @@ fn method_entry_uses_plain_receiver(
     // descendants, but they must not lend a different receiver's type.
     let mut bindings = BTreeSet::new();
     let mut typed_receivers = BTreeSet::new();
+    // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
+    // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
+    // receiver's own construction, not a UFCS call of the entry.
+    let mut constructor_spans: Vec<std::ops::Range<usize>> = Vec::new();
     let mut lets = 0;
     for binding in statements
         .syntax()
@@ -6838,7 +6901,29 @@ fn method_entry_uses_plain_receiver(
                 Some(ast::Expr::RecordExpr(record)) => record
                     .path()
                     .is_some_and(|path| path.syntax().text().to_string().trim() == self_type),
-                _ => false,
+                Some(initializer) => {
+                    let receiver = name.text().trim_start_matches("r#").to_string();
+                    let constructed =
+                        constructor_initializer_names_type(&initializer, self_type, method)
+                            && super::owner_pin::test_receiver_named_type(
+                                test,
+                                &receiver,
+                                super::owner_pin::OwnerScope::new(
+                                    &entry.name,
+                                    entry.start_line,
+                                    &entry.file,
+                                ),
+                                index,
+                            )
+                            .as_deref()
+                                == Some(self_type);
+                    if constructed {
+                        let range = initializer.syntax().text_range();
+                        constructor_spans.push(range.start().into()..range.end().into());
+                    }
+                    constructed
+                }
+                None => false,
             },
         };
         if plain_type {
@@ -6914,8 +6999,74 @@ fn method_entry_uses_plain_receiver(
     body.match_indices(self_type).all(|(at, _)| {
         let before = body[..at].trim_end();
         let after = body[at + self_type.len()..].trim_start();
-        !before.ends_with("::") && !after.starts_with("::")
+        (!before.ends_with("::") && !after.starts_with("::"))
+            || constructor_spans.iter().any(|span| span.contains(&at))
     })
+}
+
+/// #16976: every call line of the test that names `entry` has its receivers
+/// typed as the entry's impl type by [`super::helper_transfer::receivers_are_entry_type`],
+/// and at least one such line exists.
+fn method_entry_receivers_typed(
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let mut lines = test
+        .calls
+        .iter()
+        .filter(|call| call.name == entry.name)
+        .peekable();
+    lines.peek().is_some()
+        && lines.all(|call| {
+            super::helper_transfer::receivers_are_entry_type(index, test, entry, &call.text)
+        })
+}
+
+/// #16976: whether a receiver `let` initializer is a plain associated-function
+/// call on the entry's own impl type (`Req::parse("3")`), optionally unwrapped
+/// once (`Req::parse("3").unwrap()`, `.expect(..)`). The path must be exactly
+/// `<self_type>::<name>` with a name other than the entry method, so the
+/// initializer cannot be a UFCS call of the entry itself. The receiver's type
+/// is still decided by the shared owner-pin receiver reader; this only admits
+/// the shape, and the reader's answer must name the impl type.
+fn constructor_initializer_names_type(
+    initializer: &ra_ap_syntax::ast::Expr,
+    self_type: &str,
+    method: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasGenericArgs};
+    let call = match initializer {
+        ast::Expr::CallExpr(call) => call.clone(),
+        ast::Expr::MethodCallExpr(unwrap) => {
+            let unwraps = unwrap
+                .name_ref()
+                .is_some_and(|name| name.text() == "unwrap" || name.text() == "expect");
+            match unwrap.receiver() {
+                Some(ast::Expr::CallExpr(call)) if unwraps => call,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let Some(qualifier) = path.qualifier() else {
+        return false;
+    };
+    let Some(segment) = path.segment() else {
+        return false;
+    };
+    qualifier.qualifier().is_none()
+        && qualifier.syntax().text().to_string().trim() == self_type
+        && segment.generic_arg_list().is_none()
+        && segment
+            .name_ref()
+            .is_some_and(|name| name.text().trim_start_matches("r#") != method)
 }
 
 /// Whether a test invokes `method` on a receiver bound to `impl_type`
@@ -7072,6 +7223,10 @@ fn inherent_receiver_call_resolves_with(
     }
     let factory = |ty: &str, name: &str| {
         index.is_some_and(|index| {
+            if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
+                return !test_module_rebinds_free_function(index, test, name)
+                    && free_fn_returns_tuple_element(index, name, impl_type, element);
+            }
             if ty.is_empty() {
                 let head = name;
                 if test_module_rebinds_free_function(index, test, head) {
@@ -8095,6 +8250,12 @@ fn visible_receiver_binding_names_type(
                 })
                 .last();
             if let Some(binding) = binding {
+                // #17397: one element of a flat tuple pattern.
+                if let Some(ast::Pat::TuplePat(pattern)) = binding.pat() {
+                    return tuple_binding_names_type(
+                        &binding, &pattern, name, call, impl_type, factory,
+                    );
+                }
                 let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
                     return false;
                 };
@@ -8130,6 +8291,47 @@ fn visible_receiver_binding_names_type(
         }
     }
     false
+}
+
+/// Whether `name`, bound by one element of the flat tuple pattern of
+/// `binding`, has the owner's type: from the binding's own tuple annotation,
+/// or from a bare free-function initializer whose declared return type is a
+/// tuple with the owner's type at that position (see [`tuple_receiver`]).
+fn tuple_binding_names_type(
+    binding: &ast::LetStmt,
+    pattern: &ast::TuplePat,
+    name: &str,
+    call: &SyntaxNode,
+    impl_type: &str,
+    factory: &dyn Fn(&str, &str) -> bool,
+) -> bool {
+    if binding.let_else().is_some() {
+        return false;
+    }
+    let Some((position, arity)) = tuple_receiver::flat_tuple_position(pattern, name) else {
+        return false;
+    };
+    if let Some(annotation) = binding.ty() {
+        return tuple_receiver::tuple_type_element(&annotation, position, arity).is_some_and(
+            |element| {
+                unqualified_annotation_type_name(&element.syntax().text().to_string()).as_deref()
+                    == Some(impl_type)
+            },
+        );
+    }
+    let Some(head) = binding
+        .initializer()
+        .as_ref()
+        .and_then(tuple_receiver::bare_call_head)
+    else {
+        return false;
+    };
+    !enclosing_fn_binds(call, &head)
+        && !enclosing_module_binds(call, &head)
+        && factory(
+            &tuple_receiver::tuple_element_request(position, arity),
+            &head,
+        )
 }
 
 /// Whether `function` declares a plain parameter `name` whose whole type is

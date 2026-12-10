@@ -533,8 +533,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
     }
     assert_eq!(
         totals,
-        [63, 1, 2],
-        "63 owned-build setups, one source MSRV, two intentional stable controls"
+        [67, 1, 2],
+        "67 owned-build setups, one source MSRV, two intentional stable controls"
     );
     Ok(())
 }
