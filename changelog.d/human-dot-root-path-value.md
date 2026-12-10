@@ -3,4 +3,4 @@
   repository root now prints `typescript_package_root: .` and
   `typescript_workspace_root: .` in `--format human-full` evidence. The
   trailing-period trim used to eat the `.`, leaving an empty value with a
-  trailing space.
+  trailing space (#18912).
