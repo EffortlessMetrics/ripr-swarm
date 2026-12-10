@@ -1389,6 +1389,33 @@ fn origin_rate(verdicts: &Value, origin: &str, key: &str) -> Result<Rate, String
     req_rate(field(by_origin, origin), key, &ctx)
 }
 
+/// The scoreboard can carry a measure observed at a different revision than
+/// the receipt a shortfall line reads (#17363): the row then shows one rate
+/// and the line another, for the same measure. Name the difference instead of
+/// leaving two numbers that look contradictory.
+fn separate_scoreboard_observation(dx: &Value, id: &str, current: &Rate) -> Option<String> {
+    let metric = items(dx, "metrics")
+        .iter()
+        .find(|metric| field(metric, "id").as_str() == Some(id))?;
+    let value = field(metric, "value").as_f64()?;
+    let revision = items(metric, "samples")
+        .first()
+        .and_then(|sample| sample.get("population_provenance"))
+        .and_then(|provenance| provenance.get("revision"))
+        .and_then(Value::as_str)
+        .filter(|revision| !revision.is_empty())?;
+    if percent(value) == current.display_percent() {
+        return None;
+    }
+    Some(format!(
+        "  The scoreboard row for this measure reads {} from a separate observation of the corpus at {}; the counts on this line come from the verdict-corpus receipt ({} of {} over all cases).",
+        percent(value),
+        short(revision, 7),
+        current.numerator,
+        current.denominator
+    ))
+}
+
 fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String> {
     page.line("## Where ripr falls short");
     page.blank();
@@ -1419,6 +1446,14 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         authored_false_actionable.denominator,
         authored_false_actionable.display_percent()
     ));
+    let corpus_false_actionable = req_rate(&r.verdicts, "false_actionable_rate", "verdict-corpus")?;
+    if let Some(note) = separate_scoreboard_observation(
+        &r.dx,
+        "trust.verdict_corpus_false_actionable",
+        &corpus_false_actionable,
+    ) {
+        page.line(note);
+    }
 
     let abstention = origin_rate(&r.verdicts, "upstream", "abstention_rate")?;
     let authored_abstention = origin_rate(&r.verdicts, "authored", "abstention_rate")?;
@@ -2404,6 +2439,44 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    }
+
+    #[test]
+    fn an_separate_scoreboard_observation_is_named_only_when_it_differs() {
+        let dx = |value: f64, revision: &str| {
+            serde_json::json!({"metrics": [{
+                "id": "trust.verdict_corpus_false_actionable",
+                "value": value,
+                "samples": [{"population_provenance": {"revision": revision}}],
+            }]})
+        };
+        let current = Rate {
+            numerator: 0,
+            denominator: 447,
+            rate: 0.0,
+        };
+        let id = "trust.verdict_corpus_false_actionable";
+        let note = separate_scoreboard_observation(&dx(0.1102, "2af3f38a1de7"), id, &current);
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "  The scoreboard row for this measure reads 11.0% from a separate observation of the corpus at 2af3f38; the counts on this line come from the verdict-corpus receipt (0 of 447 over all cases)."
+            )
+        );
+        // The same rate needs no note, and neither does a row without a
+        // recorded observation revision or a measure the scoreboard lacks.
+        assert_eq!(
+            separate_scoreboard_observation(&dx(0.0, "2af3f38a1de7"), id, &current),
+            None
+        );
+        assert_eq!(
+            separate_scoreboard_observation(&dx(0.1102, ""), id, &current),
+            None
+        );
+        assert_eq!(
+            separate_scoreboard_observation(&dx(0.1102, "2af3f38a1de7"), "trust.other", &current),
+            None
+        );
     }
 
     #[test]
