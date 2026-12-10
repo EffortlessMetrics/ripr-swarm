@@ -1960,7 +1960,25 @@ missing evidence says so.
 `mocked_module`, then `missing_import_graph`. `mocked_module` reads the
 mocks of every related test the mock collector selects
 (`mock_paths_from_candidates`), including heuristic-only links. The limit
-is appended to `missing` after the class is chosen. Actionability reads
+is appended to `missing` after the class is chosen.
+
+A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
+replaces a module only for the tests of the file that declares it, and a
+runner setup file's mock reaches every test the config governs (it is
+copied into each governed test's `mocks_in_file`). So an `exposed` finding
+under `mocked_module` is read twice more: once with only the related tests
+whose file mocks nothing, and once with every related test and no mock
+paths. When both read `exposed`, the second reading is the finding, with a
+`typescript_mock_scope:` evidence line naming the deciding unmocked files
+and the mocked ones; otherwise the finding and its limit stand. The
+unmocked tests run every module for real, so a mock in another file cannot
+affect their exposure. The rule only lifts a limit from a finding that is
+already `exposed`: a weak or unknown finding keeps it, because a mocked
+file's test may discriminate in a way static evidence does not see, and
+rule 8 reclassifies to `static_unknown` before this reading. An imported
+helper that calls `vi.mock` / `jest.mock` for the importing test file, a
+`__mocks__` directory the runner applies without a call, and `automock`
+are not read as mocks of the importing file, here or elsewhere. Actionability reads
 `gap_state: static_limitation` before the `already_observed` branch
 (RIPR-SPEC-0087 F10); RIPR-SPEC-0087 orders actionability only and says
 nothing about the class.
@@ -3059,10 +3077,12 @@ keys); do not take the next number.
 33. Same `src/lib.ts` and change, two test files: `tests/a.test.ts`
     has no mock and `expect(price(150)).toBe(130)`; `tests/b.test.ts`
     has the example 31 `jest.mock` and `expect(price(150)).toBe(5)`:
-    `exposed`, `static_limit_kind: mocked_module`, no
-    `typescript_mock_only_observer`, because the unmocked file credits on
-    its own (today `exposed` with it). With only `tests/b.test.ts`: as
-    example 31.
+    `exposed`, no `typescript_mock_only_observer`, because the unmocked
+    file credits on its own (today `exposed` with it). Amended 2026-12-08
+    (#17532): the mock is scoped to `tests/b.test.ts`, so the finding no
+    longer carries `mocked_module`; the changed line's imported call keeps
+    `static_limit_kind: missing_import_graph`. With only `tests/b.test.ts`:
+    as example 31.
 34. Same base `parse`, changed to `"blank"`, under `node:test` with
     `import assert from "node:assert";`: `assert.throws(() => parse(""),
     /^Error: blank$/)`: `exact_error_variant` / strong, `exposed` (today
