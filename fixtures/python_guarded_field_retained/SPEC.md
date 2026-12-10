@@ -6,7 +6,7 @@ Spec: RIPR-SPEC-0108
 
 ## Given
 
-The test writes to a different key in the instance dictionary.
+The test writes a different key into the instance dictionary through `vars(rec).update(other="error")`.
 
 ## When
 

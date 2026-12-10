@@ -6,7 +6,7 @@ Spec: RIPR-SPEC-0108
 
 ## Given
 
-The test writes `"error"` to the same field through `vars(rec)["last"]`.
+The test writes `"error"` to the same field through `vars(rec).update(last="error")`, a namespace write without a subscript store.
 
 ## When
 

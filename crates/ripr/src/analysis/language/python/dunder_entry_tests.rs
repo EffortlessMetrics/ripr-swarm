@@ -1025,6 +1025,18 @@ fn guarded_self_field_credit_checks_instance_namespace_mutations() -> Check {
         ("vars(recv)['other'] = 'error'", true),
         ("observed = recv.__dict__['last']", true),
         ("vars(recv)['last']: str", true),
+        // #18628 review: namespace mapping methods write without a subscript.
+        ("vars(recv).update(last='error')", false),
+        ("recv.__dict__.update({'last': 'error'})", false),
+        ("vars(recv).update(values)", false),
+        ("vars(recv).update(**values)", false),
+        ("vars(recv).setdefault(key, 'error')", false),
+        ("vars(recv).pop('last')", false),
+        ("vars(recv).clear()", false),
+        ("vars(recv).update(other='error')", true),
+        ("recv.__dict__.update({'other': 'error'})", true),
+        ("vars(recv).pop('other')", true),
+        ("observed = vars(recv).get('last')", true),
     ] {
         let owner_tail = statement.replace("recv", "self");
         let test_tail = statement.replace("recv", "rec");

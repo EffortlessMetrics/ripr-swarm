@@ -283,6 +283,14 @@ impl Fold<TextRange> for FieldStores<'_> {
                 return Err(());
             }
         }
+        if self.start < completed
+            && completed <= self.end
+            && let ast::Expr::Attribute(method) = node.func.as_ref()
+            && instance_namespace(&method.value)
+            && namespace_call_can_write_field(method.attr.as_str(), &node, self.attr)
+        {
+            return Err(());
+        }
         ast::fold::fold_expr_call(self, node)
     }
 
@@ -312,6 +320,37 @@ fn instance_namespace(value: &ast::Expr) -> bool {
                     && matches!(attr.value.as_ref(), ast::Expr::Name(name) if name.id.as_str() == "builtins"))
         }
         _ => false,
+    }
+}
+
+/// A method call on `vars(obj)` / `obj.__dict__` that can store or remove
+/// `field`. Mapping methods that take no key (`clear`, `popitem`) or a mapping
+/// we cannot read always can; `update` can unless every key it receives is a
+/// literal naming another field. Read-only mapping methods cannot.
+fn namespace_call_can_write_field(method: &str, call: &ast::ExprCall, field: &str) -> bool {
+    match method {
+        "get" | "keys" | "values" | "items" | "copy" | "__contains__" | "__getitem__"
+        | "__len__" | "__iter__" => false,
+        "__setitem__" | "__delitem__" | "pop" | "setdefault" => call
+            .args
+            .first()
+            .is_none_or(|key| matches!(key, ast::Expr::Starred(_)) || can_name_field(key, field)),
+        "update" => {
+            call.keywords.iter().any(|keyword| {
+                keyword
+                    .arg
+                    .as_ref()
+                    .is_none_or(|name| name.as_str() == field)
+            }) || call.args.iter().any(|arg| match arg {
+                ast::Expr::Dict(dict) => dict
+                    .keys
+                    .iter()
+                    .any(|key| key.as_ref().is_none_or(|key| can_name_field(key, field))),
+                _ => true,
+            })
+        }
+        // `clear`, `popitem`, `__ior__` and anything unrecognised.
+        _ => true,
     }
 }
 
