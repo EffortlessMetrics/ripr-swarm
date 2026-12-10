@@ -358,6 +358,11 @@ pub(crate) fn resolve_package_discovery(
     let rel_pkg_root = to_relative(&pkg_root, workspace_root);
     let rel_ws_root = to_relative(&ws_root, workspace_root);
 
+    // The manifest is parsed once here and the facts are shared by the two
+    // own-tooling fields below, so a package's own framework and its own
+    // runnable test script are read from one parse of the same bytes.
+    let manifest_facts = parse_manifest_facts(&pkg_json_text);
+
     PackageDiscovery {
         package_root: Some(rel_pkg_root),
         workspace_root: Some(rel_ws_root),
@@ -365,10 +370,11 @@ pub(crate) fn resolve_package_discovery(
         runner_hint,
         test_script_rejects_file_arg: manifest_test_script_is_placeholder(&pkg_json_text)
             || manifest_test_script_cannot_forward_file(&pkg_json_text),
-        own_manifest_framework: parse_manifest_facts(&pkg_json_text)
+        own_manifest_framework: manifest_facts
+            .as_ref()
             .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
         own_config_framework: detect_config_file_framework(&pkg_root),
-        own_test_script_runs_file: own_test_script_runs_file(&pkg_json_text),
+        own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
         confidence,
         limitations,
     }
@@ -400,14 +406,15 @@ fn own_framework_from_dependencies(dep_names: &[String]) -> Option<TsFramework> 
 /// true when the manifest names no test script at all, and which is `false`
 /// for a manifest that does not parse: here an unparseable or script-less
 /// manifest names no runnable script (#15624, #17529).
-fn own_test_script_runs_file(pkg_json: &str) -> bool {
-    if manifest_test_script_is_placeholder(pkg_json) {
-        return false;
-    }
-    parse_manifest_facts(pkg_json).is_some_and(|facts| {
-        facts
-            .test_script
-            .is_some_and(|script| !test_script_cannot_forward_file(&script))
+///
+/// The facts are the manifest parsed once by the caller, so the package's own
+/// framework and its own runnable script are read from one parse of the same
+/// bytes.
+fn own_test_script_runs_file(facts: Option<&ManifestFacts>) -> bool {
+    facts.is_some_and(|facts| {
+        facts.test_script.as_ref().is_some_and(|script| {
+            !test_script_is_placeholder(script) && !test_script_cannot_forward_file(script)
+        })
     })
 }
 
@@ -417,18 +424,21 @@ fn own_test_script_runs_file(pkg_json: &str) -> bool {
 fn manifest_test_script_is_placeholder(pkg_json: &str) -> bool {
     parse_manifest_facts(pkg_json)
         .and_then(|facts| facts.test_script)
-        .is_some_and(|script| {
-            // Only the complete npm-init script counts (the manifest reader
-            // lowercases it). Any other script, including one that runs a
-            // real command before a placeholder-like fallback
-            // (`echo "running tests" && node test.js || (echo "..." && exit 1)`),
-            // may run tests and stays runnable.
-            matches!(
-                script.trim(),
-                r#"echo "error: no test specified" && exit 1"#
-                    | r#"echo 'error: no test specified' && exit 1"#
-            )
-        })
+        .is_some_and(|script| test_script_is_placeholder(&script))
+}
+
+/// Is this `scripts.test` command the npm-init placeholder? Only the
+/// complete npm-init script counts (the manifest reader lowercases it). Any
+/// other script, including one that runs a real command before a
+/// placeholder-like fallback
+/// (`echo "running tests" && node test.js || (echo "..." && exit 1)`),
+/// may run tests and stays runnable.
+fn test_script_is_placeholder(script: &str) -> bool {
+    matches!(
+        script.trim(),
+        r#"echo "error: no test specified" && exit 1"#
+            | r#"echo 'error: no test specified' && exit 1"#
+    )
 }
 
 /// Does `scripts.test` hand a trailing file argument to something other than
