@@ -240,3 +240,62 @@ pub fn ok(x: i32, y: i32) -> bool {
     }
     Ok(())
 }
+
+/// A small limit keeps the bounded inventory a prefix of the full one,
+/// re-keyed seams included, and its live-seam bound holds when one file
+/// carries many shared origins: the key pass builds and drops one seam at a
+/// time, so the collector still sees one seam at a time (#4997, #16996).
+#[test]
+fn small_limit_keeps_the_prefix_and_bound_on_a_file_of_shared_origins() -> Result<(), String> {
+    let path = PathBuf::from("src/lib.rs");
+    let mut source = String::new();
+    for n in 0..40 {
+        source.push_str(&format!(
+            "pub fn f{n}(x: i32, y: i32) -> bool {{\n    if x > {n} && y <= {n} {{\n        return true;\n    }}\n    false\n}}\n"
+        ));
+    }
+    let index = index_from_files(&[(path.clone(), source.as_str())])?;
+    let full = inventory_seams_from_index(std::slice::from_ref(&path), &index);
+    let shared = full
+        .iter()
+        .filter(|seam| seam.expression().contains("&&"))
+        .count();
+    if shared != 40 {
+        return Err(format!(
+            "fixture must hold 40 whole-condition seams, got {shared}"
+        ));
+    }
+    for limit in [1usize, 2, 5] {
+        let bounded =
+            inventory_seams_from_index_bounded(std::slice::from_ref(&path), &index, Some(limit))?;
+        if bounded.peak_retained > limit {
+            return Err(format!(
+                "limit {limit}: peak retained {} exceeds the limit",
+                bounded.peak_retained
+            ));
+        }
+        if bounded.total_unique != full.len() {
+            return Err(format!(
+                "limit {limit}: total {} differs from the full inventory's {}",
+                bounded.total_unique,
+                full.len()
+            ));
+        }
+        let prefix = full
+            .iter()
+            .take(limit)
+            .map(|seam| seam.id().as_str())
+            .collect::<Vec<_>>();
+        let kept = bounded
+            .seams
+            .iter()
+            .map(|seam| seam.id().as_str())
+            .collect::<Vec<_>>();
+        if kept != prefix {
+            return Err(format!(
+                "limit {limit}: kept {kept:?}, full prefix {prefix:?}"
+            ));
+        }
+    }
+    Ok(())
+}
