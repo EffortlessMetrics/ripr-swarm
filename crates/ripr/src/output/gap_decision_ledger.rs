@@ -168,6 +168,10 @@ struct GapDecisionLedgerSummary {
     static_limitation_total: usize,
     no_action_total: usize,
     missing_artifact_total: usize,
+    /// Records no named bucket above claims (kind `Unknown`, repairability
+    /// `unknown` or `needs_human_design`, or an unrecognized value). Together
+    /// the five bucket totals partition `records_total`.
+    unknown_total: usize,
     projection_pr_comment_eligible: usize,
     projection_gate_candidate: usize,
     projection_agent_packet_eligible: usize,
@@ -3735,6 +3739,38 @@ fn parse_record(record: &Value) -> Result<GapRecord, String> {
     serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))
 }
 
+/// The one displayed summary bucket a record belongs to. Precedence is
+/// missing artifact, static limitation, no action, repairable, then unknown,
+/// so each record is counted exactly once and the buckets sum to
+/// `records_total`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SummaryBucket {
+    MissingArtifact,
+    StaticLimitation,
+    NoAction,
+    Repairable,
+    Unknown,
+}
+
+fn classify_summary_bucket(record: &GapRecord) -> SummaryBucket {
+    if record.scope == "artifact_missing" {
+        SummaryBucket::MissingArtifact
+    } else if record.kind == "StaticLimitation" {
+        SummaryBucket::StaticLimitation
+    } else if record.repairability == "no_action"
+        || matches!(
+            record.kind.as_str(),
+            "NoActionAlreadyObserved" | "NoActionInternal"
+        )
+    {
+        SummaryBucket::NoAction
+    } else if record.repairability == "repairable" {
+        SummaryBucket::Repairable
+    } else {
+        SummaryBucket::Unknown
+    }
+}
+
 fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
     let mut summary = GapDecisionLedgerSummary {
         records_total: records.len(),
@@ -3742,22 +3778,12 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
     };
     for record in records {
         let commands_complete = command_displays_are_complete(&record.verification_commands);
-        if record.repairability == "repairable" {
-            summary.repairable_total += 1;
-        }
-        if record.kind == "StaticLimitation" {
-            summary.static_limitation_total += 1;
-        }
-        if record.repairability == "no_action"
-            || matches!(
-                record.kind.as_str(),
-                "NoActionAlreadyObserved" | "NoActionInternal"
-            )
-        {
-            summary.no_action_total += 1;
-        }
-        if record.scope == "artifact_missing" {
-            summary.missing_artifact_total += 1;
+        match classify_summary_bucket(record) {
+            SummaryBucket::MissingArtifact => summary.missing_artifact_total += 1,
+            SummaryBucket::StaticLimitation => summary.static_limitation_total += 1,
+            SummaryBucket::NoAction => summary.no_action_total += 1,
+            SummaryBucket::Repairable => summary.repairable_total += 1,
+            SummaryBucket::Unknown => summary.unknown_total += 1,
         }
         if commands_complete && projection_eligible(record, "pr_comment") {
             summary.projection_pr_comment_eligible += 1;
