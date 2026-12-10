@@ -1688,9 +1688,13 @@ fn is_plain_path(text: &str) -> bool {
 /// payload onto its own line). The innermost `return` that covers the start
 /// of the probe line and began on an earlier line decides, and only a call
 /// whose error variant reads exactly ([`exact_error_variant`]) and is the
-/// variant the probe line itself begins with counts. A payload computed by a
-/// `match`, block or conversion, or a later line inside a struct-like
-/// payload, keeps the existing return reading (fail-closed).
+/// variant the probe line itself begins with counts. The returned call's own
+/// callee must be `Err`, its single argument must be the bare variant
+/// construction (a path, tuple-variant call or struct literal), and the
+/// `return` must belong to the owner itself rather than a nested closure,
+/// `async` block or item. A payload computed by a `match`, block or
+/// conversion (`.into()`), or a later line inside a struct-like payload,
+/// keeps the existing return reading (fail-closed).
 ///
 /// Cost stays linear in the owner body per probe: the probe line's byte
 /// offset is found once, a line that opens its own `return` is rejected
@@ -1699,6 +1703,7 @@ fn is_plain_path(text: &str) -> bool {
 /// body.
 fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) -> bool {
     use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::ast::HasArgList;
     use ra_ap_syntax::{AstNode, TextSize, ast};
 
     let Some(owner) = owner_fn else {
@@ -1706,7 +1711,12 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     };
     // A probe line that opens a statement of its own (an ordinary one-line
     // `return Ok(..)` among many) cannot be a split payload line.
-    if probe.expression.trim_start().starts_with("return") {
+    if probe
+        .expression
+        .trim_start()
+        .strip_prefix("return")
+        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+    {
         return false;
     }
     let Some(offset) = probe.location.line.checked_sub(owner.start_line) else {
@@ -1738,17 +1748,68 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     else {
         return false;
     };
+    // The `return` must leave the owner itself: the nearest function-like
+    // scope is the owner's `fn`, not a closure, `async` block or nested item.
+    let scope = statement.syntax().ancestors().skip(1).find(|node| {
+        ast::Fn::can_cast(node.kind())
+            || ast::ClosureExpr::can_cast(node.kind())
+            || ast::BlockExpr::cast(node.clone()).is_some_and(|block| block.async_token().is_some())
+    });
+    let Some(scope) = scope.filter(|scope| ast::Fn::can_cast(scope.kind())) else {
+        return false;
+    };
+    if scope
+        .ancestors()
+        .skip(1)
+        .any(|node| ast::Fn::can_cast(node.kind()))
+    {
+        return false;
+    }
     let Some(ast::Expr::CallExpr(call)) = statement.expr() else {
+        return false;
+    };
+    // The returned call itself is `Err(..)` / `Err::<T, E>(..)`, not a call
+    // that merely wraps one (`Ok(Err(..))`).
+    let callee_is_err = match call.expr() {
+        Some(ast::Expr::PathExpr(callee)) => callee
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "Err"),
+        _ => false,
+    };
+    if !callee_is_err {
+        return false;
+    }
+    // Its single argument is the variant construction itself; a conversion
+    // or other trailing operation may map variants together.
+    let mut arguments = call.arg_list().into_iter().flat_map(|list| list.args());
+    let (Some(argument), None) = (arguments.next(), arguments.next()) else {
+        return false;
+    };
+    let constructor = match &argument {
+        ast::Expr::PathExpr(path) => Some(path.syntax().text().to_string()),
+        ast::Expr::CallExpr(inner) => match inner.expr() {
+            Some(ast::Expr::PathExpr(path)) => Some(path.syntax().text().to_string()),
+            _ => None,
+        },
+        ast::Expr::RecordExpr(record) => record.path().map(|path| path.syntax().text().to_string()),
+        _ => None,
+    };
+    let Some(constructor) = constructor else {
         return false;
     };
     let text = call.syntax().text().to_string();
     spells_result_err(&text)
         && exact_error_variant(&text).is_some_and(|variant| {
-            probe
-                .expression
-                .trim()
-                .strip_prefix(variant.as_str())
-                .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+            variant == constructor.split_whitespace().collect::<String>()
+                && probe
+                    .expression
+                    .trim()
+                    .strip_prefix(variant.as_str())
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    })
         })
 }
 

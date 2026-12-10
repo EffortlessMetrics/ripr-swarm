@@ -310,6 +310,63 @@ fn multi_line_err_payload_sinks_to_the_error_variant() {
     assert!(is_multi_line_err_payload(&probe, Some(&commented)));
 }
 
+/// #7100 review: only the owner's own `return Err(<variant>)` counts. A
+/// module whose name starts with `return` is not the keyword; a conversion,
+/// a wrapping `Ok(Err(..))`, an uncalled closure, an `async` block and a
+/// nested item all keep the existing return reading.
+#[test]
+fn multi_line_err_payload_needs_the_owners_bare_err_variant() {
+    let split = |opening: &str, payload: &str, closing: &str| {
+        let mut owner = function(&format!(
+            "pub fn pay(amount: i64) -> Result<i64, PayError> {{\n    if amount > 100 {{\n{opening}\n            {payload}\n{closing}\n    }}\n    Ok(amount)\n}}"
+        ));
+        owner.returns = vec![ReturnFact {
+            line: 7,
+            text: "Ok(amount)".to_string(),
+        }];
+        let payload_line = 3 + opening.lines().count();
+        let payload_probe = probe(ProbeFamily::ReturnValue, payload, payload_line);
+        is_multi_line_err_payload(&payload_probe, Some(&owner))
+    };
+    for payload in [
+        "errors::PayError::Other,",
+        "return_errors::PayError::Other,",
+        "PayError::Code(7),",
+        "PayError::Limit { at: 3 },",
+    ] {
+        assert!(
+            split("        return Err(", payload, "        );"),
+            "{payload}"
+        );
+    }
+    let rejected = [
+        (
+            "        return Err(",
+            "PayError::Other.into(),",
+            "        );",
+        ),
+        ("        return Ok(Err(", "PayError::Other,", "        ));"),
+        (
+            "        let later = || {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        };",
+        ),
+        (
+            "        let later = async {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        };",
+        ),
+        (
+            "        fn later() -> Result<i64, PayError> {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        }",
+        ),
+    ];
+    for (opening, payload, closing) in rejected {
+        assert!(!split(opening, payload, closing), "{opening} {payload}");
+    }
+}
+
 /// #15029: a char-literal chain on the owner's tail sinks to the return
 /// like its integer twin; a lifetime is not a char literal.
 #[test]
