@@ -284,6 +284,66 @@ pub(super) fn apply_rust_field_match_selector_limit(
     ));
 }
 
+/// #15320: a changed `match` arm whose input is computed inside the owner
+/// stays `weakly_exposed` however good the tests are, because no test input can
+/// be matched against the arm. When a related test already pins the owner
+/// exactly, that is not a missing assertion: name the arm-selection limit so
+/// no check surface sends a repair loop after another assertion. The class and
+/// every proof leg stay as they are; the repair-packet validator withholds the
+/// canonical gap for a typed limitation.
+pub(super) fn apply_rust_computed_arm_input_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+) {
+    use crate::domain::{SourceCurrentness, StageState};
+    if finding.class != ExposureClass::WeaklyExposed
+        || finding.static_limit_kind.is_some()
+        || finding.source_currentness != SourceCurrentness::CandidateCurrent
+        || finding.ripr.reach.state != StageState::Yes
+        || finding.ripr.reveal.discriminate.state != StageState::Weak
+        // A supported sibling input already establishes a real missing arm.
+        || crate::domain::input_boundary_fact(
+            &finding.activation.missing_discriminators,
+            &probe.family,
+        )
+        .is_some()
+        || finding.exact_owner_pin().is_none()
+    {
+        return;
+    }
+    let mut owners = index
+        .functions()
+        .iter()
+        .filter(|owner| probe.owner.as_ref() == Some(&owner.id));
+    let Some(owner) = owners.next() else {
+        return;
+    };
+    if owners.next().is_some() {
+        return;
+    }
+    let Some(scrutinee) = crate::analysis::classify::computed_arm_input(probe, owner) else {
+        return;
+    };
+    let scrutinee = scrutinee.split_whitespace().collect::<Vec<_>>().join(" ");
+    let scrutinee = if scrutinee.chars().count() > 60 {
+        format!("{}...", scrutinee.chars().take(57).collect::<String>())
+    } else {
+        scrutinee
+    };
+    finding.static_limit_kind = Some(StaticLimitKind::RustComputedArmInput);
+    finding.evidence.extend([
+        format!("limitation_last_established_edge: a related test calls `{}` directly with an exact assertion on its result", owner.name),
+        format!("limitation_first_unresolved_edge: which arm the test inputs select, because the match input `{scrutinee}` is computed inside the owner"),
+        "limitation_analyzer_route: analysis/rust-computed-arm-input".to_string(),
+        "limitation_non_claim: named analyzer limitation only; no coverage, test adequacy, gap absence, or arm-selection proof".to_string(),
+    ]);
+    finding.recommended_next_step = Some(format!(
+        "`{}` already has an exact assertion, but the changed arm's input (`{scrutinee}`) is computed inside the function, so ripr cannot tell statically which arm a test selects. Make sure one exact assertion uses inputs that take this arm (add one if none does) and check that it fails on the base revision; more tests will not change this static result.",
+        owner.name
+    ));
+}
+
 /// Name the bounded value-propagation limitation from #3215 without
 /// pretending that syntax-first analysis proved the equality boundary.
 ///

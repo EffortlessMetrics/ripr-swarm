@@ -137,6 +137,66 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
     None
 }
 
+/// #15320: the scrutinee of a changed, unguarded `match` arm when that input
+/// is computed inside the owner (a parsed tuple, an iterator's `next()`)
+/// rather than read from `self` or a parameter, so no test input can be
+/// matched against the arm and [`ArmSelector::establish`] has nothing to
+/// establish. It names only that cause: a plain parameter, field or local
+/// scrutinee, a guarded or same-line arm, a removed arm and an owner with no
+/// input a test could supply all return `None` and keep their ordinary
+/// reading. A scrutinee of bare names (`(a, b)`) holds no call, so it is not
+/// computed here either.
+pub(in crate::analysis) fn computed_arm_input(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> Option<String> {
+    if probe.family != ProbeFamily::MatchArm
+        || probe.after.is_none()
+        || probe.owner.as_ref() != Some(&owner.id)
+        || !probe.location.file.ends_with(&owner.file)
+        || owner.name.is_empty()
+        || !(owner.item.has_self_param
+            || owner_has_self_parameter(owner)
+            || !function_parameters(owner).is_empty())
+    {
+        return None;
+    }
+    let pattern_text = arm_pattern_text(&probe.expression)?;
+    if top_level_alternatives(&pattern_text)?.is_empty() {
+        return None;
+    }
+    let raw = raw_enclosing_match(owner, probe.location.line)?;
+    // The line must start an arm of that match, as the selector requires.
+    earlier_arm_patterns(&raw.masked, &raw.source, raw.brace + 1, raw.arm_offset)?;
+    (!is_readable_scrutinee_shape(&raw.scrutinee)
+        && contains_value_call(&mask_comments_and_strings(&raw.scrutinee)))
+    .then_some(raw.scrutinee)
+}
+
+/// Whether masked expression text calls a function or method, not a tuple
+/// or a constructor (`Ok(..)`, `Some(..)`): an identifier or turbofish
+/// closing `>` directly followed by `(`, whose name is not capitalised.
+fn contains_value_call(masked: &str) -> bool {
+    let bytes = masked.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        if *byte != b'(' {
+            return false;
+        }
+        let before = masked[..index].trim_end();
+        if before.ends_with('>') && before.contains("::<") {
+            return true;
+        }
+        let name_start = before
+            .rfind(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .map_or(0, |at| at + 1);
+        let name = &before[name_start..];
+        let method = before[..name_start].ends_with('.');
+        !name.is_empty()
+            && (method || name.chars().next().is_some_and(|c| !c.is_uppercase()))
+            && !matches!(name, "if" | "match" | "while" | "for" | "in" | "return")
+    })
+}
+
 mod field_selector;
 use field_selector::FieldSelector;
 
@@ -2764,13 +2824,19 @@ struct EnclosingMatch {
     result_remapped: bool,
 }
 
-/// `with_later_arms` asks for the changed and later arms' bodies, which only
-/// a changed pattern's moved-input credit reads.
-fn enclosing_match(
-    owner: &FunctionSummary,
-    arm_line: usize,
-    with_later_arms: bool,
-) -> Option<EnclosingMatch> {
+/// The `match` head around an arm line, before any judgment of its shape.
+struct RawMatch {
+    masked: String,
+    source: String,
+    arm_offset: usize,
+    brace: usize,
+    keyword: usize,
+    scrutinee: String,
+}
+
+/// The innermost enclosing `match` head of the arm that starts on `arm_line`
+/// with its raw scrutinee text, whatever that text is.
+fn raw_enclosing_match(owner: &FunctionSummary, arm_line: usize) -> Option<RawMatch> {
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
     let source = without_comments(&owner.body)?;
@@ -2801,17 +2867,47 @@ fn enclosing_match(
     let brace = brace?;
     let head = &before[..brace];
     let keyword = *whole_word_offsets(head, "match").last()?;
-    let scrutinee = head[keyword + "match".len()..].trim();
+    let scrutinee = head[keyword + "match".len()..].trim().to_string();
     if scrutinee.is_empty() || scrutinee.contains(['{', '}', ';']) {
         return None;
     }
-    if !(scrutinee == "*self"
+    Some(RawMatch {
+        masked,
+        source,
+        arm_offset,
+        brace,
+        keyword,
+        scrutinee,
+    })
+}
+
+/// Whether the scrutinee is one of the plain shapes the selector reads
+/// (`self`, a name, `name / N`, `name.field`).
+fn is_readable_scrutinee_shape(scrutinee: &str) -> bool {
+    scrutinee == "*self"
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
-        }))
-    {
+        })
+}
+
+/// `with_later_arms` asks for the changed and later arms' bodies, which only
+/// a changed pattern's moved-input credit reads.
+fn enclosing_match(
+    owner: &FunctionSummary,
+    arm_line: usize,
+    with_later_arms: bool,
+) -> Option<EnclosingMatch> {
+    let RawMatch {
+        masked,
+        source,
+        arm_offset,
+        brace,
+        keyword,
+        scrutinee,
+    } = raw_enclosing_match(owner, arm_line)?;
+    if !is_readable_scrutinee_shape(&scrutinee) {
         return None;
     }
     let earlier_patterns = earlier_arm_patterns(&masked, &source, brace + 1, arm_offset)?;
@@ -2828,11 +2924,11 @@ fn enclosing_match(
             || rest
                 .strip_prefix("as")
                 .is_some_and(|after| after.starts_with(char::is_whitespace))
-            || let_binding_before(&head[..keyword])
+            || let_binding_before(&masked[..keyword])
                 .is_some_and(|name| !binding_returned_bare(rest, &name))
     });
     Some(EnclosingMatch {
-        scrutinee: scrutinee.to_string(),
+        scrutinee,
         earlier_patterns,
         reached: match_always_runs(&masked[..keyword]),
         arms_from_changed,

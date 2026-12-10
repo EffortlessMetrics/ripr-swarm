@@ -806,6 +806,24 @@ resolved test debt, or evidence that a consumer's strict qualification passed.
 The supported direct-parameter genuine-gap case retains its canonical identity
 and missing discriminator.
 
+## Computed arm input (#15320)
+
+A changed, unguarded arm whose scrutinee is computed inside the owner (a call
+or method call in a tuple or other expression) is outside every selector rule:
+no test input can be matched against it, so the finding stays `weakly_exposed`
+whatever the tests assert. When a contributing related test calls the owner
+directly with a `strong` oracle (`Finding::exact_owner_pin`) and the finding is
+candidate-current with reach `yes`, discrimination `weak` and no input-boundary
+discriminator, the producer names `rust_computed_arm_input`. It is set last, so
+any other named limit wins. A parameter, field or local-name scrutinee, a
+guarded or removed arm, an owner with no input, an arm another test input
+positively leaves unselected, and an owner with no exact pin keep their
+ordinary reading. Class, stages and `verify=` refusal are unchanged and the
+canonical repair gap is withheld. The agent format prints a record (location,
+id, the pinning test) and `stop=` naming the computed input; the human digest
+says the exact assertion exists and the arm selection is unknown. Proof:
+`crates/ripr/tests/computed_arm_input.rs`.
+
 ## Direct record field inputs (#5500 / #5502)
 
 The canonical match-arm selector also reads a bounded direct record input:

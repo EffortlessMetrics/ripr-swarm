@@ -872,6 +872,12 @@ fn limited_record_projects_missing(finding: &Finding) -> bool {
         && !finding.activation.missing_discriminators.is_empty()
 }
 
+/// A `weakly_exposed` arm whose match input is computed inside its owner,
+/// beside an exact pin on the owner (#15320).
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -895,17 +901,26 @@ fn render_limited_records(
     // finding carrying a concrete producer discriminator earns one. The rest
     // stay counted in `limits=` and reachable through the `next=` explain
     // drill-in, which still names the first limited finding.
+    // #15320: a computed-arm-input limit has no discriminator to project, but
+    // its record names the line `stop=` is about and the exact test that pins
+    // the owner.
     let records: Vec<&Finding> = limited
         .iter()
         .copied()
-        .filter(|finding| limited_record_projects_missing(finding))
+        .filter(|finding| {
+            limited_record_projects_missing(finding) || is_computed_arm_input(finding)
+        })
         .collect();
     let mut tests: Vec<TestRef> = Vec::new();
     for finding in records.iter().take(MIN_GAP_LINES) {
-        let test_ref = finding
-            .headline_related_test()
-            .map(|test| intern_test(&mut tests, &output.root, test));
-        out.push_str(&gap_line(&output.root, finding, test_ref, true));
+        let computed = is_computed_arm_input(finding);
+        let test = if computed {
+            finding.exact_owner_pin()
+        } else {
+            finding.headline_related_test()
+        };
+        let test_ref = test.map(|test| intern_test(&mut tests, &output.root, test));
+        out.push_str(&gap_line(&output.root, finding, test_ref, !computed));
         out.push('\n');
         push_stage_rows(&mut out, finding);
         // #17795: the producer's suggested test and verify command, the

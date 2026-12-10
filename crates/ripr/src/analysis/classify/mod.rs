@@ -104,7 +104,7 @@ pub(in crate::analysis) use activation::{
     repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
+    ArmSelector, computed_arm_input, error_path_arm_probe, match_arm_selection_witness_linkage,
     match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{

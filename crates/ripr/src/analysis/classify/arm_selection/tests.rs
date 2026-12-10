@@ -1812,3 +1812,36 @@ fn a_consumed_match_value_marks_the_arm_result_remapped() -> Result<(), String> 
     assert!(!remapped(tail)?);
     Ok(())
 }
+
+#[test]
+fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
+    let body = |scrutinee: &str, arm: &str| {
+        format!(
+            "fn reason(a: &str, b: &str) -> u32 {{\n    match {scrutinee} {{\n        {arm}\n        _ => 0,\n    }}\n}}"
+        )
+    };
+    let arm = "(Ok(x), Ok(y)) => x + y,";
+    let computed = "(a.parse::<u32>(), b.parse::<u32>())";
+    let owner_of = |text: &str| self::owner(text, "reason");
+    let found = |text: &str, expression: &str| {
+        computed_arm_input(&arm_probe(expression, 3), &owner_of(text))
+    };
+    assert_eq!(found(&body(computed, arm), arm).as_deref(), Some(computed));
+    assert_eq!(
+        found(&body("(a.next(), b.next())", arm), arm).as_deref(),
+        Some("(a.next(), b.next())")
+    );
+    // Plain parameter, field, bare-name tuple, constructor: not computed.
+    for scrutinee in ["a", "a.len", "(a, b)", "Some(a)"] {
+        assert!(found(&body(scrutinee, arm), arm).is_none(), "{scrutinee}");
+    }
+    // A guarded arm and a removed arm are other causes.
+    let guarded = "(Ok(x), Ok(y)) if x > y => x,";
+    assert!(found(&body(computed, guarded), guarded).is_none());
+    let mut removed = arm_probe(arm, 3);
+    removed.after = None;
+    assert!(computed_arm_input(&removed, &owner_of(&body(computed, arm))).is_none());
+    // An owner with no input a test could supply.
+    let none = body(computed, arm).replace("a: &str, b: &str", "");
+    assert!(found(&none, arm).is_none());
+}
