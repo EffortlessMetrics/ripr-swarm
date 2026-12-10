@@ -34,7 +34,8 @@ pub(super) use dunder_protocol::body_exercises_dunder_protocol;
 #[cfg(test)]
 pub(super) use project_names::apply_project_module_names;
 pub(super) use project_names::{
-    ProjectNameIndex, apply_project_module_names_with, owner_import_modules_for,
+    ProjectNameIndex, apply_project_module_names_with, owner_defining_modules_for,
+    owner_import_modules_for,
 };
 pub(super) use route_response::{
     apply_route_overlaps, rebinds_builtin_dict, route_decorator_lines,

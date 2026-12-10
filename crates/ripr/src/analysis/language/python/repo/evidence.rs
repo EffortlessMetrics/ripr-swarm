@@ -451,7 +451,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         .filter(|import| import.imported == "*")
         .map(|import| import.source_module.as_str())
         .collect();
-    let star_source_owners: Vec<PythonOwner> = input
+    let star_sources_read = input
         .production_files
         .iter()
         .filter(|relative| {
@@ -465,8 +465,21 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                 .chain(project_relative)
                 .any(|path| star_sources.contains(&path.as_str()))
         })
-        .filter_map(|relative| load_facts_with_source(root, relative).ok())
-        .flat_map(|(facts, _)| facts.owners)
+        .filter_map(|relative| {
+            load_facts_with_source(root, relative)
+                .ok()
+                .map(|(facts, source)| (relative.clone(), facts, source))
+        })
+        .collect::<Vec<_>>();
+    // Their sources too: a star source that binds a re-exported name by an
+    // import or assignment of its own is read from its body.
+    let star_source_texts: Vec<(PathBuf, String)> = star_sources_read
+        .iter()
+        .map(|(relative, _, source)| (relative.clone(), source.clone()))
+        .collect();
+    let star_source_owners: Vec<PythonOwner> = star_sources_read
+        .into_iter()
+        .flat_map(|(_, facts, _)| facts.owners)
         .collect();
 
     // Every selected file, test and helper files included, for test-local
@@ -523,6 +536,12 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                         .iter()
                         .find(|(owner, _)| owner.file == file)
                         .map(|(_, init_source)| init_source.as_str())
+                        .or_else(|| {
+                            star_source_texts
+                                .iter()
+                                .find(|(star_file, _)| star_file == file)
+                                .map(|(_, star_source)| star_source.as_str())
+                        })
                 },
                 project_names.as_ref(),
             );

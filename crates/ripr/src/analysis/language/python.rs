@@ -1774,11 +1774,16 @@ impl PythonAdapter {
                 .filter(|file| !is_test_file(file)),
             |path| options.root.join(path).exists(),
         );
+        // An absolute project-relative name is followed only when no other
+        // file yields it, which a capped inventory cannot show: without the
+        // reach walk's complete discovery, a run that refused files offers the
+        // re-export pass no project names.
+        let inventory_complete = reach.is_some() || refused_files == 0;
         reexports::apply_package_reexports(
             &mut all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
             &|file| star_facts_by_file.get(file),
-            Some(&project_names),
+            inventory_complete.then_some(&project_names),
         );
         bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
             workspace_read.sources.get(file).map(String::as_str)

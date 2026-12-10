@@ -297,6 +297,9 @@ fn rebound_outside_definition(class: &PythonOwner, source: Option<&str>) -> bool
 /// Module paths of every file defining a top-level function or class, by name.
 struct TopLevelDefinitions {
     by_name: HashMap<String, Vec<Vec<String>>>,
+    /// Every known workspace file by each dotted name it yields, to read a
+    /// star source's other bindings (imports, assignments).
+    files_by_module: HashMap<String, Vec<PathBuf>>,
 }
 
 impl TopLevelDefinitions {
@@ -308,17 +311,32 @@ impl TopLevelDefinitions {
         project: Option<&ProjectNameIndex>,
     ) -> Self {
         let mut by_name: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+        let mut files_by_module: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for owner in owners {
-            if owner.is_module_owner() || owner.qualified_name != owner.name {
-                continue;
-            }
             let mut paths = owner_module_paths(&owner.file);
             if let Some(project) = project {
                 paths.extend(project.project_names_of(&owner.file).iter().cloned());
             }
+            for path in &paths {
+                let files = files_by_module.entry(path.clone()).or_default();
+                if !files.contains(&owner.file) {
+                    files.push(owner.file.clone());
+                }
+            }
+            if owner.is_module_owner() || owner.qualified_name != owner.name {
+                continue;
+            }
             by_name.entry(owner.name.clone()).or_default().push(paths);
         }
-        Self { by_name }
+        Self {
+            by_name,
+            files_by_module,
+        }
+    }
+
+    /// The workspace files a dotted module name may stand for.
+    fn module_files(&self, module: &str) -> &[PathBuf] {
+        self.files_by_module.get(module).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a module named by any of `module` defines `name` at top level.
@@ -365,7 +383,9 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
                         && imports_name(import, name, source_file, star_exports)
                 })
             });
-            if reexports && !binds_name_elsewhere(exporter, name, &spelled, definitions) {
+            if reexports
+                && !binds_name_elsewhere(exporter, name, &spelled, definitions, star_exports)
+            {
                 visited.push(exporter.file);
                 for path in &exporter.module_paths {
                     if !out.contains(path) {
@@ -421,11 +441,12 @@ fn frontier_for<'f>(
 /// own top-level definition, or any other binding such as `f = ...`. Python
 /// keeps only the last binding; this reader does not order bindings, so any
 /// second binding fails closed.
-fn binds_name_elsewhere(
+fn binds_name_elsewhere<'s, F: Fn(&Path) -> Option<&'s str>>(
     exporter: &PackageExporter<'_>,
     name: &str,
     frontier: &[(Vec<String>, PathBuf)],
     definitions: &TopLevelDefinitions,
+    star_exports: &mut StarExports<'s, F>,
 ) -> bool {
     let in_frontier = |module: &str| {
         frontier
@@ -434,8 +455,15 @@ fn binds_name_elsewhere(
     };
     let conflicting_import = exporter.imports.iter().any(|import| {
         if import.imported == "*" {
+            // A rival star source may bind `name` by a definition, or by an
+            // import or assignment of its own (`from .rival import limit`),
+            // which no owner records: read its body, failing closed.
             return !in_frontier(&import.source_module)
-                && definitions.defines(&import.source_module, name);
+                && (definitions.defines(&import.source_module, name)
+                    || definitions
+                        .module_files(&import.source_module)
+                        .iter()
+                        .any(|file| star_exports.may_bind(file, name)));
         }
         import.alias == name && (import.imported != name || !in_frontier(&import.source_module))
     });
@@ -583,6 +611,45 @@ impl<'s, F: Fn(&Path) -> Option<&'s str>> StarExports<'s, F> {
                         .filter(|stmt| stmt_binds(stmt, name, true))
                         .count()
                         == 1
+            })
+    }
+
+    /// Whether `from file import *` may bind `name` at all: false only when
+    /// a literal `__all__` leaves it out, no `__all__` exists and the name is
+    /// `_private`, or the readable module binds it
+    /// nowhere at top level and star-imports nothing. An unreadable,
+    /// unparsable or dynamically written module, or an `__all__` this reader
+    /// cannot evaluate, may bind anything.
+    fn may_bind(&mut self, file: &Path, name: &str) -> bool {
+        let source_of = &self.source_of;
+        let declaration =
+            self.declared
+                .entry(file.to_path_buf())
+                .or_insert_with(|| match source_of(file) {
+                    Some(source) => all_declaration(file, source),
+                    None => AllDeclaration::Unresolved,
+                });
+        if let AllDeclaration::Names(names) = declaration
+            && !names.iter().any(|listed| listed == name)
+        {
+            return false;
+        }
+        match declaration {
+            AllDeclaration::Unresolved => return true,
+            // Without `__all__`, a star import skips `_private` names.
+            AllDeclaration::Absent if name.starts_with('_') => return false,
+            _ => {}
+        }
+        let body = self.bodies.entry(file.to_path_buf()).or_insert_with(|| {
+            source_of(file).and_then(|source| match parse_module_result(file, source) {
+                Ok(Mod::Module(module)) => Some(module.body),
+                _ => None,
+            })
+        });
+        source_of(file).is_none_or(writes_namespace_dynamically)
+            || body.as_ref().is_none_or(|body| {
+                body.iter()
+                    .any(|stmt| is_star_import(stmt) || stmt_binds(stmt, name, true))
             })
     }
 

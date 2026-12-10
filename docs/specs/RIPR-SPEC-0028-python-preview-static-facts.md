@@ -495,10 +495,16 @@ initializer may itself name the owner's module by an absolute project-relative
 import (`from pkg.core import f` in `svc/b/pkg/__init__.py`) in both modes when
 the initializer and the module sit in the same project and no other source file
 yields that dotted name under any repository- or project-relative path (a
-repo-root `pkg/core.py`, a sibling project's or a src-layout one); otherwise the
-re-export is not followed. A star import an initializer spells the same way
-(`from pkg.other import *`) is still read as a rival definition of the
-re-exported name. Bare file stems and arbitrary path suffixes never count as module
+repo-root `pkg/core.py`, a sibling project's or a src-layout one), every parent
+name (`pkg`) is yielded only by a package `__init__.py` holding the module or by
+nothing (a plain `pkg.py` is what `import pkg` loads instead), and the run's
+file inventory is complete (a capped walk without the reach scan follows no such
+name); otherwise the re-export is not followed. A rival star import, spelled
+relatively, repository-relatively or project-relatively (`from pkg.other import
+*`), withholds the re-export when the star source defines the name or may bind
+it by an import or assignment of its own (`from .rival import limit`): its body
+is read, and an unreadable, dynamically written or star-importing source, or an
+`__all__` this reader cannot evaluate, fails closed. Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
@@ -532,7 +538,9 @@ that module name identifies the owner for the test, so a test-local shadow
 The module-constant boundary and the `patch` target also accept the owner's
 project-relative names (#13675) under the same gate: `pricing.LIMIT` or
 `patch("clock.time.time", ...)` in a test of the owner's nested project names
-`svc/b/pricing.py` or `svc/b/clock.py`.
+`svc/b/pricing.py` or `svc/b/clock.py`. A package that only re-exports the
+owner's class is never taken as its defining module there: `pkg.LIMIT` reads the
+initializer's own namespace.
 The source-import reachability walk of `imported_call_operator` is deliberately
 not gated: a stricter walk would find fewer withholding operator definitions
 and so widen credit.

@@ -5,6 +5,10 @@
 //! `analyze_diff` and, for the re-export, the repository scan. The patch-target
 //! site is pinned in `literal_patch_tests.rs`.
 
+use super::bounded_read::{
+    DEFAULT_PYTHON_MAX_FILE_READ_BYTES, DEFAULT_PYTHON_MAX_WORKSPACE_READ_BYTES,
+    PythonDiffWalkLimits,
+};
 use super::layout_tests::repo_scan_class;
 use super::reexport_tests::analyze_one_line;
 use super::*;
@@ -203,6 +207,195 @@ fn a_rival_project_module_constant_does_not_bind_the_boundary_value() -> Result<
     let class = analyze_one_line("pricing-rival", &files, "svc/a/pricing.py", 5)?.class;
     if class == ExposureClass::Exposed {
         return Err("a sibling project's `pricing` constant credited svc/a's boundary".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rival_star_source_that_imports_the_name_withholds_the_reexport() -> Result<(), String> {
+    // `pkg/other.py` binds `limit` by an import of its own, not a definition,
+    // so only its body shows that `from pkg.other import *` replaces `limit`.
+    // The relative spelling of both imports takes the same rule.
+    for (label, init) in [
+        (
+            "star-import-rival-absolute",
+            "from pkg.core import limit\nfrom pkg.other import *\n",
+        ),
+        (
+            "star-import-rival-relative",
+            "from .core import limit\nfrom .other import *\n",
+        ),
+    ] {
+        let files = [
+            ("svc/a/pyproject.toml", PROJECT),
+            ("svc/a/pkg/__init__.py", init),
+            (OWNER, CORE_PY),
+            ("svc/a/pkg/other.py", "from .rival import limit\n"),
+            ("svc/a/pkg/rival.py", "def limit(n):\n    return n >= 0\n"),
+            ("svc/a/tests/test_core.py", PKG_TEST),
+        ];
+        expect_not_exposed(label, &files, OWNER)?;
+    }
+    // Control: a star source whose `__all__` leaves `limit` out keeps it.
+    let files = [
+        ("svc/a/pyproject.toml", PROJECT),
+        (
+            "svc/a/pkg/__init__.py",
+            "from pkg.core import limit\nfrom pkg.other import *\n",
+        ),
+        (OWNER, CORE_PY),
+        (
+            "svc/a/pkg/other.py",
+            "from .rival import limit\n\n__all__ = [\"other\"]\n\n\ndef other():\n    return 1\n",
+        ),
+        ("svc/a/pkg/rival.py", "def limit(n):\n    return n >= 0\n"),
+        ("svc/a/tests/test_core.py", PKG_TEST),
+    ];
+    expect_exposed("star-import-rival-all-control", &files, OWNER)
+}
+
+#[test]
+fn a_plain_module_named_like_the_parent_package_blocks_the_absolute_name() -> Result<(), String> {
+    // `svc/a/pkg.py` is what `import pkg` loads, so `pkg.core` does not
+    // resolve to `svc/a/pkg/core.py` (no `pkg/__init__.py`).
+    let base = [
+        ("svc/a/pyproject.toml", PROJECT),
+        (OWNER, CORE_PY),
+        ("svc/a/api/__init__.py", ABSOLUTE_INIT),
+        (
+            "svc/a/tests/test_core.py",
+            "from api import limit\n\n\ndef test_limit():\n    assert limit(10) == False\n    assert limit(11) == True\n",
+        ),
+    ];
+    // Control: as a namespace package, `pkg.core` is the owner's module.
+    expect_exposed("parent-namespace-control", &base, OWNER)?;
+    let mut files = base.to_vec();
+    files.push(("svc/a/pkg.py", "VALUE = 1\n"));
+    expect_not_exposed("parent-plain-module", &files, OWNER)
+}
+
+/// A run that refused files without the reach walk's complete discovery
+/// cannot show that `pkg.core` is unique, so it follows no absolute name.
+#[test]
+fn a_capped_diff_run_follows_no_absolute_project_name() -> Result<(), String> {
+    // A root route on the changed file refuses reach admission, so the cap
+    // keeps the changed file and the two earliest context paths (the
+    // initializer and the test) and drops the later rival.
+    let owner_source =
+        "def limit(n):\n    return n > 10\n\n\n@app.get(\"/\")\ndef root():\n    return 1\n";
+    let root = super::reexport_tests::unique_tempdir("absolute-init-capped")?;
+    for (path, contents) in [
+        ("svc/a/pyproject.toml", PROJECT),
+        ("svc/b/pyproject.toml", PROJECT),
+        ("svc/a/pkg/__init__.py", ABSOLUTE_INIT),
+        (OWNER, owner_source),
+        ("svc/a/tests/test_core.py", PKG_TEST),
+        ("svc/b/pkg/core.py", CORE_PY),
+    ] {
+        super::reexport_tests::write_file(&root.join(path), contents)?;
+    }
+    let options = AnalysisOptions {
+        root: root.clone(),
+        base: None,
+        diff_file: None,
+        mode: crate::analysis::AnalysisMode::Draft,
+        include_unchanged_tests: false,
+        resolve_tsconfig_paths: false,
+        perl_facts_path: None,
+        perl_producer_failure: None,
+        git_timeout: None,
+        git_candidate: None,
+        production_like_targets: Default::default(),
+        test_harnesses: Vec::new(),
+        resolved_subject_identity: None,
+        open_rust_index_paths: Default::default(),
+    };
+    let changed_files = vec![ChangedFile {
+        path: PathBuf::from(OWNER),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 2,
+            new_side_line: 2,
+            text: "    return n > 10".to_string(),
+        }],
+        removed_lines: Vec::new(),
+    }];
+    let limits = PythonDiffWalkLimits {
+        max_workspace_files: 3,
+        max_file_read_bytes: DEFAULT_PYTHON_MAX_FILE_READ_BYTES,
+        max_workspace_read_bytes: DEFAULT_PYTHON_MAX_WORKSPACE_READ_BYTES,
+    };
+    let result = PythonAdapter::analyze_diff_with_limits(&options, &changed_files, limits);
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    if !result
+        .limitations
+        .iter()
+        .any(|limitation| limitation.kind == AnalysisLimitationKind::DiffScopeOversized)
+    {
+        return Err("fixture: the run was not capped".to_string());
+    }
+    if result.limitations.iter().any(|limitation| {
+        !limitation
+            .bounded_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("1 discovered .py file(s) were not analyzed")
+    }) {
+        return Err(format!(
+            "fixture: expected exactly the rival refused, got {:?}",
+            result
+                .limitations
+                .iter()
+                .map(|limitation| limitation.bounded_detail.clone())
+                .collect::<Vec<_>>()
+        ));
+    }
+    let finding = result
+        .findings
+        .iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or("no finding for line 2")?;
+    if finding.class == ExposureClass::Exposed {
+        return Err("a capped run credited an absolute project-relative re-export".to_string());
+    }
+    Ok(())
+}
+
+const PRICING_CLASS: &str = "LIMIT = 10_000\n\n\nclass Pricing:\n    def discount(self, amount):\n        if amount >= LIMIT:\n            return amount - amount // 10\n        return amount\n";
+
+fn class_export_class(label: &str, at_boundary: &str) -> Result<ExposureClass, String> {
+    let test = format!(
+        "import pkg\nfrom pkg import Pricing\n\n\ndef test_below():\n    assert Pricing().discount(5_000) == 5_000\n\n\ndef test_above():\n    assert Pricing().discount(20_000) == 18_000\n\n\ndef test_at():\n    assert Pricing().discount({at_boundary}) == 9_000\n"
+    );
+    let files = [
+        ("svc/a/pyproject.toml", PROJECT),
+        (
+            "svc/a/pkg/__init__.py",
+            "from .core import Pricing\n\nLIMIT = 20_000\n",
+        ),
+        ("svc/a/pkg/core.py", PRICING_CLASS),
+        ("svc/a/tests/test_pricing.py", test.as_str()),
+    ];
+    Ok(analyze_one_line(label, &files, "svc/a/pkg/core.py", 6)?.class)
+}
+
+/// A package that only re-exports the owner's class (#15967) is not the
+/// module defining the boundary constant: `pkg.LIMIT` reads the
+/// initializer's own `LIMIT`, so it binds no boundary value.
+#[test]
+fn a_class_export_package_constant_does_not_bind_the_boundary_value() -> Result<(), String> {
+    let literal = class_export_class("class-export-literal", "10_000")?;
+    if literal != ExposureClass::Exposed {
+        return Err(format!(
+            "fixture: the literal boundary test gave {literal:?}"
+        ));
+    }
+    let attribute = class_export_class("class-export-attribute", "pkg.LIMIT")?;
+    if attribute == ExposureClass::Exposed {
+        return Err(
+            "`pkg.LIMIT` of a class-export package bound the defining module's constant"
+                .to_string(),
+        );
     }
     Ok(())
 }

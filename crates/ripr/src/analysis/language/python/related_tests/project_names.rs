@@ -203,9 +203,36 @@ impl ProjectNameIndex {
                 self.files_by_any_name
                     .get(name.as_str())
                     .is_some_and(|files| files.iter().all(|other| *other == file_key))
+                    && self.parents_are_own_packages(name, &file_key)
             })
             .cloned()
             .collect()
+    }
+
+    /// Whether every parent of the dotted `name` (`pkg` for `pkg.core`) is
+    /// yielded only by a package `__init__.py` of a directory holding
+    /// `file_key`, or by nothing (a namespace package). A plain module
+    /// (`svc/a/pkg.py` beside `svc/a/pkg/core.py`) or another directory's
+    /// package of that name is what `import pkg` loads instead, and then
+    /// `pkg.core` is not the owner's module.
+    fn parents_are_own_packages(&self, name: &str, file_key: &str) -> bool {
+        let mut parent = name;
+        while let Some((prefix, _)) = parent.rsplit_once('.') {
+            parent = prefix;
+            let own_package = |other: &String| {
+                other
+                    .strip_suffix("__init__.py")
+                    .is_some_and(|dir| dir.ends_with('/') && file_key.starts_with(dir))
+            };
+            if self
+                .files_by_any_name
+                .get(parent)
+                .is_some_and(|files| !files.iter().all(own_package))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn project_root(
@@ -356,5 +383,20 @@ pub(in crate::analysis::language::python) fn owner_import_modules_for(
             paths.push(ambiguous.module.clone());
         }
     }
+    paths
+}
+
+/// The dotted module paths under which `test_file` may import the module that
+/// *defines* the owner: [`owner_import_modules_for`] without the packages that
+/// only re-export the owner's class (#15967). Those carry a project-relative
+/// name in the ambiguity record too, but `pkg.LIMIT` or `patch("pkg.time.time")`
+/// through such a package reads the initializer's own namespace, not the
+/// defining module's (#14035).
+pub(in crate::analysis::language::python) fn owner_defining_modules_for(
+    owner: &PythonOwner,
+    test_file: &Path,
+) -> Vec<String> {
+    let mut paths = owner_import_modules_for(owner, test_file);
+    paths.retain(|path| !owner.class_reexport_modules.contains(path));
     paths
 }
