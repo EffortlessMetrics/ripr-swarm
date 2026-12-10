@@ -22,7 +22,6 @@ Start here:
     executed path, and that it resolves to the intended standard macro, then check the changed
     effect
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach process_order: process_order_sends_exact_order_id
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

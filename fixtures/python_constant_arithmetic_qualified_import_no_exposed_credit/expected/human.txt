@@ -36,7 +36,6 @@ Start here:
     assertion for the missing check `call `months` with `days` with a value that `round(days /
     30.5)` and `round(days / 30.4)` evaluate differently, such as `137``
   Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `months`
     - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `days` with a value that `round(days / 30.5)` and `round(days / 30.4)`…
     - 5 more detail line(s) in --format human-full

@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_selector_empty_input_none_pin_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_selector_empty_input_none_pin_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

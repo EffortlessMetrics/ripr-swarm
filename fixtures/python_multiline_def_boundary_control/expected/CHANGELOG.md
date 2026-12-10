@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_multiline_def_boundary_control (5)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_multiline_def_boundary_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -16,7 +16,6 @@ Start here:
   Changed behavior: 10 <= qty
   Related test (1 of 2 matched rows): src/unit.rs:4 discount_boundary
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_bulk: discount_boundary
     - infection yes: Detected related test input at the changed boundary
     - 11 more detail line(s) in --format human-full

@@ -67,3 +67,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_dyn_box_trait_impl (7)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_dyn_box_trait_impl --reason "..."`
+
+Updated:
+- `expected/human.txt`

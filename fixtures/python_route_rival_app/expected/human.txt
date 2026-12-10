@@ -25,7 +25,6 @@ Start here:
     through a caller, class or fixture ripr does not trace. Check the existing tests before adding a
     pytest or unittest test that calls the changed owner
   Evidence: reach no · infection yes · propagation weak · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `checkout`
     - infection yes: Changed Python field or attribute construction can alter object state: `return {"detail": "coupon expired"}`
     - 4 more detail line(s) in --format human-full

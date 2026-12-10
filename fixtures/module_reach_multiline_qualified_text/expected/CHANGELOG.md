@@ -257,3 +257,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_multiline_qualified_text (21)
+
+Reason:
+RIPR-SPEC-0159: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless module_reach_multiline_qualified_text --reason "..."`
+
+Updated:
+- `expected/human.txt`

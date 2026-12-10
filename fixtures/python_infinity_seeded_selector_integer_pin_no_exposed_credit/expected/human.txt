@@ -23,7 +23,6 @@ Start here:
   Changed behavior: if x >= best:
   Related test: tests/test_lib.py:4 test_largest
   Evidence: reach yes · infection unknown · propagation weak · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `largest`
     - infection unknown: Static evidence cannot determine whether the loop comparison reached its changed equality boundary
     - 5 more detail line(s) in --format human-full

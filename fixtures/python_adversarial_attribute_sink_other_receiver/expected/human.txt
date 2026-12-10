@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_attribute_sink_other_receiver/input && python -m pytest tests/test_session.py::test_session_refresh) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.status == "active"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `refresh`
     - infection yes: Changed Python field or attribute construction can alter object state: `self.status = "active"`
     - 5 more detail line(s) in --format human-full

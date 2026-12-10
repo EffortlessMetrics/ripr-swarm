@@ -21,7 +21,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection yes · propagation unknown · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach apply: apply_changes_balance
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

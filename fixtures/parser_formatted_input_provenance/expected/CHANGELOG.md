@@ -448,3 +448,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — parser_formatted_input_provenance (36)
+
+Reason:
+RIPR-SPEC-0240: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless parser_formatted_input_provenance --reason "..."`
+
+Updated:
+- `expected/human.txt`

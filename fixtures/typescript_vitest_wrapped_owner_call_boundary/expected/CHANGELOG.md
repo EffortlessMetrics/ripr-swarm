@@ -59,3 +59,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_wrapped_owner_call_boundary (6)
+
+Reason:
+RIPR-SPEC-0224: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_wrapped_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

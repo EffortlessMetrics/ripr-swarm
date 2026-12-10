@@ -144,3 +144,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — fixture_receiver_unread_data (13)
+
+Reason:
+RIPR-SPEC-0240: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless fixture_receiver_unread_data --reason "..."`
+
+Updated:
+- `expected/human.txt`

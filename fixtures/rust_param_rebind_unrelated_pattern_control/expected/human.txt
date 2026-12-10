@@ -16,7 +16,6 @@ Start here:
   Changed behavior: m == 40
   Related test: tests/api.rs:4 the_parameter_value_reaches_the_boundary
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach score: the_parameter_value_reaches_the_boundary
     - infection yes: Detected related test input at the changed boundary
     - 8 more detail line(s) in --format human-full

@@ -609,3 +609,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — constant_declaration_probe_reconciliation (48)
+
+Reason:
+RIPR-SPEC-0046: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless constant_declaration_probe_reconciliation --reason "..."`
+
+Updated:
+- `expected/human.txt`

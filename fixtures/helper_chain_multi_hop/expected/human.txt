@@ -22,7 +22,6 @@ Start here:
     configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain
     unknown
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach first_char: leading_space_classifies_other
     - infection unknown: Changed syntax is not mapped to a high-confidence change type
     - 7 more detail line(s) in --format human-full

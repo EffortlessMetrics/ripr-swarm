@@ -33,7 +33,6 @@ Start here:
     changed owner, add a test that calls the owner and asserts the changed behavior with `toBe` /
     `toEqual`
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `describe`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

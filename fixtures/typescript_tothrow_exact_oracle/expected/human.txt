@@ -28,7 +28,6 @@ Start here:
     exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is
     emitted until the target shape is explicit
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 3 related test(s) found for owner `parseUser`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 6 more detail line(s) in --format human-full

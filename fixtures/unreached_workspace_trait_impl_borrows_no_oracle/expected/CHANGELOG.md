@@ -332,3 +332,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unreached_workspace_trait_impl_borrows_no_oracle (27)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless unreached_workspace_trait_impl_borrows_no_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

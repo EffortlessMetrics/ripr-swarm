@@ -345,3 +345,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_transitive_reach_negative (30)
+
+Reason:
+RIPR-SPEC-0201: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_transitive_reach_negative --reason "..."`
+
+Updated:
+- `expected/human.txt`

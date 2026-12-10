@@ -30,7 +30,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_exception_dotted_module_no_credit/input && python -m pytest tests/test_core.py::test_parse) (high)
   Next step — Python preview: strengthen the existing related test with an exception assertion for the missing check `raises TooLongError`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `parse`
     - infection yes: Changed Python error path can alter raised exception/control behavior: `raise TooLongError()`
     - 5 more detail line(s) in --format human-full

@@ -35,7 +35,6 @@ Start here:
     for the missing check `class attribute `message_max` text "Longer than the maximum length
     {max}."`
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `Length`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `message_max = "Longer than the maximum length {max}."`
     - 6 more detail line(s) in --format human-full

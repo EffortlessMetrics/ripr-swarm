@@ -67,3 +67,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_route_response_float_floor_division (7)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_route_response_float_floor_division --reason "..."`
+
+Updated:
+- `expected/human.txt`

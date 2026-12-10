@@ -448,3 +448,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_adversarial_shared_error_variant_proximity (35)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_adversarial_shared_error_variant_proximity --reason "..."`
+
+Updated:
+- `expected/human.txt`

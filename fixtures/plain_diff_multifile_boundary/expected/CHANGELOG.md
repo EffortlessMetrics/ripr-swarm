@@ -661,3 +661,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — plain_diff_multifile_boundary (40)
+
+Reason:
+RIPR-SPEC-0076: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless plain_diff_multifile_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

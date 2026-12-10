@@ -103,3 +103,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_stub_todo_expected_value (10)
+
+Reason:
+RIPR-SPEC-0231: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_stub_todo_expected_value --reason "..."`
+
+Updated:
+- `expected/human.txt`

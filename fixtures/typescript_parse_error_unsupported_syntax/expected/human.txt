@@ -28,7 +28,6 @@ Start here:
     isolate the unsupported syntax before relying on repair guidance; no actionable repair packet is
     emitted
   Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: TypeScript preview parser could not build syntax facts for `src/broken.ts`: 1 parser error(s): Unexpected token
     - infection unknown: TypeScript preview parser could not build syntax facts for `src/broken.ts`: 1 parser error(s): Unexpected token
     - 6 more detail line(s) in --format human-full

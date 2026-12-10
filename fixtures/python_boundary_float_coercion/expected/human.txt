@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_boundary_float_coercion/input && python -m pytest tests/test_stamp.py::test_negative_seconds) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value == 0`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `seconds`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 8 more detail line(s) in --format human-full

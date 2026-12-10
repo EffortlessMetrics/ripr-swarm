@@ -548,3 +548,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — scanner_controls (46)
+
+Reason:
+RIPR-SPEC-0163: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless scanner_controls --reason "..."`
+
+Updated:
+- `expected/human.txt`

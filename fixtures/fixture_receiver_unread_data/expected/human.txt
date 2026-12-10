@@ -26,7 +26,6 @@ Start here:
     so ripr does not report a gap. Check that the test's setup reaches the changed code and that its
     expectation differs between the old and the new behavior; add a test only if either fails
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach cfg_total: cfg_pin
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

@@ -862,3 +862,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_parametrize_basic (41)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_parametrize_basic --reason "..."`
+
+Updated:
+- `expected/human.txt`

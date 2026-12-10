@@ -205,3 +205,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_const_expectation_self_computed (17)
+
+Reason:
+RIPR-SPEC-0035: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_const_expectation_self_computed --reason "..."`
+
+Updated:
+- `expected/human.txt`

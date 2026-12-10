@@ -273,3 +273,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_module_value_unused (24)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_module_value_unused --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_len_local_boundary_repair_gap/input && python -m pytest tests/test_clip.py::test_keeps_short_text) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `visible == limit`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `truncate_visible`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 10 more detail line(s) in --format human-full

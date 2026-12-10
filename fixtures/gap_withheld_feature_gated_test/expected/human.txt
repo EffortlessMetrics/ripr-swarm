@@ -24,7 +24,6 @@ Start here:
     run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares
     the changed value; add a test only if none does
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach weight: checks_weight
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

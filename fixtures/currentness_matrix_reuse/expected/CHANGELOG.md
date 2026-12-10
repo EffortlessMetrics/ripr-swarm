@@ -494,3 +494,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_reuse (39)
+
+Reason:
+RIPR-SPEC-0156: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_reuse --reason "..."`
+
+Updated:
+- `expected/human.txt`

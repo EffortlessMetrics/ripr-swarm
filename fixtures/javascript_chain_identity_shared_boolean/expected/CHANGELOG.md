@@ -46,3 +46,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_chain_identity_shared_boolean (5)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless javascript_chain_identity_shared_boolean --reason "..."`
+
+Updated:
+- `expected/human.txt`

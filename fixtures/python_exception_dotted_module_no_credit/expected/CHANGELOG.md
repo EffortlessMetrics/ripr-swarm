@@ -126,3 +126,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_exception_dotted_module_no_credit (10)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_exception_dotted_module_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

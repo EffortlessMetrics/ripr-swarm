@@ -23,7 +23,6 @@ Start here:
     configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain
     unknown
   Evidence: reach yes · infection yes · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach report: report_does_not_panic
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

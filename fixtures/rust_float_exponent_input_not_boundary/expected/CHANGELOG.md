@@ -80,3 +80,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_float_exponent_input_not_boundary (8)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_float_exponent_input_not_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

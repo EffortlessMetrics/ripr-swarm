@@ -37,7 +37,6 @@ Start here:
   Next step — Python preview: strengthen the existing related test with an exception assertion for
     the missing check `pytest.raises(InvalidVersion) on a class distinct from ValueError`
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `parse_release`
     - infection yes: Changed Python error path can alter raised exception/control behavior: `raise InvalidVersion("invalid version")`
     - 6 more detail line(s) in --format human-full

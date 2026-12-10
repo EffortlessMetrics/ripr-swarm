@@ -19,7 +19,6 @@ Start here:
   No discriminating test identified: only name or file matches were retained, with no established test path (2 matched before the display limit).
   Next step: Strengthen the related assertion so it discriminates the changed behavior
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: No test is seen calling parse_summary; tests share only its file or a name token: parse_summary_callee_witness_pins_variant
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 9 more detail line(s) in --format human-full

@@ -16,7 +16,6 @@ Start here:
   Changed behavior: base * 2
   Related test: tests/shipping.rs:2 express_doubles_the_base
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach shipping_cost: express_doubles_the_base
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 9 more detail line(s) in --format human-full

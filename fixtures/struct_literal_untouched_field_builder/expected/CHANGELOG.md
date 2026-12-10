@@ -282,3 +282,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — struct_literal_untouched_field_builder (24)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless struct_literal_untouched_field_builder --reason "..."`
+
+Updated:
+- `expected/human.txt`

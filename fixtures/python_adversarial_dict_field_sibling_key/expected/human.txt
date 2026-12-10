@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_dict_field_sibling_key/input && python -m pytest tests/test_conf.py::test_host) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `port == 9090`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `build_config`
     - infection yes: Changed Python field or attribute construction can alter object state: `return {"host": "localhost", "port": 9090}`
     - 5 more detail line(s) in --format human-full

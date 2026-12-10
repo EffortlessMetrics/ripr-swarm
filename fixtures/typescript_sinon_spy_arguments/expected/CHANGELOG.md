@@ -105,3 +105,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_sinon_spy_arguments (10)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_sinon_spy_arguments --reason "..."`
+
+Updated:
+- `expected/human.txt`

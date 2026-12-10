@@ -218,3 +218,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — macro_passthrough_sibling_item_macro_binding (18)
+
+Reason:
+RIPR-SPEC-0117: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless macro_passthrough_sibling_item_macro_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

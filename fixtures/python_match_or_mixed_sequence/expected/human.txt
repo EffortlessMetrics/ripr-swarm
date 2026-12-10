@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_match_or_mixed_sequence/input && python -m pytest tests/test_answer.py::test_pair) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `val == 'yes'`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `kind`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 5 more detail line(s) in --format human-full

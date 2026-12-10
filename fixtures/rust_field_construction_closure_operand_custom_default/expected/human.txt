@@ -16,7 +16,6 @@ Start here:
   Changed behavior: lift: 1
   Related test (1 of 2 matched rows): src/lib.rs:24 shift_then_project
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach origin_shift: shift_then_project
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 9 more detail line(s) in --format human-full

@@ -30,7 +30,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_literal_value_inside_longer_number/input && python -m pytest tests/test_ports.py::test_hi_is_8080) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `result["lo"] == 80`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `ranges`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `"lo": 80,`
     - 5 more detail line(s) in --format human-full

@@ -401,3 +401,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_map_insert_count_empty (32)
+
+Reason:
+RIPR-SPEC-0228: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_map_insert_count_empty --reason "..."`
+
+Updated:
+- `expected/human.txt`

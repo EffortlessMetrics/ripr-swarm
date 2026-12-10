@@ -318,3 +318,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — field_match_foreign_option_constant (26)
+
+Reason:
+RIPR-SPEC-0229: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless field_match_foreign_option_constant --reason "..."`
+
+Updated:
+- `expected/human.txt`

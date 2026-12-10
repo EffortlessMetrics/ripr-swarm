@@ -615,3 +615,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_path_diagnostic_escaped (47)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless error_path_diagnostic_escaped --reason "..."`
+
+Updated:
+- `expected/human.txt`

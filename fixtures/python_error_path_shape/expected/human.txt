@@ -26,7 +26,6 @@ Start here:
   Related test: tests/test_validation.py:6 test_rejects_zero_value
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `require_positive`
     - infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError("positive required")`
     - 5 more detail line(s) in --format human-full

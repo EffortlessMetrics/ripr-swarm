@@ -27,7 +27,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach via_map_or_else: map_or_else_boundary_stays_unresolved
     - propagation unknown: Propagation is not statically obvious from syntax-first analysis
     - 6 more detail line(s) in --format human-full

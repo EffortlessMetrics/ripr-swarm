@@ -16,7 +16,6 @@ Start here:
   Changed behavior: return Err(AuthError::RevokedToken);
   Related test: tests/errors.rs:4 empty_token_rejects_with_revoked_token
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach authenticate: empty_token_rejects_with_revoked_token
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

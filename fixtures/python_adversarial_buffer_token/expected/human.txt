@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_pack.py::test_pack_returns_list
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_buffer_token/input && python -m pytest tests/test_pack.py::test_pack_returns_list) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `pack`
     - infection yes: Changed Python predicate can alter branch selection: `if len(buffer) <= limit:`
     - 6 more detail line(s) in --format human-full

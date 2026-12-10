@@ -255,3 +255,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_wrapper_user_macro_guard (21)
+
+Reason:
+RIPR-SPEC-0186: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_wrapper_user_macro_guard --reason "..."`
+
+Updated:
+- `expected/human.txt`

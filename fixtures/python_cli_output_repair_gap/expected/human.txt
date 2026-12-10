@@ -30,7 +30,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_cli_output_repair_gap/input && python -m pytest tests/test_commands.py::test_ship_smoke) (high)
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `output contains "shipment queued"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `ship`
     - infection yes: Changed Python call or output effect can alter observable side effects: `click.echo("shipment queued")`
     - 5 more detail line(s) in --format human-full

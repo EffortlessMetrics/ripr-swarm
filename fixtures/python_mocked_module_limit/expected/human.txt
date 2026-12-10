@@ -25,7 +25,6 @@ Start here:
     semantics
   Related test: tests/test_service.py:7 test_fetch_total_uses_client_total
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `fetch_total`
     - infection unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full

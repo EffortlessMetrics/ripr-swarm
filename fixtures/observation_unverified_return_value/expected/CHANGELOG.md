@@ -581,3 +581,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — observation_unverified_return_value (50)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless observation_unverified_return_value --reason "..."`
+
+Updated:
+- `expected/human.txt`

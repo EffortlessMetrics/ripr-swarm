@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_same_stem_sibling_owner_not_related/input && python -m pytest tests/test_pricing.py::test_discounts_far_above_threshold) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `amount == DISCOUNT_THRESHOLD`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `discounted_total`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 8 more detail line(s) in --format human-full

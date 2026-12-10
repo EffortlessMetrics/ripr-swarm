@@ -133,3 +133,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_pairing_boundary_precision_residuals_7042 (12)
+
+Reason:
+RIPR-SPEC-0186: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless predicate_pairing_boundary_precision_residuals_7042 --reason "..."`
+
+Updated:
+- `expected/human.txt`

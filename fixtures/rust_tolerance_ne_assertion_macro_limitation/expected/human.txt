@@ -22,7 +22,6 @@ Start here:
     tolerance and the changed value would fall inside it, then run the existing test against the
     changed code
   Evidence: reach yes · infection weak · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach scale: test_scale_differs_from_the_factor
     - infection weak: Related tests contain input values, but the equality-boundary check is missing
     - 7 more detail line(s) in --format human-full

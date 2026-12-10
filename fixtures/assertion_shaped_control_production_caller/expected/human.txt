@@ -26,7 +26,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach check_score_invariants: validate_score_accepts_in_range_values
     - propagation unknown: Propagation is not statically obvious from syntax-first analysis
     - 4 more detail line(s) in --format human-full

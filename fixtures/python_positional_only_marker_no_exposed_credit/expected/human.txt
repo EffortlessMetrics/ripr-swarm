@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_positional_only_marker_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_key_returns_args) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `call `key` with `self` by keyword`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `key`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `def key(self, /, *args, **kwargs):`
     - 5 more detail line(s) in --format human-full

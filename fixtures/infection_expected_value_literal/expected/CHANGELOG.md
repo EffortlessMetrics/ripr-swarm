@@ -464,3 +464,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — infection_expected_value_literal (39)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless infection_expected_value_literal --reason "..."`
+
+Updated:
+- `expected/human.txt`

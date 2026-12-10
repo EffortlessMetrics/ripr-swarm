@@ -274,3 +274,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_transcriber_own_call (23)
+
+Reason:
+RIPR-SPEC-0120: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_macro_transcriber_own_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

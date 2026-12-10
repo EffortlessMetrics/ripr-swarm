@@ -405,3 +405,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_slice_table_zero_elements (33)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_slice_table_zero_elements --reason "..."`
+
+Updated:
+- `expected/human.txt`

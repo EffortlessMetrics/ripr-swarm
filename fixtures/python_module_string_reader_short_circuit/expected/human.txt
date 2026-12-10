@@ -25,7 +25,6 @@ Start here:
     limits. The consumer path is unknown
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: The preview adapter could not resolve the module string's consumer path
     - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full

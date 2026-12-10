@@ -648,3 +648,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — harness_dead_construction_no_exposed_credit (49)
+
+Reason:
+RIPR-SPEC-0173: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless harness_dead_construction_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

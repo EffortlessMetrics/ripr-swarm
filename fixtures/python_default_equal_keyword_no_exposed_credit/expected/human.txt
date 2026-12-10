@@ -32,7 +32,6 @@ Start here:
   Test node: tests/test_lib.py::test_dehumanize
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_default_equal_keyword_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_dehumanize) (high)
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `dehumanize`
     - infection yes: Changed Python return expression can alter the owner return value: `return current_time.shift(check_imaginary=True, **time_changes)`
     - 5 more detail line(s) in --format human-full

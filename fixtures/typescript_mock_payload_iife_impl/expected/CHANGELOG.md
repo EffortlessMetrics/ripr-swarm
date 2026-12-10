@@ -338,3 +338,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_mock_payload_iife_impl (28)
+
+Reason:
+RIPR-SPEC-0247: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_mock_payload_iife_impl --reason "..."`
+
+Updated:
+- `expected/human.txt`

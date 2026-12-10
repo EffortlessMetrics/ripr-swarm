@@ -16,7 +16,6 @@ Start here:
   Changed behavior: level(n.min(4))
   Related test (1 of 2 matched rows): tests/level.rs:2 the_top_level_is_clamped
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach to_level: the_top_level_is_clamped
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 10 more detail line(s) in --format human-full

@@ -301,3 +301,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_fallthrough_return_early_exit (25)
+
+Reason:
+RIPR-SPEC-0260: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_fallthrough_return_early_exit --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_route_response_parenthesized_alias/input && python -m pytest tests/test_app.py::test_price_total) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `response.json()["total"] == 195`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `price`
     - infection yes: Changed Python field or attribute construction can alter object state: `return {"total": 195, "count": 3}`
     - 5 more detail line(s) in --format human-full

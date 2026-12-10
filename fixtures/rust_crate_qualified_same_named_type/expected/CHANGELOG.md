@@ -70,3 +70,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_crate_qualified_same_named_type (7)
+
+Reason:
+RIPR-SPEC-0005: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_crate_qualified_same_named_type --reason "..."`
+
+Updated:
+- `expected/human.txt`

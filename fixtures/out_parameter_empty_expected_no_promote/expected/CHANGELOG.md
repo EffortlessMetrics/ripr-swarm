@@ -281,3 +281,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — out_parameter_empty_expected_no_promote (24)
+
+Reason:
+RIPR-SPEC-0351: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless out_parameter_empty_expected_no_promote --reason "..."`
+
+Updated:
+- `expected/human.txt`

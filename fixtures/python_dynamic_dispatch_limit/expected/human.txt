@@ -25,7 +25,6 @@ Start here:
     behavior
   Related test: tests/test_dispatch.py:4 test_call_named_dispatches_total
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `call_named`
     - infection unknown: Analysis limit (call target chosen at run time) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full

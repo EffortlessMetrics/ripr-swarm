@@ -474,3 +474,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_pyo3_cross_language_limit (40)
+
+Reason:
+RIPR-SPEC-0062: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_pyo3_cross_language_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -21,7 +21,6 @@ Start here:
     exact downcast witness is not statically creditable. Verify via real mutation testing or deeper
     conversion modeling
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach checksum_summary: checksum_summary_pins_wrong_sibling_variant
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

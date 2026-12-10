@@ -104,3 +104,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_int_arm_old_input (10)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

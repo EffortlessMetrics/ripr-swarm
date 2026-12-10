@@ -207,3 +207,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_caplog_aliased_fixture_import (18)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_caplog_aliased_fixture_import --reason "..."`
+
+Updated:
+- `expected/human.txt`

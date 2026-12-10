@@ -24,7 +24,6 @@ Start here:
     resolve a reached reader and a deciding assertion under its binding, activation and value
     limits. The consumer path is unknown
   Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: The preview adapter could not resolve the module string's consumer path
     - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
     - 6 more detail line(s) in --format human-full

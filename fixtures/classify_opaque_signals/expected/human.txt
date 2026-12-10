@@ -16,7 +16,6 @@ Start here:
   Changed behavior: value >= 10
   Related test: tests/cases.rs:4 test_case_one
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach case_one: test_case_one
     - infection yes: Detected related test input at the changed boundary
     - 7 more detail line(s) in --format human-full

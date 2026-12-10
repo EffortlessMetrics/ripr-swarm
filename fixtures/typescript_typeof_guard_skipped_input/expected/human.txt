@@ -27,7 +27,6 @@ Start here:
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted
   Evidence: reach yes · infection no · propagation unknown · observation weak · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `size`
     - infection no: No related test call enters `typeof x === 'object'`: observed `size` calls: `(5)`
     - 5 more detail line(s) in --format human-full

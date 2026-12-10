@@ -34,7 +34,6 @@ Start here:
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `call `top` with `xs` holding two or more different elements`
   Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `top`
     - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `xs` holding two or more different elements, so whether `sorted(xs)` and…
     - 5 more detail line(s) in --format human-full

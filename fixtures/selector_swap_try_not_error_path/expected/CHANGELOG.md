@@ -264,3 +264,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — selector_swap_try_not_error_path (22)
+
+Reason:
+RIPR-SPEC-0107: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless selector_swap_try_not_error_path --reason "..."`
+
+Updated:
+- `expected/human.txt`

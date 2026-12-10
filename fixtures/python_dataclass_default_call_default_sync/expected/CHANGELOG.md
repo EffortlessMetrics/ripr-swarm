@@ -206,3 +206,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_dataclass_default_call_default_sync (18)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_dataclass_default_call_default_sync --reason "..."`
+
+Updated:
+- `expected/human.txt`

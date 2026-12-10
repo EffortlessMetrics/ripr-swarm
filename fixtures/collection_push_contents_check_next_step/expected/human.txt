@@ -19,7 +19,6 @@ Start here:
   Related test: src/lib.rs:10 log_line_records_one_line (ripr could not confirm that this assertion observes the changed behavior)
   Next step: Add an exact check of the full contents the test reads back after the call
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach log_line: log_line_records_one_line
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

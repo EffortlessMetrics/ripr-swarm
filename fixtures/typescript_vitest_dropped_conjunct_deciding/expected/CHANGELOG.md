@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_dropped_conjunct_deciding (4)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_dropped_conjunct_deciding --reason "..."`
+
+Updated:
+- `expected/human.txt`

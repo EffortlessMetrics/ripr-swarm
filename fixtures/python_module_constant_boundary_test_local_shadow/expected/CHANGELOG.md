@@ -78,3 +78,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_module_constant_boundary_test_local_shadow (8)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_module_constant_boundary_test_local_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

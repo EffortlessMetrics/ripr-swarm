@@ -257,3 +257,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_dynamic_namespace_dunder_setattr (21)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_dunder_setattr --reason "..."`
+
+Updated:
+- `expected/human.txt`

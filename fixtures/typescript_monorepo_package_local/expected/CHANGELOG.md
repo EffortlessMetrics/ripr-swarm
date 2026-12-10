@@ -824,3 +824,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_monorepo_package_local (49)
+
+Reason:
+RIPR-SPEC-0085: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_monorepo_package_local --reason "..."`
+
+Updated:
+- `expected/human.txt`

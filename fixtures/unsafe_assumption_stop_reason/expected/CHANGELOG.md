@@ -137,3 +137,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unsafe_assumption_stop_reason (13)
+
+Reason:
+RIPR-SPEC-0168: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless unsafe_assumption_stop_reason --reason "..."`
+
+Updated:
+- `expected/human.txt`

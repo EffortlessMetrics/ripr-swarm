@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — compile_error_build_time (6)
+
+Reason:
+RIPR-SPEC-0411: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless compile_error_build_time --reason "..."`
+
+Updated:
+- `expected/human.txt`
