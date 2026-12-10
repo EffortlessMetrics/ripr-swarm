@@ -6907,10 +6907,9 @@ impl OwnerReturnPin {
         };
         // A nested `format!` is read only as a rendered scalar pin, and a
         // nested `vec!` only as a single-element index.
-        let renders =
-            !claims_eq && !is_guard && is_assert_eq_over(&assertion.text, spelling, "format");
-        let indexes =
-            !claims_eq && !is_guard && is_assert_eq_over(&assertion.text, spelling, "vec");
+        let projection = equality_projection_text(&assertion.text, spelling);
+        let renders = !claims_eq && !is_guard && is_assert_eq_over(projection, spelling, "format");
+        let indexes = !claims_eq && !is_guard && is_assert_eq_over(projection, spelling, "vec");
         let reads_assert_eq = renders
             || indexes
             || (!claims_eq
@@ -6918,9 +6917,9 @@ impl OwnerReturnPin {
                 // #8637: the `debug_` spelling takes the same `std`/`core`
                 // root, under the same root proof (#7857).
                 && if spelling == "assert_eq" || spelling == "debug_assert_eq" {
-                    is_plain_or_std_macro(&assertion.text, spelling)
+                    is_plain_or_std_macro(projection, spelling)
                 } else {
-                    is_plain_macro(&assertion.text, spelling)
+                    is_plain_macro(projection, spelling)
                 });
         let equality = if reads_assert_eq || claims_eq {
             None
@@ -7210,7 +7209,7 @@ impl OwnerReturnPin {
                 rendered,
             ) {
                 (_, _, Some(pin)) if renders || indexes => pin,
-                // A `vec!` elsewhere (the expected value, the message) leaves
+                // A `vec!` in the expected value leaves
                 // the direct readings below.
                 _ if renders => return false,
                 (Some(call), None, _) => (call, operands[1], Some(operands[0])),
@@ -13458,6 +13457,85 @@ fn std_rooted_macro_path(text: &str, macro_name: &str) -> Option<String> {
         .collect();
     (*name == macro_name && matches!(root.as_str(), "std::" | "core::" | "::std::" | "::core::"))
         .then(|| format!("{root}{macro_name}"))
+}
+
+/// The outer macro path and both compared operands for projection selection.
+/// The syntax gate still checks the full invocation, including exits or
+/// shadowed macros in a failure message (#7953).
+fn equality_projection_text<'a>(text: &'a str, spelling: &str) -> &'a str {
+    if !matches!(spelling, "assert_eq" | "debug_assert_eq") || text.matches('!').nth(1).is_none() {
+        return text;
+    }
+    let Some((path, args)) = text.split_once('!') else {
+        return text;
+    };
+    if path.trim().rsplit("::").next() != Some(spelling) || !args.trim_start().starts_with('(') {
+        return text;
+    }
+    let open = text.len() - args.trim_start().len();
+    let Some(close) = super::reveal::matching_parenthesis(text, open) else {
+        return text;
+    };
+    if !matches!(text[close + 1..].trim(), "" | ";") {
+        return text;
+    }
+    let Some(arguments) = split_top_level_arguments(&text[open + 1..close]) else {
+        return text;
+    };
+    let [_, right, message @ ..] = arguments.as_slice() else {
+        return text;
+    };
+    // A diagnostic can itself terminate the process, including through a
+    // custom Display or Debug implementation. Ignore its macro spelling only
+    // when its evaluation and formatting use independently literal values.
+    if !literal_projection_message(message) {
+        return text;
+    }
+    let end = right.as_ptr() as usize - text.as_ptr() as usize + right.len();
+    &text[..end]
+}
+
+fn literal_projection_message(message: &[&str]) -> bool {
+    fn template(text: &str) -> bool {
+        is_string_literal(text)
+            && !text
+                .replace("{{", "")
+                .replace("}}", "")
+                .replace("{}", "")
+                .replace("{:?}", "")
+                .contains(['{', '}'])
+    }
+    fn literal(text: &str) -> bool {
+        (text.as_bytes().first().is_some_and(u8::is_ascii_digit) && is_numeric_literal(text))
+            || is_string_literal(text)
+            || matches!(text, "true" | "false")
+    }
+    let Some((format, values)) = message.split_first() else {
+        return false;
+    };
+    template(format)
+        && values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .all(|value| {
+                if literal(value) {
+                    return true;
+                }
+                if let Some(inner) = value
+                    .strip_prefix("format!")
+                    .and_then(|rest| group_inner(rest.trim(), '(', ')'))
+                    && let Some(args) = split_top_level_arguments(inner)
+                    && let Some((format, rest)) = args.split_first()
+                {
+                    return template(format)
+                        && rest.iter().all(|arg| arg.is_empty() || literal(arg));
+                }
+                value
+                    .strip_prefix("vec!")
+                    .and_then(|rest| group_inner(rest.trim(), '[', ']'))
+                    .and_then(split_top_level_arguments)
+                    .is_some_and(|args| args.iter().all(|arg| arg.is_empty() || literal(arg)))
+            })
 }
 
 /// `spelling` (`assert_eq` or `debug_assert_eq`) whose only nested macros are `expansion` (`format!`, which
