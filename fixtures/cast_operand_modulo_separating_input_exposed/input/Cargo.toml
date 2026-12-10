@@ -1,0 +1,4 @@
+[package]
+name = "cast_operand_modulo_separating_input_exposed"
+version = "0.1.0"
+edition = "2024"
