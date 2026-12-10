@@ -148,6 +148,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
             "ready",
             line,
             line,
+            || None,
         ))
     };
     let plain = "pub fn ready() -> i32 {\n    2\n}\n";
@@ -172,12 +173,76 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     let changed_file = changed(plain, plain)?;
     let modules = ModuleDeclarations::read([(lib, parent)], [(&changed_file, Some(plain))]);
     assert!(
-        owner_may_be_swapped(plain, Path::new("src/real.rs"), &modules, "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            Path::new("src/real.rs"),
+            &modules,
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "gated module declaration on the chain"
     );
     assert!(
-        owner_may_be_swapped(plain, lib, &ModuleDeclarations::unread(), "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            lib,
+            &ModuleDeclarations::unread(),
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "unread declarations"
+    );
+    Ok(())
+}
+
+/// #17464: a feature that nothing may enable settles a `not(feature)` twin;
+/// a feature that may be on, an unknown feature set, `test`, target atoms
+/// and `cfg_attr` keep the owner swapped.
+#[test]
+fn owner_may_be_swapped_reads_features_that_cannot_be_on() -> Result<(), String> {
+    const DEFAULT_ONLY: &[&str] = &["default"];
+    const EXTRA_ON: &[&str] = &["default", "extra"];
+    let lib = Path::new("src/lib.rs");
+    let swapped = |source: &str, line: usize, enabled: Option<&[&str]>| -> Result<bool, String> {
+        let changed_file = changed(source, source)?;
+        let modules = ModuleDeclarations::read([(lib, source)], [(&changed_file, Some(source))]);
+        let enabled: Option<std::collections::BTreeSet<String>> =
+            enabled.map(|names| names.iter().map(|name| (*name).to_string()).collect());
+        Ok(owner_may_be_swapped(
+            source,
+            lib,
+            &modules,
+            "ready",
+            line,
+            line,
+            || enabled,
+        ))
+    };
+    let twins = "#[cfg(feature = \"extra\")]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(twins, 6, Some(DEFAULT_ONLY))?,
+        "default build twin"
+    );
+    assert!(
+        swapped(twins, 2, Some(DEFAULT_ONLY))?,
+        "the feature-on twin"
+    );
+    assert!(swapped(twins, 6, Some(EXTRA_ON))?, "extra may be on");
+    assert!(swapped(twins, 6, None)?, "features not established");
+    let any_twins = "#[cfg(any(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(any(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(any_twins, 6, Some(DEFAULT_ONLY))?, "target atom");
+    let test_twins = "#[cfg(test)]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(test))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(test_twins, 6, Some(DEFAULT_ONLY))?, "test atom");
+    let attr_twins = "#[cfg_attr(feature = \"extra\", cfg(any()))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(attr_twins, 6, Some(DEFAULT_ONLY))?, "cfg_attr twin");
+    let all_twins = "#[cfg(all(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(all(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(all_twins, 6, Some(DEFAULT_ONLY))?,
+        "all() with an off feature"
     );
     Ok(())
 }
@@ -222,6 +287,7 @@ fn path_declarations_gate_only_the_files_they_may_move() -> Result<(), String> {
             "ready",
             2,
             2,
+            || None,
         ))
     };
     let test_support = "#[cfg(test)]\n#[path = \"test_support.rs\"]\nmod tests;\n";
