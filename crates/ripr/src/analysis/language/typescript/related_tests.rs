@@ -3713,6 +3713,22 @@ fn reaching_module_entry_positions(
 ) -> Vec<usize> {
     let workspace_root = package_scope.map(|scope| scope.workspace_root);
     let in_owner_package = package_scope.is_none_or(|scope| scope.contains(&test.file));
+    // A factory requires a getter read. Outside the owner package only a verified
+    // cross-module entry can carry the call. Apply these gates before comparing
+    // test bodies for replacements, including when a position mask overflows.
+    let mut eligible = positions
+        .iter()
+        .filter_map(|&position| {
+            let entry = owner.module_entries.get(position)?;
+            if entry.instance_factory || (!in_owner_package && entry.cross_module.is_none()) {
+                return None;
+            }
+            Some((position, entry, stand_ins.get(position)?))
+        })
+        .peekable();
+    if eligible.peek().is_none() {
+        return Vec::new();
+    }
     // A test that replaces the changed method, or a sibling on the chain to it,
     // runs the replacement and not the class code (#9942): a spy that fabricates
     // the value, an assignment on an instance or the prototype, or a
@@ -3736,24 +3752,8 @@ fn reaching_module_entry_positions(
     if replaced {
         return Vec::new();
     }
-    positions
-        .iter()
-        .copied()
-        .filter(|position| {
-            let (Some(entry), Some(stand_in)) = (
-                owner.module_entries.get(*position),
-                stand_ins.get(*position),
-            ) else {
-                return false;
-            };
-            // An instance factory is reached by reading the getter on its
-            // product, not by calling it (`factory_built_getter_read`).
-            // Only a bounded import chain can carry the owner's reach into a
-            // different package. Apply this at the same point on both the
-            // indexed pass and the fallback for an entry beyond the bitmask.
-            if entry.instance_factory || (!in_owner_package && entry.cross_module.is_none()) {
-                return false;
-            }
+    eligible
+        .filter_map(|(position, entry, stand_in)| {
             // A test that mocks or fabricates a module or binding on the
             // cross-module chain runs the replacement, not the changed code.
             if let Some(link) = entry.cross_module.as_ref()
@@ -3766,10 +3766,11 @@ fn reaching_module_entry_positions(
                         .iter()
                         .any(|name| test_spies_owner_with_fabrication_for_owner(test, name, false)))
             {
-                return false;
+                return None;
             }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
+                .then_some(position)
         })
         .collect()
 }
