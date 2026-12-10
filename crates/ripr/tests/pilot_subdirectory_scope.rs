@@ -228,6 +228,23 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let foreign = Repo::create(NO_TEST)?;
     let src = repo.root.join("src");
 
+    // Seed the recovery destination with a real ranking from an older edit
+    // at the same HEAD. A no-op recovery would still leave a nonempty report.
+    let destination = repo.root.join("target/ripr/pilot");
+    let saved_summary = destination.join("pilot-summary.json");
+    let head = repo.git_output(&["rev-parse", "HEAD"])?;
+    repo.write(
+        "src/lib.rs",
+        "//! Pricing helpers.\n\n/// Scale a unit price for a four-pack.\npub fn bundle_price(x: i32) -> i32 {\n    x * 4\n}\n",
+    )?;
+    let previous = pilot(&repo, &repo.root, &[], None, &destination)?;
+    let previous_seam = &previous.summary["top_actionable_seams"][0];
+    assert_eq!(previous_seam["file"], "src/lib.rs");
+    assert_eq!(previous_seam["line"], 5);
+    assert_eq!(previous_seam["owner"], "src/lib.rs::bundle_price");
+    let stale_bytes = std::fs::read(&saved_summary).map_err(|error| error.to_string())?;
+    repo.write("src/lib.rs", NEW_SRC)?;
+
     // Correct-root positive control: the same changed predicate is a real gap.
     let correct_out = repo.root.join("correct-out");
     let correct = pilot(
@@ -265,12 +282,10 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
         narrow_out.join("pilot-summary.json").is_file(),
         "the default artifact path must bind under the explicitly selected narrow root"
     );
-    assert!(
-        !repo
-            .root
-            .join("target/ripr/pilot/pilot-summary.json")
-            .exists(),
-        "the narrow run must not write its summary at the unselected workspace root"
+    assert_eq!(
+        std::fs::read(&saved_summary).map_err(|error| error.to_string())?,
+        stale_bytes,
+        "the narrow run must not replace the workspace-root report"
     );
     assert_eq!(
         narrow.summary["root"], narrow.summary["analysis_scope"]["selected_root"],
@@ -502,12 +517,14 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
             .map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    assert!(
-        recovered_summary["top_actionable_seams"]
-            .as_array()
-            .is_some_and(|seams| !seams.is_empty()),
-        "executed recovery must rank the original nonempty gap: {recovered_summary:#}"
-    );
+    let seams = recovered_summary["top_actionable_seams"]
+        .as_array()
+        .ok_or("recovered pilot summary lacks ranked seams")?;
+    assert_eq!(seams.len(), 1, "{recovered_summary:#}");
+    assert_eq!(seams[0]["file"], "src/lib.rs");
+    assert_eq!(seams[0]["line"], 2, "recovery reused the old ranking");
+    assert_eq!(seams[0]["owner"], "src/lib.rs::dbl");
+    assert_eq!(repo.git_output(&["rev-parse", "HEAD"])?, head);
     assert!(recovered_summary.get("analysis_status").is_none());
     assert!(
         !foreign
