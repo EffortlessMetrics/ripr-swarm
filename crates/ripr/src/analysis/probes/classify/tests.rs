@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// #15274: one changed arm of an inline tail `if` is found with its old
-/// text; a condition edit, two changed arms, swapped arms, an `else if`
+/// text; a condition-only edit, two changed arms, swapped arms, an `else if`
 /// and a unit function are not arm edits.
 #[test]
 fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<(), String> {
@@ -24,6 +24,18 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
     };
     assert_eq!(arm.removed, "Some(x)");
     assert_eq!(source(new).get(arm.range.clone()), Some("None"));
+    if edit.condition_changed {
+        return Err("value-only edit reported a changed condition".into());
+    }
+    let simultaneous = inline_tail_if_arm_edit(
+        &source("if x > 5 { None } else { Some(0) }"),
+        2,
+        "if x > 2 { Some(x) } else { Some(0) }",
+    )
+    .ok_or("the simultaneous condition-and-arm edit was not found")?;
+    if !simultaneous.condition_changed || simultaneous.changed_arms.len() != 1 {
+        return Err("simultaneous edit must include the condition and one arm".into());
+    }
     // Indented removed text pairs too.
     assert!(
         inline_tail_if_arm_edit(
@@ -34,6 +46,7 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
         .is_some()
     );
     for removed in [
+        "if changed!(x) { Some(x) } else { Some(0) }",
         "if x % 2 != 0 { None } else { Some(0) }",
         "if x % 2 == 0 { Some(x) } else { Some(1) }",
         "if x % 2 == 0 { Some(0) } else { None }",
@@ -119,14 +132,22 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
     }
     let signature_line =
         "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }\n";
-    assert!(
-        inline_tail_if_arm_edit(
-            signature_line,
-            1,
-            "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }"
-        )
-        .is_none()
-    );
+    let old = "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }";
+    let compact = inline_tail_if_arm_edit(signature_line, 1, old)
+        .ok_or("missing the arm in a whole single-line owner")?;
+    if compact.changed_arms.len() != 1 || compact.condition_changed {
+        return Err("a value-only compact owner must produce just its changed arm".into());
+    }
+    for other in [
+        old.replace("i32) ->", "i64) ->"),
+        old.replace("{ if", "{ let _ = x; if"),
+    ] {
+        if inline_tail_if_arm_edit(signature_line, 1, &other).is_some() {
+            return Err(format!(
+                "credited a line with a second change outside the tail: {other}"
+            ));
+        }
+    }
     let unit = "pub fn g(x: i32) {\n    if x == 0 { a() } else { b() }\n}\n";
     assert!(inline_tail_if_arm_edit(unit, 2, "if x == 0 { c() } else { b() }").is_none());
     Ok(())

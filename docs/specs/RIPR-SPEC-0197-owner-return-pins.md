@@ -2949,6 +2949,17 @@ value on its own line (the #14385 branch probe) is credited by the same per-call
 rule when the diff changes only that line. A chain without a final `else`, a
 branch holding a statement, or code after the chain is outside the subset.
 
+A paired replacement can change both the condition and exactly one value
+of a tail `if C { A } else { B }` on its own line or inside a single-line
+function with an unchanged signature and no other statements (#17440). The closed
+evaluator rebuilds the old owner from the actual removed line. The arm
+receives credit only if the pinned input selects the same exit in both
+owners, the returned values differ, and one equals the expected value.
+For example, moving a shipping threshold from 20 to 25 and the charge
+from 15 to 18 gives a pin at weight 30 credit for the charge. A call at
+weight 22 switches exits and cannot isolate the charge. The predicate
+keeps its independent boundary verdict.
+
 ### Manifest-rebound standard assertion roots (#10150)
 
 Owner-pin admission proves a `std::` or `core::` assertion root against the
