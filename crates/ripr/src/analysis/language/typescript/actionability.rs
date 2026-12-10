@@ -186,7 +186,7 @@ pub(crate) fn typescript_actionability_for(
             gap_state: EvidenceState::Unknown.as_str(),
             category: "missing_target_shape",
             why_not_actionable: if input.is_some() {
-                "The asserted inputs skip the fallback and the effect on other calls is unknown."
+                "The asserted inputs skip the fallback and the effect on other calls is unknown"
                     .to_string()
             } else {
                 "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"

@@ -756,6 +756,14 @@ fn changed_property_fallback_guidance_is_scoped_to_the_asserted_calls() -> Resul
         let card = &found["typescript_preview_card"];
         assert_eq!(card["missing_discriminator"], input);
         assert!(
+            found["missing"]
+                .as_array()
+                .is_some_and(|missing| missing.iter().any(|item| item
+                    .as_str()
+                    .is_some_and(|summary| summary.contains("is unknown. Repair route:")))),
+            "{label}: {found}"
+        );
+        assert!(
             card["suggested_assertion_shape"]
                 .as_str()
                 .is_some_and(|shape| shape.contains(input))
