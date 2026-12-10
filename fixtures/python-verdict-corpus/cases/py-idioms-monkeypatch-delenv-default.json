@@ -1,0 +1,44 @@
+{
+  "case_id": "py-idioms-monkeypatch-delenv-default",
+  "subject_id": "authored-py-pytest-idioms",
+  "diff": "cases/py-idioms-monkeypatch-delenv-default.diff",
+  "anchor": {
+    "file": "idioms/env_fallback.py",
+    "line": 5
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "default_value",
+  "test_shape": "pytest_monkeypatch_delenv_default_observed",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -B -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.12.14, pytest 9.2.0, Hypothesis 6.170.36, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return os.environ.get(\"CACHE_DIR\", \"/var/cache\")",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests/test_env_fallback.py::test_cache_dir",
+        "equivalence_review": "With CACHE_DIR unset, the changed lookup returns /var/cache instead of /tmp/cache."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited"
+    ]
+  },
+  "reasoning": "The test deletes CACHE_DIR and requires the exact original fallback. The changed fallback fails that assertion even if the environment supplied a value before setup.",
+  "labeling_observation": {
+    "ripr_commit": "69f0e3f106",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
