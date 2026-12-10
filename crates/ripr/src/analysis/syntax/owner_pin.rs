@@ -525,25 +525,42 @@ pub(crate) fn macro_binding_scan(
 /// rebind (#10357).
 pub(crate) const DROP_IN_VALUE_MACROS: &[&str] = &["json", "anyhow"];
 
-/// Standard macros that cannot return a value from the enclosing function,
-/// whose workspace rebinding the owner-pin scans look for.
-pub(crate) const TRUSTED_MACRO_NAMES: &[&str] = &[
+/// Keep the trusted-name scan and the claims import, direction and assertion
+/// readers on the same declarations without allocating on either path.
+macro_rules! trusted_macro_inventory {
+    ($($name:literal $(=> ($kind:ident, $variant:expr))?),* $(,)?) => {
+        /// Macros the owner-pin scans check for workspace rebinding.
+        pub(crate) const TRUSTED_MACRO_NAMES: &[&str] = &[$($name),*];
+
+        const CLAIMS_MACROS: &[ClaimsMacro] = &[
+            $(
+                $(ClaimsMacro {
+                    name: $name,
+                    kind: ClaimsMacroKind::$kind,
+                    payload_variant: $variant,
+                },)?
+            )*
+        ];
+    };
+}
+
+trusted_macro_inventory! {
     "assert",
     "assert_eq",
     // claims' `assert_ok!`, `assert_err!`, `assert_some!` and `assert_none!`
     // evaluate their operand and panic on the wrong variant; none can
     // return. Only a manifest-verified `use claims::{assert_ok, ..}` import
     // keeps one trusted.
-    "assert_err",
+    "assert_err" => (Variant, None),
     "assert_ne",
-    "assert_none",
-    "assert_ok",
+    "assert_none" => (Variant, None),
+    "assert_ok" => (Payload, Some("Ok")),
     // `assert_ok_eq!` and `assert_some_eq!` (RIPR-SPEC-0197 claims payload
     // equality pins) evaluate their first operand once and compare its
     // payload, like `assert_eq!`; trusted only on the same verified import.
-    "assert_ok_eq",
-    "assert_some",
-    "assert_some_eq",
+    "assert_ok_eq" => (PayloadEq, Some("Ok")),
+    "assert_some" => (Payload, Some("Some")),
+    "assert_some_eq" => (PayloadEq, Some("Some")),
     "cfg",
     "column",
     "concat",
@@ -586,7 +603,7 @@ pub(crate) const TRUSTED_MACRO_NAMES: &[&str] = &[
     "vec",
     "write",
     "writeln",
-];
+}
 
 /// The trusted macro names a file's binding sites may report, whatever the
 /// workspace context: any trusted subset, package set, module resolution or
@@ -3323,8 +3340,8 @@ pub(crate) fn source_imported_claims_macros(
         .filter(|item| item.use_tree_list().is_none() && item.rename().is_none())
         .collect();
     CLAIMS_MACROS
-        .into_iter()
-        .map(|(name, _)| name)
+        .iter()
+        .map(|entry| entry.name)
         .filter(|name| {
             uses.iter().any(|item| {
                 is_drop_in_assertion(item, name) && import_reaches_test(item, name, &test_fn)
@@ -3347,25 +3364,22 @@ pub(crate) enum ClaimsMacroKind {
     PayloadEq,
 }
 
-/// The one table of claims macros. Macro-name knowledge lives here: a new
-/// claims macro is one row plus its entry in [`TRUSTED_MACRO_NAMES`] (a test
-/// holds the two together), and the import scan, the drop-in crate lookup, the
-/// payload route and the equality nomination all read this table (#12394).
-const CLAIMS_MACROS: [(&str, ClaimsMacroKind); 6] = [
-    ("assert_err", ClaimsMacroKind::Variant),
-    ("assert_none", ClaimsMacroKind::Variant),
-    ("assert_ok", ClaimsMacroKind::Payload),
-    ("assert_ok_eq", ClaimsMacroKind::PayloadEq),
-    ("assert_some", ClaimsMacroKind::Payload),
-    ("assert_some_eq", ClaimsMacroKind::PayloadEq),
-];
+struct ClaimsMacro {
+    name: &'static str,
+    kind: ClaimsMacroKind,
+    payload_variant: Option<&'static str>,
+}
+
+fn claims_macro(name: &str) -> Option<&'static ClaimsMacro> {
+    CLAIMS_MACROS.iter().find(|entry| entry.name == name)
+}
 
 /// The claims macros of `kind`, in table order.
 pub(crate) fn claims_macro_names(kind: ClaimsMacroKind) -> impl Iterator<Item = &'static str> {
     CLAIMS_MACROS
-        .into_iter()
-        .filter(move |(_, candidate)| *candidate == kind)
-        .map(|(name, _)| name)
+        .iter()
+        .filter(move |entry| entry.kind == kind)
+        .map(|entry| entry.name)
 }
 
 /// The variant a claims `Payload` / `PayloadEq` macro requires and unwraps
@@ -3373,18 +3387,12 @@ pub(crate) fn claims_macro_names(kind: ClaimsMacroKind) -> impl Iterator<Item = 
 /// `None` for the variant-only macros and for any other name. The opposite
 /// exit panics the macro before any comparison, so a pin reads only on this one.
 pub(crate) fn claims_payload_variant(name: &str) -> Option<&'static str> {
-    match name {
-        "assert_ok" | "assert_ok_eq" => Some("Ok"),
-        "assert_some" | "assert_some_eq" => Some("Some"),
-        _ => None,
-    }
+    claims_macro(name)?.payload_variant
 }
 
 /// Whether `name` is a claims macro of any kind.
 fn is_claims_macro(name: &str) -> bool {
-    CLAIMS_MACROS
-        .iter()
-        .any(|(candidate, _)| *candidate == name)
+    claims_macro(name).is_some()
 }
 
 /// Trusted names whose trust is the test-side binding scan's alone (#6578): the
@@ -4967,9 +4975,10 @@ fn owner_pin_assertions_with_matches(
             // `assert!` is collected for the bool-owner pin and
             // `debug_assert_eq!` for its profile limit (#8051); the classify
             // side decides which spelling a pin may use.
-            if call.path().is_none_or(|path| {
-                !names_candidate_assertion(&path.syntax().text().to_string(), &ASSERTION_CANDIDATES)
-            }) {
+            if call
+                .path()
+                .is_none_or(|path| !names_candidate_assertion(&path.syntax().text().to_string()))
+            {
                 continue;
             }
             let range = call.syntax().text_range();
@@ -5513,9 +5522,10 @@ fn local_helper_assertions(
         {
             // The same candidate spellings as the test's own assertions.
             // Their execution and bindings still pass the shared helper gate.
-            if call.path().is_none_or(|path| {
-                !names_candidate_assertion(&path.syntax().text().to_string(), &ASSERTION_CANDIDATES)
-            }) {
+            if call
+                .path()
+                .is_none_or(|path| !names_candidate_assertion(&path.syntax().text().to_string()))
+            {
                 continue;
             }
             let range = call.syntax().text_range();
@@ -7939,11 +7949,8 @@ fn cfg_if_macro_use_modules(tree: &ast::TokenTree) -> Option<Vec<(TextSize, Stri
     (words("macro_use") == modules.len()).then_some(modules)
 }
 
-/// The assertion macros the owner-pin collectors read (#8983), in the test body
-/// and in the check helpers it calls.
-const ASSERTION_CANDIDATES: [&str; 8] = [
-    "assert_ok_eq",
-    "assert_some_eq",
+/// Standard assertions the owner-pin collectors read in tests and their check helpers (#8983).
+const STANDARD_ASSERTIONS: [&str; 6] = [
     "assert_eq",
     "assert",
     "debug_assert_eq",
@@ -7952,21 +7959,19 @@ const ASSERTION_CANDIDATES: [&str; 8] = [
     "debug_assert",
 ];
 
-/// A macro path that may be one of the `leaves` assertions: the bare name,
-/// or `assert_eq` / `assert` under a `std`/`core` root (#7857, #8927). A qualified candidate
-/// is admitted only when [`has_escape`] finds its root unrebound, so a
-/// rebinding refuses the whole test with the path named.
-fn names_candidate_assertion(path: &str, leaves: &[&str]) -> bool {
+/// Bare standard assertions and claims payload-equality macros can be
+/// candidates. Only the standard assertions have a qualified path here.
+fn names_candidate_assertion(path: &str) -> bool {
     let path: String = path.split_whitespace().collect();
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     match unrooted.split_once("::") {
-        Some((
-            "std" | "core",
-            leaf @ ("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" | "assert"
-            | "debug_assert"),
-        )) => leaves.contains(&leaf),
+        Some(("std" | "core", leaf)) => STANDARD_ASSERTIONS.contains(&leaf),
         Some(_) => false,
-        None => leaves.contains(&unrooted),
+        None => {
+            STANDARD_ASSERTIONS.contains(&unrooted)
+                || claims_macro(unrooted)
+                    .is_some_and(|entry| entry.kind == ClaimsMacroKind::PayloadEq)
+        }
     }
 }
 
@@ -7977,17 +7982,10 @@ fn names_candidate_assertion(path: &str, leaves: &[&str]) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::").next().is_some_and(|leaf| {
-        matches!(
-            leaf,
-            "assert_eq"
-                | "assert_ne"
-                | "debug_assert_eq"
-                | "debug_assert_ne"
-                | "assert"
-                | "debug_assert"
-        ) && trusted.contains(&leaf)
-    }) && std_macro_root_is_unrebound(&path, call.syntax())
+    path.rsplit("::")
+        .next()
+        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
+        && std_macro_root_is_unrebound(&path, call.syntax())
 }
 
 /// `Ok` when the invocation runs on every execution of the test body;
