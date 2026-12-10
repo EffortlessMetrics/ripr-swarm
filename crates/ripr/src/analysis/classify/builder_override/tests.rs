@@ -1153,3 +1153,246 @@ fn an_unlocatable_assertion_keeps_the_credit() {
         .is_empty()
     );
 }
+
+#[test]
+fn assertion_macro_line_index_matches_zero_based_body_line() {
+    use crate::analysis::syntax::{parse_clean_source_file, ra::LineIndex};
+    use ra_ap_syntax::{AstNode, ast};
+
+    for body in [
+        "fn case() { assert_eq!(1, 1); }\n",
+        "fn case() {\nassert_eq!(1, 1);\n}\n",
+        "assert_eq!(1, 1);\n",
+    ] {
+        let lines = LineIndex::new(body);
+        let parsed = parse_clean_source_file(body);
+        assert!(
+            parsed.is_some(),
+            "fixture body must parse cleanly: {body:?}"
+        );
+        let Some(parse) = parsed else {
+            return;
+        };
+        for call in parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+        {
+            let start = call
+                .path()
+                .map(|path| path.syntax().text_range().start())
+                .unwrap_or_else(|| call.syntax().text_range().start());
+            let offset = usize::from(start);
+            let old = body
+                .get(..offset)
+                .map(|prefix| prefix.matches('\n').count());
+            let new = lines.line(start).saturating_sub(1);
+            assert_eq!(old, Some(new), "macro at offset {offset} in {body:?}");
+            if offset == 0 {
+                assert_eq!(new, 0, "offset zero must be body line zero");
+            }
+        }
+    }
+}
+
+#[test]
+fn overridden_fields_read_parses_each_test_body_once_per_thread() {
+    clear_overridden_test_body_cache();
+    let body = concat!(
+        "fn case() {\n",
+        "    let retry = RetryBuilder::new().attempts(5).build();\n",
+        "    assert_eq!(retry.attempts, 5);\n",
+        "    assert_eq!(retry.delay_ms, 100);\n",
+        "}"
+    );
+    let test = TestSummary {
+        name: "case".to_string(),
+        file: PathBuf::from("src/settings.rs"),
+        start_line: 10,
+        end_line: 14,
+        body: body.into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    };
+    let setters = setter_names("attempts");
+    let resolve_owner = || OwnerCall::from_symbol(OWNER).map(|owner| owner.with_setters(&setters));
+    let assertion_first = OracleFact {
+        line: 12,
+        text: "assert_eq!(retry.attempts, 5);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let assertion_second = OracleFact {
+        line: 13,
+        text: "assert_eq!(retry.delay_ms, 100);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let before = overridden_test_body_parse_count();
+    for _ in 0..3 {
+        if let Some(owner) = resolve_owner() {
+            let _ = overridden_fields_read(&test, &assertion_first, owner, &fields());
+            let _ = overridden_fields_read(&test, &assertion_second, owner, &fields());
+        }
+    }
+    let parses = overridden_test_body_parse_count() - before;
+    assert!(
+        resolve_owner().is_some(),
+        "OWNER must resolve for this fixture"
+    );
+    assert_eq!(
+        parses, 1,
+        "one parser-backed read of the test body across assertions and calls"
+    );
+}
+
+#[test]
+fn overridden_fields_read_rereads_when_body_text_changes_under_same_identity() {
+    clear_overridden_test_body_cache();
+    let file = PathBuf::from("src/settings.rs");
+    let setters = setter_names("attempts");
+    let resolve_owner = || OwnerCall::from_symbol(OWNER).map(|owner| owner.with_setters(&setters));
+    let body_v1 = concat!(
+        "fn case() {\n",
+        "    let retry = RetryBuilder::new().attempts(5).build();\n",
+        "    assert_eq!(retry.attempts, 5);\n",
+        "}"
+    );
+    let body_v2 = concat!(
+        "fn case() {\n",
+        "    let retry = RetryBuilder::new().build();\n",
+        "    assert_eq!(retry.delay_ms, 100);\n",
+        "}"
+    );
+    let shared = |body: &str| TestSummary {
+        name: "case".to_string(),
+        file: file.clone(),
+        start_line: 10,
+        end_line: 12,
+        body: body.into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    };
+    let assertion_v1 = OracleFact {
+        line: 12,
+        text: "assert_eq!(retry.attempts, 5);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let assertion_v2 = OracleFact {
+        line: 12,
+        text: "assert_eq!(retry.delay_ms, 100);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let Some(owner) = resolve_owner() else {
+        return;
+    };
+    assert_eq!(
+        overridden_fields_read(&shared(body_v1), &assertion_v1, owner, &fields()),
+        attempts()
+    );
+    let before = overridden_test_body_parse_count();
+    let _ = overridden_fields_read(&shared(body_v1), &assertion_v1, owner, &fields());
+    assert_eq!(
+        overridden_test_body_parse_count() - before,
+        0,
+        "same body text must not re-parse"
+    );
+    let _ = overridden_fields_read(&shared(body_v2), &assertion_v2, owner, &fields());
+    assert_eq!(
+        overridden_test_body_parse_count() - before,
+        1,
+        "edited body under the same identity must re-parse"
+    );
+}
+
+#[test]
+fn overridden_fields_read_clears_cache_when_identity_capacity_exceeded() {
+    clear_overridden_test_body_cache();
+    let setters = setter_names("attempts");
+    let resolve_owner = || OwnerCall::from_symbol(OWNER).map(|owner| owner.with_setters(&setters));
+    let Some(owner) = resolve_owner() else {
+        return;
+    };
+    for index in 0..4 {
+        let name = format!("case_{index}");
+        let body = format!("fn {name}() {{ assert!(true); }}");
+        let line = 100 + index;
+        let test = TestSummary {
+            name,
+            file: PathBuf::from("src/settings.rs"),
+            start_line: line,
+            end_line: line,
+            body: body.as_str().into(),
+            calls: crate::analysis::facts::SharedFactSlice::empty(),
+            assertions: Vec::new(),
+            literals: crate::analysis::facts::SharedFactSlice::empty(),
+            attrs: crate::analysis::facts::SharedFactSlice::empty(),
+            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+            generated: None,
+        };
+        let assertion = OracleFact {
+            line,
+            text: "assert!(true);".to_string(),
+            kind: OracleKind::ExactValue,
+            strength: OracleStrength::Strong,
+            observed_tokens: Vec::new(),
+            ok_value_observed: None,
+        };
+        let _ = overridden_fields_read(&test, &assertion, owner, &fields());
+    }
+    assert_eq!(
+        overridden_test_body_cache_len(),
+        4,
+        "test builds use a capacity of four identities"
+    );
+    let overflow = TestSummary {
+        name: "case_overflow".to_string(),
+        file: PathBuf::from("src/settings.rs"),
+        start_line: 200,
+        end_line: 200,
+        body: "fn case_overflow() { assert!(true); }".into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    };
+    let assertion = OracleFact {
+        line: 200,
+        text: "assert!(true);".to_string(),
+        kind: OracleKind::ExactValue,
+        strength: OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    let _ = overridden_fields_read(&overflow, &assertion, owner, &fields());
+    assert_eq!(
+        overridden_test_body_cache_len(),
+        1,
+        "a fifth identity clears the map before insert"
+    );
+}
