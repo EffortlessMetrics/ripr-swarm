@@ -443,7 +443,7 @@ fn a_receiver_rebound_by_a_target_form_assignment_gets_no_card() -> Result<(), S
         ),
         (
             "annotated local rebound in an else clause",
-            "def test_it(x):\n    t: Target = make_target()\n    if x:\n        pass\n    else: t = Rival()\n    assert t.total(1)\n",
+            "def test_it(flag):\n    t: Target = make_target()\n    if flag:\n        pass\n    else: t = Rival()\n    assert t.total(1)\n",
         ),
         (
             "annotated local rebound by a chained assignment",
