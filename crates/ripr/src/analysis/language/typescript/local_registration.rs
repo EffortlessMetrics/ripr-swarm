@@ -11,6 +11,7 @@ struct Uses {
     bindings: usize,
     references: usize,
     direct_calls: usize,
+    table_normalization_uses: usize,
 }
 
 #[derive(Default)]
@@ -29,7 +30,38 @@ impl<'a> Visit<'a> for Identities {
         {
             self.0.entry(id.name.to_string()).or_default().direct_calls += 1;
         }
+        if let [Argument::Identifier(arg)] = call.arguments.as_slice()
+            && (call.callee.is_specific_member_access("Array", "isArray")
+                || call.callee.is_specific_member_access("Object", "entries"))
+        {
+            self.0
+                .entry(arg.name.to_string())
+                .or_default()
+                .table_normalization_uses += 1;
+        }
         walk::walk_call_expression(self, call);
+    }
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        use oxc_ast::ast::AssignmentTarget;
+        use oxc_syntax::operator::AssignmentOperator;
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &assignment.left
+            && assignment.operator == AssignmentOperator::Assign
+            && let Expression::CallExpression(map) = assignment.right.get_inner_expression()
+            && !map.optional
+            && let Expression::StaticMemberExpression(method) = &map.callee
+            && method.property.name == "map"
+            && let Expression::CallExpression(entries) = &method.object
+            && entries
+                .callee
+                .is_specific_member_access("Object", "entries")
+            && matches!(entries.arguments.as_slice(), [Argument::Identifier(arg)] if arg.name == id.name)
+        {
+            self.0
+                .entry(id.name.to_string())
+                .or_default()
+                .table_normalization_uses += 1;
+        }
+        walk::walk_assignment_expression(self, assignment);
     }
 }
 
@@ -236,6 +268,20 @@ impl Identities {
         self.0.get(name).is_some_and(|u| u.bindings == 1)
     }
 
+    // The loop reads its table parameter. Additional uses may inspect or
+    // normalize its entries, but cannot empty it, replace it or expose it
+    // to another function before registration.
+    fn table_reaches_loop(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|u| {
+            u.bindings == 1
+                && u.references == 1 + u.table_normalization_uses
+                && (u.table_normalization_uses == 0
+                    || ["Array", "Object"]
+                        .iter()
+                        .all(|global| self.0.get(*global).is_none_or(|u| u.bindings == 0)))
+        })
+    }
+
     fn called_only(&self, name: &str) -> bool {
         self.0
             .get(name)
@@ -272,7 +318,7 @@ pub(super) fn collect<'a>(
             index
         });
         if !uses.called_only("describe")
-            || !uses.unique(suite.params[suite.table_slot])
+            || !uses.table_reaches_loop(suite.params[suite.table_slot])
             || !uses.unique(suite.name)
             || uses.0.contains_key("eval")
         {

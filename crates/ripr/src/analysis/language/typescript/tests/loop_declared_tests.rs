@@ -358,6 +358,14 @@ export function register(title, apply, other, cases) {
             ),
         ),
         ("empty-table", source.replace("[['a', '/']]", "[]")),
+        (
+            "erased-table",
+            source.replace("  describe(title", "  cases = [];\n  describe(title"),
+        ),
+        (
+            "mutated-table",
+            source.replace("  describe(title", "  cases.length = 0;\n  describe(title"),
+        ),
     ] {
         let finding = with_base_finding(label, &changed)?;
         assert!(
