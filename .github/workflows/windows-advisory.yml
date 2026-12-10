@@ -446,16 +446,20 @@ jobs:
       # and fails the step when the status or log is missing or unreadable, the runner
       # reported spawn status 127, or an expected test is missing, duplicated or ignored
       # in the log. The guard is the step's last command, so its refusal is the step's
-      # own exit status.
+      # own exit status. The three doctor tests are `ripr` lib unit tests and the sweep
+      # test is a unit test of the `xtask` binary, which has no lib target, so the step
+      # builds only lib and bin test targets, a subset of what runs 1 and 2 already built:
+      # an integration target that fails to compile cannot delete the observation, and a
+      # compile error is quoted in the summary and named by the guard (#17202).
       - name: Run the real-ACL tests outside bash (advisory, #10621)
         if: ${{ !cancelled() }}
         timeout-minutes: 25
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force target | Out-Null
-          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/windows-acl.log --status target/windows-acl.status -- cargo test --workspace --no-fail-fast -- denies_creation denying_subdirectories real_unreadable_subtree
+          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/windows-acl.log --status target/windows-acl.status -- cargo test --workspace --no-fail-fast --lib --bins -- denies_creation denying_subdirectories real_unreadable_subtree
           $status = if (Test-Path target/windows-acl.status) { (Get-Content target/windows-acl.status -Raw).Trim() } else { 'missing' }
-          $rows = if (Test-Path target/windows-acl.log) { Select-String -Path target/windows-acl.log -Pattern '^test .* \.\.\. (ok|FAILED|ignored)' | ForEach-Object { $_.Line } } else { @() }
+          $rows = if (Test-Path target/windows-acl.log) { Get-Content target/windows-acl.log | ForEach-Object { $_ -replace '\x1b\[[0-9;]*m', '' } | Where-Object { $_ -match '^(test .* \.\.\. (ok|FAILED|ignored)|error(\[E\d+\])?: .*)' } } else { @() }
           Add-Content $env:GITHUB_STEP_SUMMARY "### Real-ACL tests (pwsh)`n`ncargo test exit status: $status`n`n``````n$($rows -join "`n")`n``````"
           target/advisory-run/xtask.exe windows-advisory-acl-evidence --log target/windows-acl.log --status target/windows-acl.status --expect cli::commands::doctor::tests::probe_creatable_dir_reports_a_directory_that_denies_creation --expect cli::commands::doctor::tests::cache_unwritable_reason_reports_existing_sharded_dir_denying_subdirectories --expect cli::commands::doctor::tests::cache_unwritable_reason_reports_key_dir_denying_subdirectories --expect reports::eval_sweep_refresh::python_eval_sweep_refresh::real_unreadable_subtree_marks_corpus_selection_incomplete
 
