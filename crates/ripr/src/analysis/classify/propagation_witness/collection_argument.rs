@@ -551,7 +551,8 @@ fn statement_may_rewrite_receiver(
                     && borrow
                         .expr()
                         .is_some_and(|place| rooted_at_local(&place, receiver))
-                    && !(borrows_local(&borrow, receiver) && lent_to_owner(&borrow, owner_call));
+                    && !(borrows_local(&borrow, receiver)
+                        && lent_to_possible_wrapper(&borrow, owner_call));
             }
             // `let ref mut r = v;` / `match v { ref mut r => .. }`.
             if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
@@ -582,7 +583,14 @@ fn statement_may_rewrite_receiver(
         })
 }
 
-fn lent_to_owner(
+/// Is a whole `&mut v` lent as a free-call argument to the owner, or to a
+/// crate-local callee that may wrap it (an aliased import, a constructor
+/// whose operator impl calls the owner)? Like the first loan, such a call
+/// is not followed. A std/core/alloc path (`std::mem::take`, `mem::swap`),
+/// a type-associated path (`Vec::clear`, `<[u32]>::fill`), a bare
+/// `take`/`replace`/`swap`, and any method-call argument (`w.append(&mut v)`)
+/// may discard the owner's write and fail closed.
+fn lent_to_possible_wrapper(
     borrow: &ast::RefExpr,
     owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
 ) -> bool {
@@ -592,9 +600,39 @@ fn lent_to_owner(
     let Some(call) = args.syntax().parent().and_then(ast::CallExpr::cast) else {
         return false;
     };
-    args.args()
+    if args
+        .args()
         .position(|arg| arg.syntax() == borrow.syntax())
         .is_some_and(|position| owner_call(&call, position))
+    {
+        return true;
+    }
+    let Some(ast::Expr::PathExpr(path)) = call.expr() else {
+        return false;
+    };
+    let Some(path) = path.path() else {
+        return false;
+    };
+    let segments: Vec<_> = path.segments().collect();
+    let Some(first) = segments.first() else {
+        return false;
+    };
+    if first.type_anchor().is_some() {
+        return false;
+    }
+    let Some(head) = first.name_ref() else {
+        // `crate::`, `self::`, `super::` heads are crate-local.
+        return first.crate_token().is_some()
+            || first.self_token().is_some()
+            || first.super_token().is_some();
+    };
+    let head = head.text();
+    let head = head.trim_start_matches("r#");
+    if segments.len() == 1 {
+        return !matches!(head, "take" | "replace" | "swap");
+    }
+    !matches!(head, "std" | "core" | "alloc" | "mem" | "ptr")
+        && !head.starts_with(|ch: char| ch.is_ascii_uppercase())
 }
 
 /// A place expression whose root is the bare local: `v`, `(v)`, `v[..]`,

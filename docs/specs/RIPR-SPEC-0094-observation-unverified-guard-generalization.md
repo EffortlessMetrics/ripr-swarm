@@ -218,11 +218,14 @@ subject** to be that same receiver, and to end there:
   If the test rebinds or reassigns `items` between the call and the assertion,
   the assertion reads the replacement and the push stays unverified (#18410).
   The same holds when the test keeps the name but may discard or overwrite the
-  owner's write first: a later `&mut items` lent anywhere but an owner call
-  (`mem::take`, `mem::swap`), a method other than a read, `reserve` or a sort
+  owner's write first: a later `&mut items` lent to a std, type-associated or
+  method-call callee (`mem::take`, `mem::swap`, `Vec::clear`, `w.append`), a
+  borrow of part of it, a method other than a read, `reserve` or a sort
   (`clear`, `truncate`, `retain`, `fill`, `pop`, `iter_mut`, a push), an index
   write, or an unknown macro naming `items` (#18524). This is fail closed: a
-  harmless push or `dedup` also withholds credit.
+  harmless push or `dedup` also withholds credit. A whole `&mut items` lent to
+  a crate-local free call is treated like the first loan, as a possible
+  wrapper of the owner, and is not followed.
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
