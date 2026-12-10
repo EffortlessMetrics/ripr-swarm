@@ -550,6 +550,13 @@ pub(super) fn python_self_container_reader_gap(
                     owner.name
                 ),
             ),
+            receiver::SliceLimit::ReadBeforeChange => (
+                "static_limit unsupported_syntax: recorded container read before the recording call",
+                format!(
+                    "The related test calls `{reader}` only before it calls `{}` on that instance. Static evidence cannot establish that a read observes what the call records.",
+                    owner.name
+                ),
+            ),
             receiver::SliceLimit::NoElementComparison => (
                 "static_limit unsupported_syntax: list slice assertion lacks an independent value comparison",
                 format!(

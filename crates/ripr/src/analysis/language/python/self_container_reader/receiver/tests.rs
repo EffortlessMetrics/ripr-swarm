@@ -152,3 +152,38 @@ fn requires_a_recognized_constructor_with_fresh_allocation() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #18609 review: only a read after the instance's own changed call observes
+/// the write, so statement order decides the limit.
+#[test]
+fn only_reads_after_the_changed_call_observe_it() -> Result<(), String> {
+    let setup = "a = mod.Clock(1)\nb = mod.Clock(1)\n";
+    for (tail, limit) in [
+        (
+            "assert a.latest() == []\nassert a.tick(2) == 3\nassert b.latest() == []",
+            Some(SliceLimit::SeparateInstance),
+        ),
+        (
+            "assert a.latest() == []\nassert a.tick(2) == 3",
+            Some(SliceLimit::ReadBeforeChange),
+        ),
+        // Paired control: the same-instance read moved after the call.
+        (
+            "assert a.tick(2) == 3\nassert a.latest() == [3]\nassert b.latest() == []",
+            None,
+        ),
+        (
+            "assert a.latest() == []\nassert a.tick(2) == 3\nassert a.latest() == [3]",
+            None,
+        ),
+    ] {
+        let body = Suite::parse(&format!("{setup}{tail}\n"), "<test>")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            observed_calls(&body, &["mod.Clock".into()], "tick", "latest", true),
+            limit,
+            "{tail}"
+        );
+    }
+    Ok(())
+}

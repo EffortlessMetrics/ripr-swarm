@@ -10,6 +10,9 @@
       "count": 1
     },
     {
+      "type": "must_not_report_clean"
+    },
+    {
       "type": "expected_class",
       "class": "static_unknown"
     },

@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SliceLimit {
     SeparateInstance,
+    /// Every content read of a changed instance precedes its changed call.
+    ReadBeforeChange,
     NoElementComparison,
 }
 
@@ -96,7 +98,11 @@ fn observed_calls(
 ) -> Option<SliceLimit> {
     let mut locals = BTreeMap::new();
     let mut changed = BTreeSet::new();
-    let mut value_reads = BTreeSet::new();
+    // Content reads of an instance after its own changed call observe the
+    // write; any other read (before that call, or of an instance never
+    // changed) does not (#18609 review: statement order matters).
+    let mut observing_reads = BTreeSet::new();
+    let mut other_reads = BTreeSet::new();
     let mut reads_without_contents = false;
     for (index, statement) in statements.iter().enumerate() {
         let (expr, assertion) = match statement {
@@ -153,7 +159,11 @@ fn observed_calls(
         if name == method {
             changed.insert(instance);
         } else if name == reader && call.args.is_empty() {
-            value_reads.insert(instance);
+            if changed.contains(&instance) {
+                observing_reads.insert(instance);
+            } else {
+                other_reads.insert(instance);
+            }
         } else {
             return None;
         }
@@ -161,10 +171,16 @@ fn observed_calls(
     if changed.is_empty() {
         return None;
     }
-    if value_reads.is_empty() && reads_without_contents {
+    if !observing_reads.is_empty() {
+        None
+    } else if !other_reads.is_empty() {
+        if other_reads.is_subset(&changed) {
+            Some(SliceLimit::ReadBeforeChange)
+        } else {
+            Some(SliceLimit::SeparateInstance)
+        }
+    } else if reads_without_contents {
         Some(SliceLimit::NoElementComparison)
-    } else if !value_reads.is_empty() && changed.is_disjoint(&value_reads) {
-        Some(SliceLimit::SeparateInstance)
     } else {
         None
     }

@@ -13,3 +13,7 @@ A related test checks the return of `tick` and then calls a reader.
 ## Then
 
 The append changes the second element. The assertion reads the first element and passes in both revisions. The edited method stays statically unconfirmed (#16569).
+
+## Must Not
+
+Credit a read of a row element whose expression is the same in both versions as an observation of the edited element.

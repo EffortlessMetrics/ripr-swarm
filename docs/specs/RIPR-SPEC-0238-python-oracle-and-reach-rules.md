@@ -468,8 +468,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    For a private list initialized from a list literal, a test that calls its
    slice reader only on a separately constructed instance does not establish
    an observation of the instance modified by the owner. The bounded
-   straight-line check returns `static_unknown` when the receiver sets are
-   disjoint. A direct assertion of
+   straight-line check returns `static_unknown` when no content read of an
+   instance follows that instance's own owner call: a read of another
+   instance, or a read placed before the call, does not observe the recorded
+   value. A direct assertion of
    a slice's truthiness, identity against None, integer comparison on its
    builtin length, or equality with the same slice reader on the same local
    also leaves its changed contents unestablished. A compound or separate

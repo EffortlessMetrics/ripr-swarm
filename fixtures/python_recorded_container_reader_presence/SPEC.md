@@ -13,3 +13,7 @@ The edit changes the value that `tick` appends from `n` to `n + 1`. The test che
 ## Then
 
 The reader returns `[2]` before the edit and `[3]` afterward. The assertions pass in both revisions. The finding stays `static_unknown` (#16569).
+
+## Must Not
+
+Credit a truthiness, presence or length check of the reader as an observation of the recorded value.
