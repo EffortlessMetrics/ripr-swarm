@@ -77,7 +77,6 @@ fn an_operand_that_keeps_old_and_new_apart_is_credited() -> Result<(), String> {
     for assertion in [
         "assert_eq!(size(100), 2);",
         "assert_eq!(size(100).max(1), 2);",
-        "assert_eq!(size(100).abs(), 2);",
         "assert_eq!(size(100) * 3, 6);",
     ] {
         assert_eq!(
@@ -104,6 +103,55 @@ fn an_operand_that_collapses_old_and_new_is_not_credited() -> Result<(), String>
             class_with(assertion)?,
             ExposureClass::Exposed,
             "the operand is the same for both versions: {assertion}"
+        );
+    }
+    Ok(())
+}
+
+/// The fold has no reading for `.abs()`, a test local or a string
+/// conversion. An operand it cannot evaluate keeps its credit: withholding
+/// needs both versions folded to one value.
+#[test]
+fn an_operand_the_fold_cannot_evaluate_keeps_its_credit() -> Result<(), String> {
+    for assertion in [
+        "assert_eq!(size(100).abs(), 2);",
+        "assert_eq!(size(100).to_string(), \"2\");",
+        "let floor = 1; assert_eq!(size(100).max(floor), 2);",
+    ] {
+        assert_eq!(
+            class_with(assertion)?,
+            ExposureClass::Exposed,
+            "the fold does not evaluate this operand: {assertion}"
+        );
+    }
+    Ok(())
+}
+
+const OPTION_LIBRARY: &str =
+    "pub fn pick(n: i32) -> Option<i32> {\n    if n >= 10 { Some(n) } else { None }\n}\n";
+
+const OPTION_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn pick(n: i32) -> Option<i32> {\n-    if n > 10 { Some(n) } else { None }\n+    if n >= 10 { Some(n) } else { None }\n }\n";
+
+/// A boolean test is capped by the fold, never by its `is_*` spelling.
+/// `pick(10)` is `None` on the baseline and `Some(10)` on the change, so
+/// `.is_some()` is the bit that tells the versions apart; the fold does not
+/// evaluate it and the equality keeps the reading it has without the cap.
+#[test]
+fn a_boolean_test_that_separates_the_versions_is_not_capped_by_spelling() -> Result<(), String> {
+    let class_of_assertion = |assertion: &str| {
+        let test = format!("use chan::pick;\n\n#[test]\nfn picks() {{\n    {assertion}\n}}\n");
+        class_of(OPTION_LIBRARY, OPTION_DIFF, &test, ProbeFamily::Predicate)
+    };
+    let exact = class_of_assertion("assert_eq!(pick(10), Some(10));")?;
+    assert_eq!(exact, ExposureClass::Exposed);
+    for assertion in [
+        "assert_eq!(pick(10).is_some(), true);",
+        "assert_eq!(pick(10).is_none(), false);",
+    ] {
+        assert_eq!(
+            class_of_assertion(assertion)?,
+            exact,
+            "the boolean test differs between the two versions: {assertion}"
         );
     }
     Ok(())

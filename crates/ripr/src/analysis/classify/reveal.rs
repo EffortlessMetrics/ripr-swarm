@@ -3530,17 +3530,12 @@ fn analyze_related_assertions(
                     })
                     // #17872: the operand carries the value through
                     // arithmetic that collapses both versions to one.
+                    // A boolean test of the value (`.is_positive()`) is
+                    // judged by the same fold, never by its spelling: an
+                    // `is_*()` the fold cannot evaluate (`.is_some()`) may
+                    // be exactly what tells the versions apart.
                     || (predicate_family
-                        && ((return_admission.asserted_operand_collapses_change)(test, assertion)
-                            // The same change read through one bit of the
-                            // result (`.is_empty()`, `.is_positive()`).
-                            || match_context.owner_callee.is_some_and(|owner| {
-                                predicate_method_equality::equality_reads_owner_through_boolean_test(
-                                    &assertion.text,
-                                    owner,
-                                    free_owner,
-                                )
-                            })));
+                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -4222,8 +4217,6 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 
 #[cfg(any(test, kani))]
 mod cap_contract;
-
-mod predicate_method_equality;
 
 #[cfg(kani)]
 mod kani_proofs;
