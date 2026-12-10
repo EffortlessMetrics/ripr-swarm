@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches unknown sink: if now <= ttl: (line 14) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_queue.py:7 test_expire uses strong exact value oracle: self.assertEqual({1, 2}, set(items))
+  - related test tests/test_queue.py:7 test_expire uses strong exact value oracle: self.assertEqual([1, 2], list(items))
   - source function argument value now = 2 at line 12
   - source function argument value now = 3 at line 15
   - source function argument value now == ttl at line 15

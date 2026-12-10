@@ -1746,8 +1746,12 @@ pub(super) fn sink_alignment_and_rows(
             },
         )
     });
+    // The result is not a channel of a changed write (`self.total += ..`,
+    // output, a call on a parameter): the returned value need not depend on
+    // it, so this branch credits only a change with no such effect (#18849).
     let method_result_observed = |unit: &AlignmentUnit<'_>| {
         is_method_owner
+            && effect.is_none()
             && unit.kind == OracleKind::ExactValue
             && !unit.helper_origin.is_helper()
             && method_owner_identity(unit)

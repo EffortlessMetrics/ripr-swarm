@@ -8,7 +8,7 @@ Spec: RIPR-SPEC-0238
 predicate to `now <= ttl`. The unittest builds the receiver through a
 subscripted generic alias (`queue = Queue[int]()`), binds the owner's result
 twice (`items = queue.expire(2)`, then `items = queue.expire(3)`) and asserts
-`self.assertEqual({1, 2}, set(items))`. The assertion spells neither the
+`self.assertEqual([1, 2], list(items))`. The assertion spells neither the
 method nor a changed token; real `pytest` fails after the edit.
 
 ## When

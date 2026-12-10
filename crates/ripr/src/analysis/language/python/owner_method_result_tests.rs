@@ -19,24 +19,35 @@ const OLD_LINE: &str = "        if token == \"\":";
 const REASON: &str = "strong_oracle_observes_owner_method_result";
 
 fn classify(body: &str) -> Result<Finding, String> {
-    let mut owners = extract_owners(Path::new("src/fx/core.py"), SOURCE);
+    classify_in(SOURCE, "Version, Other", CHANGED_LINE, NEW_LINE, OLD_LINE, body)
+}
+
+fn classify_in(
+    source: &str,
+    imports: &str,
+    changed_line: usize,
+    new_line: &str,
+    old_line: &str,
+    body: &str,
+) -> Result<Finding, String> {
+    let mut owners = extract_owners(Path::new("src/fx/core.py"), source);
     apply_class_facts(&mut owners);
-    let test_src = format!("from fx.core import Version, Other\n\n\ndef test_it():\n{body}");
+    let test_src = format!("from fx.core import {imports}\n\n\ndef test_it():\n{body}");
     let tests = extract_tests(Path::new("tests/test_t.py"), &test_src);
     if tests.len() != 1 {
         return Err(format!("fixture must parse one test: {test_src}"));
     }
-    if SOURCE.lines().nth(CHANGED_LINE - 1) != Some(NEW_LINE) {
-        return Err(format!("line {CHANGED_LINE} must be the changed line"));
+    if source.lines().nth(changed_line - 1) != Some(new_line) {
+        return Err(format!("line {changed_line} must be the changed line"));
     }
     classify_change_with_source(
         Path::new("src/fx/core.py"),
-        CHANGED_LINE,
-        NEW_LINE,
-        Some(OLD_LINE),
+        changed_line,
+        new_line,
+        Some(old_line),
         &owners,
         &tests,
-        Some(SOURCE),
+        Some(source),
     )
     .ok_or_else(|| "the change must yield a finding".to_string())
 }
@@ -165,5 +176,41 @@ fn a_comparison_that_is_not_the_owners_result_is_not_credited() -> Result<(), St
     assert_unread(
         "attribute of the result",
         "    v = Version.parse(\"5\")\n    out = v.bump_pre(\"\")\n    assert out.pre == \"1\"\n",
-    )
+    )?;
+    // #18849: these wrappers erase order or repeats, so an edit that only
+    // reorders or repeats elements passes the same comparison.
+    for wrapper in ["set", "frozenset", "sorted"] {
+        assert_unread(
+            &format!("result under `{wrapper}`"),
+            &format!(
+                "    v = Version(5)\n    out = v.bump_pre(\"\")\n    check.assertEqual({wrapper}([Version(5, \"1\")]), {wrapper}(out))\n"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// #18849: `add` returns its argument; the changed line only writes
+/// `self.total`, so an exact pin on the result passes before and after.
+const LEDGER: &str = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        self.total += amount * 2\n        return amount\n";
+
+#[test]
+fn a_changed_field_write_is_not_credited_through_the_result() -> Result<(), String> {
+    let finding = classify_in(
+        LEDGER,
+        "Ledger",
+        6,
+        "        self.total += amount * 2",
+        "        self.total += amount",
+        "    ledger = Ledger()\n    added = ledger.add(3)\n    assert added == 3\n",
+    )?;
+    if finding.class == ExposureClass::Exposed
+        || finding.alignment_reason.as_deref() == Some(REASON)
+    {
+        return Err(format!(
+            "a self-field write must not be credited through the result, got {:?} {:?} {:?}",
+            finding.class, finding.oracle_alignment, finding.alignment_reason
+        ));
+    }
+    Ok(())
 }

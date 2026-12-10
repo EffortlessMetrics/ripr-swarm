@@ -8,12 +8,15 @@ tests = [
   "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_receiver_from_a_generic_alias_or_alternate_constructor_is_bound",
   "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::an_unidentified_receiver_is_not_credited",
   "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_comparison_that_is_not_the_owners_result_is_not_credited",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_changed_field_write_is_not_credited_through_the_result",
 ]
 fixtures = [
   "fixtures/python_method_result_local_exposed",
   "fixtures/python_method_result_alternate_constructor_exposed",
   "fixtures/python_method_result_other_class_receiver_no_exposed_credit",
   "fixtures/python_method_result_self_comparison_no_exposed_credit",
+  "fixtures/python_method_result_side_effect_only_no_exposed_credit",
+  "fixtures/python_method_result_set_wrapper_reorder_no_exposed_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/owner_method_result.rs",
@@ -23,4 +26,6 @@ outputs = [
   "fixtures/python_method_result_alternate_constructor_exposed/expected/check.json",
   "fixtures/python_method_result_other_class_receiver_no_exposed_credit/expected/check.json",
   "fixtures/python_method_result_self_comparison_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_side_effect_only_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_set_wrapper_reorder_no_exposed_credit/expected/check.json",
 ]

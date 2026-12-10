@@ -97,10 +97,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.
-/// `36`: a class-body function records whether it is an alternate constructor
-/// of its class (`constructs_own_class`, #17883); `35` entries lack it, so a
-/// receiver built through one would stay unbound.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "36";
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
