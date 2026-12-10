@@ -332,6 +332,26 @@ fn pilot_rejects_non_positive_timeout() {
     );
 }
 
+/// #17423: `--base` reaches the options; omitting it keeps default-branch
+/// detection.
+#[test]
+fn pilot_parses_an_explicit_base() {
+    let options =
+        parse_pilot_options(&args(&["--base", "origin/release-1.2"])).map(|options| options.base);
+    assert_eq!(options, Ok(Some("origin/release-1.2".to_string())));
+    assert_eq!(
+        parse_pilot_options(&args(&[])).map(|options| options.base),
+        Ok(None)
+    );
+    let missing = parse_pilot_options(&args(&["--base"])).err();
+    assert!(
+        missing
+            .as_deref()
+            .is_some_and(|error| error.contains("--base")),
+        "{missing:?}"
+    );
+}
+
 #[test]
 fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
     let options = parse_pilot_options(&args(&[
@@ -353,6 +373,7 @@ fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
         Ok(PilotOptions {
             root: PathBuf::from("repo"),
             root_explicit: true,
+            base: None,
             out_dir: PathBuf::from("target/pilot"),
             out_explicit: true,
             mode: Mode::Ready,
