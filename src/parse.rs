@@ -10,7 +10,7 @@ impl str::FromStr for ByteSize {
         if let Ok(v) = value.parse::<u64>() {
             return Ok(Self(v));
         }
-        let number = take_while(value, |c| c.is_ascii_digit() || c == '.');
+        let number = take_while(value, |c| c.is_ascii_digit() || c == '.' || c == '_');
         match number.parse::<f64>() {
             Ok(v) => {
                 let suffix = skip_while(&value[number.len()..], char::is_whitespace);
@@ -29,7 +29,7 @@ impl str::FromStr for ByteSize {
                     )),
                 }
             }
-            Err(error) => Err(format!("couldn't parse {value:?} into a ByteSize, {error}")),
+            Err(error) => Err(format!("couldn't parse `{value}` into a <ByteSize> | {error}")),
         }
     }
 }

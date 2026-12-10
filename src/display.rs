@@ -170,7 +170,7 @@ impl fmt::Display for Display {
             unit
         };
 
-        if bytes < threshold {
+        if bytes <= threshold {
             let value = if is_bits {
                 bytes * BITS_PER_BYTE
             } else {
