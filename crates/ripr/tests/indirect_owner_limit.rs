@@ -2128,6 +2128,50 @@ fn a_blanket_call_inside_an_uninvoked_closure_is_not_reach() -> Result<(), Strin
     not_withheld(&lib, "uninvoked closure")
 }
 
+/// The blanket entry's own `self.render()` sits in code a `cfg` removes, and
+/// a live `0u8.render()` beside it supplies a `render` call fact. Only
+/// `u8::render` runs, so `f64.to_text()` does not reach the `f64` owner
+/// (#13041 review). `cfg(all())` keeps its code: that control still reads
+/// the self-call as reach.
+#[test]
+fn a_blanket_self_call_removed_by_cfg_is_not_reach() -> Result<(), String> {
+    let lib_with = |entry_body: &str| {
+        blanket(BLANKET_PINNED_TEST)
+            .replacen("        self.render()\n", entry_body, 1)
+            .replacen(
+                "impl Render for f64 {",
+                "impl Render for u8 {\n    fn render(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n\nimpl Render for f64 {",
+                1,
+            )
+    };
+    for (label, body) in [
+        (
+            "cfg(any()) statement",
+            "        #[cfg(any())]\n        let _ = self.render();\n        0u8.render()\n",
+        ),
+        (
+            "cfg(any()) block",
+            "        #[cfg(any())]\n        {\n            return self.render();\n        }\n        0u8.render()\n",
+        ),
+        (
+            "cfg(false) statement",
+            "        #[cfg(false)]\n        let _ = self.render();\n        0u8.render()\n",
+        ),
+    ] {
+        let lib = lib_with(body);
+        if !lib.contains("0u8.render()") || !lib.contains("impl Render for u8") {
+            return Err(format!("{label}: fixture did not build the dead self-call"));
+        }
+        not_withheld(&lib, label)?;
+    }
+    withheld(
+        &lib_with("        #[cfg(all())]\n        let _ = self.render();\n        0u8.render()\n"),
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "cfg(all()) keeps the self-call",
+    )
+}
+
 /// A blanket `impl<T: Render> ToText for T` beside two specialized `Render`
 /// impls on `Site<u8>` and `Site<u16>`; `tests` is the test module body.
 fn specialized_blanket(tests: &str) -> String {

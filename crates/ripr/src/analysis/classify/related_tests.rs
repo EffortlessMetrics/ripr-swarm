@@ -6594,6 +6594,15 @@ fn enclosing_macro_names(masked: &str, at: usize) -> Vec<String> {
     stack.into_iter().rev().flatten().collect()
 }
 
+/// Whether `at` in a masked body sits in a statement or block that
+/// `#[cfg(any())]` or `#[cfg(false)]` removes, so the call there never runs
+/// (#13041 review). `#[cfg(all())]` keeps its code and is not dead.
+pub(in crate::analysis) fn call_site_in_dead_cfg(masked: &str, at: usize) -> bool {
+    fmt_live::dead_cfg_ranges(masked)
+        .iter()
+        .any(|&(start, end)| start <= at && at < end)
+}
+
 /// Whether the call of `method` at byte `at` of `masked` sits inside a macro
 /// invocation whose tokens are not evaluated (`stringify!`, `concat!`). A
 /// call inside an evaluating macro (`format!`, `vec!`, `matches!`, the

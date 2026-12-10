@@ -4440,6 +4440,7 @@ fn self_method_call(text: &str, method: &str) -> bool {
             && !super::related_tests::call_site_in_let_closure(text, method_at)
             && !super::related_tests::call_site_in_dropped_future(text, method_at)
             && !super::related_tests::call_site_in_discarded_macro(text, method_at)
+            && !super::related_tests::call_site_in_dead_cfg(text, method_at)
     })
 }
 
