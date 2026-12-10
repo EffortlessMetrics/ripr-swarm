@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr agent stub`: a function or inherent method that takes a `&mut fmt::Formatter` no longer gets a stub with `let mut f: fmt::Formatter = todo!(...)`, which no test can fill in; the stub is refused with the reason and the way out (call the owner from a small type's `Display::fmt` in the test and assert on the formatted string). A `Display`/`Debug` `fmt` method keeps its formatted-string stub (#18827).
