@@ -101,7 +101,7 @@
         "raw_group_size": 1,
         "group_reason": "constant_owner_identity",
         "primary_anchor": {
-          "file": "fixtures/constant_declaration_probe_reconciliation/input/src/lib.rs",
+          "file": "./src/lib.rs",
           "line": 1,
           "kind": "static_unknown",
           "source_id": "probe:src_lib.rs:static_unknown:c48715e6",
@@ -109,7 +109,7 @@
         },
         "raw_spans": [
           {
-            "file": "fixtures/constant_declaration_probe_reconciliation/input/src/lib.rs",
+            "file": "./src/lib.rs",
             "start_line": 1,
             "end_line": 1,
             "kind": "static_unknown",
@@ -134,7 +134,7 @@
         },
         "raw_findings": [
           {
-            "file": "fixtures/constant_declaration_probe_reconciliation/input/src/lib.rs",
+            "file": "./src/lib.rs",
             "line": 1,
             "kind": "static_unknown",
             "expression": "pub(crate) const OBSERVATION_SCHEMA_GENERATION: u32 = 3;",
