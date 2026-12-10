@@ -2199,6 +2199,16 @@ which refuses every edge from that barrel. Before, both sides read `no_static_pa
 inline `export = class { ... }` or `export = function ...`, and a class
 merged with a same-named `namespace` (two file-level declarations of the
 name), are not read.
+Amended 2026-12-09 (#18084): a CommonJS package entry may alias its
+exports. The one statement `exports = module.exports = <value>;` is the whole
+write and also points the bare `exports` at the new value, so a later bare
+`exports.NAME` write is a named export of the entry (after a plain
+`module.exports =` it lands on the orphaned object and stays unread). A whole
+write `module.exports = Object.assign(<value>, { NAME: ..., ... })` exports
+each literal key of the later object arguments, when the file never binds or
+writes `Object`; a non-literal later argument or a spread may hold any key and
+refuses every edge from that entry. A class barrel hop follows a whole-module
+`module.exports = require('./x')` forward the way it follows a named edge.
 Amended 2026-11-26 (#16366): when the whole export is one identifier
 (`module.exports = name;` or `export = name;`) and the file gate holds, every
 other top-level function of the file is no property of it unless the file
