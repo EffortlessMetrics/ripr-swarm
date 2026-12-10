@@ -57,6 +57,77 @@ fn plain_and_subtracting_forms_and_iter_walks_qualify() {
 }
 
 #[test]
+fn word_count_with_split_whitespace_count_is_an_accumulator() {
+    let source = "pub fn word_count(lines: &[&str]) -> usize {
+    let mut count = 0;
+    for line in lines {
+        count += line.split_whitespace().count();
+    }
+    count
+}
+";
+    assert_eq!(
+        accumulator(source),
+        Some(LoopAccumulator {
+            local: "count".to_string(),
+            walked_position: 0,
+            term: None,
+        })
+    );
+}
+
+#[test]
+fn str_lines_slice_with_explicit_lifetime_qualifies() {
+    let source = "pub fn word_count(lines: &[&'static str]) -> usize {
+    let mut count = 0;
+    for line in lines {
+        count += line.split_whitespace().count();
+    }
+    count
+}
+";
+    assert!(accumulator(source).is_some());
+}
+
+#[test]
+fn only_a_real_str_slice_or_vec_of_str_is_a_walked_lines_parameter() {
+    let word_count = |param: &str| {
+        accumulator(&format!(
+            "pub fn word_count(lines: {param}) -> usize {{
+    let mut count = 0;
+    for line in lines {{
+        count += line.split_whitespace().count();
+    }}
+    count
+}}
+"
+        ))
+    };
+    for genuine in [
+        "&[&str]",
+        "&mut [&str]",
+        "Vec<&str>",
+        "&Vec<&str>",
+        "&mut Vec<&str>",
+    ] {
+        assert!(word_count(genuine).is_some(), "{genuine} walks &str lines");
+    }
+    // A by-value user type whose name merely starts with `mut`, and other
+    // look-alikes, can yield a different item type: no count receipt.
+    for rival in [
+        "mutVec<&str>",
+        "mutVec",
+        "MyVec<&str>",
+        "other::Vec<&str>",
+        "Vec<&str, A>",
+        "&[String]",
+        "&[&[u8]]",
+    ] {
+        assert_eq!(word_count(rival), None, "{rival} is not a &str lines walk");
+    }
+}
+
+#[test]
 fn a_call_on_the_loop_variable_is_the_call_term() {
     let call = |term: &str| accumulator(&SUM.replace("sum += w;", term)).and_then(|a| a.term);
     assert!(
