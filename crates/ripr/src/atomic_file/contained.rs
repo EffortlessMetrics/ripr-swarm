@@ -144,10 +144,10 @@ fn components_below_root(
             Err(error) => return Err(error),
         }
     };
-    let below = resolved.strip_prefix(canonical_root).map_err(|_| {
+    let below = resolved.strip_prefix(canonical_root).map_err(|error| {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "the destination directory resolves outside the workspace",
+            format!("the destination directory resolves outside the workspace ({error})"),
         )
     })?;
     let mut components = Vec::new();
