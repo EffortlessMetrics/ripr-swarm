@@ -23,7 +23,7 @@ fn names(dir: &Path) -> Result<BTreeSet<String>, String> {
             entry
                 .file_name()
                 .into_string()
-                .map_err(|_| "non-UTF8 fixture name")?,
+                .map_err(|name| format!("non-UTF8 fixture name {}", name.to_string_lossy()))?,
         );
     }
     Ok(names)
@@ -182,12 +182,21 @@ pub(super) fn check(root: &Path) -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    struct TempCopy(std::path::PathBuf);
+
+    impl Drop for TempCopy {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn removing_a_hard_row_still_fails_after_repinning() -> Result<(), String> {
         let retained = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus");
-        let copy = crate::tests::temp_dir("go-seed-row-removal");
-        crate::tests::copy_dir_recursive(&retained, &copy)?;
-        check(&copy)?;
+        let guard = TempCopy(crate::tests::temp_dir("go-seed-row-removal"));
+        let copy = guard.0.as_path();
+        crate::tests::copy_dir_recursive(&retained, copy)?;
+        check(copy)?;
         let mut manifest = super::super::retained_files::read_json(&copy.join("manifest.json"))?;
         manifest["cases"]
             .as_array_mut()
@@ -200,8 +209,7 @@ mod tests {
             format!("{}  manifest.json\n", digest(&bytes)),
         )
         .map_err(|e| e.to_string())?;
-        let result = check(&copy);
-        fs::remove_dir_all(copy).map_err(|e| e.to_string())?;
+        let result = check(copy);
         assert!(result.is_err_and(|e| e.contains("unselected source/diff")));
         Ok(())
     }
