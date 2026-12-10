@@ -128,9 +128,9 @@ fn collapsed_condition_reads_condition_positions_in_both_directions() {
         ),
         ("if (x > 0) {", "if (true) {", Some(("x > 0", true))),
         (
-            "} else if (isOpen(door)) {",
+            "} else if (door.open) {",
             "} else if (false) {",
-            Some(("isOpen(door)", false)),
+            Some(("door.open", false)),
         ),
         (
             "while (queue.length) {",
@@ -184,6 +184,23 @@ fn collapsed_condition_reads_condition_positions_in_both_directions() {
         ),
         ("const strict = mode === 'x';", "const strict = true;", None),
         ("return isOpen(door);", "return true;", None),
+        // A condition whose evaluation changes state is not one the edit
+        // only skips (#18632 review): `++n ? n : 0` returns 2 for 1 before
+        // and 1 after, though the condition is truthy on both versions.
+        ("return ++n ? n : 0;", "return true ? n : 0;", None),
+        ("return n-- ? n : 0;", "return true ? n : 0;", None),
+        ("if (isOpen(door)) {", "if (true) {", None),
+        ("if (it.next().done) {", "if (false) {", None),
+        ("while (await ready) {", "while (true) {", None),
+        ("return new Flag() ? 1 : 2;", "return true ? 1 : 2;", None),
+        ("return tag`x` ? 1 : 2;", "return true ? 1 : 2;", None),
+        // Grouping parentheses and `typeof (x)` are not calls.
+        ("if ((a || b)) {", "if (true) {", Some(("(a || b)", true))),
+        (
+            "return typeof (x) === 'string' ? 1 : 2;",
+            "return true ? 1 : 2;",
+            Some(("typeof (x) === 'string'", true)),
+        ),
         (
             "return x === y ? 1 : 2;",
             "return x === true ? 1 : 2;",

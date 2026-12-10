@@ -1957,7 +1957,11 @@ or comment, a comparison operand (`x === true`), an operand of a tighter
 operator (`a + true ? ...`) and an `&&` / `||` operand in a value position
 (`return name || fallback.label`, which returns the operand's value rather
 than its truth, so `name || true` changes the result for any input where the
-operand is not exactly `true`) are not read (#18632 review).
+operand is not exactly `true`) are not read (#18632 review). Nor is a
+condition that may have a side effect: an increment or decrement, `new`,
+`await`, `yield`, `delete`, a call or a tagged template (`++count ? ...` or
+`if (it.next().done)` becoming `true` also drops the effect, so every input
+can tell the versions apart); `typeof (x)` and `void (x)` are not calls.
 
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`
@@ -3925,13 +3929,14 @@ keys); do not take the next number.
   pins the condition reader (both directions, conditional, `if`, `while`,
   `!` and boolean-position `&&` / `||` operands, and the argument,
   assignment, return, comparison, tighter-operator, literal, string and
-  value-position `&&` / `||` refusals);
+  value-position `&&` / `||` and side-effecting-condition refusals);
   `crates/ripr/tests/typescript_collapsed_condition.rs` runs `ripr check` on
   the ufo shape on a side-effect seam (`weakly_exposed`, naming the condition,
   beside a non-collapsed control that stays `exposed`) and on a returned
   conditional that reads `exposed` under a deciding literal input and
   `weakly_exposed` under an undeciding twin, and keeps `exposed` for
-  value-position `name || fallback.label` and `user && user.name` edits.
+  value-position `name || fallback.label` and `user && user.name` edits and
+  for a `++count ? ...` condition collapsed to `true`.
 
 - #13750 (residual second bindings):
   `crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls`

@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/tests/typescript_collapsed_condition.rs::the_issue_shape_reads_weak_and_names_the_condition",
   "crates/ripr/tests/typescript_collapsed_condition.rs::a_collapsed_condition_keeps_credit_only_with_a_deciding_literal_input",
   "crates/ripr/tests/typescript_collapsed_condition.rs::a_logical_operand_in_a_value_position_keeps_its_credit",
+  "crates/ripr/tests/typescript_collapsed_condition.rs::a_condition_with_a_side_effect_keeps_its_credit",
   "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls",
 ]
 fixtures = [

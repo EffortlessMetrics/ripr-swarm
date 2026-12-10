@@ -193,6 +193,7 @@ fn collapsed_condition_one_way(
             let condition = span.trim();
             if !is_single_operand(condition)
                 || !names_something(condition)
+                || !side_effect_free(condition)
                 || !condition_position(&masked_literal_line, at, end)
             {
                 continue;
@@ -204,6 +205,49 @@ fn collapsed_condition_one_way(
         }
     }
     None
+}
+
+/// `true` when evaluating `condition` cannot change state the rest of the
+/// expression reads: no `++` / `--`, no call (`next()`, `a.b()`, a tagged
+/// template), no `new`, `await`, `yield` or `delete` (#18632 review).
+/// `return ++n ? n : 0` becoming `return true ? n : 0` returns 2 before and
+/// 1 after for `f(1)`, although the condition is truthy on both, so an exact
+/// assertion tells the versions apart. Assignments are refused earlier by
+/// `is_single_operand`. A getter with side effects is not detected.
+fn side_effect_free(condition: &str) -> bool {
+    let masked: Vec<char> = ts_mask_literals_and_comments(condition).chars().collect();
+    if masked
+        .windows(2)
+        .any(|pair| pair == ['+', '+'] || pair == ['-', '-'])
+    {
+        return false;
+    }
+    let text: String = masked.iter().collect();
+    let keyword = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .any(|word| matches!(word, "new" | "await" | "yield" | "delete"));
+    if keyword {
+        return false;
+    }
+    // A `(` or template opening right after an operand is a call.
+    !masked.iter().enumerate().any(|(index, &c)| {
+        matches!(c, '(' | '`')
+            && masked[..index]
+                .iter()
+                .rev()
+                .find(|c| !c.is_whitespace())
+                .is_some_and(|&previous| {
+                    previous.is_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']' | '`')
+                })
+            && !text[..text
+                .char_indices()
+                .nth(index)
+                .map_or(text.len(), |(at, _)| at)]
+                .trim_end()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .next_back()
+                .is_some_and(|word| matches!(word, "typeof" | "void" | "in" | "of" | "instanceof"))
+    })
 }
 
 /// `true` when the operand at `start..end` of `line` (literals and comments

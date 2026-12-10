@@ -240,3 +240,28 @@ fn a_logical_operand_in_a_value_position_keeps_its_credit() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn a_condition_with_a_side_effect_keeps_its_credit() -> Result<(), String> {
+    // #18632 review: `++count ? String(count) : ...` becoming
+    // `true ? String(count) : ...` pushes "1" before and "0" after for one
+    // value, though the condition is truthy on both versions. The exact
+    // assertion notices, so the finding keeps the credit main gives it and
+    // carries no collapsed-condition guidance.
+    let owner = "export function collect(values: unknown[], out: string[]): void {\n  let count = 0;\n  for (const value of values) {\n    out.push(true ? String(count) : String(value));\n  }\n}\n";
+    let test = "import { expect, test } from 'vitest';\nimport { collect } from '../src/lib';\ntest('case', () => {\n  const out: string[] = [];\n  collect(['a'], out);\n  expect(out).toEqual(['1']);\n});\n";
+    let found = owner_finding(
+        "increment",
+        owner,
+        (4, "    out.push(++count ? String(count) : String(value));"),
+        "collect",
+        test,
+    )?;
+    if found.class != "exposed" || found.text.contains("replaces the condition") {
+        return Err(format!(
+            "a side-effecting condition was read as collapsed: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
