@@ -10,6 +10,8 @@ use crate::output::review_comments_receipt::{
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_LIMITATION_CATEGORY, REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE, REVIEW_GUIDANCE_OVERSIZED_LIMITATION_CATEGORY,
     ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
+    WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY, WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
+    WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY, WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -72,7 +74,11 @@ impl ReviewCommentsReceiptRun {
         };
         let base_sha = resolve_revision(root, base, remaining(resolve_started.elapsed()));
         let head_sha = resolve_revision(root, head, remaining(resolve_started.elapsed()));
-        let reusable_cache_identity = reusable_cache_identity(&root_identity, &base_sha, &head_sha);
+        let reusable_cache_identity = Some(reusable_cache_identity(
+            &root_identity,
+            &base_sha,
+            &head_sha,
+        ));
         let recovery_root = crate::agent::loop_commands::shell_arg(
             &crate::agent::loop_commands::bound_root(&root.display().to_string()),
         );
@@ -194,6 +200,68 @@ impl ReviewCommentsReceiptRun {
         self.receipt
             .non_claims
             .push(REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM.to_string());
+    }
+
+    /// The repair both worktree limitations name: make the files on disk the
+    /// head commit, then rerun. Shared with the guidance warning.
+    pub(crate) fn worktree_head_repair_route(&self) -> String {
+        format!(
+            "check out {head} with no uncommitted changes to tracked files (commit or stash \
+             them first), then rerun review-comments; or run `ripr check --root {root}` for \
+             findings on the working tree as it is",
+            head = self.receipt.head_sha,
+            root = self.recovery_root,
+        )
+    }
+
+    /// The tracked files this run reads are not the `head_sha` commit
+    /// (#19023). The run continues, because guidance for a tree with
+    /// uncommitted work is still useful, but it no longer offers an identity
+    /// to reuse and says what it is not bound to. Idempotent.
+    pub(crate) fn worktree_differs_from_head(&mut self) {
+        self.unbind_from_head(
+            WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+            self.worktree_head_repair_route(),
+            WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
+        );
+    }
+
+    /// The comparison with `head_sha` did not answer (#19023). Recorded like
+    /// a difference: an unanswered probe is never read as a match.
+    pub(crate) fn worktree_head_unverified(&mut self, reason: &str) {
+        self.unbind_from_head(
+            WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+            format!(
+                "the working tree could not be compared with head_sha ({reason}); {}",
+                self.worktree_head_repair_route()
+            ),
+            WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
+        );
+    }
+
+    fn unbind_from_head(&mut self, category: &str, repair_route: String, non_claim: &str) {
+        self.receipt.reusable_cache_identity = None;
+        if !self
+            .receipt
+            .limitations
+            .iter()
+            .any(|limitation| limitation.category == category)
+        {
+            self.receipt
+                .limitations
+                .push(ReviewCommentsReceiptLimitation {
+                    category: category.to_string(),
+                    repair_route,
+                });
+        }
+        if !self
+            .receipt
+            .non_claims
+            .iter()
+            .any(|claim| claim == non_claim)
+        {
+            self.receipt.non_claims.push(non_claim.to_string());
+        }
     }
 
     pub fn failed(&mut self, active_phase: &str, category: &str, error: &str) {

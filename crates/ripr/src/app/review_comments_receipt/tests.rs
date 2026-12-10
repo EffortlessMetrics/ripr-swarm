@@ -43,6 +43,80 @@ fn stale_revision_fallback_changes_cache_identity() {
     );
 }
 
+/// #19023: once the run learns that the files it reads are not `head_sha`,
+/// or cannot tell, the receipt offers no identity to reuse, says so once
+/// however often it is told, and keeps saying so through a later terminal
+/// state. `is_completed_receipt` refuses it.
+#[test]
+fn a_worktree_that_is_not_head_withdraws_the_reusable_identity() -> Result<(), String> {
+    use crate::output::review_comments_receipt::is_completed_receipt;
+    let artifacts = vec!["comments.json".to_string()];
+
+    let mut bound = sample_receipt();
+    bound.complete(&artifacts);
+    bound.atomic_write_status = "committed";
+    let bound = serde_json::to_value(&*bound).map_err(|err| err.to_string())?;
+    assert!(bound["reusable_cache_identity"].is_string());
+    assert!(is_completed_receipt(&bound), "control: {bound}");
+
+    let mut differs = sample_receipt();
+    differs.worktree_differs_from_head();
+    differs.worktree_differs_from_head();
+    differs.complete(&artifacts);
+    differs.atomic_write_status = "committed";
+    let value = serde_json::to_value(&*differs).map_err(|err| err.to_string())?;
+    assert!(value["reusable_cache_identity"].is_null(), "{value}");
+    assert_eq!(value["status"], "complete");
+    assert_eq!(
+        value["limitations"],
+        serde_json::json!([{
+            "category": "worktree_differs_from_head",
+            "repair_route": differs.worktree_head_repair_route(),
+        }])
+    );
+    let non_claims = value["non_claims"].as_array().ok_or("non_claims")?;
+    assert_eq!(
+        non_claims
+            .iter()
+            .filter(|claim| *claim == WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM)
+            .count(),
+        1
+    );
+    assert!(!is_completed_receipt(&value));
+
+    let mut unverified = sample_receipt();
+    unverified.worktree_head_unverified("git could not be run: missing");
+    unverified.limited_timeout("language_facts");
+    let value = serde_json::to_value(&*unverified).map_err(|err| err.to_string())?;
+    assert!(value["reusable_cache_identity"].is_null(), "{value}");
+    assert_eq!(value["status"], "limited_timeout");
+    assert_eq!(
+        value["limitations"][0]["category"],
+        "worktree_head_unverified"
+    );
+    assert!(
+        value["limitations"][0]["repair_route"]
+            .as_str()
+            .is_some_and(|route| route.contains("git could not be run: missing"))
+    );
+    assert_eq!(value["limitations"][1]["category"], "analysis_timeout");
+    assert!(
+        non_claims_of(&value).contains(&WORKTREE_HEAD_UNVERIFIED_NON_CLAIM.to_string()),
+        "{value}"
+    );
+    Ok(())
+}
+
+fn non_claims_of(value: &Value) -> Vec<String> {
+    value["non_claims"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
 fn sample_receipt() -> ReviewCommentsReceiptRun {
     ReviewCommentsReceiptRun::new(
         Path::new("."),

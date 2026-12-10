@@ -42,6 +42,21 @@ pub(crate) const REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM: &str = "related-test 
 /// until it is settled nothing from the timed-out phase is kept.
 pub(crate) const CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM: &str = "canonical_analysis work done before the timeout is not persisted; an unchanged retry restarts it and no reuse is claimed";
 
+/// Named limitation when the tracked files the run read are not the content
+/// of the `head_sha` commit (#19023): an uncommitted tracked edit, or a
+/// checkout of another commit. The diff is the committed range; the evidence
+/// is whatever was on disk.
+pub(crate) const WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY: &str =
+    "worktree_differs_from_head";
+
+pub(crate) const WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM: &str = "evidence was read from working-tree files that differ from head_sha; the guidance is not bound to head_sha and no reusable identity is claimed";
+
+/// Named limitation when the comparison between the working tree and
+/// `head_sha` could not be made (#19023). Never read as a match.
+pub(crate) const WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY: &str = "worktree_head_unverified";
+
+pub(crate) const WORKTREE_HEAD_UNVERIFIED_NON_CLAIM: &str = "the working tree was not verified to be head_sha; the guidance is not bound to head_sha and no reusable identity is claimed";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewCommentsReceiptLimitation {
@@ -74,7 +89,9 @@ pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
     pub(crate) canonical_analysis_evaluated_seams: Option<usize>,
     pub(crate) completed_artifacts: Vec<String>,
     pub(crate) missing_artifacts: Vec<String>,
-    pub(crate) reusable_cache_identity: String,
+    /// `null` when the run did not establish that the files it read are the
+    /// `head_sha` commit (#19023): no identity of such a run is safe to reuse.
+    pub(crate) reusable_cache_identity: Option<String>,
     pub(crate) limitations: Vec<ReviewCommentsReceiptLimitation>,
     pub(crate) non_claims: Vec<String>,
     pub(crate) atomic_write_status: S,
@@ -98,11 +115,14 @@ pub(crate) fn is_completed_receipt(value: &Value) -> bool {
         && !object.contains_key("active_step")
         && !object.contains_key("canonical_analysis_evaluated_seams")
         && receipt.configured_timeout_ms > 0
-        && receipt.reusable_cache_identity
-            == crate::app::review_comments_receipt::reusable_cache_identity(
-                &receipt.root_identity,
-                &receipt.base_sha,
-                &receipt.head_sha,
+        && receipt.reusable_cache_identity.as_deref()
+            == Some(
+                crate::app::review_comments_receipt::reusable_cache_identity(
+                    &receipt.root_identity,
+                    &receipt.base_sha,
+                    &receipt.head_sha,
+                )
+                .as_str(),
             )
         && receipt
             .completed_artifacts
