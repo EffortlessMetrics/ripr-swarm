@@ -3685,6 +3685,9 @@ keys); do not take the next number.
   text must hold the changed line there. Argument slots skip commas inside comments; an unterminated comment
   or string leaves them unreadable. A `return undefined` with an `undefined`
   binding in scope, and a BigInt literal (`5n !== 5`), are refused.
+  A catch parameter named `undefined` shadows the global within its clause.
+  A bare return in that clause and a global `return undefined` after it
+  still allow the reader to compare the other literal arms.
   When every strong assertion on a direct owner call expects another arm's
   readable literal, the change is not observed: the existing literal-return reading makes it
   `infection_unknown`, with a line naming the unpinned arm result.

@@ -213,6 +213,38 @@ fn an_undefined_return_is_refused_only_with_a_proven_binding() {
 }
 
 #[test]
+fn catch_bound_undefined_only_affects_returns_that_read_it() {
+    for (clause, admitted) in [
+        ("catch (undefined) {}", true),
+        ("catch (undefined) { return; }", true),
+        ("catch (undefined) { return 2; }", true),
+        ("catch (undefined) { return undefined; }", false),
+        (
+            "catch ({ message: undefined }) { return undefined; }",
+            false,
+        ),
+        (
+            "catch (undefined) { try {} catch (other) { return undefined; } }",
+            false,
+        ),
+        (
+            "catch (other) { try {} catch (undefined) {} return undefined; }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "export function dir(n: number): unknown {{\n  if (n === 1) {{\n    return 7;\n  }}\n  try {{}} {clause}\n  return undefined;\n}}"
+        );
+        assert_eq!(
+            literal_arm_return(&owner(&source), 12, "    return 7;", Some("    return 5;"))
+                .is_some(),
+            admitted,
+            "{clause}",
+        );
+    }
+}
+
+#[test]
 fn a_bigint_return_is_not_a_readable_scalar() {
     // `5n` and `5` are different values: an arm returning `5n` neither
     // duplicates nor shares a changed `5`, so the reader refuses it.

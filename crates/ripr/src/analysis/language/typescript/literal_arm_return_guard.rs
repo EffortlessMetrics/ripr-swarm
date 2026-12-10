@@ -352,6 +352,7 @@ fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
                 refused: false,
                 returns: Vec::new(),
                 binds_undefined: false,
+                catch_binds_undefined: false,
             };
             oxc_ast_visit::Visit::visit_program(&mut collector, &parsed.program);
             if collector.refused || collector.owners != 1 {
@@ -389,6 +390,8 @@ struct ReturnCollector<'t> {
     /// A declaration or parameter in scope binds the name `undefined`, so a
     /// `return undefined` may read it rather than the global.
     binds_undefined: bool,
+    /// An enclosing catch parameter shadows the global only inside its clause.
+    catch_binds_undefined: bool,
 }
 
 impl ReturnCollector<'_> {
@@ -447,13 +450,6 @@ impl ReturnCollector<'_> {
                     .is_some_and(|id| id.name.as_str() == "undefined") =>
             {
                 self.binds_undefined = true;
-            }
-            AstKind::CatchClause(catch) => {
-                if let Some(param) = &catch.param
-                    && pattern_binds_undefined(&param.pattern)
-                {
-                    self.binds_undefined = true;
-                }
             }
             AstKind::ImportDeclaration(import) => {
                 for specifier in import.specifiers.iter().flatten() {
@@ -531,6 +527,16 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
         }
     }
 
+    fn visit_catch_clause(&mut self, clause: &oxc_ast::ast::CatchClause<'a>) {
+        let outer = self.catch_binds_undefined;
+        self.catch_binds_undefined |= clause
+            .param
+            .as_ref()
+            .is_some_and(|param| pattern_binds_undefined(&param.pattern));
+        oxc_ast_visit::walk::walk_catch_clause(self, clause);
+        self.catch_binds_undefined = outer;
+    }
+
     fn visit_return_statement(&mut self, it: &oxc_ast::ast::ReturnStatement<'a>) {
         if self.depth != 1 {
             return;
@@ -546,6 +552,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
                     .get(span.start as usize..span.end as usize)
                     .filter(|_| one_line)
                     .and_then(scalar_constant)
+                    .filter(|value| !self.catch_binds_undefined || *value != ArmConstant::Undefined)
             }
         };
         self.returns.push((line, value));

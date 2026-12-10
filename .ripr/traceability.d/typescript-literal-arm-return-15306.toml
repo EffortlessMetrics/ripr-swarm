@@ -1,6 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::catch_bound_undefined_only_affects_returns_that_read_it",
   "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::a_switch_arm_literal_return_is_located_with_its_old_value",
   "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::an_arm_no_assertion_expects_is_not_exposed_and_names_the_arm",
   "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::an_assertion_expecting_the_arms_old_result_keeps_exposed",
