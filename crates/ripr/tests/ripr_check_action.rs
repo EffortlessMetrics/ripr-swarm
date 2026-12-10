@@ -94,6 +94,8 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "cat",
         "head",
         "wc",
+        "find",
+        "cksum",
     ] {
         let real = ["/usr/bin", "/bin", "/usr/local/bin"]
             .iter()
@@ -1646,18 +1648,31 @@ fn the_cache_is_saved_only_when_the_check_wrote_it() -> TestResult {
 }
 
 /// The check step reports `cache-written` only for a non-empty cache
-/// directory: absent (a ripr without `RIPR_CACHE_DIR`) or empty (stopped
-/// before writing) leaves the save step off.
+/// directory the check changed: absent (a ripr without `RIPR_CACHE_DIR`),
+/// empty (stopped before writing) or a prefix-restored directory a no-op run
+/// left as it was keeps the save step off.
 #[test]
 fn the_check_step_reports_a_written_cache_only_when_ripr_wrote_one() -> TestResult {
-    for (label, script, written) in [
+    let write = "mkdir -p \"$RIPR_CACHE_DIR/v1\" && echo x > \"$RIPR_CACHE_DIR/v1/entry\"";
+    for (label, restored, script, written) in [
+        ("writes", false, write, true),
+        ("absent", false, "true", false),
+        ("empty", false, "mkdir -p \"$RIPR_CACHE_DIR\"", false),
+        // A restore-keys prefix hit leaves the directory populated before the
+        // check runs; a run that touches nothing must not re-save it.
+        ("restored-unchanged", true, "true", false),
         (
-            "writes",
-            "mkdir -p \"$RIPR_CACHE_DIR/v1\" && echo x > \"$RIPR_CACHE_DIR/v1/entry\"",
+            "restored-added",
+            true,
+            "echo y > \"$RIPR_CACHE_DIR/v1/other\"",
             true,
         ),
-        ("absent", "true", false),
-        ("empty", "mkdir -p \"$RIPR_CACHE_DIR\"", false),
+        (
+            "restored-rewritten",
+            true,
+            "echo changed > \"$RIPR_CACHE_DIR/v1/entry\"",
+            true,
+        ),
     ] {
         let root = scratch(&format!("cache-{label}"))?;
         let bin = tool_dir(&root)?;
@@ -1666,6 +1681,10 @@ fn the_check_step_reports_a_written_cache_only_when_ripr_wrote_one() -> TestResu
         let output = work.join("step-output.txt");
         let output_env = output.to_str().ok_or("path")?.to_string();
         let cache = root.join("ripr-cache");
+        if restored {
+            fs::create_dir_all(cache.join("v1"))?;
+            fs::write(cache.join("v1").join("entry"), "x\n")?;
+        }
         let cache_env = cache.to_str().ok_or("path")?.to_string();
         let run = check_steps(
             &work,

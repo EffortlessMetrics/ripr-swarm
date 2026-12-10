@@ -2325,9 +2325,11 @@ default-branch detection elsewhere.
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file
 contents, configuration and its own version, so a stale entry is a miss.
-Restore and save are separate steps: the save runs only when ripr wrote the
-cache directory and the restore was not an exact hit, so a ripr that keeps no
-cache (0.10.0) or stops before writing one adds no warning and saves nothing
+Restore and save are separate steps: the save runs only when the check
+changed the cache directory (names and checksums compared before and after)
+and the restore was not an exact hit, so a ripr that keeps no cache (0.10.0)
+or stops before writing one adds no warning and saves nothing, and an
+unchanged prefix-restored cache is not uploaded again under the new key
 (#18041).
 
 Output: the report goes to the job log and to a file. A text report also goes
