@@ -92,12 +92,17 @@ more unconditional pushes to that parameter. Each pushes a value that reaches
 the collection, so the comparison can notice a changed payload or a removed
 push. The function, the integer vector's equality, and both assertion and
 vector macros must resolve. A replacement binding, an intervening write, or
-a count-only read supplies no contents evidence. If both versions push the same
-primitive integer parameter multiplied by different literal factors and every
-resolved test call passes zero or an unread value, the payload has weak
-infection. A nonzero integer literal or same-scope literal constant supplies
-a separating input for the assertion on that call.
-Deleting the push still changes the collection.
+a count-only read supplies no contents evidence.
+
+For a paired payload replacement, the new contents witness reads both `push`
+arguments from Rust syntax. It compares integer literals and same-element-type
+parameters using checked `+`, `-`, `*`, `/`, `%`, parentheses and unary minus
+at the actual test input. A same-module literal constant may supply an input.
+An arithmetic identity such as `x * 1` retains the existing neutral-rewrite
+control. Equal values on that call, unknown inputs, unsupported payloads and
+out-of-range intermediates withhold the new payload credit. A nonzero count
+read in another test cannot lend separation to a contents assertion. Adding or
+removing a push still changes the collection independently of its payload.
 
 ### Free-function collection argument read by count (#11402)
 

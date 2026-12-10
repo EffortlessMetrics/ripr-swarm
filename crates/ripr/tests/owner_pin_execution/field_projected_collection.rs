@@ -227,7 +227,7 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
             .replace("fill(11,", &format!("fill({input},"))
             .replace("vec![3, 11]", &format!("vec![{expected}]"))
     };
-    let check = |source: &str| {
+    let check = |source: &str, diff: &str| {
         let scratch = Scratch::create()?;
         let src = scratch.0.join("src");
         std::fs::create_dir(&src).map_err(|error| error.to_string())?;
@@ -252,7 +252,7 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
         ("INPUT", "const INPUT: u32 = 1 - 1;", 0, false),
     ] {
         let source = source_for(input, declaration, expected);
-        let report = check(&source)?;
+        let report = check(&source, diff)?;
         assert_eq!(report.findings.len(), 2);
         for finding in &report.findings {
             match finding.probe.family {
@@ -275,6 +275,110 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
             super::source_runtime_control(&version, &format!("input {input}, {phase}"), 1, fails)?;
         }
     }
+    // Equivalent syntax, converging arithmetic and opaque expressions all use
+    // the same bounded payload proof. Deleting any of these pushes is visible.
+    for (before, after, input, expected, detects, exposed) in [
+        (
+            "v.push(x * 2); // payload",
+            "v.push(x * 3); // payload",
+            "0",
+            0,
+            false,
+            false,
+        ),
+        (
+            "v . push (x * 2);",
+            "v . push (x * 3);",
+            "0",
+            0,
+            false,
+            false,
+        ),
+        (
+            "v . push ((2u32 * x));",
+            "v . push ((3u32 * x));",
+            "4",
+            12,
+            true,
+            true,
+        ),
+        ("v.push(x + 1);", "v.push(x + 2);", "4", 6, true, true),
+        ("v.push(x * x);", "v.push(x * 2);", "2", 4, false, false),
+        ("v.push(x * x);", "v.push(x * 2);", "3", 6, true, true),
+        (
+            "v.push(x.wrapping_mul(2));",
+            "v.push(x.wrapping_mul(3));",
+            "0",
+            0,
+            false,
+            false,
+        ),
+        (
+            "v.push(x.wrapping_mul(2));",
+            "v.push(x.wrapping_mul(3));",
+            "4",
+            12,
+            true,
+            false,
+        ),
+        ("v.push(x);", "v.push(x * 1);", "4", 4, false, true),
+    ] {
+        let source = source_for(input, "", expected).replace("v.push(x * 3);", after);
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn fill(x: u32, v: &mut Vec<u32>) {{\n-    {before}\n+    {after}\n }}\n"
+        );
+        let report = check(&source, &patch)?;
+        for (family, expected_exposure) in [
+            (ProbeFamily::CallDeletion, true),
+            (ProbeFamily::SideEffect, exposed),
+        ] {
+            let finding = report
+                .findings
+                .iter()
+                .find(|f| f.probe.family == family)
+                .ok_or_else(|| format!("missing {family:?} for {after}"))?;
+            assert_eq!(
+                finding.class == ExposureClass::Exposed,
+                expected_exposure,
+                "{family:?}: {after} at {input}"
+            );
+        }
+        for (version, fails) in [(&source, false), (&source.replace(after, before), detects)] {
+            super::source_runtime_control(version, after, 1, fails)?;
+        }
+    }
+    // A one-sided diff changes push presence independently of payload folding.
+    for added in [true, false] {
+        let after = if added { "v.push(x);" } else { "v.push(3);" };
+        let source =
+            source_for("4", "", if added { 4 } else { 3 }).replace("v.push(x * 3);", after);
+        let (range, body, baseline) = if added {
+            (
+                "-1,2 +1,3",
+                "+    v.push(x);",
+                source.replace("    v.push(x);\n", ""),
+            )
+        } else {
+            (
+                "-1,4 +1,3",
+                "     v.push(3);\n-    v.push(x);",
+                source.replace(after, "v.push(3);\n    v.push(x);"),
+            )
+        };
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ {range} @@\n pub fn fill(x: u32, v: &mut Vec<u32>) {{\n{body}\n }}\n"
+        );
+        let report = check(&source, &patch)?;
+        assert_eq!(report.findings.len(), 2);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.class == ExposureClass::Exposed)
+        );
+        super::source_runtime_control(&source, "one-sided current", 1, false)?;
+        super::source_runtime_control(&baseline, "one-sided baseline", 1, true)?;
+    }
     // A second test can activate the multiplier without comparing its
     // payload. Only a contents assertion at that input separates the versions.
     for (assertion, exposed) in [
@@ -289,7 +393,7 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
         let source = format!(
             "{module}\n#[test]\nfn second() {{\n    let mut more = Vec::new();\n    fill(4, &mut more);\n    {assertion}\n}}\n}}\n"
         );
-        let report = check(&source)?;
+        let report = check(&source, diff)?;
         assert_eq!(report.findings.len(), 2);
         for finding in &report.findings {
             assert_eq!(

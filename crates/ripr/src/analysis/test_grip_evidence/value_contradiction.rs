@@ -3622,6 +3622,24 @@ fn bool_value(value: Value) -> Option<bool> {
 
 /// Fold a standalone expression (an assertion operand) with no bound names.
 fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i128> {
+    fold_expression_with_width(text, environment, None)
+}
+
+/// Fold an independently typed integer vector payload. All intermediate
+/// results and literals must fit the declared element width.
+pub(in crate::analysis) fn fold_integer_payload(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    ty: &str,
+) -> Option<i128> {
+    fold_expression_with_width(text, environment, Some(declared_integer_range(ty)?))
+}
+
+fn fold_expression_with_width(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    width: Option<(i128, i128)>,
+) -> Option<i128> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let tokens = tokenize(&masked)?;
     let mut parser = Parser {
@@ -3629,8 +3647,8 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         position: 0,
         environment,
         bools: None,
-        range: None,
-        literal_range: None,
+        range: width,
+        literal_range: width,
         uniform: None,
         widths: None,
     };

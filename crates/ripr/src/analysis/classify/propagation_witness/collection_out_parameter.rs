@@ -162,78 +162,170 @@ fn followed_by_count(
     (!reads.is_empty() && straight).then_some(reads)
 }
 
-/// The exact old and new pushes multiply the same primitive input by different
-/// factors. A zero or an unread input does not establish a changed payload.
-/// Deleting the push still changes the length.
-pub(in crate::analysis) fn pushed_multiplier_lacks_separating_input(
-    before: &str,
+/// An exact contents assertion on a differently named local is a new payload
+/// witness only when the paired pushes separate at this particular call, or
+/// their primitive arithmetic is the same after an identity rewrite.
+pub(in crate::analysis) fn pushed_payload_lacks_separating_input(
+    before: Option<&str>,
     after: &str,
     owner: &FunctionSummary,
     index: &RustIndex,
     tests: &[&TestSummary],
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    fn multiplier(line: &str) -> Option<(&str, &str, u128)> {
-        let (receiver, payload) = line
-            .trim()
-            .trim_end_matches(';')
-            .strip_suffix(')')?
-            .split_once(".push(")?;
-        let (left, right) = payload.split_once('*')?;
-        let (name, factor) = if super::is_bare_ident(left.trim()) {
-            (left.trim(), right.trim())
-        } else {
-            (right.trim(), left.trim())
-        };
-        if !super::is_bare_ident(name) || !factor.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        Some((receiver.trim(), name, factor.parse().ok()?))
-    }
-    let (Some((receiver, input, factor)), Some((old_receiver, old_input, old_factor))) =
-        (multiplier(after), multiplier(before))
-    else {
+    let Some(receiver) = super::direct_collection_mutation_receiver(after) else {
         return false;
     };
-    if receiver != old_receiver
-        || input != old_input
-        || factor == old_factor
-        || tests.is_empty()
-        || !crate::analysis::classify::offset_core_is_primitive_integer(input, owner, index)
-    {
+    if tests.is_empty() {
         return false;
     }
-    let Some(parameters) = index
-        .source_syntax
-        .get(index, &owner.file)
-        .and_then(|snapshot| snapshot.declaration(owner))
-        .and_then(|function| function.param_list())
-    else {
-        return false;
-    };
-    let position = parameters.params().position(|parameter| {
-        parameter
-            .pat()
-            .is_some_and(|pattern| pattern.syntax().text() == input)
-    });
-    let Some(position) = position else {
-        return false;
-    };
+    let pair = before
+        .and_then(|old| push_payload(old, receiver))
+        .zip(push_payload(after, receiver));
     tests.iter().all(|test| {
-        fresh_collection_call(receiver, owner, index, test, syntax).is_some_and(|call| {
-            call.parameter.contents_type.as_deref().is_some_and(|ty| {
-                crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
-                    ty, owner, index, syntax,
-                )
-            }) && call
-                .call
-                .arg_list()
-                .and_then(|args| args.args().nth(position))
-                .is_some_and(|arg| {
-                    !pushed_integer_argument(&arg, test, index).is_some_and(|value| value > 0)
-                })
+        let Some(call) = fresh_collection_call(receiver, owner, index, test, syntax) else {
+            return false;
+        };
+        let Some(vector) = call.parameter.contents_type.as_deref() else {
+            return false;
+        };
+        if call.local == receiver
+            || call.call_at != 1
+            || !crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
+                vector, owner, index, syntax,
+            )
+        {
+            return false;
+        }
+        let element = vector
+            .strip_prefix("Vec<")
+            .and_then(|rest| rest.strip_suffix('>'));
+        !pair.as_ref().zip(element).is_some_and(|((old, new), ty)| {
+            payloads_separate(old, new, ty, &call.call, owner, test, index) == Some(true)
+        }) && test.assertions.iter().any(|assertion| {
+            assertion_pins_vector_contents(receiver, owner, index, test, assertion, syntax)
         })
     })
+}
+
+fn push_payload(line: &str, receiver: &str) -> Option<ast::Expr> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(line);
+    let text = masked.trim().trim_end_matches(';').trim();
+    let expr = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
+        .ok()
+        .ok()?;
+    let ast::Expr::MethodCallExpr(push) = expr else {
+        return None;
+    };
+    let ast::Expr::PathExpr(path) = push.receiver()? else {
+        return None;
+    };
+    if path.path()?.as_single_name_ref()?.text() != receiver
+        || push.name_ref()?.text() != "push"
+        || push.generic_arg_list().is_some()
+        || push.attrs().next().is_some()
+    {
+        return None;
+    }
+    let args = push.arg_list()?;
+    let mut args = args.args();
+    let payload = args.next()?;
+    args.next().is_none().then_some(payload)
+}
+
+fn payloads_separate(
+    old: &ast::Expr,
+    new: &ast::Expr,
+    ty: &str,
+    call: &ast::CallExpr,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> Option<bool> {
+    let function = index
+        .source_syntax
+        .get(index, &owner.file)?
+        .declaration(owner)?;
+    let mut inputs = std::collections::BTreeMap::new();
+    for (param, arg) in function.param_list()?.params().zip(call.arg_list()?.args()) {
+        if param.attrs().next().is_some() || arg.attrs().next().is_some() {
+            return None;
+        }
+        if param.ty()?.syntax().text() == ty
+            && let ast::Pat::IdentPat(pattern) = param.pat()?
+        {
+            let value =
+                pushed_integer_argument(&arg, test, index).and_then(|n| i128::try_from(n).ok());
+            inputs.insert(pattern.name()?.text().to_string(), value);
+        }
+    }
+    let old = arithmetic_payload(old, ty, &inputs)?;
+    let new = arithmetic_payload(new, ty, &inputs)?;
+    // A content assertion still observes a neutral rewrite, the corpus's
+    // control for a wrong value and for an omitted push.
+    if old == new {
+        return Some(true);
+    }
+    let values = inputs
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
+    let fold = |expression: &str| {
+        crate::analysis::test_grip_evidence::fold_integer_payload(expression, &values, ty)
+    };
+    Some(fold(&old)? != fold(&new)?)
+}
+
+/// Retain only built-in arithmetic over parameters having the vector's exact
+/// integer type and integer literals. Canonical decimal literals and grouping
+/// preserve equivalent Rust spellings. Every other expression stays unread.
+fn arithmetic_payload(
+    expr: &ast::Expr,
+    ty: &str,
+    inputs: &std::collections::BTreeMap<String, Option<i128>>,
+) -> Option<String> {
+    if expr.attrs().next().is_some() {
+        return None;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => {
+            let ast::LiteralKind::IntNumber(n) = literal.kind() else {
+                return None;
+            };
+            if n.suffix().is_some_and(|suffix| suffix != ty) {
+                return None;
+            }
+            Some(n.value().ok()?.to_string())
+        }
+        ast::Expr::PathExpr(path) => {
+            let name = path.path()?.as_single_name_ref()?.text().to_string();
+            inputs.contains_key(&name).then_some(name)
+        }
+        ast::Expr::ParenExpr(paren) => arithmetic_payload(&paren.expr()?, ty, inputs),
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Neg) => Some(
+            format!("(-{})", arithmetic_payload(&prefix.expr()?, ty, inputs)?),
+        ),
+        ast::Expr::BinExpr(binary) => {
+            let ast::BinaryOp::ArithOp(op) = binary.op_kind()? else {
+                return None;
+            };
+            let left = arithmetic_payload(&binary.lhs()?, ty, inputs)?;
+            let right = arithmetic_payload(&binary.rhs()?, ty, inputs)?;
+            match op {
+                ast::ArithOp::Mul if right == "1" => Some(left),
+                ast::ArithOp::Mul if left == "1" => Some(right),
+                ast::ArithOp::Add | ast::ArithOp::Sub if right == "0" => Some(left),
+                ast::ArithOp::Add if left == "0" => Some(right),
+                ast::ArithOp::Add
+                | ast::ArithOp::Sub
+                | ast::ArithOp::Mul
+                | ast::ArithOp::Div
+                | ast::ArithOp::Rem => Some(format!("({left} {op} {right})")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Read a literal, or a literal constant declared alongside this exact test.
