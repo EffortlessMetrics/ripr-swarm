@@ -4,6 +4,7 @@ use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::call_identity::{CallTarget, shared_owner_call_identity};
 use crate::analysis::classify::reveal::assertion_comparison_operands;
 use crate::analysis::classify::targeted_free_call_reaches_owner;
+use crate::analysis::facts::FunctionImplContext;
 use crate::analysis::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
@@ -247,12 +248,68 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    let std_names = std::cell::OnceCell::new();
-    let std_bound = |name: &str| {
-        std_names
-            .get_or_init(|| std_imported_names(index, test))
-            .as_ref()
-            .is_none_or(|names: &Vec<String>| names.iter().any(|known| known == name))
+    let imports = std::cell::OnceCell::new();
+    let imports = || imports.get_or_init(|| imported_paths(index, test)).as_ref();
+    // #18565: a later `&mut v` loan to anything but the owner may rewrite
+    // what the owner wrote. It keeps credit only where the callee is shown
+    // to forward to the owner: an import of the owner under another name, a
+    // free function every same-named definition of which calls the owner,
+    // or a type (`Bag(&mut v)`, `Bag::new(&mut v)`) one of whose methods
+    // calls it. A std/core/alloc path or an unresolved callee does not.
+    let calls_owner =
+        |function: &FunctionSummary| function.calls.iter().any(|call| call.name == owner.name);
+    let forwards_to_owner = |path: &ast::Path| {
+        let segments: Vec<_> = path.segments().collect();
+        let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+            return false;
+        };
+        if first.type_anchor().is_some() {
+            return false;
+        }
+        let Some(callee) = last.name_ref().map(|name| name.text().to_string()) else {
+            return false;
+        };
+        let callee = callee.trim_start_matches("r#");
+        // `crate::`, `self::` and `super::` heads have no name and are
+        // crate-local module paths.
+        if let Some(head) = first.name_ref() {
+            let head = head.text();
+            let head = head.trim_start_matches("r#");
+            let Some(imports) = imports() else {
+                return false;
+            };
+            if let Some(path) = imports
+                .iter()
+                .find_map(|(bound, path)| (bound == head).then_some(path))
+            {
+                if matches!(
+                    path.first().map(String::as_str),
+                    Some("std" | "core" | "alloc")
+                ) {
+                    return false;
+                }
+                if segments.len() == 1 && path.last().is_some_and(|last| last == &owner.name) {
+                    return true;
+                }
+            }
+            if matches!(head, "std" | "core" | "alloc" | "mem" | "ptr") {
+                return false;
+            }
+            if head.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+                return index.functions().iter().any(|function| {
+                    matches!(&function.impl_context,
+                        FunctionImplContext::Impl { self_type }
+                            if self_type == head)
+                        && calls_owner(function)
+                });
+            }
+        }
+        let mut definitions = index.functions().iter().filter(|function| {
+            function.name == callee && matches!(function.impl_context, FunctionImplContext::Free)
+        });
+        definitions.next().is_some_and(|first| {
+            calls_owner(first) && definitions.all(|function| calls_owner(function))
+        })
     };
     let owner_call = |call: &ast::CallExpr, position: usize| {
         let Some(ast::Expr::PathExpr(path)) = call.expr() else {
@@ -288,15 +345,16 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
                 if name.name().is_some_and(|name| name.text() == receiver))
             })
     };
-    collection_binding_reaches_read_with(test, assertion, receiver, owner_call, &std_bound)
+    collection_binding_reaches_read_with(test, assertion, receiver, owner_call, &forwards_to_owner)
 }
 
-/// Names the test's file binds from `std`, `core` or `alloc` (`use
-/// std::mem::take as wipe;` binds `wipe`, `use std::mem as m;` binds `m`),
-/// from `use` items at any depth. `None` when the file is not indexed or
-/// does not parse: every name then counts (fail closed).
-fn std_imported_names(index: &RustIndex, test: &TestSummary) -> Option<Vec<String>> {
-    fn leaves(tree: &ast::UseTree, prefix: &[String], out: &mut Vec<String>) {
+/// What each `use` item in the test's file binds, at any depth: the bound
+/// name and the path it names (`use std::mem::take as wipe;` binds `wipe` to
+/// `std::mem::take`, `use super::add as push_big;` binds `push_big` to
+/// `super::add`). Glob imports bind nothing. `None` when the file is not
+/// indexed or does not parse: callers then fail closed.
+fn imported_paths(index: &RustIndex, test: &TestSummary) -> Option<Vec<(String, Vec<String>)>> {
+    fn leaves(tree: &ast::UseTree, prefix: &[String], out: &mut Vec<(String, Vec<String>)>) {
         let mut segments = prefix.to_vec();
         if let Some(path) = tree.path() {
             for segment in path.segments() {
@@ -313,12 +371,6 @@ fn std_imported_names(index: &RustIndex, test: &TestSummary) -> Option<Vec<Strin
             }
             return;
         }
-        if !matches!(
-            segments.first().map(String::as_str),
-            Some("std" | "core" | "alloc")
-        ) {
-            return;
-        }
         let bound = match tree.rename() {
             Some(rename) => rename.name().map(|name| name.text().to_string()),
             None if tree.star_token().is_some() => None,
@@ -328,7 +380,11 @@ fn std_imported_names(index: &RustIndex, test: &TestSummary) -> Option<Vec<Strin
                 .find(|segment| segment.as_str() != "self")
                 .cloned(),
         };
-        out.extend(bound);
+        let path: Vec<String> = segments
+            .into_iter()
+            .filter(|segment| segment != "self")
+            .collect();
+        out.extend(bound.map(|bound| (bound, path)));
     }
     let source = &index.files().get(&test.file)?.source;
     let file = parse_clean_source_file(source)?.tree();
@@ -356,7 +412,7 @@ fn collection_binding_reaches_read_with(
     assertion: &OracleFact,
     receiver: &str,
     owner_call: impl Fn(&ast::CallExpr, usize) -> bool,
-    std_bound: &dyn Fn(&str) -> bool,
+    forwards_to_owner: &dyn Fn(&ast::Path) -> bool,
 ) -> bool {
     use crate::analysis::syntax::{parse_clean_source_file_memoized, ra::LineIndex};
     let Some(parse) = parse_clean_source_file_memoized(&test.body) else {
@@ -495,7 +551,7 @@ fn collection_binding_reaches_read_with(
             receiver,
             first_loan.syntax(),
             &owner_call,
-            std_bound,
+            forwards_to_owner,
         ) {
             replaced = true;
             break;
@@ -591,7 +647,7 @@ fn statement_may_rewrite_receiver(
     receiver: &str,
     loan: &SyntaxNode,
     owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
-    std_bound: &dyn Fn(&str) -> bool,
+    forwards_to_owner: &dyn Fn(&ast::Path) -> bool,
 ) -> bool {
     // A nested `fn` cannot capture the local, but a `macro_rules!` body
     // that names it can write it when invoked.
@@ -628,7 +684,7 @@ fn statement_may_rewrite_receiver(
                         .expr()
                         .is_some_and(|place| rooted_at_local(&place, receiver))
                     && !(borrows_local(&borrow, receiver)
-                        && lent_to_possible_wrapper(&borrow, owner_call, std_bound));
+                        && lent_to_owner_or_forwarder(&borrow, owner_call, forwards_to_owner));
             }
             // `let ref mut r = v;` / `match v { ref mut r => .. }`.
             if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
@@ -660,16 +716,16 @@ fn statement_may_rewrite_receiver(
 }
 
 /// Is a whole `&mut v` lent as a free-call argument to the owner, or to a
-/// crate-local callee that may wrap it (an aliased import, a constructor
-/// whose operator impl calls the owner)? Like the first loan, such a call
-/// is not followed. A std/core/alloc path (`std::mem::take`, `mem::swap`),
-/// a type-associated path (`Vec::clear`, `<[u32]>::fill`), a bare
-/// `take`/`replace`/`swap`, and any method-call argument (`w.append(&mut v)`)
-/// may discard the owner's write and fail closed.
-fn lent_to_possible_wrapper(
+/// callee `forwards_to_owner` shows calls it (an aliased import, a wrapper
+/// function, a constructor whose operator impl calls the owner)? Like the
+/// first loan, such a call is not followed. Any other callee (a std path, a
+/// type-associated path, a local helper that overwrites the vector, an
+/// unresolved name) and any method-call argument (`w.append(&mut v)`) may
+/// discard the owner's write and fail closed.
+fn lent_to_owner_or_forwarder(
     borrow: &ast::RefExpr,
     owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
-    std_bound: &dyn Fn(&str) -> bool,
+    forwards_to_owner: &dyn Fn(&ast::Path) -> bool,
 ) -> bool {
     let Some(args) = borrow.syntax().parent().and_then(ast::ArgList::cast) else {
         return false;
@@ -687,34 +743,7 @@ fn lent_to_possible_wrapper(
     let Some(ast::Expr::PathExpr(path)) = call.expr() else {
         return false;
     };
-    let Some(path) = path.path() else {
-        return false;
-    };
-    let segments: Vec<_> = path.segments().collect();
-    let Some(first) = segments.first() else {
-        return false;
-    };
-    if first.type_anchor().is_some() {
-        return false;
-    }
-    let Some(head) = first.name_ref() else {
-        // `crate::`, `self::`, `super::` heads are crate-local.
-        return first.crate_token().is_some()
-            || first.self_token().is_some()
-            || first.super_token().is_some();
-    };
-    let head = head.text();
-    let head = head.trim_start_matches("r#");
-    // A name the file imports from std (`use std::mem::take as wipe;`,
-    // `use std::mem as m;`) is not a crate-local wrapper.
-    if std_bound(head) {
-        return false;
-    }
-    if segments.len() == 1 {
-        return !matches!(head, "take" | "replace" | "swap");
-    }
-    !matches!(head, "std" | "core" | "alloc" | "mem" | "ptr")
-        && !head.starts_with(|ch: char| ch.is_ascii_uppercase())
+    path.path().is_some_and(|path| forwards_to_owner(&path))
 }
 
 /// A place expression whose root is the bare local: `v`, `(v)`, `v[..]`,

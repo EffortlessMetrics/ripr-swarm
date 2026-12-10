@@ -223,9 +223,14 @@ subject** to be that same receiver, and to end there:
   borrow of part of it, a method other than a read, `reserve` or a sort
   (`clear`, `truncate`, `retain`, `fill`, `pop`, `iter_mut`, a push), an index
   write, or an unknown macro naming `items` (#18524). This is fail closed: a
-  harmless push or `dedup` also withholds credit. A whole `&mut items` lent to
-  a crate-local free call is treated like the first loan, as a possible
-  wrapper of the owner, and is not followed.
+  harmless push or `dedup` also withholds credit. A later whole `&mut items`
+  loan keeps credit only when the callee is shown to call the owner: an
+  import of the owner under another name, a free function every same-named
+  definition of which calls the owner, or a type (`Bag(&mut items)`) one of
+  whose methods calls it. Any other callee, including a local helper that
+  overwrites the vector or a name the index cannot resolve, withholds credit
+  (#18565). Forwarding is matched by call name, so a helper that calls the
+  owner and then also clears the vector still keeps credit.
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
