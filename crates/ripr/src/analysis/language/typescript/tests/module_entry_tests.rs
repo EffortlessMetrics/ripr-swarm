@@ -632,6 +632,34 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
             "expect(pick<number>(2)).toBe(0);",
             ExposureClass::Exposed,
         ),
+        // A const-bound argument reaches the same boundary in every
+        // spelling (#18650 round 2): the local reader resolves `b`, and the
+        // inline form, wrong on main for the generic spelling, agrees too.
+        (
+            "ts-18650-const-arg-local-generic",
+            "const b = 2;\n  const r = pick<number>(b);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-local-plain",
+            "const b = 2;\n  const r = pick(b);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-generic",
+            "const b = 2;\n  expect(pick<number>(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-nested-generic",
+            "const b = 2;\n  expect(pick<Array<Map<string, number>>>(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-plain",
+            "const b = 2;\n  expect(pick(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
         // Off the boundary both spellings keep the same weak reading.
         (
             "ts-18650-off-boundary-generic",
@@ -657,5 +685,34 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
             );
         }
     }
+    Ok(())
+}
+
+/// Type arguments spread over several lines are no call for the relation
+/// arm: the local-binding reader reads one initializer line, so the bound
+/// call's arguments would stay unread and the pinned boundary would read as
+/// a ready repair (#18650 round 2). The finding keeps main's reading, with
+/// no owner-call relation and no ready packet.
+#[test]
+fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
+    let finding = pick_finding(
+        "ts-18650-multi-line-local",
+        "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
+    )?;
+    assert!(
+        !finding.related_tests.iter().any(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+        }),
+        "related: {:?}",
+        finding.related_tests
+    );
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("repair_packet_ready: true")),
+        "a pinned boundary is no repair: {:?}",
+        finding.evidence
+    );
     Ok(())
 }

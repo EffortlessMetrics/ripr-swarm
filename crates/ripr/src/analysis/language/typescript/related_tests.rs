@@ -6891,7 +6891,10 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// balance and then confirmed by the TypeScript parser as the type arguments
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
-/// the scan cannot balance within the bound is no call (fail-closed).
+/// the scan cannot balance within the bound is no call (fail-closed). A
+/// list spread over several lines is no call either: the local-binding
+/// reader reads one initializer line, so its arguments would stay unread
+/// and a pinned boundary would read as a missing one (#18650 review).
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -6912,7 +6915,7 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        if !body_text[end..].trim_start().starts_with('(') {
+        if body_text[idx..end].contains('\n') || !body_text[end..].trim_start().starts_with('(') {
             return false;
         }
         let candidate = format!("{}()", &body_text[idx..end]);
