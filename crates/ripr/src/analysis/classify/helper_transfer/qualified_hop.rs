@@ -19,6 +19,11 @@
 //!   of the caller's module, and no import, alias, generic parameter or
 //!   local declaration may rebind a bare first segment;
 //! - the resolved module path equals the callee's module path.
+//!
+//! The hop records the spelled qualifier (`module_qualifier`). A caller whose
+//! whole tail is exactly that qualified call (`pub fn is_big(v: u32) -> bool
+//! { eval::big(v) }`) forwards the callee's result like a bare-name direct
+//! hop (#5330); any other tail keeps the hop reach-only for propagation.
 
 use super::{HelperHop, split_call_arguments_at_paren};
 use crate::analysis::classify::{call_identity, related_tests};
@@ -75,6 +80,7 @@ pub(super) fn qualified_free_hop(
         multi_site: false,
         module_qualified: true,
         crate_qualifier: None,
+        module_qualifier: Some(qualifier.join("::")),
         transparent_macros_rebound: super::transparent_macro_name_rebound(&caller.body, index),
         verified_macro_roots: super::audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: Vec::new(),

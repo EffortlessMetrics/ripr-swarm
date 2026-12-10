@@ -1700,6 +1700,7 @@ fn wrapper_chain(wrapper_body: &str) -> HelperChain {
             multi_site: false,
             module_qualified: false,
             crate_qualifier: None,
+            module_qualifier: None,
             transparent_macros_rebound: false,
             verified_macro_roots: Vec::new(),
             diverging_handlers: Vec::new(),

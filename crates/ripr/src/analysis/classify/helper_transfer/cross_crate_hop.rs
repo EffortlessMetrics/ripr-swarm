@@ -131,6 +131,7 @@ pub(super) fn cross_crate_free_hop(
         multi_site: false,
         module_qualified: true,
         crate_qualifier: Some(qualifier),
+        module_qualifier: None,
         transparent_macros_rebound: super::transparent_macro_name_rebound(&caller.body, index),
         // The admission gate above already refused every macro in the
         // caller, audited or not, so no audited root can apply here.
@@ -196,6 +197,7 @@ pub(super) fn cross_crate_imported_free_hop(
         multi_site: false,
         module_qualified: true,
         crate_qualifier: Some(qualifier),
+        module_qualifier: None,
         transparent_macros_rebound: super::transparent_macro_name_rebound(&caller.body, index),
         // The admission gate above already refused every macro in the
         // caller, audited or not, so no audited root can apply here.
