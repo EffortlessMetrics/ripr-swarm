@@ -504,7 +504,17 @@ relatively, repository-relatively or project-relatively (`from pkg.other import
 *`), withholds the re-export when the star source defines the name or may bind
 it by an import or assignment of its own (`from .rival import limit`): its body
 is read, and an unreadable, dynamically written or star-importing source, or an
-`__all__` this reader cannot evaluate, fails closed. Bare file stems and arbitrary path suffixes never count as module
+`__all__` this reader cannot evaluate, fails closed. A dotted
+project-relative name of an installable project (`pyproject.toml`, `setup.py`
+or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
+other workspace file yields under any import root is the name the project is
+installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
+the owner from a test of any project, as a src-layout name does (#17534). A
+bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+test in a rival project that imports the owner's name from that project's own
+module of a shared name (`from common.util import norm` in `libs/b`, where
+`libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
+related test of the owner (#17534). Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
