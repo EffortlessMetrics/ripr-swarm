@@ -67,14 +67,15 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    - constructs it (`Class(` / alias / `module.Class(`), or
    - calls a class method that itself BFS-reaches the owner.
 
-Since slice 2, a test that calls a reaching method is usually related through
-`helper_owner_call` first, so the second bullet names the limitation only when
-that relation is withheld (see "Same-class caller relation").
-
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
 non-receiver attributes are not edges. A same-named class imported from another
 module does not fire. A cross-module function façade that never constructs the
 owner class does not fire.
+
+Since slice 2, a test that calls a class method reaching the owner is usually
+related through `helper_owner_call` first, so that entry call names the
+limitation only when that relation is withheld (see "Same-class caller
+relation").
 
 ### When found
 
