@@ -1914,7 +1914,39 @@ uninspected and disclosed under `budget_disclosures`; when nothing else
 stopped selection the stop reason is `file_exceeds_analysis_limit`. The
 refusal remains only when no changed file fits, and for the
 language-neutral streaming parse guards and the `RIPR_MAX_DIFF_INDEX_FILES`
-index guard, which still fail closed as described here.
+index guard, which still fail closed as described here. A partial run's
+`analysis_scope.basis` is `rust_partial_diff_budget` whatever languages it
+selected: the token names the shared partial-selection budget
+(`RIPR_PARTIAL_DIFF_FILE_BUDGET`, `RIPR_PARTIAL_DIFF_LINE_BUDGET`), which
+began as the Rust budget, and stays stable for existing readers. Within a
+language tier the partition admits production files before the files that
+language's adapter names test files (#17396).
+
+A bounded partial run (`run_status: "limited_partial_scope"`, RIPR-PROP-0019)
+keeps the full check envelope and its findings for the analyzed partition, and
+adds this `analysis_scope` object (#17796):
+
+| Field | Meaning |
+| --- | --- |
+| `scope` | always `"diff"` |
+| `run_status` | `"limited_partial_scope"` |
+| `basis` | `"partial_diff_budget"`: the partial-selection budget, for any language mix |
+| `downstream_consumable` | always `false` |
+| `gate_eligibility` | always `"ineligible"`: gates, baselines, badges and RIPR Zero must not consume a partial denominator |
+| `limitation` | `"limited_partial_scope"` |
+| `repair_route` | `"analysis/diff-scope-budget"` |
+| `selection_version` | version of the deterministic selection rule (currently `"partial-diff-v2"`) |
+| `language_tier_version` | version of the language ordering used during selection (currently `"lang-tier-v1"`) |
+| `diff_identity` | identity of the whole requested diff |
+| `partition_identity` | identity of the analyzed partition |
+| `file_budget`, `line_budget` | effective (post-clamp) budgets applied to this run |
+| `budget_disclosures` | human-readable budget notes |
+| `selected_files` | the changed files that were analyzed |
+| `selected_changed_lines` | changed lines inside `selected_files` |
+| `uninspected_files_lower_bound`, `uninspected_changed_lines_lower_bound` | at least this much of the diff was not analyzed |
+| `stop_reason` | `file_budget`, `line_budget`, `line_budget_exceeded_on_first_file` (the first file alone exceeded the line budget and was analyzed anyway, so the partition is never empty) or `file_exceeds_analysis_limit` |
+| `over_limit_files` | present only when non-empty: files that alone exceed their language's changed-line limit and were left out |
+| `continuation` | the widen route (the env budget overrides to raise, starting with the one that stopped selection), a note that a named partition continuation is not available, and sometimes a route to narrow the diff |
 
 Consumers must not treat a limited `diff_scope_oversized` artifact as a clean
 or complete analysis. The zero summary and empty `findings` array mean analysis
@@ -2157,7 +2189,14 @@ classes are:
 - an input the argv named that cannot be used, as `input_unusable`
   (`receipt check --json` with a missing or malformed receipt or an
   unreadable `--ledger`, `cache status --json` with a `--root` that is not a
-  directory) (#15260).
+  directory) (#15260), and a missing or non-directory `--root` under the
+  JSON spelling of `agent card`, `agent start`, `agent stub`,
+  `agent status`, `agent review-summary`, `agent repair`, `agent receipt`,
+  `swarm ingest`, `swarm queue`, `feedback export`, `feedback record`,
+  `repair`, `continue`, `status` and `pilot --format json`, with the root as
+  typed as `token` (#17754). Commands whose bad-root refusal is their own
+  report envelope (`check`, `diff`, `context`, `rerun`, `agent brief`,
+  `agent packet`) keep that envelope as the only document.
 
 Every other argv usage error keeps empty stdout even under a JSON request,
 with the cause on stderr only: required-flag refusals not yet typed,
@@ -18763,11 +18802,13 @@ Field contract:
   violations list even when the focused test edit breaks no cage rule; the
   scorable route is to resolve the workspace condition that made the
   baseline ambiguous and rerun the same `--phase before` command from a
-  clean state. `test_runner_cache_guidance`, when present, explains that a
-  TypeScript gap attempt is refused when a test runner writes ignored caches
-  before the after phase, while Vitest caches written after `continue` do not
-  stale the receipt; it recommends recording native test results separately
-  after successful continuation and does not claim a test was recorded in the receipt.
+  clean state. `test_runner_cache_guidance`, when present, explains that Vitest
+  cache files under a Git-ignored `node_modules` (`node_modules/.vite`,
+  `node_modules/.vitest-cache`) are not an attempt edit, so the focused test may
+  run before `continue` (#17725); other ignored output, or a `node_modules` that
+  Git does not ignore, still refuses the attempt, and Vitest caches written after
+  `continue` do not stale the receipt. It recommends recording native test
+  results separately and does not claim a test was recorded in the receipt.
   `focused_result_requirement` is an additive string present only for an
   attempt that follows a new-test proposal (#16164): it states that the after
   phase finishes only with a focused `--test-result FILE` and how to produce
@@ -21598,7 +21639,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.243",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.248",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22409,7 +22450,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.243",
+      "schema_version": "1.248",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

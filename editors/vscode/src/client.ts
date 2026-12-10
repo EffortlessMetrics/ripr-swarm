@@ -1438,7 +1438,7 @@ export class RiprClientController {
     }
     this.output.appendLine(
       outcome === 'circuit_open'
-        ? 'ripr server stopped unexpectedly too many times; circuit is open.'
+        ? 'ripr server stopped unexpectedly too many times; automatic restarts are paused.'
         : 'ripr server stopped unexpectedly; scheduling bounded retry.'
     );
     this.paintCrashRecoveryStatus(outcome);

@@ -197,7 +197,11 @@ exposed. With no test-side action left, `stop=` states that the analysis is
 incomplete rather than claiming a clean result. Retained test-side gaps keep
 their detail and navigation as advisory evidence beneath the incomplete state;
 they do not acquire a contradictory completion or stop claim. Complete outcomes
-retain their existing triage behavior (#13138).
+retain their existing triage behavior (#13138). When the incomplete `stop=`
+leaves no other route, `next=` names the `ripr explain` drill-in for the same
+triage-selected finding that the human `Next:` and the JSON
+`canonical_next_action.stop.detail_route` name, so the agent format is not the
+one surface without a route on a partial run.
 
 A run that analyzed nothing because the diff held no analyzable source (for
 example docs-only; the empty-diff `no_scope` case is RIPR-SPEC-0083) never emits `done=` in the agent format and never prints the
