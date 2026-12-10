@@ -135,6 +135,10 @@ use crate::analysis::workspace::ProviderPass;
 /// `alloc` (asking for plain `alloc`) does not receive.
 pub(crate) const ALLOC_MACRO_IMPORT_ROOT: &str = "alloc::<macro import>";
 
+/// A rustdoc example links normal and dev dependencies, never a build-only or
+/// inactive target dependency. Cache this narrower proof separately.
+pub(crate) const DOCTEST_CLAIMS_ROOT: &str = "claims::<doc example>";
+
 /// Per-analysis cache of drop-in crate verdicts, keyed by the importing
 /// file's directory. Clones share the cache.
 #[derive(Clone, Debug, Default)]
@@ -400,7 +404,9 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
     Some(manifests)
 }
 
-fn verify(root: &Path, directory: &Path, krate: &str) -> bool {
+fn verify(root: &Path, directory: &Path, requested: &str) -> bool {
+    let doctest_claims = requested == DOCTEST_CLAIMS_ROOT;
+    let krate = if doctest_claims { "claims" } else { requested };
     let Some(manifests) = manifests(root, directory, krate) else {
         return false;
     };
@@ -429,12 +435,42 @@ fn verify(root: &Path, directory: &Path, krate: &str) -> bool {
                 continue;
             }
             declared = true;
-            if !plain(spec, krate, workspace) {
+            if !plain(spec, krate, workspace)
+                || (doctest_claims && !doctest_claims_requirement(spec, workspace))
+            {
                 return false;
             }
         }
     }
     declared
+        && (!doctest_claims
+            || ["dependencies", "dev-dependencies", "dev_dependencies"]
+                .iter()
+                .any(|section| {
+                    own.get(*section)
+                        .is_some_and(|table| table.get("claims").is_some())
+                }))
+}
+
+/// Read Cargo's version requirement in an unconditional declaration. Keep
+/// optional/feature-dependent or otherwise unfamiliar declarations opaque.
+fn doctest_claims_requirement(spec: &toml::Value, workspace: Option<&toml::Table>) -> bool {
+    let version = match spec {
+        toml::Value::String(version) => version.as_str(),
+        toml::Value::Table(table) if table.len() == 1 => {
+            if table.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                return workspace
+                    .and_then(|ws| ws.get("dependencies")?.get("claims"))
+                    .is_some_and(|inherited| doctest_claims_requirement(inherited, None));
+            }
+            let Some(version) = table.get("version").and_then(toml::Value::as_str) else {
+                return false;
+            };
+            version
+        }
+        _ => return false,
+    };
+    semver::VersionReq::parse(version).is_ok()
 }
 
 /// Every dependency table of one manifest, including `[target.*]` ones.
