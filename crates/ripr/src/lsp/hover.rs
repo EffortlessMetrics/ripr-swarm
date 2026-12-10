@@ -1137,29 +1137,29 @@ const SOURCE_TEXT_AFTER_COLON_PREFIXES: &[&str] = &[
 /// producer phrase that reaches a fixture stage summary fails
 /// `every_fixture_stage_summary_vocabulary_word_is_rewritten` until listed.
 const PRODUCER_VOCABULARY_PHRASES: &[&str] = &[
-    "Discriminator unconfirmed",
-    "no strong discriminator",
-    "No strong discriminator",
-    "error variant discriminator",
-    "safe Python discriminator claim",
-    "Missing discriminator",
-    "missing discriminator",
-    "missing discriminators",
-    "without a discriminator",
-    "No equality-boundary discriminator",
-    "concrete discriminator",
-    "the changed discriminator",
-    "confirm the discriminator",
-    "ArrayBuffer discriminator",
-    "ArrayBuffer discriminators",
-    "SharedArrayBuffer discriminator",
-    "copy discriminator",
-    "stable-byte discriminators",
-    "TypeScript discriminators",
-    "has discriminators",
-    "wrapper seam's",
-    "the configured Rust seam",
-    "to the Rust seam",
+    "Discriminator unconfirmed",   // user-text-exempt: matches producer text
+    "no strong discriminator",     // user-text-exempt: matches producer text
+    "No strong discriminator",     // user-text-exempt: matches producer text
+    "error variant discriminator", // user-text-exempt: matches producer text
+    "safe Python discriminator claim", // user-text-exempt: matches producer text
+    "Missing discriminator",       // user-text-exempt: matches producer text
+    "missing discriminator",       // user-text-exempt: matches producer text
+    "missing discriminators",      // user-text-exempt: matches producer text
+    "without a discriminator",     // user-text-exempt: matches producer text
+    "No equality-boundary discriminator", // user-text-exempt: matches producer text
+    "concrete discriminator",      // user-text-exempt: matches producer text
+    "the changed discriminator",   // user-text-exempt: matches producer text
+    "confirm the discriminator",   // user-text-exempt: matches producer text
+    "ArrayBuffer discriminator",   // user-text-exempt: matches producer text
+    "ArrayBuffer discriminators",  // user-text-exempt: matches producer text
+    "SharedArrayBuffer discriminator", // user-text-exempt: matches producer text
+    "copy discriminator",          // user-text-exempt: matches producer text
+    "stable-byte discriminators",  // user-text-exempt: matches producer text
+    "TypeScript discriminators",   // user-text-exempt: matches producer text
+    "has discriminators",          // user-text-exempt: matches producer text
+    "wrapper seam's",              // user-text-exempt: matches producer text
+    "the configured Rust seam",    // user-text-exempt: matches producer text
+    "to the Rust seam",            // user-text-exempt: matches producer text
 ];
 
 /// The rewritten vocabulary: a phrase word in this set is the one the hover
