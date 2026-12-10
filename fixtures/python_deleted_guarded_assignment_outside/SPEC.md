@@ -1,6 +1,7 @@
 # Fixture: python_deleted_guarded_assignment_outside
 
 Spec: RIPR-SPEC-0028
+Spec: RIPR-SPEC-0108
 Spec: RIPR-SPEC-0156
 
 ## Given
