@@ -107,7 +107,7 @@ fn str_at<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
 
 /// The fixture reads as intended: the one related test is strong (its exact
 /// assertion is in place), so a class change comes from the credit gate.
-fn expect(
+fn reads_as(
     old: &str,
     new: &str,
     test: &str,
@@ -141,7 +141,7 @@ const RESULT_TEST: &str = "from m import run\n\n\ndef test_p():\n    assert run(
 
 #[test]
 fn a_changed_print_is_not_credited_through_the_return_value() -> Result<(), String> {
-    let finding = expect(PRINT_OLD, PRINT_NEW, RESULT_TEST, 2, "weakly_exposed")?;
+    let finding = reads_as(PRINT_OLD, PRINT_NEW, RESULT_TEST, 2, "weakly_exposed")?;
     // The card asks for the output the edit changes, not another result pin.
     let missing = finding
         .pointer("/python_repair_card/missing_discriminator")
@@ -154,7 +154,7 @@ fn a_changed_print_is_not_credited_through_the_return_value() -> Result<(), Stri
 
 #[test]
 fn a_test_that_reads_captured_output_keeps_exposed() -> Result<(), String> {
-    expect(
+    reads_as(
         PRINT_OLD,
         PRINT_NEW,
         "from m import run\n\n\ndef test_p(capsys):\n    assert run(2) == 2\n    assert capsys.readouterr().out == \"ran 2\\n\"\n",
@@ -167,7 +167,7 @@ fn a_test_that_reads_captured_output_keeps_exposed() -> Result<(), String> {
 #[test]
 fn a_print_under_redirect_returned_by_the_owner_keeps_exposed() -> Result<(), String> {
     let old = "import contextlib\nimport io\n\n\ndef run(n):\n    buf = io.StringIO()\n    with contextlib.redirect_stdout(buf):\n        print(\"ran\", n)\n    return buf.getvalue()\n";
-    expect(
+    reads_as(
         old,
         &old.replace("\"ran\"", "\"done\""),
         "from m import run\n\n\ndef test_p():\n    assert run(2) == \"ran 2\\n\"\n",
@@ -181,7 +181,7 @@ fn a_print_under_redirect_returned_by_the_owner_keeps_exposed() -> Result<(), St
 fn a_print_whose_argument_runs_code_keeps_exposed() -> Result<(), String> {
     // `d.pop(...)` changes the returned dict, so the edit is not effect-only.
     let old = "def run(d):\n    print(\"ran\", d.pop(\"a\"))\n    return d\n";
-    expect(
+    reads_as(
         old,
         &old.replace("\"a\"", "\"b\""),
         "from m import run\n\n\ndef test_p():\n    assert run({\"a\": 1, \"b\": 2}) == {\"b\": 2}\n",
@@ -194,7 +194,7 @@ fn a_print_whose_argument_runs_code_keeps_exposed() -> Result<(), String> {
 #[test]
 fn a_changed_stderr_write_is_not_credited_through_the_return_value() -> Result<(), String> {
     let old = "import sys\n\n\ndef run(n):\n    sys.stderr.write(\"ran\\n\")\n    return n\n";
-    expect(
+    reads_as(
         old,
         &old.replace("\"ran", "\"done"),
         RESULT_TEST,
@@ -207,7 +207,7 @@ fn a_changed_stderr_write_is_not_credited_through_the_return_value() -> Result<(
 #[test]
 fn a_changed_file_write_is_not_credited_through_the_return_value() -> Result<(), String> {
     let old = "def run(path, n):\n    path.write_text(\"v1 %d\" % n)\n    return n\n";
-    expect(
+    reads_as(
         old,
         &old.replace("v1", "v2"),
         "from m import run\n\n\ndef test_p(tmp_path):\n    assert run(tmp_path / \"o.txt\", 2) == 2\n",
@@ -221,7 +221,7 @@ fn a_changed_file_write_is_not_credited_through_the_return_value() -> Result<(),
 fn a_file_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
     let old =
         "def run(path, n):\n    path.write_text(\"v1 %d\" % n)\n    return path.read_text()\n";
-    expect(
+    reads_as(
         old,
         &old.replace("v1", "v2"),
         "from m import run\n\n\ndef test_p(tmp_path):\n    assert run(tmp_path / \"o.txt\", 2) == \"v1 2\"\n",
@@ -235,7 +235,7 @@ const SINK_OLD: &str = "def run(sink, n):\n    sink.send(\"ran\", n)\n    return
 
 #[test]
 fn a_changed_collaborator_call_is_not_credited_through_the_return_value() -> Result<(), String> {
-    expect(
+    reads_as(
         SINK_OLD,
         &SINK_OLD.replace("\"ran\"", "\"done\""),
         "from unittest.mock import Mock\n\nfrom m import run\n\n\ndef test_p():\n    assert run(Mock(), 2) == 2\n",
@@ -247,7 +247,7 @@ fn a_changed_collaborator_call_is_not_credited_through_the_return_value() -> Res
 
 #[test]
 fn a_mock_that_pins_the_collaborator_call_keeps_exposed() -> Result<(), String> {
-    expect(
+    reads_as(
         SINK_OLD,
         &SINK_OLD.replace("\"ran\"", "\"done\""),
         "from unittest.mock import Mock\n\nfrom m import run\n\n\ndef test_p():\n    s = Mock()\n    assert run(s, 2) == 2\n    s.send.assert_called_once_with(\"ran\", 2)\n",
@@ -260,7 +260,7 @@ fn a_mock_that_pins_the_collaborator_call_keeps_exposed() -> Result<(), String> 
 #[test]
 fn a_collaborator_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
     let old = "def run(sink, n):\n    sink.send(\"ran\", n)\n    return sink.sent\n";
-    expect(
+    reads_as(
         old,
         &old.replace("\"ran\"", "\"done\""),
         "from m import run\n\n\nclass Sink:\n    def send(self, *args):\n        self.sent = args\n\n\ndef test_p():\n    assert run(Sink(), 2) == (\"ran\", 2)\n",
@@ -273,7 +273,7 @@ fn a_collaborator_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
 #[test]
 fn a_method_print_is_not_credited_through_the_return_value() -> Result<(), String> {
     let old = "class C:\n    def run(self, n):\n        print(\"ran\", n)\n        return n * 2\n";
-    expect(
+    reads_as(
         old,
         &old.replace("\"ran\"", "\"done\""),
         "from m import C\n\n\ndef test_p():\n    assert C().run(2) == 4\n",
@@ -286,7 +286,7 @@ fn a_method_print_is_not_credited_through_the_return_value() -> Result<(), Strin
 #[test]
 fn a_print_that_replaces_a_rebinding_keeps_exposed() -> Result<(), String> {
     // The old line changed the returned value; the edit removes that.
-    expect(
+    reads_as(
         "def run(n):\n    n = n + 1\n    return n\n",
         "def run(n):\n    print(n + 1)\n    return n\n",
         "from m import run\n\n\ndef test_p():\n    assert run(2) == 3\n",
