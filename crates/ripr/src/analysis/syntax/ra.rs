@@ -1617,20 +1617,25 @@ fn compact_syntax_text(text: String) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Same-named owners in one file (cfg-gated twins) get a 1-based `#<n>`
+/// suffix in source order. The ordinal, unlike a line number, does not move
+/// when an edit lands above the twins, so their seams and canonical gap ids
+/// stay put (#18075). Readers treat a suffixed owner as one that cannot
+/// establish identity on its own (`duplicate_owner_base` in the outcome output).
 fn disambiguate_duplicate_symbol_ids(functions: &mut [FunctionFact]) {
-    let mut totals = BTreeMap::new();
-    for function in functions.iter() {
-        let entry = totals.entry(function.id.0.clone()).or_insert(0usize);
-        *entry += 1;
+    let mut by_id = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (index, function) in functions.iter().enumerate() {
+        by_id
+            .entry(function.id.0.clone())
+            .or_default()
+            .push((function.start_line, index));
     }
-
-    for function in functions.iter_mut() {
-        let total = match totals.get(&function.id.0) {
-            Some(total) => *total,
-            None => 0,
-        };
-        if total > 1 {
-            function.id.0 = format!("{}#L{}", function.id.0, function.start_line);
+    for mut twins in by_id.into_values().filter(|twins| twins.len() > 1) {
+        twins.sort_unstable();
+        for (ordinal, (_, index)) in twins.into_iter().enumerate() {
+            if let Some(function) = functions.get_mut(index) {
+                function.id.0 = format!("{}#{}", function.id.0, ordinal + 1);
+            }
         }
     }
 }
