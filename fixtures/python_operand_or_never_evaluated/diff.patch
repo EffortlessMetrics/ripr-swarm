@@ -1,0 +1,9 @@
+diff --git a/src/rules.py b/src/rules.py
+--- a/src/rules.py
++++ b/src/rules.py
+@@ -1,4 +1,4 @@
+ def is_named(name: str) -> bool:
+     if name == "":
+         return False
+-    return name.startswith("a") or name.endswith("z")
++    return name.startswith("a") or name.endswith("y")
