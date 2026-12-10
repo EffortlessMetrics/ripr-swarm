@@ -653,6 +653,12 @@ fn dead_helper(buf: &mut [u8; 40]) -> usize {
             "#[cfg_attr(all(), cfg_attr(all(), cfg(any())))]\nimpl_unsigned!(u128);\n",
             false,
         ),
+        (
+            "cfg injected after a raw string holding a quote",
+            ("", ""),
+            "#[cfg_attr(all(), doc = r#\"a\"b\"#, cfg(any()))]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
         ("unguarded call", ("", ""), CALL, true),
         (
             "doc(cfg) on a module holding the call",
