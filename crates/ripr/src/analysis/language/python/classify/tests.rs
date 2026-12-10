@@ -4737,6 +4737,9 @@ fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> 
         vec![("too large", 10), ("at least zero", -1)],
         vec![("too large", 10), ("at most zero", -1)],
         vec![("at least zero", -1)],
+        // A pattern with regex syntax can tell the messages apart as well;
+        // the gate does not read regexes, so it leaves the credit alone.
+        vec![("too large", 10), ("negative.*at least", -1)],
     ] {
         let tests = sibling_tests("ValueError", &patterns);
         let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
@@ -6039,6 +6042,54 @@ fn loop_boundary_non_literal_elements_or_pins_keep_prior_class() -> Result<(), S
         "assert largest([1, True]) is True",
         // Identity on equal strings can still tell `>` from `>=`.
         "first, second = 'ab' * 1, ''.join(['a', 'b'])\n    assert largest([first, second]) is first",
+    ] {
+        let tests = format!("from src.subject import largest\n\ndef test_largest():\n    {body}\n");
+        let finding = classify_edit_case(
+            source,
+            &tests,
+            8,
+            "        if x > best:",
+            "        if x >= best:",
+        )?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{body}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn loop_boundary_empty_input_none_pin_beside_a_value_pin_is_infection_unknown() -> Result<(), String>
+{
+    // An empty input never enters the loop, so `owner([]) is None` cannot
+    // observe the changed comparison; beside a literal value pin the
+    // selector still reads unresolved, in one test or in two.
+    let source = "def largest(xs):\n    it = iter(xs)\n    try:\n        best = next(it)\n    except StopIteration:\n        return None\n    for x in it:\n        if x >= best:\n            best = x\n    return best\n";
+    for tests in [
+        "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n    assert largest([]) is None\n",
+        "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n\ndef test_empty():\n    assert largest(()) == None\n",
+    ] {
+        let finding = classify_edit_case(
+            source,
+            tests,
+            8,
+            "        if x > best:",
+            "        if x >= best:",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{tests}: {finding:?}"
+        );
+        assert!(finding.recommended_next_step.is_none(), "{finding:?}");
+    }
+    // A `None` pin on a non-empty input, or an `is not None` check, is
+    // outside the rule and keeps the prior class.
+    for body in [
+        "assert largest([1, 5, 3]) == 5\n    assert largest([None]) is None",
+        "assert largest([1, 5, 3]) == 5\n    assert largest([]) is not None",
     ] {
         let tests = format!("from src.subject import largest\n\ndef test_largest():\n    {body}\n");
         let finding = classify_edit_case(

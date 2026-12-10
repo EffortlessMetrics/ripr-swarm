@@ -55,6 +55,8 @@ Linked issues:
 - #11196 (start rate: a conditional assertion in an unconsulted test no longer
   marks a finding's analysis incomplete; rule 11)
 - #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
+- #17137 (a value keyword shared by the changed value and an unrelated call
+  argument is not a changed token)
 
 Linked PRs:
 
@@ -984,8 +986,13 @@ Candidates come from the first non-empty tier:
    of a nested `function`, parameter defaults included (a call the method makes
    outside it still counts; a
    function whose parameters are followed by a return type annotation, or a
-   nested `class`, drops the method), a generator method (neither caller nor
-   callee), a class name the file declares more than once, and static methods
+   nested `class`, drops the method), a generator function or method (neither
+   caller nor callee; calling it advances no body code, #16249; a factory's
+   returned generator gives its product no edge either and its body
+   counts as none of the factory's own calls, and a named CommonJS
+   export binds its module binding, never the inline whole-export function that
+   shares its name), a class name
+   the file declares more than once, and static methods
    contribute no edge. A test that replaces the changed method or a method on
    the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
    a prototype, `defineProperty`; the gate does not track which object a
@@ -1424,11 +1431,18 @@ namespace import, `import { default as u2 }`, a `require()`, or a dynamic `impor
 the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
+A second binding that names a barrel counts too (#14083 A4): a named import
+whose name the barrel's re-exports resolve to the owner's module
+(`import { extend } from '../src/index'` where the index has
+`export * from './utils'`, an `export { extend } from`, or an import-then-export
+of it), and a namespace import, `require()` binding or dynamic load of a barrel
+whose re-export graph reaches the owner's module by any edge. A named import
+the barrel resolves to another module is not a binding of the owner's module;
+one whose chain is ambiguous, cyclic or over-deep counts as reaching every
+module the graph does, and mocks are ignored, so the barrel reading can only
+over-withhold.
 Known limits: a second binding whose source the import resolver cannot match
-to the owner module (for example a named import through a barrel,
-`import { extend } from '../src/index'` where the index has
-`export * from './utils'`, which resolves to the barrel and not to the owner's
-module), an inline loader call such as
+to any workspace module, an inline loader call such as
 `createRequire(import.meta.url)('../src/utils')` (only the callees `import`,
 `require`, `requireActual` and `importActual` are read as loads), and a sibling that reaches the module only through a
 path alias such as `@/utils` (only sources starting with `.` count as possibly
@@ -1571,6 +1585,17 @@ identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
 A member segment counts (`ns.price(` and `c.total(` reference `price` and
 `total`). `address` does not reference `add`, and `totalAmount` does not
 contain `amount`. The one-hop initializer uses the same test.
+
+**Rule 6a. Value keywords are not changed tokens (#17137).** The guard's
+identifier tokens (changed and observed, in every family) skip the value
+keywords and global literals `true`, `false`, `null`, `undefined`, `this`,
+`super`, `void`, `typeof`, `instanceof`, `Infinity`, `delete`, `await` and
+`yield`. They name no binding, so a constructor default `this._hint = false`
+does not flow into `const result = program.verbose(false)` merely because
+both spell `false`. A chaining-identity assertion `assert.equal(result,
+program)` on that local reads `weakly_exposed` (commander.js
+`_showSuggestionAfterError`, whose mutant survives the suite). Owner
+references and non-keyword changed tokens keep their credit.
 
 **Rule 7. An alias-rename local counts as the owner.** In the value
 branch, the observed expression also references the owner when it names,
@@ -1928,6 +1953,24 @@ literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
 
+**A conditional collapsed to one arm needs a tested input that enters the
+removed arm (#17759).** When the only difference between the old and new
+changed line is a conditional `c ? a : b` replaced by one of its arms
+(`proto ? proto + input : input` against `input`, or against `proto + input`),
+an `exposed` value-seam result reads `weakly_exposed`, and the missing evidence
+names the condition and the removed arm, unless the conditional is the whole
+returned expression (a one-line `return` or an expression-bodied arrow that
+runs on every call) and a related strong value assertion (`exact_value`,
+whole-object equality or snapshot) of an oracle relation reads the whole result
+of an owner call whose literal arguments make the condition select the removed
+arm, where the removed and the kept arm evaluate to different values. A call
+that never passes the argument, passes one that selects the kept arm, or
+selects the removed arm where both arms agree, says nothing about the change.
+The condition's truthiness is read from a literal argument (a non-empty string,
+a non-zero number or `true`); a condition, argument, return position behind a
+guard, or enclosing expression the evaluator cannot decide is no witness, so
+the rule fails closed. It only withdraws credit; it never adds any.
+
 ### Static limits
 
 `static_limit_for_change` picks at most one limit, in order:
@@ -1935,7 +1978,25 @@ missing evidence says so.
 `mocked_module`, then `missing_import_graph`. `mocked_module` reads the
 mocks of every related test the mock collector selects
 (`mock_paths_from_candidates`), including heuristic-only links. The limit
-is appended to `missing` after the class is chosen. Actionability reads
+is appended to `missing` after the class is chosen.
+
+A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
+replaces a module only for the tests of the file that declares it, and a
+runner setup file's mock reaches every test the config governs (it is
+copied into each governed test's `mocks_in_file`). So an `exposed` finding
+under `mocked_module` is read twice more: once with only the related tests
+whose file mocks nothing, and once with every related test and no mock
+paths. When both read `exposed`, the second reading is the finding, with a
+`typescript_mock_scope:` evidence line naming the deciding unmocked files
+and the mocked ones; otherwise the finding and its limit stand. The
+unmocked tests run every module for real, so a mock in another file cannot
+affect their exposure. The rule only lifts a limit from a finding that is
+already `exposed`: a weak or unknown finding keeps it, because a mocked
+file's test may discriminate in a way static evidence does not see, and
+rule 8 reclassifies to `static_unknown` before this reading. An imported
+helper that calls `vi.mock` / `jest.mock` for the importing test file, a
+`__mocks__` directory the runner applies without a call, and `automock`
+are not read as mocks of the importing file, here or elsewhere. Actionability reads
 `gap_state: static_limitation` before the `already_observed` branch
 (RIPR-SPEC-0087 F10); RIPR-SPEC-0087 orders actionability only and says
 nothing about the class.
@@ -3019,10 +3080,12 @@ keys); do not take the next number.
 33. Same `src/lib.ts` and change, two test files: `tests/a.test.ts`
     has no mock and `expect(price(150)).toBe(130)`; `tests/b.test.ts`
     has the example 31 `jest.mock` and `expect(price(150)).toBe(5)`:
-    `exposed`, `static_limit_kind: mocked_module`, no
-    `typescript_mock_only_observer`, because the unmocked file credits on
-    its own (today `exposed` with it). With only `tests/b.test.ts`: as
-    example 31.
+    `exposed`, no `typescript_mock_only_observer`, because the unmocked
+    file credits on its own (today `exposed` with it). Amended 2026-12-08
+    (#17532): the mock is scoped to `tests/b.test.ts`, so the finding no
+    longer carries `mocked_module`; the changed line's imported call keeps
+    `static_limit_kind: missing_import_graph`. With only `tests/b.test.ts`:
+    as example 31.
 34. Same base `parse`, changed to `"blank"`, under `node:test` with
     `import assert from "node:assert";`: `assert.throws(() => parse(""),
     /^Error: blank$/)`: `exact_error_variant` / strong, `exposed` (today
@@ -3593,6 +3656,23 @@ keys); do not take the next number.
   or `!==` reads the single literal own data property of an object argument.
   Earlier writes, dynamic values and other receivers provide no such evidence.
   `first_guard_reads_its_input_before_later_writes` exercises both forms.
+- #15261: a braced first-level guard also reads after any number of inert
+  declarations: `const`/`let` declarators whose value is a literal, an
+  identifier, `p.key`, `p && p.key` or `{ key, key: local } = p`, with no new
+  binding for a parameter name. At that guard every parameter still holds the
+  call's argument, so the condition reads `p.key`, a local derived from it,
+  `typeof` either and `Array.isArray` of either, against one explicit own data
+  property of an object-literal argument (a primitive, array, object or
+  arrow-function literal value). Any other statement before the guard (a
+  write, a call, an `if`, a `var`), a destructured options parameter, a
+  default that could run, a hoisted `function p`, and a missing, inherited,
+  computed, spread, duplicated, accessor or `undefined` property leave the
+  existing verdict in place.
+  `first_level_guard_reads_members_and_derived_locals_after_inert_declarations`
+  and `entry_member_guards_keep_exposed_when_anything_could_run_first` are the
+  production-path positive and negative, and the honesty-corpus fixture
+  `typescript_derived_member_guard_skipped_input` refuses promotion
+  independently.
 - #16435: a test registered through a renamed root
   (`import { test as t } from 'vitest'`) reads like its `test` spelling. The
   outer registration callee is read as `test`, since extraction already proved
@@ -3607,6 +3687,28 @@ keys); do not take the next number.
   `a_renamed_registration_root_withdraws_exposed_like_its_test_spelling` and
   `a_renamed_registration_root_keeps_exposed_when_entered_or_unread` are the
   production-path positive and negative.
+- #15261 follow-up: the #8569 reader also tolerates a test-file `const`
+  outside every test body when its one-line initializer is a numeric literal,
+  a quoted string without escapes, `true`, `false`, `null`, `{}` or `[]`
+  (an optional plain type annotation allowed). A primitive constant cannot
+  change what a test passes the owner; an empty `{}`/`[]` constant counts only
+  when its declaration is the one place the file names it. A constant passed
+  as an argument stays an unread input. `let`, several declarators, a template
+  or call initializer, a missing `;`, trailing code or a comment, and a name
+  shadowing `undefined`, `NaN`, `Infinity` or a runner call keep the existing
+  verdict. The test file text and the owner module text for the recursion
+  check are read from the analyzed snapshot (HEAD under a committed-history
+  diff), the same text as the parsed bodies and owner. A test body
+  that binds `undefined`, `NaN` or `Infinity` keeps the existing verdict,
+  since an argument with that spelling is then a local value.
+  `literal_test_file_constants_do_not_block_an_unentered_guard`,
+  `test_file_constants_keep_exposed_when_entered_or_unread`,
+  `a_body_binding_of_a_literal_name_keeps_exposed` and
+  `the_constant_gate_reads_the_committed_test_file` and
+  `the_recursion_check_reads_the_committed_owner` are the production-path
+  positives and negatives, and the honesty-corpus fixture
+  `typescript_guard_skipped_beside_test_constants` refuses promotion
+  independently.
 - #15306: a changed one-line `return <literal>` whose owner returns only
   distinct scalar literals (a switch or if-chain lookup) is credited only when
   some strong related assertion expects the arm's old or new literal (either
@@ -3683,6 +3785,53 @@ keys); do not take the next number.
   `a_barrel_import_under_the_owner_name_is_followed`,
   `code_after_an_import_and_a_namespace_import_keep_the_verdict`); the
   honesty corpus case `typescript_vitest_unused_default_parameter` rejects
+  promotion independently.
+  #16970: an ordinary class method reads the same way. Its calls go through
+  a receiver (`c.inc(1)`, `this.inc()`), so every member call of the method's
+  name, on any receiver, in the related tests, the related test files and
+  the owner's module counts as a call whose arguments must fill the
+  position; a reference that is not a call (`arr.map(c.inc)`,
+  `c.inc.call(c)`, `c.inc?.()`) keeps the verdict, as does any other
+  workspace file naming the method. A string literal that is exactly the
+  owner's name (`this['inc']()`, `this[ 'inc' ]()`, `const { 'inc': f } = c`,
+  `const k = 'inc'; c[k]()`) in a related test body, a related test file or
+  the owner's module keeps the verdict, for functions and methods alike
+  (#17019); a test or suite title (`describe('pick', ...)`) is not a key.
+  The related-test part of this refusal sits in the call intake both default
+  rules share, so it keeps #14817's `default_applied` reading off as well;
+  method calls are read only by this rule, not by `default_applied`.
+  In a related test, each method call's receiver must be the class
+  (`Counter.inc(1)`), a fresh `new Counter(...)`,
+  or a local declared once as exactly `new Counter(...)` whose every other
+  mention reads a member or is `expect(c)`; any other receiver
+  (`[new Cursor()].at(0)` calls `Array.at`; a reassigned, destructured,
+  chained or factory-built local; a shadowing callback parameter) keeps the
+  verdict, since its filled call is no witness for the owner. Every mention
+  of the class name in the test body must construct it, read a static
+  member (`Counter.x`, `Counter?.x`) or annotate a typed declaration;
+  otherwise the class may be shadowed and the verdict stays (a renaming
+  import in a related test file already refuses the rule). Block scope and monkey-patching
+  (`c.inc = vi.fn()`) are not modeled. A call whose argument text holds `<` or `>` keeps the verdict,
+  since the text argument reader splits type arguments at their comma
+  (`new Map<string, number>()`) and would misplace the changed position. A method whose
+  class has an `extends` clause (or whose class declaration is not found)
+  keeps the verdict, since a base class, often a library's, may call it
+  where no workspace file names it, and so does a method the runtime calls
+  implicitly (`toString`, `valueOf`, `toJSON`, `then`, `toLocaleString`,
+  `handleEvent`, the iterator protocol's `next`, `return`, `throw`, and the
+  stream source, sink and transformer hooks `start`, `pull`, `cancel`,
+  `write`, `close`, `abort`, `transform`, `flush`).
+  An owner module the workspace scan skipped, or one that is also a related
+  test file, keeps the verdict. Getters, setters, constructors and
+  replaced methods are not read. `a_method_default_every_call_fills_is_not_exposed`
+  pins the production path with its omitted and `undefined` controls;
+  `a_method_caller_the_scan_cannot_resolve_keeps_the_verdict` pins a bare
+  reference, an omitting or computed `this` call, an `extends` clause, an
+  implicitly called name, an omitting optional-chain
+  call, another file naming the method and an omitting static call, and
+  `a_filled_optional_or_static_method_call_is_not_exposed` the filled
+  optional-chain and static calls; the
+  honesty corpus case `typescript_vitest_unused_method_default` rejects
   promotion independently.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
@@ -3771,6 +3920,27 @@ keys); do not take the next number.
   undeciding twin. Fixtures `typescript_vitest_dropped_conjunct_undecided` and
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
+
+- #17759 (collapsed conditional):
+  `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
+  pins the reader (both kept arms, argument and arrow positions, nested
+  conditionals, and the replaced-arm, equal-arm, literal-condition and
+  regrouping refusals); `crates/ripr/tests/typescript_collapsed_ternary.rs`
+  runs `ripr check` on the issue shape, an empty `proto`, a truthy `proto`
+  that keeps `exposed`, the true-arm collapse, a guarded return and a
+  conditional inside a larger expression (both withheld), a changed false
+  arm only, and arms that differ only by whitespace inside a string, a nested
+  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  `typescript_vitest_collapsed_ternary_entered_control` pin the production
+  `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+
+- #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
+  runs `ripr check` on a chaining-identity test whose local is initialized
+  from a call passing `false`, `true`, `null` or `undefined` (one-hop alias
+  and direct forms), each `weakly_exposed` on a constructor default change,
+  and on an owner-call alias control that stays `exposed`. Fixture
+  `javascript_chain_identity_shared_boolean` pins the production `check`
+  output and is a RIPR-SPEC-0108 honesty-corpus case.
 
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
@@ -3882,14 +4052,20 @@ keys); do not take the next number.
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when the changed arm is unpinned.
+- #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
+  reads the collapsed conditional; `ts_return_change_witnessed` and
+  `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal
+  owner calls (`literal_eval::collapsed_arm_differs`), and
+  `ts_apply_post_ladder_rules` withdraws credit only without a witness.
 - #15393: `crates/ripr/src/analysis/language/typescript/unused_default_guard.rs`
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
 - #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
-  reads the dropped operand; `ts_dropped_operand_witnessed` in `classifier.rs`
+  reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
+- #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

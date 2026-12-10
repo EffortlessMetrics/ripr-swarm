@@ -10,19 +10,19 @@ use std::path::PathBuf;
 #[test]
 fn property_cache_identity_separates_operational_failure_recovery() {
     use crate::analysis::workspace::MetadataProbeFailure;
-    let missing = proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
-    let capture = proptest_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
+    let missing = provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
+    let capture = provider_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
         std::io::ErrorKind::NotFound,
     )));
     assert_ne!(missing, capture);
-    assert_ne!(missing, proptest_cache_identity(Ok(None)));
+    assert_ne!(missing, provider_cache_identity(Ok(None)));
     assert_ne!(
         missing,
-        proptest_cache_identity(Ok(Some("verified-generation".into())))
+        provider_cache_identity(Ok(Some("verified-generation".into())))
     );
     assert_eq!(
         missing,
-        proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
+        provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
     );
 }
 
@@ -675,7 +675,10 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.237 -> 1.238: an `#[ignore]`d test selects no match arm (#16942).
     // 1.238 -> 1.239: a check-helper literal can activate a repo match arm (#16469).
     // 1.239 -> 1.240: the fold reads casts and record-parameter fields (#14840).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.240");
+    // 1.240 -> 1.241: a seam takes only the arm its column sits in (#16945).
+    // 1.241 -> 1.243: a selected enum-variant arm starts a repair (#11111).
+    // 1.243 -> 1.248: a tuple-element return is evaluated (#17430).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.248");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -884,8 +887,11 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.239 -> 0.240: same ignored-test arm reading as full 1.238 (#16942).
     // 0.240 -> 0.241: same check-helper arm selection as full 1.239 (#16469).
     // 0.241 -> 0.242: same cast and record-field fold as full 1.240 (#14840).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.242");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.242");
+    // 0.242 -> 0.243: same seam-column arm reading as full 1.241 (#16945).
+    // 0.243 -> 0.245: same variant-arm repair start as full 1.243 (#11111).
+    // 0.245 -> 0.250: same tuple-element return evaluation as full 1.248 (#17430).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.250");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.250");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 
@@ -1799,10 +1805,7 @@ pub(super) fn sample_classified() -> ClassifiedSeam {
 }
 
 fn integrity_scratch(label: &str) -> Result<IntegrityScratch, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| err.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let path = std::env::temp_dir().join(format!("ripr-integrity-{label}-{stamp}"));
     std::fs::create_dir(&path).map_err(|err| err.to_string())?;
     Ok(IntegrityScratch(path))

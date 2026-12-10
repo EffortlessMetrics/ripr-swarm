@@ -228,6 +228,20 @@ Start native canaries with build concurrency 1, one-entry landing, squash and
 all entries required to pass. These are bootstrap settings, not a universal
 throughput ceiling. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
+
+On December 5, 2026, the owner authorized setting the build depth to 5, down
+from 20. In the preceding 24 hours, 611 groups landed 69 PRs for about 40,400
+raw job-minutes. 291 of those groups failed only because an entry ahead of them
+had failed. With at least about one entry in four failing its first group, a
+group deeper than about five rarely lands. Building it mostly adds invalidated
+work ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/14500#issuecomment-7446065815)).
+
+A group stops once a hosted lane has failed. When the gates job or the
+sharded test lane concludes `failure` on a `merge_group` run, a small job with
+no candidate code cancels the rest of the run. `Summarize routed result` still
+runs and fails on the cancelled lane, so the queue ejects the entry without
+waiting for the rest of the group. A cancellation can end a group early but
+never pass it. PR admission and manual dispatch do not stop early.
 The older <=20-minute complete-active-qualification objective measures elapsed
 time; report queue delay separately. The newer economics objective is <20 total
 raw runner-minutes per accepted submission/stack, including H, every G/prefix,
