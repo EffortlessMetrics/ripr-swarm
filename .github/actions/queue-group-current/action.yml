@@ -171,13 +171,16 @@ runs:
         read_api "repos/$QUEUE_REPOSITORY/actions/workflows/routed-rust.yml/runs?event=merge_group&per_page=100" || unknown runs_read_failed
         candidates=$(jq -r --argjson ahead "$ahead_json" '
           if (.workflow_runs | type) != "array" then error("not a run collection") else .workflow_runs end |
-          map(select(type == "object" and .event == "merge_group" and .status == "completed" and
-            (.conclusion == "failure" or .conclusion == "cancelled") and
+          map(select(type == "object" and .event == "merge_group" and
             (.id | type == "number") and (.head_sha as $sha | $ahead | index($sha) != null) and
             (.head_branch | type == "string" and startswith("gh-readonly-queue/main/pr-")))) |
+          group_by(.head_sha) | map(max_by(.id)) |
+          map(select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))) |
           sort_by(if .conclusion == "failure" then 0 else 1 end) | .[:2][] | "\(.head_sha) \(.id)"
         ' "$frame" 2>/dev/null) || unknown invalid_run_collection
         [ -n "$candidates" ] || { report clear no_finished_failure_ahead; exit 0; }
+        # Only the newest run of a group counts: a newer run still in progress
+        # has no required result yet, and the older failed one would be read.
         # A run can fail or be cancelled while its required result is absent,
         # cancelled or green. Only that result, failed in that run, is conclusive.
         while read -r sha run; do

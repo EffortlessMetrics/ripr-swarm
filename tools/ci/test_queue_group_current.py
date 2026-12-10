@@ -630,6 +630,29 @@ class QueuePredecessorResult(unittest.TestCase):
         self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
         self.assertEqual(f.call_count(), 1)
 
+    def test_newer_run_on_the_same_group_supersedes_an_older_failure(self):
+        for status, conclusion in (("in_progress", None), ("queued", None), ("completed", "success")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([
+                    f.run_row(f.groups[0]),
+                    f.run_row(f.groups[0], run=7002, status=status, conclusion=conclusion),
+                ])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+                self.assertEqual(f.call_count(), 1)
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], run=6999, conclusion="success"), f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_predecessor_read_follows_a_passing_ref_check_only(self):
+        text = ACTION.read_text()
+        self.assertEqual(text.count("    - name: "), 2)
+        self.assertLess(text.index("Read exact native queue ref"), text.index("Read required results of the groups ahead"))
+        # No step condition: the second step runs only after the first succeeds.
+        self.assertNotRegex(text, r"(?m)^\s+if:")
+
     def test_failed_run_without_a_failed_required_result_does_not_withhold(self):
         f = AheadFixture()
         other_run = "https://github.com/" + REPOSITORY + "/actions/runs/7002/job/1"
