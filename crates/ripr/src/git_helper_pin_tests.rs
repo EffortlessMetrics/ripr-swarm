@@ -600,4 +600,48 @@ fn filter_free_classification_reads_the_subcommand_after_global_options() {
         "HEAD:lib.rs"
     ]));
     assert!(!runs_no_filter_driver(&[]));
+    // #15251: only the two batch modes of `cat-file` skip the listing.
+    assert!(runs_no_filter_driver(&["cat-file", "--batch"]));
+    assert!(runs_no_filter_driver(&["cat-file", "--batch-check"]));
+    assert!(!runs_no_filter_driver(&["cat-file"]));
+    assert!(!runs_no_filter_driver(&[
+        "cat-file",
+        "--batch",
+        "--filters"
+    ]));
+    assert!(!runs_no_filter_driver(&[
+        "cat-file",
+        "--textconv",
+        "HEAD:a"
+    ]));
+    assert!(!runs_no_filter_driver(&["cat-file", "-p", "HEAD"]));
+}
+
+/// #15251: the root probes and the object session start no filter listing, so
+/// each waits no longer than its own deadline, and a zero-budget session
+/// starts none before it enforces zero. `status` is the control that lists.
+#[test]
+fn root_probes_and_the_object_session_start_no_filter_listing() -> Result<(), String> {
+    let repo = repo("no-listing")?;
+    let probes = || TEST_FILTER_PROBE_SPAWNS.with(std::cell::Cell::get);
+
+    let before = probes();
+    probe_work_tree_root(&repo.root)?;
+    tracked_files_under(&repo.root)?;
+    assert_eq!(probes(), before, "a root probe started a filter listing");
+
+    for budget in [Duration::ZERO, Duration::from_secs(30)] {
+        let session = CatFileBatch::spawn(&repo.root, budget).map_err(|err| err.to_string())?;
+        assert_eq!(
+            probes(),
+            before,
+            "an object session with budget {budget:?} started a filter listing"
+        );
+        // A zero budget ends as the named timeout; either way the child is reaped.
+        let _ = session.finish();
+    }
+
+    run_git(&repo.root, &["status", "--porcelain"])?;
+    assert_eq!(probes(), before + 1, "control: a work-tree call lists once");
+    Ok(())
 }
