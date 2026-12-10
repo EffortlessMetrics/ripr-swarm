@@ -327,6 +327,20 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
     {
         return false;
     }
+    // A raw-pointer alias or a `macro_rules!` body naming the local can write
+    // it from text that never spells `v` after the owner call.
+    let hidden_writer = tree.syntax().descendants().any(|node| {
+        ast::RefExpr::cast(node.clone()).is_some_and(|borrow| {
+            borrow.raw_token().is_some()
+                && borrow
+                    .expr()
+                    .is_some_and(|place| rooted_at_local(&place, receiver))
+        }) || ast::MacroRules::cast(node)
+            .is_some_and(|rules| mentions_binding(rules.syntax(), receiver))
+    });
+    if hidden_writer {
+        return false;
+    }
     let loan_at = first_loan.syntax().text_range().start();
     if read.syntax().text_range().end() <= loan_at {
         return false;
@@ -601,18 +615,17 @@ fn rooted_at_local(place: &ast::Expr, local: &str) -> bool {
     }
 }
 
+/// An assignment target that writes inside the local without rebinding it:
+/// `v[0]`, `(*v)[0]`, `v[0].f`, or one inside a destructuring tuple/array.
 fn indexes_local(place: &ast::Expr, local: &str) -> bool {
     match place {
-        ast::Expr::IndexExpr(index) => index
-            .base()
-            .is_some_and(|base| bare_local(&base, local) || indexes_local(&base, local)),
-        ast::Expr::FieldExpr(field) => field
-            .expr()
-            .is_some_and(|inner| indexes_local(&inner, local)),
-        ast::Expr::ParenExpr(paren) => paren
-            .expr()
-            .is_some_and(|inner| indexes_local(&inner, local)),
-        _ => false,
+        ast::Expr::TupleExpr(tuple) => tuple.fields().any(|field| indexes_local(&field, local)),
+        ast::Expr::ArrayExpr(array) => array
+            .syntax()
+            .children()
+            .filter_map(ast::Expr::cast)
+            .any(|element| indexes_local(&element, local)),
+        _ => rooted_at_local(place, local) && !bare_local(place, local),
     }
 }
 

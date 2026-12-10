@@ -224,6 +224,10 @@ fn a_later_escape_discard_or_parameter_shadow_is_not_credited() -> Result<(), St
         ),
         ("        v[..].fill(11);\n", "assert_eq!(v, vec![11]);"),
         (
+            "        let x;\n        (v[0], x) = (11, 1);\n        let _ = x;\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
             "        v[0..1].copy_from_slice(&[11]);\n",
             "assert_eq!(v, vec![11]);",
         ),
@@ -268,6 +272,36 @@ fn an_untouched_or_read_only_receiver_keeps_its_credit() -> Result<(), String> {
                     "{middle}: the control must stay exposed: {class:?}"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_writer_defined_before_the_owner_call_is_not_credited() -> Result<(), String> {
+    for (before, after) in [
+        (
+            "        macro_rules! reset {\n            () => {\n                v.clear();\n                v.push(11);\n            };\n        }\n",
+            "        reset!();\n",
+        ),
+        (
+            "        let p = &raw mut v;\n",
+            "        unsafe { (*p).clear(); (*p).push(11) };\n",
+        ),
+    ] {
+        let source = format!(
+            "pub fn add(v: &mut Vec<u32>, x: u32) {{\n    v.push(x * 1);\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn records_into_the_bag() {{\n        let mut v = Vec::new();\n{before}        add(&mut v, 11);\n{after}        assert_eq!(v, vec![11]);\n    }}\n}}\n"
+        );
+        let repo = TempRepo::create(&source, PATCH)?;
+        let found = repo.push_findings()?;
+        if found.len() != 2 {
+            return Err(format!("premise: two push findings, got {found:?}"));
+        }
+        if found
+            .iter()
+            .any(|finding| finding.class == ExposureClass::Exposed)
+        {
+            return Err(format!("{before}{after}: must not be exposed"));
         }
     }
     Ok(())
