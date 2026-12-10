@@ -1,0 +1,11 @@
+name: scratch-ts-payload-call
+on:
+  push:
+    branches: ['claude/scratch-ts-payload-call-1796940055']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: cargo test -p ripr --lib 'analysis::language::'
