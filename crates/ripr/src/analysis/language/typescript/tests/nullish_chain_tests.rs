@@ -455,3 +455,82 @@ fn empty_object_default_keeps_inherited_reads_for_undefined() -> Result<(), Stri
     assert!(!parameter_has_empty_object_default("function f(p) {}", "p"));
     Ok(())
 }
+
+// #15357: the call that omits the option, whose whole result an exact literal
+// oracle pins, closes the changed default; every other shape stays weak.
+#[test]
+fn omitted_option_with_exact_whole_result_closes_the_changed_default() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "omit-closes-none",
+            "expect(slugify(\"Hello World\")).toBe(\"hello world\");",
+        ),
+        (
+            "omit-closes-literal",
+            "expect(slugify(\"Hello World\", { separator: \"_\" })).toEqual(\"hello_world\");",
+        ),
+    ] {
+        let finding = slug_finding(label, SLUG_OWNER, SLUG_LINE, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        assert!(omission_facts(&finding).is_empty(), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn omitted_option_without_a_whole_exact_oracle_stays_weak() -> Result<(), String> {
+    for (label, body) in [
+        // A projection of the result.
+        (
+            "weak-length",
+            "expect(slugify(\"Hello World\").length).toBe(11);",
+        ),
+        // The option is passed explicitly.
+        (
+            "weak-explicit",
+            "expect(slugify(\"Hello World\", { lowercase: true })).toBe(\"hello world\");",
+        ),
+        // The options object is a variable.
+        (
+            "weak-variable",
+            "const o = { separator: \"_\" };\n  expect(slugify(\"Hello World\", o)).toBe(\"hello_world\");",
+        ),
+        // A spread can carry the key.
+        (
+            "weak-spread",
+            "const o = { lowercase: true };\n  expect(slugify(\"Hello World\", { ...o })).toBe(\"hello world\");",
+        ),
+        // A spread of the argument list.
+        (
+            "weak-arg-spread",
+            "const a = [\"Hello World\"];\n  expect(slugify(...a)).toBe(\"hello world\");",
+        ),
+        // A truthiness check observes no value.
+        (
+            "weak-truthy",
+            "expect(slugify(\"Hello World\")).toBeTruthy();",
+        ),
+        // The result is discarded.
+        (
+            "weak-discarded",
+            "slugify(\"Hello World\");\n  expect(1).toBe(1);",
+        ),
+        // The expected side is not a literal.
+        (
+            "weak-dynamic",
+            "expect(slugify(\"Hello World\")).toBe(slugify(\"Hello World\"));",
+        ),
+    ] {
+        let finding = slug_finding(label, SLUG_OWNER, SLUG_LINE, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+    }
+    // A declared local the owner never reads feeds nothing the result shows.
+    let dead = slug_finding(
+        "omit-dead-local",
+        "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  return text;\n}\n",
+        SLUG_LINE,
+        "expect(slugify(\"Hello World\")).toBe(\"Hello World\");",
+    )?;
+    assert_ne!(dead.class, ExposureClass::Exposed);
+    Ok(())
+}

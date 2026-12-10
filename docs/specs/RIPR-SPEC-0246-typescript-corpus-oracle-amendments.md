@@ -288,6 +288,16 @@ When a `weakly_exposed` finding has no other missing check and the change
 is a single literal default operand (`a ?? <literal>`) that every observed
 call leaves unreached, the missing check names a call of the owner without
 that property, asserting the result of the new default (#15357).
+Closing that check (#19024): a `weakly_exposed` finding for the same single literal
+default reads `exposed` when a related test calls the owner with the property
+provably omitted (no argument at the options position, or an inline object
+literal with no such key and no spread; options passed by variable, spread or
+call do not count) and a strong exact-value assertion compares the call's whole
+result with a literal. The owner's parameter must be stable with no default
+other than `{}`, and a declared local must be read again in the owner. A
+projection (`.length`), truthiness check, discarded result or non-literal
+expected value stays `weakly_exposed`. The old and new results are not
+evaluated, so this is static exposure evidence, not a runtime outcome.
 
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the

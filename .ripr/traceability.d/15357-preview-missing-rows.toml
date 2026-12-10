@@ -18,7 +18,10 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::changed_default_names_nothing_when_a_call_may_reach_it",
   "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::changed_default_reader_is_closed",
   "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::empty_object_default_keeps_inherited_reads_for_undefined",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_with_exact_whole_result_closes_the_changed_default",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_without_a_whole_exact_oracle_stays_weak",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/nullish_chain_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
 ]
