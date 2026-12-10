@@ -606,7 +606,11 @@ A top-level helper function that no test calls itself is related, with the
 weak `helper_owner_call` relation, to a test that calls a same-module caller of
 it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
 for at most three hops in the helper's file. The relation is uncertain,
-carries no oracle, and never reaches `exposed`; a duplicate helper name, a
+carries no graded oracle, and never reaches `exposed`. In a `weakly_exposed`
+finding the row still shows its test's family-selected assertion and kind,
+with `oracle_strength: unknown` and miss `observation_unconfirmed`, and the
+evidence names the functions between the caller and the helper
+(`slugify calls _truncate through _modern`, #17855); a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or
 string text make no edge, nor does a caller wrapped by any decorator
 (including one whose name cannot be read, or a call form such as
@@ -671,7 +675,7 @@ name, keeps the helper out of the textual list of a handler's callees
 without keeping it out of the handler's own scope, so a test that
 requests the route is related and a test that calls the handler itself
 keeps the reading of that textual list. The
-relation is uncertain, carries no oracle, and never reaches `exposed`. For a
+relation is uncertain, carries no graded oracle, and never reaches `exposed`. For a
 route that
 another route can answer as well it is withheld, and so is a generic caller
 relation that rests on that request alone, whether the handler shares the
@@ -779,7 +783,7 @@ is not attached. Not covered: module-level or class-body
 import parametrize`), fixtures defined inside a class, `mock` or rebinding
 inside the fixture body, parameters with defaults or supplied by `@patch`,
 `autouse` fixtures and fixtures of fixtures. The relation is uncertain,
-carries no oracle, and never reaches `exposed`.
+carries no graded oracle, and never reaches `exposed`.
 
 A Python test is related to an owner only when the test references the owner.
 Same-stem file, test-name, and fixture-name proximity only rank a test that
@@ -2266,7 +2270,7 @@ module boundary only top-level functions are callers. A method of another
 module is never followed, because a test's bare call of its name is not shown
 to reach it. Such a
 test is related with the reach-only `cross_module_caller_call` relation: it
-carries no oracle, and when every related test is reached that way the finding
+carries no graded oracle, and when every related test is reached that way the finding
 is `static_unknown` with no repair card. Its limit is `missing_import_graph`,
 naming the caller and its file, unless a limit read from the changed line itself
 (for example `dynamic_dispatch`) applies first; either way the finding stays
