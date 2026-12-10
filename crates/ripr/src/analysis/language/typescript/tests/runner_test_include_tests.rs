@@ -266,3 +266,73 @@ fn a_vite_config_beside_a_vitest_config_is_not_read() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn a_vitest_workspace_file_adds_nothing_and_its_project_configs_still_read() {
+    // #17705: a workspace entry's `include` is relative to that project's
+    // root, not the workspace file's directory, so the workspace file itself
+    // names no test files. Before the fix the inline project below added
+    // `src/a/tests.ts`, read against the workspace file's directory.
+    for workspace in [
+        "export default defineWorkspace([{ test: { include: ['src/**/tests.ts'] } }]);",
+        "export default ['packages/*', { test: { name: 'unit', include: ['src/**/tests.ts'] } }];",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.workspace.ts", workspace),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{workspace}"
+        );
+    }
+    // A project config the workspace points at is read in its own right,
+    // against its own directory.
+    assert_eq!(
+        added(
+            (
+                "vitest.workspace.ts",
+                "export default defineWorkspace(['packages/*']);"
+            ),
+            &[
+                (
+                    "packages/tz/vitest.config.ts",
+                    "export default defineProject({ test: { include: ['src/**/tests.ts'] } });",
+                ),
+                ("packages/tz/src/a/tests.ts", TEST_SOURCE),
+                ("src/a/tests.ts", TEST_SOURCE),
+            ],
+        ),
+        vec!["packages/tz/src/a/tests.ts".to_string()]
+    );
+}
+
+#[test]
+fn a_root_include_beside_listed_projects_adds_nothing() {
+    // #17705: with projects listed, the root config's own `include` may not
+    // run, so it names no test files; an inline project's `include` still
+    // does.
+    for config in [
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'], projects: ['packages/*'] } });",
+        "export default defineConfig({ test: { workspace: ['packages/*'], include: ['src/**/tests.ts'] } });",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    assert_eq!(
+        added(
+            (
+                "vitest.config.ts",
+                "export default defineConfig({ test: { projects: [{ test: { include: ['src/**/tests.ts'] } }] } });",
+            ),
+            &[("src/a/tests.ts", TEST_SOURCE)]
+        ),
+        vec!["src/a/tests.ts".to_string()]
+    );
+}

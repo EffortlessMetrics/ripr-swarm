@@ -21,6 +21,7 @@
 //! - the working-set cap is the shared `RIPR_MAX_REPO_INDEX_FILES` override
 //!   (#2109).
 
+use super::paths::normalized_path;
 use super::{
     AnalysisOptions, ChangedFile, Finding, LanguageRepoResult, RepoCapFired, RepoFileAccounting,
     RepoLimitingStage, TS_MAX_WORKSPACE_FILES_ENV, TypeScriptAdapter, is_test_file,
@@ -94,6 +95,8 @@ pub(super) fn select_repo_input(
     root: &Path,
     limit: usize,
     walk_limit: usize,
+    file_read_limit: u64,
+    workspace_read_budget: u64,
     typescript_config: &crate::config::TypescriptLanguageConfig,
 ) -> RepoInput {
     if !root.is_dir() || std::fs::read_dir(root).is_err() {
@@ -111,6 +114,30 @@ pub(super) fn select_repo_input(
     let mut files: Vec<PathBuf> = scan.files;
     files.sort();
     files.dedup();
+    // #17705: the test predicate diff mode uses. A file a runner config's
+    // include patterns name is a test here too, so the two modes agree about
+    // it. Only the runner configs and the files a pattern matches are read,
+    // under the same per-file bound and a shared budget.
+    let mut consumed = 0u64;
+    let runner_tests = super::runner_test_include::runner_included_test_files_with(
+        &files,
+        |file| {
+            let read = read_workspace_sources_capped(
+                root,
+                std::slice::from_ref(&file.to_path_buf()),
+                file_read_limit,
+                workspace_read_budget.saturating_sub(consumed),
+            );
+            let source = read.sources.into_values().next()?;
+            consumed = consumed.saturating_add(source.len() as u64);
+            Some(std::borrow::Cow::Owned(source))
+        },
+        is_test_file,
+    );
+    let is_test = |file: &Path| {
+        is_test_file(file)
+            || (!runner_tests.is_empty() && runner_tests.contains(&normalized_path(file)))
+    };
     let mut input = RepoInput {
         discovery_truncated: scan.truncated,
         links_skipped: scan.skipped_links,
@@ -119,7 +146,7 @@ pub(super) fn select_repo_input(
     for file in files {
         if is_typescript_declaration_file(&file) {
             input.declarations += 1;
-        } else if is_test_file(&file) {
+        } else if is_test(&file) {
             input.tests.push(file);
         } else if crate::config::is_typescript_non_product_path(&file)
             && !crate::config::is_declared_handwritten_typescript_path(
@@ -240,7 +267,14 @@ fn select_and_analyze(
     workspace_read_budget: u64,
     typescript_config: &crate::config::TypescriptLanguageConfig,
 ) -> Result<RepoSelection, String> {
-    let input = select_repo_input(&options.root, limit, walk_limit, typescript_config);
+    let input = select_repo_input(
+        &options.root,
+        limit,
+        walk_limit,
+        file_read_limit,
+        workspace_read_budget,
+        typescript_config,
+    );
     let mut reasons: Vec<String> = Vec::new();
     if input.root_unreadable {
         reasons.push("typescript_repo_root_unreadable: workspace root could not be read, so TypeScript/JavaScript source absence is unestablished".to_string());
