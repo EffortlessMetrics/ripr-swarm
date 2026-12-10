@@ -4847,6 +4847,74 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
         })
 }
 
+/// What the related tests' direct owner calls show about the `if` block a
+/// repo seam sits in, when every one of them leaves it unentered (#18636).
+#[derive(Debug)]
+pub(in crate::analysis) struct UnenteredIfBlock {
+    /// The block as a reader names it (`if rate > 0.5`, `else of if x > 10`).
+    pub(in crate::analysis) block: String,
+    /// The guarded owner parameter.
+    pub(in crate::analysis) parameter: String,
+    /// The literal inputs the tests pass at that parameter, sorted and
+    /// deduplicated.
+    pub(in crate::analysis) inputs: Vec<String>,
+}
+
+/// #18636: the `if` twin of [`repo_seam_enclosing_arms_selected`]. A seam on
+/// a line inside an `if` block runs only when the owner's condition selects
+/// that block, so a call to the owner is no activation of it. When the
+/// innermost block around `line` of `owner` is one the shared guard reading
+/// ([`super::arm_selection::GuardEntry::establish_enclosing_branch`]) reads
+/// (the `then` block, or the plain `else`, of one comparison between an
+/// unchanged owner parameter and a numeric literal or integer `const`), and
+/// every related test that names the owner by the arm readings' identity
+/// rule passes, in every call, a literal that leaves the block unentered,
+/// this answers that block and those inputs. A test that may not run by
+/// default (`#[ignore]`) or may stop before a later call (`#[should_panic]`)
+/// carries no input. Any call input the reading cannot resolve, any call
+/// that enters the block, no test naming the owner, or an unread block
+/// shape answers `None`: the seam keeps the activation the owner call gave
+/// it.
+pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<UnenteredIfBlock> {
+    let probe = repo_seam_arm_probe(file, line, owner)?;
+    // The cheap text read first: most seams sit in no readable `if` block.
+    let guard =
+        super::arm_selection::GuardEntry::establish_enclosing_branch(&probe, owner, |name| {
+            super::arm_selection::named_integer_bound(index, owner, name)
+        })?;
+    let unique = arm_reading_owner_identity(owner, index)?;
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    let mut inputs = Vec::new();
+    let mut read_any = false;
+    for test in related_tests {
+        if test_may_be_ignored(test)
+            || test.attrs.iter().any(|attr| attr.contains("should_panic"))
+            || !arm_reading_test_names_owner(&context, index, owner, test, unique)
+        {
+            continue;
+        }
+        inputs.extend(guard.unentered_inputs(test)?);
+        read_any = true;
+    }
+    if !read_any || inputs.is_empty() {
+        return None;
+    }
+    inputs.sort();
+    inputs.dedup();
+    Some(UnenteredIfBlock {
+        block: guard.block(),
+        parameter: guard.parameter().to_string(),
+        inputs,
+    })
+}
+
 /// #16942: whether a default `cargo test` may skip `test`: it is
 /// `#[ignore]`d, or a `cfg_attr` may introduce `ignore` under a predicate ripr
 /// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
