@@ -85,6 +85,23 @@ impl MovedBound {
         })
     }
 
+    /// Both bounds are integers and the old and the new comparison agree on
+    /// every integer (`amount >= 100` -> `amount > 99`): a rewrite, not a
+    /// moved bound. They can differ only from the lower bound to the upper
+    /// one, and with adjacent bounds those two are the only integers there.
+    pub(super) fn same_on_integers(&self) -> bool {
+        let (low, high) = if self.old < self.new {
+            (self.old, self.new)
+        } else {
+            (self.new, self.old)
+        };
+        low.fract() == 0.0
+            && high.fract() == 0.0
+            && high - low <= 1.0
+            && self.holds(low, false) == self.holds(low, true)
+            && self.holds(high, false) == self.holds(high, true)
+    }
+
     fn holds(&self, value: f64, new: bool) -> bool {
         let (operator, bound) = if new {
             (self.new_operator, self.new)

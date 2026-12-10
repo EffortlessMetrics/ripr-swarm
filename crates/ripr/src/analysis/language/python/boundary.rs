@@ -612,7 +612,19 @@ pub(super) fn python_boundary_evidence(
                 (&old_left, &old_right),
             )
         })
-        .flatten();
+        .flatten()
+        // `amount >= 100` -> `amount > 99` gives every integer the same
+        // result, so no integer input separates the two versions and the
+        // equality rule keeps reading whether the tests pin the boundary the
+        // new line draws. A call between the bounds (`99.5`) still does.
+        .filter(|moved| {
+            !moved.same_on_integers()
+                || rows.iter().any(|row| {
+                    candidates(&moved.variable, row)
+                        .iter()
+                        .any(|value| moved.splits(value) == Some(true))
+                })
+        });
     if let Some(moved) = moved {
         let (old_comparison, new_comparison) = (moved.comparison(false), moved.comparison(true));
         let mut separating_calls = std::collections::BTreeSet::new();

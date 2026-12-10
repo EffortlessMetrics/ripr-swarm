@@ -96,7 +96,7 @@ fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
 /// passing on the new one; each `weakly_exposed` row's test passes on both.
 #[test]
 fn a_moved_constant_is_noticed_only_between_the_old_and_the_new_bound() -> Result<(), String> {
-    let rows: [Row; 23] = [
+    let rows: [Row; 24] = [
         (
             "inclusive-lower-at-old-bound",
             "score >= 70",
@@ -242,15 +242,26 @@ fn a_moved_constant_is_noticed_only_between_the_old_and_the_new_bound() -> Resul
             "weakly_exposed",
         ),
         (
-            "operator-and-bound-edit-at-new",
+            // `> 70` and `>= 71` agree on every integer: a rewrite, which
+            // keeps the equality rule (the test pins the bound the new line
+            // draws). Only a call between the bounds separates the two.
+            "integer-rewrite-at-new",
             "score > 70",
             "score >= 71",
             "71",
             "pass",
+            "exposed",
+        ),
+        (
+            "integer-rewrite-off-bound",
+            "score > 70",
+            "score >= 71",
+            "75",
+            "pass",
             "weakly_exposed",
         ),
         (
-            "operator-and-bound-edit-between",
+            "integer-rewrite-between",
             "score > 70",
             "score >= 71",
             "70.5",
