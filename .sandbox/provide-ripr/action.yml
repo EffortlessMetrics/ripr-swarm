@@ -1,0 +1,15 @@
+name: 'Sandbox: provide unreleased ripr 0.11.0'
+description: >-
+  SANDBOX ONLY. Downloads ripr built from ripr-swarm main by the
+  claude/project-thread-iz7lry-sandbox/build branch and puts it on PATH.
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ripr-linux-x64
+        path: ${{ runner.temp }}/ripr-prebuilt
+        run-id: 48651186280
+        github-token: ${{ github.token }}
+    - shell: bash
+      run: chmod +x "$RUNNER_TEMP/ripr-prebuilt/ripr" && echo "$RUNNER_TEMP/ripr-prebuilt" >> "$GITHUB_PATH"
