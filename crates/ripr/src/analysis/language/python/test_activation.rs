@@ -316,7 +316,8 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
 /// Whether a fixture or setup hook `body` skips on every run before the test
 /// body could start (#17964): a direct statement of the body, ahead of any
 /// `yield`, `return` or `raise`, and after no earlier compound statement that
-/// can `return` or `yield`, that calls `pytest.skip`, `self.skipTest`
+/// can `return` or `yield`, that calls `pytest.skip`, `pytest.xfail` (it
+/// raises, so the body never runs), `self.skipTest`
 /// or `pytest.importorskip` of a module the interpreter may lack (bare,
 /// bound or returned), or raises `unittest.SkipTest`.
 pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]) -> bool {
@@ -341,7 +342,7 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
             return false;
         };
         match resolve(value).as_deref() {
-            Some("pytest.skip" | "self.skipTest" | "cls.skipTest") => true,
+            Some("pytest.skip" | "pytest.xfail" | "self.skipTest" | "cls.skipTest") => true,
             Some("pytest.importorskip") => !imports_always_present_module(call),
             _ => false,
         }
@@ -352,10 +353,7 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
                 if skip_call(expr.value.as_ref()) {
                     return true;
                 }
-                if matches!(
-                    expr.value.as_ref(),
-                    Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_)
-                ) {
+                if suspends(expr.value.as_ref()) {
                     return false;
                 }
             }
@@ -363,7 +361,25 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
                 if skip_call(assign.value.as_ref()) {
                     return true;
                 }
-                if matches!(assign.value.as_ref(), Expr::Yield(_) | Expr::Await(_)) {
+                if suspends(assign.value.as_ref()) {
+                    return false;
+                }
+            }
+            // #18338 review: `result: int = yield from gen()` and
+            // `total += yield value` hand a value to the test like a bare
+            // `yield`, so a later skip runs only at teardown.
+            Stmt::AnnAssign(assign) => {
+                if let Some(value) = assign.value.as_deref() {
+                    if skip_call(value) {
+                        return true;
+                    }
+                    if suspends(value) {
+                        return false;
+                    }
+                }
+            }
+            Stmt::AugAssign(assign) => {
+                if suspends(assign.value.as_ref()) {
                     return false;
                 }
             }
@@ -394,6 +410,14 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
         }
     }
     false
+}
+
+/// Whether `value` suspends the fixture body: `yield`, `yield from` or
+/// `await`. A generator fixture hands its first yielded value to the test, so
+/// a statement after it runs only when pytest resumes it at teardown
+/// (#18338 review: `result = yield from [42]`).
+fn suspends(value: &Expr) -> bool {
+    matches!(value, Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_))
 }
 
 /// Whether a nested block can hand control to the test: a `return` or
