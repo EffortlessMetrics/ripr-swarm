@@ -573,11 +573,21 @@ fn unrelated_item_macro_keeps_the_dispatch() -> Result<(), String> {
 fn cfg_gated_impl_macro_call_is_not_followed() -> Result<(), String> {
     const OLD_DEAD_LINE: &str = "    let marker = buf.len();";
     const NEW_DEAD_LINE: &str = "    let marker = buf.len() + 1;";
-    let impls = format!(
-        "{SOURCE_IMPLS}\ntype Wide = u128;\n{}",
+    // The gated shapes keep a live `u128` impl spelled `Wide`; in the
+    // unguarded shape the generated impl is the only `u128` one, as Rust
+    // coherence requires.
+    let gated_base = format!(
+        "{ENTRY}{SOURCE_IMPLS}\ntype Wide = u128;\n{}",
         UNSIGNED_IMPLS.replace("impl Unsigned for u128 {", "impl Unsigned for Wide {")
     );
-    let base = format!("{ENTRY}{impls}");
+    let (before_wide, wide_onward) = UNSIGNED_IMPLS
+        .split_once("impl Unsigned for u128 {")
+        .ok_or("setup: the u128 Unsigned impl is missing")?;
+    let after_wide = wide_onward
+        .split_once("\n}\n")
+        .map(|(_, rest)| rest)
+        .ok_or("setup: the u128 Unsigned impl is unterminated")?;
+    let live_base = format!("{ENTRY}{SOURCE_IMPLS}{before_wide}{after_wide}");
     let macro_def = r#"
 macro_rules! impl_unsigned {
     ($t:ident) => {
@@ -597,6 +607,11 @@ fn dead_helper(buf: &mut [u8; 40]) -> usize {
     let mut failures = Vec::new();
     for (shape, call, reached) in [
         (
+            "cfg injected by cfg_attr",
+            "#[cfg_attr(all(), cfg(any()))]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
+        (
             "cfg on the call",
             "#[cfg(any())]\nimpl_unsigned!(u128);\n",
             false,
@@ -608,6 +623,7 @@ fn dead_helper(buf: &mut [u8; 40]) -> usize {
         ),
         ("unguarded call", "impl_unsigned!(u128);\n", true),
     ] {
+        let base = if reached { &live_base } else { &gated_base };
         let lib = format!("{base}{macro_def}{call}");
         let fixture = Fixture::create(&lib, "0u128")?;
         let finding = fixture.finding(&lib, OLD_DEAD_LINE, NEW_DEAD_LINE)?;

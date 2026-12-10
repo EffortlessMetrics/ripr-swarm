@@ -1028,17 +1028,22 @@ fn binds_name(node: &SyntaxNode, name: &str) -> bool {
 }
 
 /// Whether `node` (a macro call or definition), a module holding it or its
-/// file carries a `cfg` attribute. `cfg_attr` only toggles other attributes
-/// (`no_std`), so it does not gate the item.
+/// file carries a `cfg` attribute, directly or as one a `cfg_attr` may inject
+/// (`#[cfg_attr(all(), cfg(any()))]`). A `cfg_attr` that injects no `cfg`
+/// (`no_std`, `derive`) does not gate the item.
 fn item_is_cfg_gated(node: &SyntaxNode) -> bool {
-    has_cfg(
-        node.ancestors()
-            .filter_map(ast::AnyHasAttrs::cast)
-            .flat_map(|item| item.attrs().collect::<Vec<_>>())
-            .map(|attr| attr.syntax().text().to_string())
-            .collect::<Vec<_>>()
-            .iter(),
-    )
+    node.ancestors()
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|item| item.attrs().collect::<Vec<_>>())
+        .map(|attr| attr.syntax().text().to_string())
+        .map(|attr| attr.split_whitespace().collect::<String>())
+        .any(|attr| {
+            has_cfg(std::iter::once(&attr))
+                || ["#[cfg_attr(", "#![cfg_attr("].iter().any(|prefix| {
+                    attr.strip_prefix(prefix)
+                        .is_some_and(|rest| rest.contains("cfg("))
+                })
+        })
 }
 
 fn has_cfg<'a>(attrs: impl Iterator<Item = &'a String>) -> bool {
