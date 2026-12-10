@@ -167,10 +167,21 @@ fn source_layout_puts_the_payload_on_the_changed_line() {
         let new = source(name, 8);
         let old_line = old.lines().nth(CHANGED_LINE - 1);
         let new_line = new.lines().nth(CHANGED_LINE - 1);
-        assert_eq!(old_line.map(str::trim), Some(format!("{name}::Code(7),").as_str()));
-        assert_eq!(new_line.map(str::trim), Some(format!("{name}::Code(8),").as_str()));
+        assert_eq!(
+            old_line.map(str::trim),
+            Some(format!("{name}::Code(7),").as_str())
+        );
+        assert_eq!(
+            new_line.map(str::trim),
+            Some(format!("{name}::Code(8),").as_str())
+        );
         let diff = whole_file_diff(&old, &new);
-        assert_eq!(diff.lines().filter(|line| line.starts_with('+') && !line.starts_with("+++")).count(), 1);
+        assert_eq!(
+            diff.lines()
+                .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
+                .count(),
+            1
+        );
     }
 }
 
