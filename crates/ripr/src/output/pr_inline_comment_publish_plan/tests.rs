@@ -87,10 +87,11 @@ fn inline_comment_body_keeps_backtick_text_inside_one_code_span() {
     );
 
     let fallback = comment_body(&serde_json::json!({
-        "missing_discriminator": "input that hits the boundary: a` @octocat\nb"
+        "missing_discriminator": "input that hits the boundary: a` @octocat\nb",
+        "seam": {"expression": "c` @octocat\nd"}
     }));
     assert!(
-        fallback.contains("Changed behavior:\n``a` @octocat b``\n\n"),
+        fallback.contains("Changed behavior:\n``c` @octocat d``\n\n"),
         "{fallback}"
     );
     assert!(
@@ -418,7 +419,8 @@ fn inline_comment_body_bounds_an_oversized_expression() {
     );
 
     let fallback = comment_body(&serde_json::json!({
-        "missing_discriminator": "é".repeat(5_000)
+        "missing_discriminator": "x",
+        "seam": {"expression": "é".repeat(5_000)}
     }));
     assert!(
         fallback.contains(&format!(
@@ -509,15 +511,81 @@ fn inline_comment_publish_plan_skips_an_over_ceiling_body() {
 #[test]
 fn inline_comment_body_fallback_still_uses_repair_card_shape() {
     let body = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
+        "seam": {"expression": "amount >= threshold"},
         "missing_discriminator": "input that hits the boundary: amount == threshold"
     }));
 
     assert!(body.contains("### ripr gap: missing boundary assertion"));
-    assert!(body.contains("Changed behavior:\n`amount == threshold`"));
+    assert!(body.contains("Changed behavior:\n`amount >= threshold`"));
     assert!(body.contains("Repair route:\nadd boundary assertion"));
-    assert!(body.contains("Repair:\nAdd one focused boundary assertion"));
+    assert!(
+        body.contains("Repair:\nAdd one focused boundary assertion for `amount == threshold`.")
+    );
     assert!(body.contains("Verify:\n`ripr agent verify`"));
     assert!(!body.contains("RIPR advisory: static evidence"));
+}
+
+/// #18042: the changed behavior is the seam's expression, never the
+/// discriminator the tests lack; with no expression the section is left
+/// out, and only a boundary seam is described as a missing boundary.
+#[test]
+fn inline_comment_fallback_names_the_changed_code_and_the_seam_kind() {
+    let card = |kind: Option<&str>, expression: Option<&str>| {
+        let mut item = serde_json::json!({
+            "missing_discriminator": "10 (equality boundary)",
+            "placement": {"path": "src/lib.rs", "line": 2}
+        });
+        if let Some(kind) = kind {
+            item["kind"] = serde_json::json!(kind);
+        }
+        if let Some(expression) = expression {
+            item["seam"] = serde_json::json!({"line": 2, "expression": expression});
+        }
+        comment_body(&item)
+    };
+
+    let boundary = card(Some("predicate_boundary"), Some("weight >= 10"));
+    assert!(
+        boundary.contains("Changed behavior:\n`weight >= 10`\n\n"),
+        "{boundary}"
+    );
+    assert!(!boundary.contains("Changed behavior:\n`10"), "{boundary}");
+    assert!(
+        boundary
+            .contains("Repair:\nAdd one focused boundary assertion for `10 (equality boundary)`."),
+        "{boundary}"
+    );
+    assert_eq!(
+        changed_behavior_from_body(Some(&boundary)).as_deref(),
+        Some("weight >= 10")
+    );
+
+    let unplaced = card(Some("predicate_boundary"), None);
+    assert!(!unplaced.contains("Changed behavior"), "{unplaced}");
+    assert!(unplaced.contains("`10 (equality boundary)`"), "{unplaced}");
+    let blank = card(Some("predicate_boundary"), Some("  "));
+    assert!(!blank.contains("Changed behavior"), "{blank}");
+
+    let other = card(Some("return_value"), Some("total * 2"));
+    assert!(
+        other.starts_with("### ripr gap: missing discriminator\n\n"),
+        "{other}"
+    );
+    assert!(other.contains("Changed behavior:\n`total * 2`"), "{other}");
+    assert!(other.contains("Repair route:\nadd focused test"), "{other}");
+    assert!(
+        !other.to_lowercase().contains("boundary assertion"),
+        "{other}"
+    );
+    assert!(other.contains("`10 (equality boundary)`"), "{other}");
+
+    // Guidance older than the `kind` field keeps the boundary wording.
+    let legacy = card(None, Some("weight >= 10"));
+    assert!(
+        legacy.starts_with("### ripr gap: missing boundary assertion"),
+        "{legacy}"
+    );
 }
 
 /// #3906: a card that carries the repair start closes with it instead of
