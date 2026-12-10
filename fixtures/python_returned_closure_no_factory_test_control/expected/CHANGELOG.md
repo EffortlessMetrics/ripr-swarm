@@ -25,3 +25,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_returned_closure_no_factory_test_control (3)
+
+Reason:
+RIPR-SPEC-0201: drop the trailing blank context line from diff.patch (git diff --check)
+
+Command:
+`cargo xtask goldens bless python_returned_closure_no_factory_test_control --reason "..."`
+
+Updated:
+- `expected/check.json`

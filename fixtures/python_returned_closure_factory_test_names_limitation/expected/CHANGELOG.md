@@ -36,3 +36,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_returned_closure_factory_test_names_limitation (4)
+
+Reason:
+RIPR-SPEC-0201: drop the trailing blank context line from diff.patch (git diff --check)
+
+Command:
+`cargo xtask goldens bless python_returned_closure_factory_test_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`

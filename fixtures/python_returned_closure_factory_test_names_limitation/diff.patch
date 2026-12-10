@@ -1,7 +1,7 @@
 diff --git a/src/floats.py b/src/floats.py
 --- a/src/floats.py
 +++ b/src/floats.py
-@@ -4,7 +4,7 @@ def make_safe(parse_float):
+@@ -4,6 +4,6 @@ def make_safe(parse_float):
  
      def safe(x):
          v = parse_float(x)
@@ -9,4 +9,3 @@ diff --git a/src/floats.py b/src/floats.py
 +        if isinstance(v, (dict,)):
              raise ValueError("parse_float must not return dicts or lists")
          return v
- 
