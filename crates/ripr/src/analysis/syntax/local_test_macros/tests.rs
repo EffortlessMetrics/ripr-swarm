@@ -916,3 +916,75 @@ fn row_and_expansion_size_are_bounded() {
         "a few rows of the same body fit"
     );
 }
+
+#[test]
+fn a_one_row_arrow_matcher_expands_like_a_table_row() {
+    let generator = |matcher: &str, body: &str, invocation: &str| {
+        format!(
+            "macro_rules! t {{\n    ({matcher}) => {{ #[test] fn $t() {{ {body} }} }};\n}}\n{invocation}\n"
+        )
+    };
+    let arrow = "$t:ident : $v:expr => $w:expr";
+    let assertion = "assert_eq!(gate($v), $w);";
+    let expanded = expand_local_test_macros(&generator(
+        arrow,
+        assertion,
+        "t!(a: 1 + 1 => 2);\nt!(b: f(1, 2) => \"x\");",
+    ));
+    assert_eq!(expanded.len(), 2, "{expanded:?}");
+    assert!(expanded[0].text.contains("fn a()"), "{expanded:?}");
+    assert!(expanded[0].text.contains("gate((1 + 1))"), "{expanded:?}");
+    assert!(expanded[1].text.contains("fn b()"), "{expanded:?}");
+    assert!(
+        expanded[1].text.contains("gate(f(1, 2))") || expanded[1].text.contains("gate((f(1, 2)))"),
+        "{expanded:?}"
+    );
+    let names =
+        summarize_file_with_parser(Path::new("tests/t.rs"), &expanded[0].text).map(|facts| {
+            facts
+                .tests
+                .into_iter()
+                .map(|test| test.name)
+                .collect::<Vec<_>>()
+        });
+    assert_eq!(
+        names,
+        Ok(vec!["a".to_string()]),
+        "premise: the expansion parses as the named test"
+    );
+
+    // A `;`-joined row without an arrow expands too.
+    let semicolon = expand_local_test_macros(&generator(
+        "$t:ident ; $v:expr ; $w:expr",
+        assertion,
+        "t!(c; 3; 4);",
+    ));
+    assert_eq!(semicolon.len(), 1, "{semicolon:?}");
+
+    for (label, matcher, body, invocation) in [
+        ("a trailing comma", arrow, assertion, "t!(a: 1 => 2,);"),
+        ("two rows", arrow, assertion, "t!(a: 1 => 2 b: 3 => 4);"),
+        ("a missing arrow", arrow, assertion, "t!(a: 1, 2);"),
+        (
+            "an `expr` followed by `:`",
+            "$t:ident : $v:expr : $w:expr",
+            assertion,
+            "t!(a: 1 : 2);",
+        ),
+        (
+            "a binding in an arrow row",
+            arrow,
+            "let gate = |x: u32| x; assert_eq!(gate($v), $w);",
+            "t!(a: 1 => 2);",
+        ),
+        (
+            "a non-assertion statement in an arrow row",
+            arrow,
+            "helper(); assert_eq!(gate($v), $w);",
+            "t!(a: 1 => 2);",
+        ),
+    ] {
+        let expanded = expand_local_test_macros(&generator(matcher, body, invocation));
+        assert!(expanded.is_empty(), "{label}: {expanded:?}");
+    }
+}

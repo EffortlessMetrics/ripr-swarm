@@ -42,6 +42,12 @@
 //! over; the body is emitted once per row. This is itoa's
 //! `test! { name(value, expected) ... }` table (#6925).
 //!
+//! A matcher that is one such row without the repetition (heck's
+//! `($t:ident : $s1:expr => $s2:expr)` with `t!(test1: "a" => "b");`) is
+//! read the same way: the invocation must be exactly one row, its last
+//! `expr` takes the rest of the invocation, and the transcriber is the test
+//! itself. Arrow rows keep the table's scope refusals.
+//!
 //! Each metavariable is replaced by its argument's source text (an `expr`
 //! argument of more than one element is wrapped in parentheses to keep its
 //! precedence). The result
@@ -698,7 +704,23 @@ fn expand(
                 && !text_has_conditional_attribute(&text))
             .then_some(text);
         }
-        let variables = simple_matcher(&matcher)?;
+        let Some(variables) = simple_matcher(&matcher) else {
+            // A matcher of metavariables joined by `:`, `;` or `=>` (heck's
+            // `($t:ident : $s1:expr => $s2:expr)`) is one table row without
+            // the repetition. It reuses the row reader, so an invocation
+            // that does not split exactly refuses the generator.
+            let row = row_items(&matcher)?;
+            let arrow_row = row
+                .iter()
+                .any(|item| matches!(item, RowItem::Separator(RowSeparator::FatArrow)));
+            let single = RepetitionMatcher {
+                row,
+                separator: None,
+                single_row: true,
+            };
+            let [bindings] = match_rows(&single, invocation)?.try_into().ok()?;
+            return expand_single_row(&transcriber, &bindings, local_macros, arrow_row);
+        };
         // `top_level_arguments` drops a trailing comma, which a matcher
         // without one would not accept: rustc moves to the next arm.
         if invocation_ends_with_comma(invocation) {
@@ -977,6 +999,10 @@ fn colon_joined_to_next(
 struct RepetitionMatcher {
     row: Vec<RowItem>,
     separator: Option<SyntaxKind>,
+    /// The whole matcher is one row with no `$( .. )*` around it (heck's
+    /// `($t:ident : $s1:expr => $s2:expr)`): the invocation is exactly one
+    /// row, and a trailing `expr` runs to the end of the invocation.
+    single_row: bool,
 }
 
 /// What each row binds: variable name to (fragment kind, argument).
@@ -1009,6 +1035,7 @@ fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     Some(RepetitionMatcher {
         row: items,
         separator,
+        single_row: false,
     })
 }
 
@@ -1091,7 +1118,7 @@ fn match_rows(
                 return None;
             }
         }
-        if rows.len() == MAX_REPETITION_ROWS {
+        if rows.len() == MAX_REPETITION_ROWS || (matcher.single_row && !rows.is_empty()) {
             return None;
         }
         let mut bindings = RowBindings::new();
@@ -1138,21 +1165,28 @@ fn match_rows(
                         // makes that visible.
                         "expr" => {
                             let end = match matcher.row.get(index + 1) {
-                                Some(RowItem::Separator(end)) => *end,
-                                None => RowSeparator::Token(matcher.separator?),
+                                Some(RowItem::Separator(end)) => Some(*end),
+                                // A one-row matcher's last `expr` takes the
+                                // rest of the invocation, which must then
+                                // read as one expression.
+                                None if matcher.single_row => None,
+                                None => Some(RowSeparator::Token(matcher.separator?)),
                                 Some(_) => return None,
                             };
                             // rustc rejects a macro whose `expr` is followed
                             // by anything but `=>`, `,` or `;`.
-                            if end == RowSeparator::Token(SyntaxKind::COLON) {
+                            if end == Some(RowSeparator::Token(SyntaxKind::COLON)) {
                                 return None;
                             }
-                            (position..elements.len())
-                                .find(|&at| match end {
-                                    RowSeparator::Token(kind) => elements[at].kind() == kind,
-                                    RowSeparator::FatArrow => fat_arrow_at(&elements, at),
-                                })
-                                .map_or(elements.len() - position, |at| at - position)
+                            match end {
+                                None => elements.len() - position,
+                                Some(end) => (position..elements.len())
+                                    .find(|&at| match end {
+                                        RowSeparator::Token(kind) => elements[at].kind() == kind,
+                                        RowSeparator::FatArrow => fat_arrow_at(&elements, at),
+                                    })
+                                    .map_or(elements.len() - position, |at| at - position),
+                            }
                         }
                         _ => return None,
                     };
@@ -1376,6 +1410,39 @@ fn text_defines_nested_scope(text: &str) -> bool {
 /// Whether a transcriber body declares a scope word or more than one `fn`.
 fn defines_nested_scope(body: &ast::TokenTree) -> bool {
     text_defines_nested_scope(&body.syntax().text().to_string())
+}
+
+/// The one-row counterpart of [`expand_rows`]: the transcriber is the test
+/// itself, emitted once with the row's bindings, under the same arrow-row
+/// scope refusals (#9967).
+fn expand_single_row(
+    transcriber: &SyntaxNode,
+    bindings: &RowBindings,
+    local_macros: &BTreeSet<String>,
+    arrow_row: bool,
+) -> Option<String> {
+    let tree = ast::TokenTree::cast(transcriber.clone())?;
+    if !has_test_attribute(&tree)
+        || invokes_local_macro(&tree, local_macros)
+        || (arrow_row && defines_nested_scope(&tree))
+    {
+        return None;
+    }
+    let text = substitute(transcriber, |name| {
+        bindings
+            .get(name)
+            .map(|(fragment, argument)| (fragment.as_str(), argument))
+    })?;
+    let inner = text
+        .trim()
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(&text);
+    if arrow_row && (text_defines_nested_scope(&text) || !is_assertion_only_test(inner)) {
+        return None;
+    }
+    (!text_invokes_local_macro(&text, local_macros) && !text_has_conditional_attribute(&text))
+        .then_some(text)
 }
 
 /// A transcriber that is exactly one separator-free repetition

@@ -192,6 +192,39 @@ fn an_arrow_between_row_elements_reads_like_the_hand_written_test() -> Result<()
     Ok(())
 }
 
+const ONE_ROW: &str = "    macro_rules! t {\n        ($name:ident : $input:expr => $want:expr) => {\n            #[test]\n            fn $name() {\n                assert_eq!(gate($input), $want);\n            }\n        };\n    }\n\n";
+
+#[test]
+fn a_one_row_arrow_generator_reads_like_the_hand_written_test() -> Result<(), String> {
+    // heck's case tests use this shape (#18954).
+    let generated = TempRepo::create(&format!(
+        "{ONE_ROW}    t!(nine_is_closed: 9 => false);\n    t!(ten_is_open: 10 => true);\n"
+    ))?
+    .predicate()?;
+    assert_eq!(state(&generated.ripr.reach.state), "Yes", "{generated:?}");
+    assert_eq!(generated.class, ExposureClass::Exposed, "{generated:?}");
+    let mut names: Vec<_> = generated
+        .related_tests
+        .iter()
+        .map(|test| test.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["nine_is_closed", "ten_is_open"],
+        "{generated:?}"
+    );
+
+    // Two rows in one invocation do not fit the one-row matcher, so rustc
+    // refuses them and no test exists to be credited.
+    let refused = TempRepo::create(&format!(
+        "{ONE_ROW}    t!(nine_is_closed: 9 => false ten_is_open: 10 => true);\n"
+    ))?
+    .predicate()?;
+    assert!(refused.related_tests.is_empty(), "{refused:?}");
+    Ok(())
+}
+
 #[test]
 fn a_fused_punct_token_is_one_tt_so_the_arrow_row_adds_no_test() -> Result<(), String> {
     // rustc binds `::` as one `$t:tt`, so the required `:` is absent and the
