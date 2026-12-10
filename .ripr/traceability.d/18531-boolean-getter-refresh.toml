@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/helper_oracle_confirmation/boolean_getter.rs::boolean_getter_compares_the_active_refresh_on_its_own_receiver",
+]
