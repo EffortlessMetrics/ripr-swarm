@@ -2761,6 +2761,8 @@ mod value_helper_tests;
 #[cfg(test)]
 mod boundary_operand_sign_tests;
 #[cfg(test)]
+mod foreign_receiver_boundary_tests;
+#[cfg(test)]
 mod call_chain_tests;
 #[cfg(test)]
 mod forwarder_tests;

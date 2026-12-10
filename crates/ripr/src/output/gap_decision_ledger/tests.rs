@@ -2099,6 +2099,9 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_get_fallback_no_exposed_credit` keeps a `get` fallback edit
     // whose calls all hold the key weakly exposed; its card names a dict
     // without the key, one more direct-aligned card.
+    // #11044: `python_foreign_receiver_boundary_witness` passes the boundary
+    // value only to another class's same-named method; its weak card names
+    // the owner input `x == 3`, one more direct-aligned card.
     // #14083: `python_parent_collected_test_shadow` withholds owner credit
     // from an import a helper in the parent test directory shadows; its
     // strong assertion observes the helper, one more orthogonal card.
@@ -2159,7 +2162,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

@@ -4282,6 +4282,83 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     saw_call
 }
 
+/// Whether the attribute call whose method name starts at `name_start` in
+/// `text` runs on a receiver statically bound to a class other than the
+/// owner's (#11044), so its arguments are not inputs of the owner method:
+///
+///   * an inline construction `Other(...).method(...)`;
+///   * a test-body local bound once to one (`o = Other(...)`, then `o.method(...)`);
+///   * the class itself, imported by the test (`Other.method(...)`).
+///
+/// "Another class" means a capitalised callee that is not one of the owner
+/// class's local names ([`owner_class_locals`]) and does not reach through
+/// one (`Cart.create().method(...)` stays unjudged). A subclass of the owner
+/// counts as another class, as it does for the relation layer
+/// ([`body_calls_method_on_owner_bound_receiver`]). Any other receiver
+/// (`self.x`, a fixture, a factory call, a rebound local) is not judged here.
+pub(super) fn method_call_receiver_is_foreign(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    text: &str,
+    name_start: usize,
+) -> bool {
+    let Some(before) = text[..name_start].strip_suffix('.') else {
+        return false;
+    };
+    let before = before.trim_end();
+    let class_locals = owner_class_locals(test, owner, class);
+    let names_other_class = |callee: &str| {
+        let last = callee.rsplit('.').next().unwrap_or(callee);
+        !callee.is_empty()
+            && callee
+                .chars()
+                .all(|ch| is_python_identifier_char(ch) || ch == '.')
+            && last
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase())
+            && !class_locals.iter().any(|local| {
+                callee == local
+                    || callee
+                        .strip_prefix(local.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+    };
+    if before.ends_with(')') {
+        return inline_construct_callee(before).is_some_and(names_other_class);
+    }
+    let start = before
+        .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
+        .map_or(0, |idx| idx + 1);
+    let receiver = &before[start..];
+    if receiver.is_empty() || receiver.contains('.') {
+        return false;
+    }
+    // The class itself, imported under this name.
+    if test.imports.iter().any(|import| import.alias == receiver) {
+        return names_other_class(receiver) && !test_rebinds_import_alias(test, receiver);
+    }
+    // A local bound once, by plain assignment, to a construction.
+    let body = test.body_text.as_str();
+    if assignment_count(body, receiver) != 1 || binds_other_than_assignment(test, receiver) {
+        return false;
+    }
+    let assigned = format!("{receiver} =");
+    body.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.strip_prefix(&assigned).is_some_and(|value| {
+            let value = value.trim();
+            !value.starts_with('=')
+                && value.ends_with(')')
+                && inline_construct_callee(value).is_some_and(|callee| {
+                    // The whole value is the one construction.
+                    value.starts_with(callee) && names_other_class(callee)
+                })
+        })
+    })
+}
+
 /// The callee name of the trailing call in `before` (`Cart(...)` -> `Cart`,
 /// `pkg.Cart(...)` -> `pkg.Cart`), or None when the parentheses do not balance.
 fn inline_construct_callee(before: &str) -> Option<&str> {
