@@ -14,3 +14,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_exports_body_return_exposed (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless javascript_module_exports_body_return_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
