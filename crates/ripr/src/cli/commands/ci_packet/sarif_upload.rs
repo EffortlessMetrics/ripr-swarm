@@ -32,16 +32,19 @@ fn unjudged_rule_ids() -> Vec<String> {
 /// caller never uploads a file it did not understand.
 pub(super) fn judged_only(sarif: &str) -> Result<(String, usize), String> {
     let mut document: Value = serde_json::from_str(sarif)
-        .map_err(|err| format!("the diff SARIF is not valid JSON: {err}"))?;
+        .map_err(|err| format!("the diff SARIF is not valid JSON: {err}; rerun `ripr check --format sarif` to rewrite it"))?;
     let runs = document
         .get_mut("runs")
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| "the diff SARIF has no `runs` array".to_string())?;
+        .ok_or_else(|| {
+            "the diff SARIF has no `runs` array; rerun `ripr check --format sarif` to rewrite it"
+                .to_string()
+        })?;
     let unjudged = unjudged_rule_ids();
     let mut total = 0;
     for run in runs.iter_mut() {
         let Some(run) = run.as_object_mut() else {
-            return Err("a diff SARIF run is not an object".to_string());
+            return Err("a diff SARIF run is not an object; rerun `ripr check --format sarif` to rewrite it".to_string());
         };
         let mut omitted = 0;
         if let Some(results) = run.get_mut("results").and_then(Value::as_array_mut) {
@@ -57,12 +60,12 @@ pub(super) fn judged_only(sarif: &str) -> Result<(String, usize), String> {
         total += omitted;
         let properties = run.entry("properties").or_insert_with(|| json!({}));
         let Some(properties) = properties.as_object_mut() else {
-            return Err("a diff SARIF run's `properties` is not an object".to_string());
+            return Err("a diff SARIF run's `properties` is not an object; rerun `ripr check --format sarif` to rewrite it".to_string());
         };
         properties.insert(OMITTED_PROPERTY.to_string(), json!(omitted));
     }
     let mut text = serde_json::to_string_pretty(&document)
-        .map_err(|err| format!("cannot serialize the diff SARIF: {err}"))?;
+        .map_err(|err| format!("cannot serialize the diff SARIF: {err}; rerun `ripr reports ci-packet`, and report it if this repeats"))?;
     text.push('\n');
     Ok((text, total))
 }

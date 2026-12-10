@@ -505,9 +505,8 @@ impl PacketRun {
         let text = fs::read_to_string(&path).map_err(|err| {
             format!("cannot read {DIFF_SARIF}: {err}; rerun the step so `ripr check --format sarif` writes it")
         })?;
-        let (judged, omitted) = sarif_upload::judged_only(&text).map_err(|err| {
-            format!("{err}; the file {DIFF_SARIF} was left as written, so rerun the step")
-        })?;
+        let (judged, omitted) = sarif_upload::judged_only(&text)
+            .map_err(|err| format!("{err}; {DIFF_SARIF} was left as written"))?;
         crate::output::file_write::write(&path, judged.as_bytes()).map_err(|err| {
             format!(
                 "cannot write {DIFF_SARIF}: {err}; check you can write to that path, then rerun"
