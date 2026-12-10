@@ -732,7 +732,8 @@ fn precommit_policy(
     // check-architecture is then ejected before that build instead of after
     // it, which also stops every composition queued behind it sooner. The same
     // gates run on the same tree; only their order changes. A remaining-gate
-    // failure is returned at once, as it already ended this function.
+    // failure is returned at once, before file policy runs, so on this path a
+    // file-policy instrument failure is not also reported; both are failures.
     let mut preflight_receipt = preflight_receipt;
     let checked_first = if collect_all {
         Some(precommit_policy_remaining(
