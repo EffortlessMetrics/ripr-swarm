@@ -1183,6 +1183,31 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
+/// Zero-based indexes of the lines of `source` that hold a non-ASCII
+/// character in code (outside comments and strings; a fullwidth low line
+/// folds to `_`, so letters and digits are not the whole set). Python folds identifiers
+/// by NFKC, so such a spelling may bind a parameter without containing its
+/// text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"` binds `kind`). The
+/// rebinding scans read each such line as a binding, which over-refuses in
+/// the same fail-open direction as their other shapes (#13769). A non-ASCII
+/// docstring, string or comment is not code and binds nothing.
+fn non_ascii_identifier_lines(source: &str) -> Vec<usize> {
+    if source.is_ascii() {
+        return Vec::new();
+    }
+    let mut hidden = super::related_tests::PythonHiddenCode::new(source);
+    let mut lines = Vec::new();
+    let mut line = 0usize;
+    for (idx, ch) in source.char_indices() {
+        if ch == '\n' {
+            line += 1;
+        } else if !ch.is_ascii() && lines.last() != Some(&line) && !hidden.hides(idx) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
 /// Leading-whitespace width of `raw`, so a guard nested inside a loop can be
 /// told apart from the loop header that encloses it.
 fn indent_width(raw: &str) -> usize {
@@ -1229,6 +1254,12 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
+    if non_ascii_identifier_lines(owner_source)
+        .iter()
+        .any(|line| (owner_start..scan_end).contains(line))
+    {
+        return true;
+    }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
         let trimmed = raw.trim();
         if line_rebinds_parameter(trimmed, name) {
@@ -1324,13 +1355,17 @@ pub(super) fn owner_binding_lines<'a>(
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    let non_ascii = non_ascii_identifier_lines(owner_source);
     owner_source
         .lines()
         .enumerate()
         .skip(body_start)
         .take(owner.end_line.saturating_sub(body_start))
         .map(|(index, line)| (index, line.trim()))
-        .filter(|(_, line)| {
+        .filter(|(index, line)| {
+            if non_ascii.contains(index) {
+                return true;
+            }
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
             // can bind inside one.
@@ -1451,6 +1486,14 @@ fn is_integer_literal(text: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// Whether the integer literal's magnitude is at most 2**53, the range in
+/// which every integer is an exact f64. An unparsed literal is not.
+fn integer_literal_is_exact_f64(text: &str) -> bool {
+    const EXACT_F64_INTEGER_LIMIT: i128 = 1 << 53;
+    text.parse::<i128>()
+        .is_ok_and(|value| (-EXACT_F64_INTEGER_LIMIT..=EXACT_F64_INTEGER_LIMIT).contains(&value))
+}
+
 /// Compare two resolved literal values with `op`. Equality uses Python
 /// scalar semantics via [`guard_literals_equal`] (`True == 1`, `None != 0`);
 /// ordering parses the canonical decimals and never orders across kinds (a
@@ -1491,6 +1534,18 @@ pub(super) fn compare_literal_values(left: &str, op: &str, right: &str) -> Optio
                     ">" => left > right,
                     _ => left >= right,
                 });
+            }
+            // An int against a float: Python orders them exactly, and an
+            // integer beyond 2**53 has no exact f64, so the rounded
+            // comparison can read the wrong side (`9007199254740993 >
+            // 9007199254740992.0` holds, but both round to the same f64).
+            // Refuse (fail open) there; a smaller integer is exact in f64,
+            // so the parsed comparison matches the runtime (#13769).
+            if [left_text, right_text]
+                .iter()
+                .any(|text| is_integer_literal(text) && !integer_literal_is_exact_f64(text))
+            {
+                return None;
             }
             let left: f64 = left.parse().ok()?;
             let right: f64 = right.parse().ok()?;

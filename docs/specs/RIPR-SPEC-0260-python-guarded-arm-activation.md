@@ -97,7 +97,12 @@ bind:
   rebinding, so the guard is not evaluated against the call-time argument;
   and the body of a preceding `if` is read without its string text, so a
   multi-line string whose closing line reads `return ..."""` is not an early
-  exit.
+  exit. A line with a non-ASCII character in code is a rebinding of every
+  name too: Python folds identifiers by NFKC, so a mathematical-script or
+  fullwidth spelling of `kind` binds `kind` without containing its text.
+  This over-refuses for an owner that legitimately names a non-ASCII
+  identifier (accepted: the gate only stays silent). Non-ASCII text in a
+  string, docstring or comment is not code and binds nothing (#13769).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -106,7 +111,11 @@ bind:
   Python does beyond f64 precision (`9007199254740993 > 9007199254740992`
   holds): both integer-form operands compare as `i128`, refusing on
   overflow, while float literals keep the f64 path because Python rounds
-  them at parse time too (#7874).
+  them at parse time too (#7874). An integer against a float is ordered on
+  the f64 path only while the integer's magnitude is at most 2**53, where it
+  is an exact f64; beyond that the comparison is unreadable
+  (`9007199254740993 > 9007199254740992.0` holds in Python, and both sides
+  round to one f64), which fails open (#13769).
 
 ## Understood guard forms
 

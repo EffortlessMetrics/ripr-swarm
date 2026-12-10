@@ -199,6 +199,97 @@ fn compare_literal_values_uses_python_scalar_semantics() {
     assert_eq!(compare_literal_values("\"a\"", "<", "\"b\""), None);
 }
 
+/// #13769: Python orders an int against a float exactly. Beyond 2**53 the
+/// integer has no exact f64, so the rounded comparison is refused.
+#[test]
+fn compare_literal_values_refuses_an_inexact_integer_against_a_float() {
+    for op in ["<", "<=", ">", ">="] {
+        assert_eq!(
+            compare_literal_values("9007199254740993", op, "9007199254740992.0"),
+            None,
+            "{op}"
+        );
+        assert_eq!(
+            compare_literal_values("9007199254740992.0", op, "9007199254740993"),
+            None,
+            "{op}"
+        );
+        assert_eq!(
+            compare_literal_values("-9007199254740993", op, "-9007199254740992.0"),
+            None,
+            "{op}"
+        );
+    }
+    // 2**53 itself and every smaller integer is an exact f64.
+    assert_eq!(
+        compare_literal_values("9007199254740992", ">=", "9007199254740992.0"),
+        Some(true)
+    );
+    assert_eq!(
+        compare_literal_values("9007199254740992", ">", "4503599627370496.5"),
+        Some(true)
+    );
+    assert_eq!(
+        compare_literal_values("-9007199254740992", "<", "0.5"),
+        Some(true)
+    );
+    assert_eq!(compare_literal_values("3", ">", "2.5"), Some(true));
+    assert_eq!(compare_literal_values("2.5", ">", "3"), Some(false));
+    assert_eq!(
+        compare_literal_values("3", "<", "9007199254740993.0"),
+        Some(true)
+    );
+    // Two integers keep the exact integer path, two floats the f64 path.
+    assert_eq!(
+        compare_literal_values("9007199254740993", ">", "9007199254740992"),
+        Some(true)
+    );
+    assert_eq!(
+        compare_literal_values("9007199254740993.0", ">", "9007199254740992.0"),
+        Some(false)
+    );
+}
+
+/// #13769: an NFKC spelling binds the parameter without containing its text,
+/// so a non-ASCII letter in code is read as a rebinding; the same letters in
+/// a string, docstring or comment are not code.
+#[test]
+fn rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding() -> Result<(), String> {
+    let nfkc = "def quote(kind, x):\n    \u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = \"error\"\n    if kind == \"error\":\n        return x + 1\n    return x\n";
+    assert!(parameter_rebound_before(nfkc, 1, 2, "kind"));
+    assert!(parameter_rebound_before(nfkc, 1, 2, "x"));
+    let owner = quote_owner(nfkc)?;
+    assert!(name_rebound_in_owner(nfkc, &owner, "kind"));
+    assert_eq!(non_ascii_identifier_lines(nfkc), vec![1]);
+
+    for hidden in [
+        "def quote(kind, x):\n    \"\"\"R\u{e9}sum\u{e9} of the quote.\"\"\"\n    if kind == \"error\":\n        return x + 1\n    return x\n",
+        "def quote(kind, x):\n    \"\"\"\n    \u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = 1\n    \"\"\"\n    if kind == \"error\":\n        return x + 1\n    return x\n",
+        "def quote(kind, x):\n    label = \"caf\u{e9}\"  # \u{1d4f4} = 1\n    if kind == \"error\":\n        return x + 1\n    return x\n",
+    ] {
+        assert!(non_ascii_identifier_lines(hidden).is_empty(), "{hidden}");
+        let guard_line = hidden
+            .lines()
+            .position(|line| line.trim_start().starts_with("if "))
+            .ok_or("fixture has a guard")?;
+        assert!(
+            !parameter_rebound_before(hidden, 1, guard_line, "kind"),
+            "{hidden}"
+        );
+        let owner = quote_owner(hidden)?;
+        assert!(!name_rebound_in_owner(hidden, &owner, "kind"), "{hidden}");
+    }
+    // A fullwidth low line folds to `_`: `max\u{ff3f}age` binds `max_age`.
+    let low_line = "def quote(max_age, x):\n    max\u{ff3f}age = 5\n    if max_age > 3:\n        return x + 1\n    return x\n";
+    assert!(parameter_rebound_before(low_line, 1, 2, "max_age"));
+    // A non-ASCII line after the guard is outside the linear scan, while an
+    // ASCII line before the guard is scanned and binds nothing.
+    let later = "def quote(kind, x):\n    y = x\n    if kind == \"error\":\n        return y + 1\n    caf\u{e9} = x\n    return caf\u{e9}\n";
+    assert_eq!(non_ascii_identifier_lines(later), vec![4, 5]);
+    assert!(!parameter_rebound_before(later, 1, 2, "kind"));
+    Ok(())
+}
+
 #[test]
 fn compare_literal_values_fails_open_on_undecoded_literals() {
     // Hex / escaped text compares on its source, not its value (#9919).
