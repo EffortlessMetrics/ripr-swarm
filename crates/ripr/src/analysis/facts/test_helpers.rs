@@ -112,6 +112,20 @@
 //!   [`ForwardedCallbackLimit`] is recorded so the classifier can name that
 //!   limit instead of reading the test as having no assertion.
 //!
+//! - opaque parameter calls (#9478): a helper that calls a parameter outside
+//!   that eager grammar (inside a loop or an assertion, as bitflags'
+//!   `case(value, &rows, TestFlags::contains)` does) is credited for a test
+//!   that hands it no call-making closure (a function value, a plain value)
+//!   when every name the helper both binds and calls is a plain parameter
+//!   bound nowhere else (`mut` admitted, [`opaque_callable_param_names`]).
+//!   Such a call runs whatever the test passed, and this pass names none of
+//!   it: the parameter calls are not added to the test, and only the
+//!   assertions that call a function the helper names and mention no
+//!   parameter call are copied (`assert_eq!(*expected,
+//!   Flags::contains(&value, *input))`, never `assert_eq!(got, want)` after
+//!   `let got = f(..)`). The function value itself stays unrelated; an owner
+//!   reached only through it keeps its RIPR-SPEC-0240 reading.
+//!
 //! The credited calls sit outside the test's line span. Value resolution
 //! reads only [`TestFact::body_calls`], because a helper call's arguments
 //! name the helper's parameters, which the test's `let` bindings and case
@@ -126,8 +140,8 @@ use crate::analysis::syntax::{
     ForwardedCallbackParam, InvokedCallbackParam, ModuleItemScopes, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
     invoked_callback_params, invoked_callback_params_many, macro_call_columns, module_item_scopes,
-    param_never_mentioned, parser_oracles_for_function, parser_oracles_for_functions_many,
-    passes_call_making_closure, passes_call_making_closure_many,
+    opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
+    parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -277,6 +291,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             // receiving call is not one this pass can show runs it.
             let mut forward_target: Option<(&FunctionFact, InvokedCallbackParam)> = None;
             let mut unestablished_callee: Option<String> = None;
+            let mut opaque_calls = false;
             if !helper_body_is_plain(scopes, &helper_key, helper, &[]) {
                 let invoked = helper_callbacks
                     .entry((test.file.clone(), helper.start_line, helper.name.clone()))
@@ -308,14 +323,23 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .collect::<Vec<_>>();
                 if reached.is_empty() || !helper_body_is_plain(scopes, &helper_key, helper, &names)
                 {
-                    continue;
+                    // #9478: the test hands this helper no call-making
+                    // closure (a function value such as `T::contains`, a
+                    // plain value), so each parameter call is opaque.
+                    let Some(opaque) = opaque_parameter_calls(test, helper, scopes, &helper_key)
+                    else {
+                        continue;
+                    };
+                    callback_names = opaque;
+                    opaque_calls = true;
+                } else {
+                    first_callback_end = reached
+                        .iter()
+                        .map(|param| (helper.start_line + param.end_line - 1, param.end_column))
+                        .min()
+                        .unwrap_or((usize::MAX, 0));
+                    callback_names = names;
                 }
-                first_callback_end = reached
-                    .iter()
-                    .map(|param| (helper.start_line + param.end_line - 1, param.end_column))
-                    .min()
-                    .unwrap_or((usize::MAX, 0));
-                callback_names = names;
             } else if passes_call_making_closure(&test.body, &call.name) {
                 // #9997: a plain helper invokes no parameter, so a call-making
                 // closure handed to it is never run or only forwarded, and its
@@ -399,6 +423,24 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             // can observe what the closure did.
             let assertions = if callback_names.is_empty() {
                 assertions
+            } else if opaque_calls {
+                // An assertion that reads a parameter call, or a value one
+                // may have produced, observes a function this pass cannot
+                // name. Only an assertion that itself calls a function the
+                // helper names, and mentions no parameter call, is lent.
+                let named: Vec<String> = helper
+                    .calls
+                    .iter()
+                    .filter(|call| !callback_names.contains(&call.name))
+                    .map(|call| call.name.clone())
+                    .collect();
+                assertions
+                    .into_iter()
+                    .filter(|assertion| {
+                        !mentions_any(&assertion.text, &callback_names, false)
+                            && mentions_any(&assertion.text, &named, true)
+                    })
+                    .collect::<Vec<_>>()
             } else {
                 assertions
                     .into_iter()
@@ -1044,6 +1086,56 @@ fn helper_body_is_plain(
                 .iter()
                 .any(|call| bound.contains(&call.name) && !callbacks.contains(&call.name))
         })
+}
+
+/// #9478: the helper's called parameters, when every name the helper both
+/// binds and calls is a plain parameter and the test passes the helper no
+/// call-making closure. Such a parameter call runs whatever function value or
+/// non-calling closure the test handed over; this pass names none of them, so
+/// the caller copies neither those calls nor the assertions that read them,
+/// and lends the helper's other calls and assertions as for a plain helper.
+/// A closure literal (or a binding of one) whose body makes a call is the
+/// #9981 callback route's alone: its calls sit in the test body, and an
+/// assertion after an invocation this pass cannot order could be credited to
+/// them.
+fn opaque_parameter_calls(
+    test: &TestFact,
+    helper: &FunctionFact,
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+) -> Option<Vec<String>> {
+    let bound = scopes.bound_names.get(helper_key)?;
+    let mut called: Vec<String> = Vec::new();
+    for call in helper.calls.iter() {
+        if bound.contains(&call.name) && !called.contains(&call.name) {
+            called.push(call.name.clone());
+        }
+    }
+    if called.is_empty() || passes_call_making_closure(&test.body, &helper.name) {
+        return None;
+    }
+    let params = opaque_callable_param_names(&helper.body)?;
+    (called.iter().all(|name| params.contains(name))
+        && helper_body_is_plain(scopes, helper_key, helper, &called))
+    .then_some(called)
+}
+
+/// Whether `text`, with comments and strings masked, names any of `names` as
+/// a whole identifier; with `as_call`, only where `(` follows the name.
+fn mentions_any(text: &str, names: &[String], as_call: bool) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    names.iter().any(|name| {
+        masked.match_indices(name.as_str()).any(|(at, _)| {
+            let after = masked[at + name.len()..].trim_start();
+            !masked[..at].chars().next_back().is_some_and(is_ident)
+                && !masked[at + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_ident)
+                && (!as_call || after.starts_with('('))
+        })
+    })
 }
 
 /// Whether `assertion` starts at or after `end`, the (line, byte column)

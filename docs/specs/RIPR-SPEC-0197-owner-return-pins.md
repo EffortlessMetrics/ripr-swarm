@@ -2842,6 +2842,36 @@ read `no_assertion` until that expectation-handle oracle is recognized by the
 oracle producers themselves. Only helpers with a recognized assertion
 (`assert_eq!` and the other parser-backed macros) after the forward are named.
 
+#### Opaque parameter calls (#9478)
+
+A helper that calls a parameter outside the eager grammar above (inside a
+loop or an assertion) used to lose all credit, including its own calls. That
+dropped real reach: bitflags' `src/tests/contains.rs` passes
+`TestFlags::contains` to a helper `case(value, &rows, mut inherent: impl
+FnMut(&T, T) -> bool)` whose loop asserts both `inherent(&value, *input)` and
+`Flags::contains(&value, *input)`, and a mutant of `Flags::contains` that the
+test kills read `reachable_unrevealed` with no related test.
+
+Such a helper is credited when the test hands it no call-making closure (the
+#9997 check above, so a closure literal or a binding of one keeps the closure
+route's ordering rules), every name the helper both binds and calls is a plain
+identifier parameter bound nowhere else (`mut` admitted: whatever the call
+runs, it is credited to nothing), and the helper is otherwise plain. The
+parameter calls are opaque: they are not added to the test, and only the
+helper's parser-backed assertions that call a function the helper names and
+mention no parameter call are copied. `assert_eq!(*expected,
+Flags::contains(&value, *input))` is copied; `assert_eq!(*expected,
+inherent(&value, *input))` and `let got = f(v); assert_eq!(got, want)` are
+not. A local `let check = Flags::contains;` called in the helper is not a
+parameter and keeps the helper closed.
+
+This adds reach and observation facts only. The function value is not read
+as a call, so an owner reached only through it stays unrelated, and an owner
+the helper calls itself is classified by the ordinary rules (bitflags'
+`Flags::contains` reads `static_unknown` under
+`rust_assertion_context_unresolved`, because the pinned rows come from a loop
+over a slice).
+
 ### Selected tier literals through a returned binding (#13037)
 
 A changed decimal `u32` tier literal can be credited when a bounded source
@@ -3744,6 +3774,12 @@ assertions. This repair shares the existing callback without that larger migrati
   a return or `?` written in the callback literal, and the benign
   `format!("hi {}", "bob")` operand positive) pin
   observation-fact admission, not a changed-sink or owner-return claim.
+
+- Opaque parameter calls (#9478): the controls in
+  `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
+  (bitflags-shaped positive; call-making closure, assertion on a parameter
+  result and called non-parameter binding negatives; the parameter-name
+  reader's `mut`, rebinding, `ref` and method cases).
 
 - Forwarded closure callbacks (#9981 forwarding residual):
   `plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_assertion`

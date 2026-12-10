@@ -141,6 +141,50 @@ pub(crate) fn forwarded_callback_params(helper_text: &str) -> Option<Vec<Forward
 /// is never used and a closure passed there never runs (#9981). `Some(false)`
 /// for any other pattern or a mentioned name; `None` for a method (`self`),
 /// a missing parameter or an unparsable text.
+/// Names of the parameters of the free function in `function_text` that are
+/// plain identifier patterns (`f`, `mut f`; no `ref`, no `@` subpattern)
+/// bound nowhere else in the function (#9478). A call spelled with such a
+/// name can only call the argument passed at that position, whatever that
+/// argument is, so the helper-credit pass may treat it as an opaque call that
+/// names no function. `mut` is admitted: reassigning the parameter changes
+/// which function the opaque call runs, and the caller credits none of them.
+/// `None` for a method (`self`) or an unparsable text.
+pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSet<String>> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    for parameter in parameters.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            continue;
+        };
+        if pattern.at_token().is_some() || pattern.ref_token().is_some() {
+            continue;
+        }
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let bindings = function
+            .syntax()
+            .descendants()
+            .filter(|node| node != function.syntax())
+            .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
+            .filter(|bound| bound.text() == name)
+            .count();
+        if bindings == 1 {
+            names.insert(name);
+        }
+    }
+    Some(names)
+}
+
 pub(crate) fn param_never_mentioned(function_text: &str, position: usize) -> Option<bool> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
