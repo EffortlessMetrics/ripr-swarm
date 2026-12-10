@@ -21611,6 +21611,8 @@ tests = [
   "crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::refused_exposure_summary_keeps_the_normal_summary_shape",
   "crates/ripr/src/output/repo_seams/refusal_tests.rs::refusal_json_escapes_the_message",
   "crates/ripr/tests/cli_smoke.rs::check_refusal_sweep_every_machine_format_prints_a_document",
+  "crates/ripr-contract/src/core_error/tests.rs::only_a_selector_miss_is_kept_out_of_the_refusal_envelope",
+  "crates/ripr-contract/src/core_error/tests.rs::string_conversion_is_the_display_text",
   "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::a_semicolon_inside_an_earlier_backtick_span_keeps_the_condition_open",
   "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::a_command_span_after_earlier_backtick_spans_still_owns_its_trailing_flag",
   "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::an_open_paren_semicolon_or_colon_glued_to_the_verb_still_separates_it",

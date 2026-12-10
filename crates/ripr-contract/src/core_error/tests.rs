@@ -266,6 +266,32 @@ fn check_failure_lookalike_message_stays_on_the_fallback() {
     );
 }
 
+#[test]
+fn only_a_selector_miss_is_kept_out_of_the_refusal_envelope() {
+    // The CLI keeps a selector miss prose-only (#7331); every other typed
+    // family, and an untyped message, goes through the envelope.
+    let miss = CoreError::selector_miss("no seam matches `--seam-id x`");
+    assert!(miss.is_selector_miss());
+    assert!(
+        miss.with_context("ripr context failed").is_selector_miss(),
+        "a wrapped selector miss keeps its kind"
+    );
+    for other in [
+        CoreError::base_unresolvable("bad base"),
+        CoreError::message("no seam matches `--seam-id x`"),
+        timeout(),
+    ] {
+        assert!(!other.is_selector_miss(), "{other}");
+    }
+}
+
+#[test]
+fn string_conversion_is_the_display_text() {
+    let detail = "the base `x` does not resolve to a commit.";
+    let wrapped = CoreError::base_unresolvable(detail).with_context("check failed");
+    assert_eq!(String::from(wrapped), format!("check failed: {detail}"));
+}
+
 /// Every contract error type with a `Display` rendering is a
 /// `std::error::Error`, so a caller can propagate it with `?` into a boxed
 /// error and still read the same message. Each value comes from the real
