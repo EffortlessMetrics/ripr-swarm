@@ -1029,6 +1029,63 @@ pub(crate) fn inventory_for_repair(
     Ok((report.classified, report.limit_info))
 }
 
+/// The seam inventory a repair start selects from (#17045): a diff that
+/// changes Rust production lines scopes it to the changed files and the files
+/// of their const readers; any other start classifies the whole repository.
+fn repair_start_inventory(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    diff: Option<&[crate::analysis::ChangedFile]>,
+    const_readers: &[(std::path::PathBuf, usize, String)],
+) -> Result<
+    (
+        Vec<crate::analysis::ClassifiedSeam>,
+        Option<crate::analysis::SeamLimitInfo>,
+        usize,
+    ),
+    String,
+> {
+    Ok(
+        match diff.filter(|files| changed_rust_production_lines(files).is_some()) {
+            Some(files) => {
+                // The changed files, and the file of each const reader (a reader
+                // sits in its declaring file today; keeping the whole file keeps
+                // the seams beside it, which the twin and sibling rules read).
+                let keep_files: std::collections::BTreeSet<String> = files
+                    .iter()
+                    .map(|file| normalized_relative_path(&file.path))
+                    .chain(
+                        const_readers
+                            .iter()
+                            .map(|(file, _, _)| normalized_relative_path(file)),
+                    )
+                    .collect();
+                let scoped = crate::analysis::inventory_repair_scoped_seams_report(
+                    root,
+                    config,
+                    crate::analysis::REPAIR_SEAM_CEILING,
+                    &|seam| keep_files.contains(&normalized_relative_path(seam.file())),
+                );
+                match scoped {
+                    Ok(scoped) => {
+                        scoped.require_complete_evidence("seam inventory")?;
+                        (scoped.classified, scoped.limit_info, scoped.total_seams)
+                    }
+                    // A cancelled or expired run stops here rather than paying
+                    // for a second, whole-repository pass.
+                    Err(error) if crate::analysis::cancellation::current_abort_kind().is_some() => {
+                        return Err(error);
+                    }
+                    // A scoped discovery that fails (an unreadable path) takes the
+                    // whole-repository route, so its refusal text is unchanged.
+                    Err(_) => whole_repair_inventory(root, config)?,
+                }
+            }
+            None => whole_repair_inventory(root, config)?,
+        },
+    )
+}
+
 /// The whole-repository inventory with its seam count, for a repair start that
 /// is not scoped to a change.
 fn whole_repair_inventory(
@@ -1066,6 +1123,19 @@ pub(crate) fn resolve_repair_start(
     root: &Path,
     base: Option<&str>,
 ) -> Result<ResolvedRepairStart, String> {
+    resolve_repair_start_with_progress(root, base, None)
+}
+
+/// [`resolve_repair_start`] reporting its seam inventory through `progress`
+/// (#15616). With no readable change the selector classifies the whole
+/// repository, which takes minutes on a large workspace; the inventory runs
+/// under the shared repo-scope progress stages `ripr pilot` uses, so the
+/// caller can show it is working instead of staying silent.
+pub(crate) fn resolve_repair_start_with_progress(
+    root: &Path,
+    base: Option<&str>,
+    progress: Option<&dyn super::AnalysisProgressSink>,
+) -> Result<ResolvedRepairStart, String> {
     let config = load_for_root(root)?;
     // #17045: read the change first. A diff that changes Rust production
     // lines scopes the inventory to the seams the change can touch, so the
@@ -1083,46 +1153,11 @@ pub(crate) fn resolve_repair_start(
             config.analysis().test_harnesses(),
         )
     });
-    let (classified, limit_info, total_seams) = match diff
-        .as_deref()
-        .filter(|files| changed_rust_production_lines(files).is_some())
-    {
-        Some(files) => {
-            // The changed files, and the file of each const reader (a reader
-            // sits in its declaring file today; keeping the whole file keeps
-            // the seams beside it, which the twin and sibling rules read).
-            let keep_files: std::collections::BTreeSet<String> = files
-                .iter()
-                .map(|file| normalized_relative_path(&file.path))
-                .chain(
-                    const_readers
-                        .iter()
-                        .map(|(file, _, _)| normalized_relative_path(file)),
-                )
-                .collect();
-            let scoped = crate::analysis::inventory_repair_scoped_seams_report(
-                root,
-                &config,
-                crate::analysis::REPAIR_SEAM_CEILING,
-                &|seam| keep_files.contains(&normalized_relative_path(seam.file())),
-            );
-            match scoped {
-                Ok(scoped) => {
-                    scoped.require_complete_evidence("seam inventory")?;
-                    (scoped.classified, scoped.limit_info, scoped.total_seams)
-                }
-                // A cancelled or expired run stops here rather than paying
-                // for a second, whole-repository pass.
-                Err(error) if crate::analysis::cancellation::current_abort_kind().is_some() => {
-                    return Err(error);
-                }
-                // A scoped discovery that fails (an unreadable path) takes the
-                // whole-repository route, so its refusal text is unchanged.
-                Err(_) => whole_repair_inventory(root, &config)?,
-            }
-        }
-        None => whole_repair_inventory(root, &config)?,
-    };
+    let (classified, limit_info, total_seams) = super::progress::repo_inventory_with_progress(
+        progress,
+        || repair_start_inventory(root, &config, diff.as_deref(), &const_readers),
+        Ok,
+    )?;
     if let Some(info) = &limit_info
         && info.is_truncated()
     {
