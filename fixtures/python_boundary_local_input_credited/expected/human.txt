@@ -24,6 +24,17 @@ Start here:
   Related test (1 of 2 matched rows): tests/test_pricing.py:8 test_edge
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion yes
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 2 related Python test(s) found for owner `tier`
+    - infection yes: Changed Python predicate can alter branch selection: `if score >= 50:`
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_boundary_local_input_credited/input --diff <cwd>/fixtures/python_boundary_local_input_credited/diff.patch --mode fast probe:src_pricing.py:python_preview:ed436496
+  ripr context --root <cwd>/fixtures/python_boundary_local_input_credited/input --diff <cwd>/fixtures/python_boundary_local_input_credited/diff.patch --mode fast --at probe:src_pricing.py:python_preview:ed436496
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -35,15 +46,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 2 related Python test(s) found for owner `tier`
-    - infection yes: Changed Python predicate can alter branch selection: `if score >= 50:`
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_boundary_local_input_credited/input --diff <cwd>/fixtures/python_boundary_local_input_credited/diff.patch --mode fast probe:src_pricing.py:python_preview:ed436496
-  ripr context --root <cwd>/fixtures/python_boundary_local_input_credited/input --diff <cwd>/fixtures/python_boundary_local_input_credited/diff.patch --mode fast --at probe:src_pricing.py:python_preview:ed436496
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:
   Full evidence: rerun with --format human-full

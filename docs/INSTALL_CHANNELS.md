@@ -49,7 +49,11 @@ For a repository already using generated GitHub Actions, first inspect the
 ripr init --ci github --force --dry-run
 ```
 
-After checking that plan and preserving workflow customizations, refresh:
+If the preview pins ripr 0.10.0 and calls `ripr reports ci-packet`, stop
+here and keep your existing workflow. The 0.10.0 CLI rejects that command.
+When a compatible release is available, install it and repeat the preview.
+
+With a compatible pin, preserve your workflow customizations, then refresh:
 
 ```bash
 ripr init --ci github --force
@@ -59,10 +63,7 @@ git diff -- ripr.toml .github/workflows
 With `--ci`, this refresh keeps an existing `ripr.toml` and replaces the
 generated workflow. **Do not substitute bare `ripr init --force`: that can
 reset configuration customizations.** Reapply intentional workflow edits and
-review the diff before committing. An unreleased generator may deliberately
-pin the latest published RIPR instead of its own development version; read the
-note `ripr init` prints and inspect the emitted install/version steps. A successful refresh
-alone does not prove CI is running 0.11. See [CI](CI.md).
+review the diff before committing. See [CI](CI.md).
 
 ### Re-select the diff and review suppressions
 
@@ -203,9 +204,10 @@ The CI row was checked against source on 2026-10-31; the other rows keep their o
 | GitHub Release server archives | 0.10.0 has all five targets plus `.sha256` | Rehearsed by `release-server-binaries.yml`; 0.11.0 assets do not exist yet | Release operator publishes from `EffortlessMetrics/ripr`. |
 | `cargo binstall ripr` | Falls back to a source build (0.10.0 carries no binstall metadata) | Metadata is in source; works once 0.11.0 assets exist | Verify with a real `cargo binstall ripr` after the release. |
 | CI (`ripr init --ci github`) | Compiles ripr each run | Downloads the release archive and verifies its checksum; falls back to `cargo install` when no archive exists for the runner (the `ripr-check` composite action in `.github/actions/ripr-check/action.yml`, which the generated workflow's install step runs; template in `init_workflow.rs`) | Landed in source. A repo that generated its workflow with an older ripr must regenerate it; the download only succeeds once the matching release archives exist. |
-| PyPI `ripr-rs` | Only `0.11.0a1`, Linux x86-64 wheel | `release-server-binaries.yml` wraps each qualified archive payload into a platform wheel for all five targets and installs each one with pip on its native runner (#5378) | Nothing beyond the Linux x86-64 alpha is public until the release operator uploads the rehearsed wheels. The PyPI name is `ripr-rs`: `pip install ripr` installs an unrelated project (read back from PyPI 2026-11-21, #10732). |
-| npm `@effortlessmetrics/ripr` | `0.11.0-alpha.2` on `next` (`latest` also points at the prerelease `0.11.0-alpha.1`, read back from the registry 2026-11-19), Linux x86-64 only; the launcher README says so | `release-server-binaries.yml` packs the five native packages from the qualified archive payloads plus the launcher, and installs them offline with npm on each native runner (#5378) | Platform payload packages (`ripr-darwin-arm64` and the others) do not exist on npm until the release operator publishes them, native packages before the launcher. |
+| PyPI `ripr-rs` | Only `0.11.0a1`, Linux x86-64 wheel | `release-server-binaries.yml` wraps each qualified archive payload into a platform wheel for all five targets and installs each one with pip on its native runner (#5378) | The public publisher admits one Linux x86-64 prerelease wheel per qualified source run. A stable or five-wheel release needs a reviewed publisher change and exact-candidate qualification (see [Release binaries](RELEASE_BINARIES.md)). The PyPI name is `ripr-rs`: `pip install ripr` installs an unrelated project (read back from PyPI 2026-11-21, #10732). |
+| npm `@effortlessmetrics/ripr` | `0.11.0-alpha.2` on `next` (`latest` also points at the prerelease `0.11.0-alpha.1`, read back from the registry 2026-11-19), Linux x86-64 only; the launcher README says so | `release-server-binaries.yml` packs the five native packages from the qualified archive payloads plus the launcher, and installs them offline with npm on each native runner (#5378) | The [public source workflow](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/.github/workflows/publish-npm.yml) stages one qualified Linux x86-64 native tarball for `next`. Publication requires separate maintainer approval. Publishing five native packages before their launcher belongs to a future multi-platform route. |
 | VS Code Marketplace / Open VSX | Marketplace lists 0.10.0 (read back in a browser 2026-10-04; Open VSX not checked) | `publish-extension.yml` is source-owned | The listing's two continuation links omit `/blob/main/` and render "Not Found" (`github.com/EffortlessMetrics/ripr/docs/EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md` and `.../EDITOR_FIRST_PR_BRIDGE_WORKFLOW.md`); its description still says 0.8.x. A source docs merge does not change a published listing; the next authorized extension publication does. Installed-snippet and continuation work is owned by #4629. |
+| Aqua | Local rehearsal only | [Pinned v0.10.0 Linux x86-64 GNU recipe](../packaging/aqua/README.md) | The other four archive targets await native Aqua qualification under #5557. |
 | Homebrew | None | Formula draft below | Needs a tap repository and Steven's go-ahead. |
 
 ## Install time by route
@@ -279,8 +281,11 @@ shipped release archives are unchanged.
    Homebrew formula all read those assets.
 2. **macOS and Windows users have no non-source path** in the package registries
    until npm and PyPI publish more than Linux x86-64. The release rehearsal now
-   builds and install-tests all five targets for both registries, so this is a
-   publication step, not missing packaging.
+   builds and install-tests all five targets for both registries. The release
+   operator owns the channel decision. PyPI also needs the source publisher
+   change described above for a stable or multi-platform release. The npm
+   workflow stages one Linux x86-64 tarball for `next` and separate maintainer
+   approval. A five-platform npm release needs a new publication route.
 3. **First-run trust:** the archive is unsigned beyond its SHA-256. Binstall
    verifies nothing further, and Homebrew verifies the pinned hash.
 

@@ -86,7 +86,10 @@ A standalone edited binary rename admitted by the non-text limitation guard
 remains `unsupported_input`, even though rename metadata registered a changed
 path without text hunks. The existing deletion, submodule, artifact and
 prior-limitation guard conditions are unchanged. Pure rename-only input without
-content or mode changes retains complete `no_changed_lines`.
+content changes retains complete `no_changed_lines`. A diff whose only sections
+are file-mode changes changes no byte, so it is a complete empty scope
+(`no_scope`, exit 0), not `unsupported_input`; a binary section anywhere in the
+diff keeps the refusal (#17359).
 
 A `copy from`/`copy to` section is not a rename: its source stays in place,
 so every line of the destination is new code the patch does not carry. When
@@ -194,7 +197,11 @@ exposed. With no test-side action left, `stop=` states that the analysis is
 incomplete rather than claiming a clean result. Retained test-side gaps keep
 their detail and navigation as advisory evidence beneath the incomplete state;
 they do not acquire a contradictory completion or stop claim. Complete outcomes
-retain their existing triage behavior (#13138).
+retain their existing triage behavior (#13138). When the incomplete `stop=`
+leaves no other route, `next=` names the `ripr explain` drill-in for the same
+triage-selected finding that the human `Next:` and the JSON
+`canonical_next_action.stop.detail_route` name, so the agent format is not the
+one surface without a route on a partial run.
 
 A run that analyzed nothing because the diff held no analyzable source (for
 example docs-only; the empty-diff `no_scope` case is RIPR-SPEC-0083) never emits `done=` in the agent format and never prints the
@@ -432,7 +439,7 @@ surface carry the same envelope without changing the legacy gap-ledger route.
 ## Implementation Mapping
 
 The producer contract is implemented in
-`crates/ripr/src/analysis_outcome.rs`; parser-to-pipeline projection is in
+`crates/ripr-contract/src/analysis_outcome.rs`; parser-to-pipeline projection is in
 `crates/ripr/src/analysis/` and `crates/ripr/src/analysis/pipeline.rs`.
 Human rendering is in `crates/ripr/src/output/human.rs`, while JSON/status
 projection is in `crates/ripr/src/output/json/` and the related output

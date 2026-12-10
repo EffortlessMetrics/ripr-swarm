@@ -98,7 +98,7 @@ pub(crate) fn capture(source: &Path, stage: &Path) -> Result<PackageRoster, Stri
         "Cargo.toml",
     ]
     .map(str::to_string);
-    let bytes = command("cargo", &args, &stage, 16 * MANIFEST_BYTES)?;
+    let bytes = command("cargo", &args, &stage, 16 * MANIFEST_BYTES, &[])?;
     let metadata: Metadata = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Cargo workspace metadata: {error}"))?;
     // Cargo and fs::canonicalize can spell the same Windows root with and
@@ -338,22 +338,39 @@ fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    git_bytes_with(root, args, &[])
+}
+
+/// `git_bytes` with more environment entries for this one command.
+fn git_bytes_with(
+    root: &Path,
+    args: &[&str],
+    environment: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     let mut fixed = vec![
         "--no-pager".to_string(),
         "--no-replace-objects".to_string(),
         "--literal-pathspecs".to_string(),
     ];
     fixed.extend(args.iter().map(|arg| (*arg).to_string()));
-    command("git", &fixed, root, MANIFEST_BYTES)
+    command("git", &fixed, root, MANIFEST_BYTES, environment)
 }
 
-fn command(program: &str, args: &[String], root: &Path, limit: usize) -> Result<Vec<u8>, String> {
+fn command(
+    program: &str,
+    args: &[String],
+    root: &Path,
+    limit: usize,
+    environment: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
+    let mut set = vec![("CARGO_NET_OFFLINE", "true"), ("GIT_TERMINAL_PROMPT", "0")];
+    set.extend(environment.iter().copied());
     let output = run::capture_bytes_in_dir_with_env_budget(
         Path::new(program),
         args,
         root,
         (
-            &[("CARGO_NET_OFFLINE", "true"), ("GIT_TERMINAL_PROMPT", "0")],
+            &set,
             &[
                 "GIT_DIR",
                 "GIT_WORK_TREE",

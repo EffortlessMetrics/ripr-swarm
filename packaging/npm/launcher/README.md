@@ -15,6 +15,16 @@ npm install --save-dev --save-exact @effortlessmetrics/ripr
 npm exec -- ripr check --base origin/main
 ```
 
+To inspect a TypeScript finding from a fresh POSIX shell in another directory,
+set `project` to the absolute path of the project where the exact
+`@effortlessmetrics/ripr` dependency is already installed. Start with
+`npm exec --offline --prefix "$project" --`, then add a space and copy only
+the complete `ripr explain` command printed by `ripr check`. Keep the quoted
+arguments, root, diff selection, mode and finding ID as printed.
+If the printed command includes `--diff -`, supply the same original diff on
+stdin. For example, append `< "$saved_diff"`, where `saved_diff` is the path
+to a saved copy of that diff.
+
 The launcher selects one exact-version, platform-specific package and starts its
 native executable. It does not run lifecycle installation scripts, download a
 binary from GitHub, compile Rust, invoke a shell, or fall back to an unrelated
@@ -26,8 +36,8 @@ enabled. This also covers corrupt metadata, missing manifests, and broken export
 targets: a missing module alone does not establish that the package directory is
 absent. Resolution errors go to stderr and exit with status 1.
 
-If the matching native package resolves but its executable is missing, the
-launcher names that package, version, and executable path. Restore the missing
+If the matching native package resolves but its executable is missing or empty, the
+launcher names that package, version, and executable path. Restore the
 file from that native package's matching tarball, or reinstall the same exact
 launcher version in its owning npm environment with optional dependencies enabled.
 An unsupported platform or Linux libc still fails closed; reinstalling the same

@@ -107,6 +107,15 @@ Push the honest limitation message to `Finding.evidence`.
 
 The classification **stays `no_static_path`**. This is a named limitation, not a reach promotion.
 
+Human output must not contradict the limitation (#17157; 2026-12-05 replay: 14 of 19
+false gaps on nine mid-size crates were such findings). A `no_static_path`
+finding carrying `transitive_reach_unresolved` or `macro_reach_unresolved`
+reads `Why no path: a test may reach this change through a call path ripr does
+not trace; this does not show that the tests miss it`, and the Summary's
+no-test-path count names how many such findings it holds
+(`N no test path (M through a call path ripr could not trace)`). JSON and the
+class are unchanged.
+
 RIPR-SPEC-0118 refines the wire kind for witnesses that start in integration
 test paths: those use `rust_integration_public_api_path_unresolved` while
 non-integration helper chains keep `rust_transitive_reach_unresolved`. The stop
@@ -120,6 +129,8 @@ all proximity-only; RIPR-SPEC-0117 states the rule. The class stays
 #10127 extends it to `reachable_unrevealed` findings, but only when a witness test lives in a different workspace package than the owner (a cross-crate wrapper). A witness counts only when its package (attributed through the discovered manifests, so a declared `[lib] path` root is not misread as foreign) directly declares the owner's package as a dependency, the path-dependency graph is complete, and that package defines no other function of the owner's name. Same-package, unrelated, transitive-dependent, unattributable and shadowing witnesses keep the existing reading. The class stays `reachable_unrevealed`; the finding gains the named limit. One exception (#14968, RIPR-SPEC-0094): a finding that reads `reachable_unrevealed` only because every related test asserts nothing but dropped literal-only assertions keeps the `weakly_exposed` admission it had with that credit.
 
 #11481 extends it to `infection_unknown` findings with `weak` reach whose related tests are all proximity-only or related only by an owner-named test (`owner_named_test`, which never has to call the owner). A private helper reached only through a public entry (the `numeric_identifier` -> `Version::from_str` -> `Version::parse` shape) now names the same limit. The class stays `infection_unknown`; reach stays `weak`; the witness is a candidate path, not a related test. No witness leaves the finding unchanged. RIPR-SPEC-0117 ("`infection_unknown` with an owner-named test") states the admission rule. `weakly_exposed` with only `owner_named_test` is deliberately not limited (decided under #11481: its credited weak assertion is a real gap the repo-wide witness cannot replace), and a mixed set holding a non-proximity relation stays unlimited. Known limit: the witness walk is name-only, so a same-named function in another module can name the limit (advisory only).
+
+For a weak-reach `infection_unknown` finding, the human digest labels the transitive witness's limitation description **Analyzer limit**. Direct-call and unwitnessed findings keep their existing guidance.
 
 #11719 adds a witness-less trait-dispatch ambiguity limit for `no_static_path` findings (dtolnay/semver `display::pad`: a private helper called from `impl Display for Version { fn fmt }` while the crate has many `fmt` impls). A test reaches such an impl through `format!`, `==` or `to_string`, which leave no call fact, and the by-name walk cannot tell which of several same-named trait-impl methods a test reaches. It is the last reach witness tried, after the facade witness, so no traced or structural witness is displaced:
 

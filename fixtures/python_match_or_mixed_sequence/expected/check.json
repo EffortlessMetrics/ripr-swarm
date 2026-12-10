@@ -1,0 +1,163 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_match_or_mixed_sequence/input",
+  "config_path": "<cwd>/fixtures/python_match_or_mixed_sequence/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:fa88fb7c78b8ad720495fa370a73b9fc2552c0987e6ffc915bb2657ba5971d0c","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_answer.py:python_preview:131ba872",
+      "canonical_gap_id": "gap:python:src/answer.py:kind:predicate_boundary:predicate:[1_2]",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/answer.py:kind:predicate_boundary:predicate:[1_2]",
+        "language": "python",
+        "file": "src/answer.py",
+        "owner": "kind",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "[1_2]"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_answer.py:python_preview:131ba872",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/answer.py",
+        "line": 3,
+        "expression": "        case [1, 2]:",
+        "owner": "python:src/answer.py::kind"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `kind`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `kind`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: case [1, 2]: (line 3)", "related test tests/test_answer.py:4 test_pair uses strong exact value oracle: assert kind([1, 2]) == True", "missing discriminator val == 'yes': No strong related test row establishes that this edit changes the arm selected by `match val`. Check earlier arms and pin the result for a distinguishing input"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"case [1, 2]:","line":3}
+      ],
+      "evidence": ["owner: kind", "owner_kind: function", "missing_discriminator: val == 'yes'", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_answer.py", "suggested_test_name: test_pair", "suggested_test_node_id: tests/test_answer.py::test_pair", "suggested_verify_command: python -m pytest tests/test_answer.py::test_pair", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_pair)", "test_verify_command: python -m pytest tests/test_answer.py::test_pair (test_pair)", "related_test_relation: syntactic_call (test_pair)", "test_oracle: exact_value strong (test_pair)"],
+      "missing": ["A strong Python oracle reaches `kind`, but static evidence does not place a related test input at the changed predicate boundary `val == 'yes'`. No strong related test row establishes that this edit changes the arm selected by `match val`. Check earlier arms and pin the result for a distinguishing input."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "val == 'yes'",
+            "reason": "No strong related test row establishes that this edit changes the arm selected by `match val`. Check earlier arms and pin the result for a distinguishing input",
+            "flow_sink": {"kind":"unknown","text":"case [1, 2]:","line":3}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "val == 'yes'",
+          "reason": "No strong related test row establishes that this edit changes the arm selected by `match val`. Check earlier arms and pin the result for a distinguishing input",
+          "flow_sink": {"kind":"unknown","text":"case [1, 2]:","line":3}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_pair",
+          "file": "tests/test_answer.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert kind([1, 2]) == True"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_answer.py",
+        "suggested_test_name": "test_pair",
+        "suggested_test_node_id": "tests/test_answer.py::test_pair",
+        "verify_command": "python -m pytest tests/test_answer.py::test_pair",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/answer.py:kind:predicate_boundary:predicate:[1_2]",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "kind",
+        "changed_behavior": "predicate_boundary changed at src/answer.py:3: `case [1, 2]:`",
+        "current_test_evidence": "tests/test_answer.py:4 test_pair currently has oracle_strength=strong, oracle_kind=exact_value: assert kind([1, 2]) == True",
+        "missing_discriminator": "val == 'yes'",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `val == 'yes'`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `val == 'yes'`.",
+        "suggested_location": {
+          "test_file": "tests/test_answer.py",
+          "test_name": "test_pair",
+          "pytest_node_id": "tests/test_answer.py::test_pair"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_answer.py::test_pair",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `val == 'yes'`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `val == 'yes'`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "case",
+      "observed_sink": "assert kind([1, 2]) == True",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/answer.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/answer.py","digest":"sha256:505ea265b72704beb4845ea594c8f94fda21f4e695a2165c05242d4b4bbae3fd"},{"path":"tests/test_answer.py","digest":"sha256:a24f41d729b5e161238be470af6d81927ed0654c2346bb05ce24f4d7d83a2609"}]}
+}

@@ -61,6 +61,8 @@ fn run(shell: &str, parents: &str, overrides: &[(&str, &str)]) -> Result<(i32, S
         .env("EVENT_SHA", MERGE)
         .env("GROUP_BASE_SHA", "")
         .env("PARENTS", parents)
+        .env("EXPECTED_BASE", BASE)
+        .env("EXPECTED_HEAD", HEAD)
         .env("GITHUB_WORKSPACE", &scratch)
         .env("GITHUB_OUTPUT", &output)
         .envs(overrides.iter().copied())

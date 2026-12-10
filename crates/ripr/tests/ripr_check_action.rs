@@ -494,6 +494,25 @@ mod zip_route {
         ])
     }
 
+    /// Whether the `unzip`-backed tar double extracted the symlink entry at
+    /// `path` as a symlink. When it did not, the installer's link refusal was
+    /// never exercised: that is an error under GitHub Actions and a printed
+    /// NOT OBSERVED line elsewhere, never a silent pass.
+    fn symlink_materialized(path: &Path) -> TestResult<bool> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Ok(true);
+        }
+        let why = format!(
+            "this host's unzip did not extract the symlink entry as a symlink ({}), so the installer's link refusal was not exercised",
+            path.display()
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(why.into());
+        }
+        eprintln!("NOT OBSERVED zip symlink refusal: {why}");
+        Ok(false)
+    }
+
     /// Fail-closed: exit 1, nothing extracted, no cargo, no ambient ripr.
     fn assert_rejected(fake: &Fake, run: &Run, label: &str, message: &str) {
         let text = run.text();
@@ -679,23 +698,33 @@ mod zip_route {
         }
 
         // A symlink entry named ripr.exe passes the listing but is not a
-        // regular file once extracted.
+        // regular file once extracted. The link points at a regular file
+        // inside the archive root: the installer refuses any link (`-L`)
+        // whatever its target, and some hosts' `unzip` saves a link that
+        // leads outside the folder as a plain file holding its target, which
+        // would test nothing.
         let link = Fake::new("zip-symlink")?;
+        let exe = good_exe();
         link.serve_verified(
             &zip_asset(),
-            &zip_bytes(&[Entry {
-                name: "ripr.exe",
-                data: b"/bin/sh",
-                mode: 0o120_777,
-            }])?,
+            &zip_bytes(&[
+                file("ripr-real", exe.as_bytes()),
+                Entry {
+                    name: "ripr.exe",
+                    data: b"ripr-real",
+                    mode: 0o120_777,
+                },
+            ])?,
         )?;
         let run = link.run("Windows", "X64")?;
         let text = run.text();
-        assert_eq!(run.output.status.code(), Some(1), "{text}");
-        assert!(
-            text.contains("did not extract a regular file named ripr.exe"),
-            "{text}"
-        );
+        if symlink_materialized(&link.root.join("runner-temp/ripr-bin/ripr.exe"))? {
+            assert_eq!(run.output.status.code(), Some(1), "{text}");
+            assert!(
+                text.contains("did not extract a regular file named ripr.exe"),
+                "{text}"
+            );
+        }
         assert!(link.cargo_calls().is_empty() && !text.contains("AMBIENT"));
         Ok(())
     }
@@ -1515,6 +1544,85 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
         recorded_argv(&work)?,
         "check --root . --mode draft --format human"
     );
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
+    // #17884: a manual run on a feature branch and a merge queue group have
+    // no pull request base and no push; with the default shallow checkout
+    // ripr found no base branch and the step failed with exit 2.
+    for (label, event, git_ref) in [
+        ("manual-branch", "workflow_dispatch", "refs/heads/feature"),
+        (
+            "merge-group",
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-7-0123abc",
+        ),
+        ("review", "pull_request_review", "refs/pull/7/merge"),
+    ] {
+        let root = scratch(label)?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_clone(&root)?;
+        assert!(
+            !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+            "{label}: fixture must start without origin/main"
+        );
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", git_ref),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", ""),
+            ],
+        )?;
+        assert!(run.ok(), "{label}: {}", run.text());
+        assert!(
+            git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+            "{label}: {}",
+            run.text()
+        );
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human --base origin/main",
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
+    // A manual or scheduled run on the default branch has no earlier commit
+    // to compare with; a stray `before` value must not become the base.
+    for event in ["workflow_dispatch", "schedule"] {
+        let root = scratch(&format!("default-{event}"))?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_default_clone(&root)?;
+        let before = origin_rev(&root, "main~2")?;
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", "refs/heads/main"),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", &before),
+            ],
+        )?;
+        assert!(run.ok(), "{event}: {}", run.text());
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human",
+            "{event}"
+        );
+    }
     Ok(())
 }
 

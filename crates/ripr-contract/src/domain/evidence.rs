@@ -347,9 +347,12 @@ impl RelationReason {
             Self::DirectOwnerCall => 0,
             Self::HelperOwnerCall => 1,
             Self::AssertionTargetAffinity => 2,
-            Self::SameTestFile => 3,
+            // The classification checks the owner-named reason before the
+            // same-file reason, so a test that is both must not sort after a
+            // same-file-only test (#5335).
+            Self::OwnerNamedTest => 3,
             Self::SameModule => 4,
-            Self::OwnerNamedTest => 5,
+            Self::SameTestFile => 5,
             Self::ImportPathAffinity => 6,
             // Re-export chain follows: same priority as import-path affinity —
             // the inference is explicit in-source but involves one hop of indirection.
