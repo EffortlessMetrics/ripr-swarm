@@ -1,7 +1,7 @@
 //! Tests for spelling a TypeScript repair shape in the related test's own
 //! assertion style (#17346).
 
-use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert};
+use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
 use super::{respell, style_of_assertion};
 
 #[test]
@@ -70,4 +70,29 @@ fn the_related_assertion_names_its_style() {
     assert_eq!(style_of_assertion("expect(x).not.to.equal(1)"), Some(Chai));
     assert_eq!(style_of_assertion("expect(x).toBe(1)"), Some(Matcher));
     assert_eq!(style_of_assertion("strictEqual(x, 1)"), None);
+}
+
+#[test]
+fn a_node_test_context_assert_is_not_ava() {
+    // #17407: `node:test` names its `TestContext` `t` as well.
+    assert_eq!(
+        style_of_assertion("t.assert.strictEqual(clamp(1), 1)"),
+        Some(NodeTestContext)
+    );
+    assert_eq!(style_of_assertion("t.assert(ok(1))"), Some(NodeTestContext));
+    // AVA's own `t.*` and a `t.assertion`-like name stay AVA.
+    assert_eq!(style_of_assertion("t.is(clamp(1), 1)"), Some(Ava));
+    assert_eq!(style_of_assertion("t.assertSomething(x)"), Some(Ava));
+    assert_eq!(
+        respell("expect(clamp(10)).toBe(expected)", NodeTestContext),
+        "t.assert.strictEqual(clamp(10), expected)"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(RangeError)", NodeTestContext),
+        "t.assert.throws(() => parse(x), RangeError)"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow()", NodeTestContext),
+        "t.assert.throws(() => parse(x))"
+    );
 }
