@@ -56,8 +56,8 @@ Evidence
   - discriminator unknown: JavaScript preview adapter: the related tests hold assertion-like code in a callback the extractor cannot resolve; discriminate unknown (RIPR-SPEC-0246 rule 4)
   - owner: watch
   - probe_fact: ambiguous_fallback
-  - typescript_package_root: 
-  - typescript_workspace_root: 
+  - typescript_package_root: .
+  - typescript_workspace_root: .
   - typescript_framework_hint: jest
   - typescript_test_runner: jest
   - typescript_package_confidence: medium

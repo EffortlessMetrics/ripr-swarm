@@ -56,8 +56,8 @@ Evidence
   - discriminator no: JavaScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
   - owner: watch
   - probe_fact: ambiguous_fallback
-  - typescript_package_root: 
-  - typescript_workspace_root: 
+  - typescript_package_root: .
+  - typescript_workspace_root: .
   - typescript_framework_hint: jest
   - typescript_test_runner: jest
   - typescript_package_confidence: medium
