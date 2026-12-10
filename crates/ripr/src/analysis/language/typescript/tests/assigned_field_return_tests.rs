@@ -100,3 +100,30 @@ fn only_plain_writes_to_a_recorded_parameter_are_read() {
         assert_eq!(read(&source, changed), None, "{changed}");
     }
 }
+
+#[test]
+fn only_an_assertion_consumed_by_the_owner_call_observes_only_the_owner() {
+    use super::assigned_field_return::observes_only_owner_call as only;
+    use super::classifier::ts_mask_literals_and_comments as mask;
+    for observed in [
+        "addItem(cart, 'x')",
+        "addItem(cart, 'x').length",
+        "addItem(cart, `(${n})`) . total",
+        "addItem(cart, [1, (2)])",
+    ] {
+        assert!(only(&mask(observed), "addItem"), "{observed}");
+    }
+    // #17679 review: the assertion reads the written field after the call.
+    for observed in [
+        "addItem(cart, 'x') > 0 && cart.dirty",
+        "addItem(cart, 'x'), cart.dirty",
+        "addItem(cart, 'x').then(() => cart.dirty)",
+        "addItem(cart, 'x')[cart.key]",
+        "addItem(cart, 'x') + 1",
+        "addItemLater(cart)",
+        "addItem(cart",
+        "cart.dirty",
+    ] {
+        assert!(!only(&mask(observed), "addItem"), "{observed}");
+    }
+}

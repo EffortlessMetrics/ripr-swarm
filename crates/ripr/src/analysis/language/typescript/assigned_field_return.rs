@@ -164,6 +164,56 @@ fn parameter_field_write(line_text: &str) -> Option<(&str, Vec<&str>, &str)> {
     Some((root, intermediates, field))
 }
 
+/// Whether the masked observed expression is exactly one call of `owner`,
+/// optionally followed by plain property reads of its result
+/// (`addItem(cart, "x")`, `addItem(cart, "x").length`). Anything after the
+/// call's closing parenthesis other than `.name` reads, such as
+/// `addItem(cart, "x") > 0 && cart.dirty`, reads more than the owner's
+/// return, so it does not count (#17679 review).
+pub(crate) fn observes_only_owner_call(masked: &str, owner: &str) -> bool {
+    let Some(rest) = masked
+        .strip_prefix(owner)
+        .and_then(|rest| rest.strip_prefix('('))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut close = None;
+    for (index, ch) in rest.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 0 => {
+                close = Some(index);
+                break;
+            }
+            ')' | ']' | '}' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return false;
+    };
+    let mut tail = rest[close + 1..].trim();
+    while !tail.is_empty() {
+        let Some(after_dot) = tail.strip_prefix('.') else {
+            return false;
+        };
+        let after_dot = after_dot.trim_start();
+        let name_len = after_dot
+            .char_indices()
+            .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
+            .map_or(after_dot.len(), |(index, _)| index);
+        if name_len == 0 {
+            return false;
+        }
+        tail = after_dot[name_len..].trim_start();
+    }
+    true
+}
+
 /// Whether every strong assertion in the oracle-using related tests observes
 /// a call of the owner itself, and at least one does. A test that reads the
 /// written object (`expect(cart.dirty)`) or anything else keeps the
@@ -187,8 +237,7 @@ pub(crate) fn strong_assertions_observe_only_owner_calls(
             let masked = ts_mask_literals_and_comments(observed);
             let masked = masked.trim_start();
             let masked = masked.strip_prefix("await ").unwrap_or(masked).trim_start();
-            let call = format!("{}(", owner.name);
-            if !masked.starts_with(&call) {
+            if !observes_only_owner_call(masked, &owner.name) {
                 return false;
             }
             seen = true;
