@@ -49,9 +49,10 @@ fn style_of_assertion(text: &str) -> Option<AssertionStyle> {
     let text = text.trim_start();
     if text.starts_with("assert.") || text.starts_with("assert(") {
         Some(AssertionStyle::NodeAssert)
-    } else if text.starts_with("t.assert.") || text.starts_with("t.assert(") {
+    } else if text.starts_with("t.assert.") {
         // #17407: `node:test` passes a `TestContext` named `t` too; its
-        // assertions live under `t.assert`, so this is not AVA.
+        // assertions live under the `t.assert` object, so this is not AVA.
+        // AVA's own `t.assert(value)` is a call and stays AVA below.
         Some(AssertionStyle::NodeTestContext)
     } else if text.starts_with("t.") {
         Some(AssertionStyle::Ava)

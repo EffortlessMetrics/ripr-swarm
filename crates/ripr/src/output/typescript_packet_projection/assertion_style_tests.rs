@@ -79,8 +79,9 @@ fn a_node_test_context_assert_is_not_ava() {
         style_of_assertion("t.assert.strictEqual(clamp(1), 1)"),
         Some(NodeTestContext)
     );
-    assert_eq!(style_of_assertion("t.assert(ok(1))"), Some(NodeTestContext));
-    // AVA's own `t.*` and a `t.assertion`-like name stay AVA.
+    // AVA's callable `t.assert(value)`, its other `t.*` and a
+    // `t.assertion`-like name stay AVA.
+    assert_eq!(style_of_assertion("t.assert(ok(1))"), Some(Ava));
     assert_eq!(style_of_assertion("t.is(clamp(1), 1)"), Some(Ava));
     assert_eq!(style_of_assertion("t.assertSomething(x)"), Some(Ava));
     assert_eq!(
