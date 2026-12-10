@@ -93,7 +93,7 @@ pub(super) fn push_top_seam_json(out: &mut String, entry: &ClassifiedSeam) {
             out.push_str("      \"repair_eligible\": false,\n");
             out.push_str(&format!(
                 "      \"repair_ineligibility\": {{\"reason\": \"{}\", \"missing_evidence\": [{missing}]}}\n",
-                ineligibility.reason
+                ineligibility.reason.as_str()
             ));
         }
     }

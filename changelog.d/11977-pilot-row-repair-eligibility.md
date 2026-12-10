@@ -1,2 +1,2 @@
 <!-- section: Added -->
-- `ripr pilot --format json`: each `top_actionable_seams` row now says whether `ripr agent repair` can start from it (`repair_eligible`) and, when it cannot, why (`repair_ineligibility` with a reason token and the missing evidence), so an agent no longer has to run the repair to learn it is refused (#11977).
+- `ripr pilot --format json`: each `top_actionable_seams` row now says whether pilot offers a `ripr agent repair` start for that gap (`repair_eligible`) and, when it does not, why (`repair_ineligibility` with a reason token and the missing evidence). This is a static reading of the gap, not a promise that the repair begins: uncommitted files or configuration can still make the start refuse (#11977).

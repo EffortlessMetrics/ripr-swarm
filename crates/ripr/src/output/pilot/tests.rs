@@ -2778,8 +2778,12 @@ fn repair_ineligibility_reason_tokens_are_pinned() {
         ]
     );
     assert_eq!(
-        super::commands::NO_EDITABLE_TEST_TARGET,
+        super::commands::PilotRepairIneligibilityReason::NoEditableTestTarget.as_str(),
         "no_editable_test_target"
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::Packet(Reason::RouteNotReady).as_str(),
+        "route_not_ready"
     );
 }
 

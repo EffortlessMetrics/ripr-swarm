@@ -552,8 +552,9 @@ unless stated. Output lists `file:line` in final order. "today" is main
   `pilot_route_preference_does_not_cross_current_change_buckets`, and
   `pilot_route_note_names_no_cause_when_the_crate_has_no_tests`.
 - Added by #11977, `crates/ripr/src/output/pilot/tests.rs`:
-  `pilot_json_rows_state_repair_eligibility_and_the_failing_gate` and
-  `pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command`.
+  `pilot_json_rows_state_repair_eligibility_and_the_failing_gate`,
+  `pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command`
+  and `repair_ineligibility_reason_tokens_are_pinned`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

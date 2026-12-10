@@ -123,26 +123,44 @@ pub(super) fn has_repair_route(entry: &ClassifiedSeam) -> bool {
     repair_ineligibility(entry).is_none()
 }
 
-/// The reason token for a seam that passes the repair-packet flip but whose
-/// recommended test is not a target the edit cage can route.
-pub(super) const NO_EDITABLE_TEST_TARGET: &str = "no_editable_test_target";
+/// The first failing gate behind a withheld repair start (#11977): the
+/// repair-packet flip's typed reason, or a seam that passes the flip but whose
+/// recommended test is not a target the edit cage can route. Typed until the
+/// renderer asks for the token, so every case is handled exhaustively.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PilotRepairIneligibilityReason {
+    Packet(RepairPacketIneligibility),
+    NoEditableTestTarget,
+}
+
+impl PilotRepairIneligibilityReason {
+    /// The stable token `top_actionable_seams[].repair_ineligibility.reason`
+    /// carries (`docs/OUTPUT_SCHEMA.md`).
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Packet(reason) => reason.as_str(),
+            Self::NoEditableTestTarget => "no_editable_test_target",
+        }
+    }
+}
 
 /// Why pilot offers no repair start for a seam (#11977): the first failing
 /// gate and, for a route that is not ready, the evidence the producer still
 /// needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PilotRepairIneligibility {
-    pub(super) reason: &'static str,
+    pub(super) reason: PilotRepairIneligibilityReason,
     pub(super) missing_evidence: Vec<String>,
 }
 
 /// The gate behind [`has_repair_route`], with its reason: `None` when pilot
 /// may offer a repair start for `entry`. The repair-packet flip is asked
 /// first and its typed reason is kept; a seam that passes the flip but has no
-/// edit target the cage can route reads [`NO_EDITABLE_TEST_TARGET`]. This
-/// projects the two shared authorities and decides nothing of its own, so
-/// each `top_actionable_seams` row states the same answer the offered route
-/// and the ranking use.
+/// edit target the cage can route reads
+/// [`PilotRepairIneligibilityReason::NoEditableTestTarget`]. This projects
+/// the two shared authorities and decides nothing of its own, so each
+/// `top_actionable_seams` row states the same answer the offered route and
+/// the ranking use.
 pub(super) fn repair_ineligibility(entry: &ClassifiedSeam) -> Option<PilotRepairIneligibility> {
     let eligibility = repair_packet_eligibility(entry);
     if let Some(reason) = eligibility.ineligibility {
@@ -154,12 +172,12 @@ pub(super) fn repair_ineligibility(entry: &ClassifiedSeam) -> Option<PilotRepair
             Vec::new()
         };
         return Some(PilotRepairIneligibility {
-            reason: reason.as_str(),
+            reason: PilotRepairIneligibilityReason::Packet(reason),
             missing_evidence,
         });
     }
     (!recommended_test_is_repair_edit_target(entry)).then(|| PilotRepairIneligibility {
-        reason: NO_EDITABLE_TEST_TARGET,
+        reason: PilotRepairIneligibilityReason::NoEditableTestTarget,
         missing_evidence: Vec::new(),
     })
 }
