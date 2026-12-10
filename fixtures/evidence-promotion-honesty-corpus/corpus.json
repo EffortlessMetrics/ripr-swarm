@@ -21361,6 +21361,30 @@
       ]
     },
     {
+      "id": "rust_multi_line_err_payload_sibling_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_multi_line_err_payload_sibling_pin",
+      "vector": "a_payload_edit_on_a_multi_line_err_payload_line_is_not_confirmed_by_a_sibling_variant_pin",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
       "id": "rust_nested_use_cfg",
       "language": "rust",
       "tier": "pure",
