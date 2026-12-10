@@ -1476,6 +1476,35 @@ fn helper_import_cycle_keeps_medium() -> Result<(), String> {
 }
 
 #[test]
+fn helper_package_wins_over_module_file_collision() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            (
+                "tests/helpers.py",
+                "# stale module file; pytest loads the package\n",
+            ),
+            (
+                "tests/helpers/__init__.py",
+                "from acme.price import discount\n",
+            ),
+            (
+                "tests/test_price.py",
+                &format!("from tests.helpers import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "medium",
+        "package __init__.py must be followed when it collides with helpers.py"
+    );
+    Ok(())
+}
+
+#[test]
 fn helper_chain_beyond_depth_bound_keeps_medium() -> Result<(), String> {
     let (_guard, root) = materialize(
         "src",

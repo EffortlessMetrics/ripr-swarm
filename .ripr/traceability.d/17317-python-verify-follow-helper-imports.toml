@@ -9,6 +9,7 @@ tests = [
   "crates/ripr/tests/python_src_layout_verify_confidence.rs::nested_helpers_importing_only_through_src_read_high",
   "crates/ripr/tests/python_src_layout_verify_confidence.rs::helper_import_cycle_keeps_medium",
   "crates/ripr/tests/python_src_layout_verify_confidence.rs::helper_chain_beyond_depth_bound_keeps_medium",
+  "crates/ripr/tests/python_src_layout_verify_confidence.rs::helper_package_wins_over_module_file_collision",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/verify_interpreter.rs",

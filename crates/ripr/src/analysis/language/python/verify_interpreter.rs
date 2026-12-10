@@ -415,13 +415,15 @@ fn resolve_local_helper_module(
 ) -> Option<std::path::PathBuf> {
     let rel = module.replace('.', "/");
     for dir in dirs {
-        let py = dir.join(format!("{rel}.py"));
-        if py.is_file() {
-            return Some(py);
-        }
+        // Match Python import machinery: a package directory wins over a sibling
+        // `name.py` when both exist beside the same parent.
         let init = dir.join(&rel).join("__init__.py");
         if init.is_file() {
             return Some(init);
+        }
+        let py = dir.join(format!("{rel}.py"));
+        if py.is_file() {
+            return Some(py);
         }
     }
     None
