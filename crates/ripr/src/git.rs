@@ -1286,17 +1286,17 @@ pub(crate) fn run_git_output_with_deadline_and_limit(
     )
 }
 
+/// Transports fixture setup may use: the local repositories a test builds
+/// and clones. Never used by an analysis call (#17489).
+#[cfg(test)]
+const FIXTURE_GIT_PROTOCOLS: &str = "file";
+
 /// Configuration every isolated fixture invocation carries so a returned
 /// `git` leaves nothing running in the fixture. Since Git 2.47 a `commit`
 /// detaches `git maintenance run --auto`, which holds
 /// `.git/objects/maintenance.lock` after the commit has returned; a test that
 /// walks the tree right after setup can list the lock and lose it before the
 /// read (#9142). The `tests/common` mirror carries the same list.
-/// Transports fixture setup may use: the local repositories a test builds
-/// and clones. Never used by an analysis call (#17489).
-#[cfg(test)]
-const FIXTURE_GIT_PROTOCOLS: &str = "file";
-
 #[cfg(test)]
 const FIXTURE_GIT_NO_BACKGROUND_CONFIG: &[(&str, &str)] =
     &[("maintenance.auto", "false"), ("gc.auto", "0")];
