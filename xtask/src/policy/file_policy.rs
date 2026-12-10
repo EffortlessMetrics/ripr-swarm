@@ -113,7 +113,7 @@ fn capture_past_lock_wait(
 /// their other policy/report consumers can move in a later slice.
 /// Whether `check-file-policy` builds test binaries to enumerate the
 /// test-valued `covered_by` selectors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CoverageEnumeration {
     /// Build and list every applicable selector. Hosted `ci-policy` and the
     /// standalone `cargo xtask check-file-policy` always use this.
@@ -124,11 +124,39 @@ pub(crate) enum CoverageEnumeration {
     /// test target; its row says it was not listed. A selector that does not
     /// resolve is built and listed as usual (#13705).
     EnumerateResolvingLibrarySelectorsInSource,
+    /// Local `precommit` for a change set that cannot reach some workspace
+    /// packages (RIPR-SPEC-0280 Rule 9, #14201). As
+    /// `EnumerateResolvingLibrarySelectorsInSource`, except that a selector
+    /// `cargo test -p <package> ...` naming one of `unreached` is not built or
+    /// listed: no changed path lies in that package or in a file it compiles
+    /// from elsewhere, so its listing equals the merge base's. Its row says it
+    /// was not enumerated, and the run retains no coverage subject.
+    EnumerateReachedPackages { unreached: Vec<String> },
     /// The local `precommit` change set touches no Rust source, manifest,
     /// workspace-wide Rust control file or `policy/` path, so no selector's
     /// listing can differ from the merge base. The selectors are still parsed;
     /// no Cargo build runs and no coverage is claimed (#13705).
     SkipUnaffectedChangeSet,
+}
+
+impl CoverageEnumeration {
+    /// Whether a library unit-test selector that resolves in source is
+    /// accepted without a build (Rule 7).
+    fn resolves_library_selectors_in_source(&self) -> bool {
+        matches!(
+            self,
+            Self::EnumerateResolvingLibrarySelectorsInSource
+                | Self::EnumerateReachedPackages { .. }
+        )
+    }
+
+    /// Packages whose selectors this run leaves unenumerated (Rule 9).
+    fn unreached_packages(&self) -> &[String] {
+        match self {
+            Self::EnumerateReachedPackages { unreached } => unreached,
+            _ => &[],
+        }
+    }
 }
 
 /// Disclosure row published in place of coverage observations when the
@@ -157,16 +185,25 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
     };
     let commands = read_file_policy_test_commands(policy_path);
     let enumerated = if violations.is_empty() {
-        coverage_for(enumeration, commands, |commands| {
+        coverage_for(&enumeration, commands, |commands| {
             let in_source =
                 |command: &str| super::library_selector::resolve_in_source(Path::new("."), command);
-            validate_test_covered_by_recorded(
-                policy_path,
+            let (to_validate, unreached) = partition_unreached_packages(
                 commands,
+                FilePolicyHost::current()?,
+                enumeration.unreached_packages(),
+            );
+            let mut observations = validate_test_covered_by_recorded(
+                policy_path,
+                &to_validate,
                 &mut diagnostics,
-                (enumeration == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource)
+                enumeration
+                    .resolves_library_selectors_in_source()
                     .then_some(&in_source),
-            )
+            )?;
+            observations.extend(unreached);
+            observations.sort_by_key(|row| row.selector.line);
+            Ok(observations)
         })
     } else {
         commands.map(|_| None)
@@ -191,6 +228,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             recommended_fixes: &[
                 "Move implementation or automation logic into Rust/xtask.",
                 "If the file belongs to an approved surface, add an allowlist entry with owner and reason.",
+                "Shorten a repository path that exceeds the Windows checkout length bound; it has no allowlist.",
             ],
             rerun_command: "cargo xtask check-file-policy",
             exception_template: Some(
@@ -252,6 +290,7 @@ fn file_policy_path_violations(allowlist: &[crate::GlobAllow]) -> Result<Vec<Str
             ));
         }
     }
+    violations.extend(super::path_length::repo_path_length_violations()?);
     Ok(violations)
 }
 
@@ -288,6 +327,9 @@ struct TestCoverageObservation {
     selected: Option<Vec<String>>,
     // The tests were read from source, not listed from a built test target.
     resolved_in_source: bool,
+    // Not built or listed: the local change set cannot reach the selector's
+    // package (Rule 9). `selected` is then `None`.
+    package_unreached: bool,
 }
 
 const PACKET_COMMON_COMMAND: &str =
@@ -309,14 +351,15 @@ const PACKET_NATIVE_SUBJECTS: [&str; 2] = [
 /// `enumerate` is the only place a Cargo build can start, and it is not called
 /// when the enumeration is skipped.
 fn coverage_for(
-    enumeration: CoverageEnumeration,
+    enumeration: &CoverageEnumeration,
     commands: Result<Vec<FilePolicyTestCommand>, String>,
     enumerate: impl FnOnce(&[FilePolicyTestCommand]) -> Result<Vec<TestCoverageObservation>, String>,
 ) -> Result<Option<Vec<TestCoverageObservation>>, String> {
     let commands = commands?;
     match enumeration {
         CoverageEnumeration::Enumerate
-        | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource => {
+        | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
+        | CoverageEnumeration::EnumerateReachedPackages { .. } => {
             accept_file_policy_coverage(|| enumerate(&commands)).map(Some)
         }
         CoverageEnumeration::SkipUnaffectedChangeSet => Ok(None),
@@ -326,9 +369,14 @@ fn coverage_for(
 /// Whether a finished run keeps its retained coverage subject. A failed run
 /// never does. Neither does a run that skipped enumeration: the sidecar would
 /// otherwise vouch for coverage this run did not observe. The same holds for
-/// a run with a selector resolved in source instead of listed.
+/// a run with a selector resolved in source instead of listed, or left
+/// unenumerated because the change set cannot reach its package.
 fn retains_coverage_subject(passed: bool, coverage: Option<&[TestCoverageObservation]>) -> bool {
-    passed && coverage.is_some_and(|rows| rows.iter().all(|row| !row.resolved_in_source))
+    passed
+        && coverage.is_some_and(|rows| {
+            rows.iter()
+                .all(|row| !row.resolved_in_source && !row.package_unreached)
+        })
 }
 
 /// Report rows for the coverage disclosure: one per observation, or the
@@ -388,6 +436,11 @@ fn validate_packet_subjects(
     row: &TestCoverageObservation,
     required: &[&str],
 ) -> Result<(), String> {
+    // Rule 9: the listing equals the merge base's, which hosted qualification
+    // enumerated; this run claims nothing for it and retains no subject.
+    if row.package_unreached {
+        return Ok(());
+    }
     let selected = row.selected.as_ref().ok_or_else(|| {
         format!(
             "applicable packet coverage was not enumerated: {}",
@@ -426,6 +479,10 @@ impl TestCoverageObservation {
                 tests.len(),
                 tests.join(", ")
             ),
+            None if self.package_unreached => {
+                "applicable; not_enumerated; package_unreached_by_local_change; not_listed"
+                    .to_string()
+            }
             None => "not_applicable; selected=not_enumerated".to_string(),
         };
         format!(
@@ -476,6 +533,71 @@ fn cargo_child_label(description: &str, args: &[String]) -> String {
     format!("{description}: cargo {}", args.join(" "))
 }
 
+/// The single `-p`/`--package` value of a selector, or `None` for any other
+/// shape (no package, several packages, `--manifest-path`, `--workspace`,
+/// `--all`). Only a selector with exactly one named package can be left out
+/// under Rule 9.
+fn selector_package(command: &str) -> Option<&str> {
+    let mut words = command.split_whitespace();
+    if words.next() != Some("cargo") || words.next() != Some("test") {
+        return None;
+    }
+    let mut package = None;
+    while let Some(word) = words.next() {
+        match word {
+            "--" => break,
+            "-p" | "--package" => {
+                if package.is_some() {
+                    return None;
+                }
+                package = Some(words.next()?);
+            }
+            "--manifest-path" | "--workspace" | "--all" => return None,
+            word if word.starts_with("--package=")
+                || word.starts_with("--manifest-path")
+                || word.starts_with("-p") && word.len() > 2 =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    package
+}
+
+/// Splits the selectors into those to validate as usual and observations for
+/// the applicable ones whose package is in `unreached` (Rule 9). A selector
+/// for another host stays with the usual path, which reports it as
+/// inapplicable without building.
+fn partition_unreached_packages(
+    commands: &[FilePolicyTestCommand],
+    host: FilePolicyHost,
+    unreached: &[String],
+) -> (Vec<FilePolicyTestCommand>, Vec<TestCoverageObservation>) {
+    let mut to_validate = Vec::new();
+    let mut left_out = Vec::new();
+    for selector in commands {
+        let applicable = selector
+            .host
+            .is_none_or(|declared| declared.applies_to(host));
+        let skipped = applicable
+            && selector_package(&selector.command)
+                .is_some_and(|package| unreached.iter().any(|name| name == package));
+        if skipped {
+            left_out.push(TestCoverageObservation {
+                selector: selector.clone(),
+                host,
+                selected: None,
+                resolved_in_source: false,
+                package_unreached: true,
+            });
+        } else {
+            to_validate.push(selector.clone());
+        }
+    }
+    (to_validate, left_out)
+}
+
 /// Resolves one selector command to test names without a build, or `None`
 /// when the selector must be built and listed.
 type SourceResolver<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
@@ -506,6 +628,7 @@ fn partition_resolved_in_source(
                 host,
                 selected: Some(tests),
                 resolved_in_source: true,
+                package_unreached: false,
             }),
             None => to_list.push(selector.clone()),
         }
@@ -1042,6 +1165,7 @@ fn validate_test_covered_by_with(
                 host,
                 selected: None,
                 resolved_in_source: false,
+                package_unreached: false,
             });
             continue;
         }
@@ -1086,6 +1210,7 @@ fn validate_test_covered_by_with(
             host,
             selected: Some(selected),
             resolved_in_source: false,
+            package_unreached: false,
         });
     }
     Ok(observations)
@@ -1115,7 +1240,7 @@ mod tests {
         let commands = || Ok(packet_commands().to_vec());
 
         let mut calls = 0;
-        let skipped = super::coverage_for(SkipUnaffectedChangeSet, commands(), |_| {
+        let skipped = super::coverage_for(&SkipUnaffectedChangeSet, commands(), |_| {
             calls += 1;
             Err("the enumerator must not run".to_string())
         })?;
@@ -1128,7 +1253,7 @@ mod tests {
 
         for mode in [Enumerate, SkipUnaffectedChangeSet] {
             let malformed =
-                super::coverage_for(mode, Err("malformed selector".to_string()), |_| {
+                super::coverage_for(&mode, Err("malformed selector".to_string()), |_| {
                     Err("the enumerator must not run".to_string())
                 });
             if malformed.as_ref().err().map(String::as_str) != Some("malformed selector") {
@@ -1137,7 +1262,7 @@ mod tests {
         }
 
         let mut calls = 0;
-        let enumerated = super::coverage_for(Enumerate, commands(), |_| {
+        let enumerated = super::coverage_for(&Enumerate, commands(), |_| {
             calls += 1;
             packet_observations(super::FilePolicyHost::current()?)
         })?;
@@ -1152,12 +1277,109 @@ mod tests {
         }
         // The acceptance boundary still applies: an enumeration that lost the
         // packet selectors is refused, not accepted as coverage.
-        let refused = super::coverage_for(Enumerate, commands(), |_| Ok(Vec::new()));
+        let refused = super::coverage_for(&Enumerate, commands(), |_| Ok(Vec::new()));
         if !refused
             .as_ref()
             .is_err_and(|error| error.contains("packet coverage selector absent"))
         {
             return Err(format!("empty enumeration was accepted: {refused:?}"));
+        }
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 9 (#14201): a selector naming exactly one
+    /// unreached package is left out of the build, its row cannot be read as a
+    /// listing, the packet check does not demand its subjects, and the run
+    /// retains no coverage subject. Every other shape, a reached package and a
+    /// selector for another host still go to the usual path.
+    #[test]
+    fn selectors_of_unreached_packages_are_not_built_and_never_read_as_listed() -> Result<(), String>
+    {
+        let selector = |line: usize, command: &str, host: Option<crate::FilePolicyHost>| {
+            crate::FilePolicyTestCommand {
+                line,
+                command: command.to_string(),
+                host,
+            }
+        };
+        let commands = [
+            selector(1, "cargo test -p xtask --bin xtask portable_consumer", None),
+            selector(2, "cargo test --package xtask --test policy_all", None),
+            selector(3, "cargo test -p ripr --test mcp_stdio", None),
+            selector(
+                4,
+                "cargo test --manifest-path evals/Cargo.toml --locked",
+                None,
+            ),
+            selector(5, "cargo test -p xtask -p ripr", None),
+            selector(6, "cargo test -pxtask milestone_parity", None),
+            selector(7, "cargo test --package=xtask milestone_parity", None),
+            selector(
+                8,
+                "cargo test -p xtask native_only",
+                Some(crate::FilePolicyHost::Windows),
+            ),
+            selector(9, "cargo test --workspace -p xtask", None),
+        ];
+        let unreached = ["xtask".to_string(), "repo-policy".to_string()];
+        let (to_validate, left_out) = super::partition_unreached_packages(
+            &commands,
+            crate::FilePolicyHost::Linux,
+            &unreached,
+        );
+        let left_lines = left_out
+            .iter()
+            .map(|row| row.selector.line)
+            .collect::<Vec<_>>();
+        if left_lines != [1, 2] {
+            return Err(format!("left out {left_lines:?}, expected lines 1 and 2"));
+        }
+        let validated = to_validate
+            .iter()
+            .map(|selector| selector.line)
+            .collect::<Vec<_>>();
+        if validated != [3, 4, 5, 6, 7, 8, 9] {
+            return Err(format!("validated {validated:?}"));
+        }
+        let (all, none) =
+            super::partition_unreached_packages(&commands, crate::FilePolicyHost::Linux, &[]);
+        if all.len() != commands.len() || !none.is_empty() {
+            return Err("an empty unreached set must leave every selector".to_string());
+        }
+        for row in &left_out {
+            let rendered = row.render();
+            if !rendered.contains("applicable; not_enumerated; package_unreached_by_local_change")
+                || rendered.contains("selected=")
+                || rendered.contains("resolved_in_source=")
+            {
+                return Err(format!("unreached row reads as a listing: {rendered}"));
+            }
+        }
+
+        // The packet's common selector is in an unreached package; the native
+        // one is listed. The packet check accepts that and still checks the
+        // native subjects; the run retains no subject.
+        let host = crate::FilePolicyHost::Linux;
+        let packet = packet_commands();
+        let (native, mut rows) = super::partition_unreached_packages(&packet, host, &unreached);
+        rows.extend(super::validate_test_covered_by_with(
+            "policy.toml",
+            &native,
+            host,
+            |_| Ok((true, packet_listing(true), String::new())),
+        )?);
+        rows.sort_by_key(|row| row.selector.line);
+        super::validate_packet_coverage(&rows)?;
+        if super::retains_coverage_subject(true, Some(&rows)) {
+            return Err("a run with an unreached selector retained a coverage subject".to_string());
+        }
+        // The same rows without the Rule 9 mark must fail the packet check:
+        // the mark, not the missing listing, is what is accepted.
+        for row in &mut rows {
+            row.package_unreached = false;
+        }
+        if super::validate_packet_coverage(&rows).is_ok() {
+            return Err("an unlisted packet selector passed without the Rule 9 mark".to_string());
         }
         Ok(())
     }
