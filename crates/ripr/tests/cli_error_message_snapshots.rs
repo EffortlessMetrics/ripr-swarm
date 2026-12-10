@@ -33,6 +33,17 @@ const CASES: &[Case] = &[
         exit: 2,
         stderr: "ripr: unknown check argument \"--timout\". Did you mean `--timeout`? Run `ripr check --help --all`.\n",
     },
+    // #17342: a synonym from another command names this command's spelling.
+    Case {
+        args: &["pr-ledger", "record", "--pull-request", "7"],
+        exit: 2,
+        stderr: "ripr: unknown pr-ledger record argument \"--pull-request\". This command spells it `--pr-number`. Run `ripr pr-ledger record --help`.\n",
+    },
+    Case {
+        args: &["explain", "--finding", "x"],
+        exit: 2,
+        stderr: "ripr: unknown explain argument \"--finding\". This command spells it `--at`. Run `ripr explain --help`.\n",
+    },
     Case {
         args: &["outcome"],
         exit: 2,

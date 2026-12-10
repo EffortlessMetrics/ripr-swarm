@@ -1193,8 +1193,9 @@ fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
     let refused = [
         // A negation that overflows the parameter's own width panics.
         ("fn f(a: i32) -> i64 { -a as i64 }", i128::from(i32::MIN)),
-        // A literal's type is inferred, and a parenthesized operand may
-        // overflow a narrower type than the fold checks.
+        // A literal's type is inferred, and a parenthesized operand that
+        // overflows its own narrower type panics (#17347 reads the ones
+        // that do not).
         ("fn f(a: u32) -> u8 { 300 as u8 }", 1),
         ("fn f(a: u8) -> u32 { (a + 200) as u32 }", 100),
         // A cast to a width narrower than the result's: arithmetic on the
@@ -1223,6 +1224,112 @@ fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
             "{body} at {argument}"
         );
     }
+}
+
+/// #17347: a parenthesized cast operand folds when it holds only
+/// parameters of one declared width, integer literals and `+ - * / %`:
+/// every value inside it then has that width, and each is held to it.
+#[test]
+fn a_parenthesized_cast_operand_folds_at_its_parameters_width() {
+    let folded = [
+        ("fn f(b: u8) -> u64 { (b - 48) as u64 }", vec![51], 3),
+        ("fn f(b: u8) -> u64 { ((b - 48) % 9) as u64 }", vec![51], 3),
+        ("fn f(b: u8) -> u64 { ((b - 48) % 9) as u64 }", vec![57], 0),
+        ("fn f(b: u8) -> u64 { (b) as u64 + 1 }", vec![7], 8),
+        (
+            "fn f(b: u8) -> u64 { (b / 2 * 3) as u64 * 1000 }",
+            vec![100],
+            150_000,
+        ),
+        // Each group is read at its own parameters' width.
+        (
+            "fn f(a: u8, k: u16) -> u64 { (a + 1) as u64 + (k * 2) as u64 }",
+            vec![254, 300],
+            855,
+        ),
+        (
+            "fn f(a: u8) -> u64 { (a + 1) as u16 as u64 + 70000 }",
+            vec![1],
+            70_002,
+        ),
+        // The operand runs in `i8`; the cast then wraps into `u8`.
+        ("fn f(a: i8) -> u8 { (a - 1) as u8 }", vec![0], 255),
+        ("fn f(a: i8) -> u8 { (-a) as u8 }", vec![1], 255),
+        ("fn f(a: i8) -> i64 { (-128 + a) as i64 }", vec![5], -123),
+        (
+            "fn f(a: u32) -> u8 { (a + 1) as u16 as u8 }",
+            vec![65_835],
+            44,
+        ),
+        (
+            "fn f(a: u8, b: u8) -> u32 { (a * b) as u32 }",
+            vec![15, 17],
+            255,
+        ),
+        // A parameter of another width outside the group does not matter.
+        (
+            "fn f(a: u8, k: u32) -> u32 { (a + 1) as u32 + k }",
+            vec![1, 70_000],
+            70_002,
+        ),
+    ];
+    for (body, arguments, expected) in folded {
+        assert_eq!(
+            fold_function_value(body, &arguments),
+            Some(Value::Int(expected)),
+            "{body} at {arguments:?}"
+        );
+    }
+    let refused = [
+        // An intermediate outside the operand's own width: the real owner
+        // overflows there, whatever the wider result type could hold.
+        ("fn f(b: u8) -> u64 { (b - 48) as u64 }", vec![3]),
+        ("fn f(b: u8) -> u64 { (b + 200) as u64 }", vec![100]),
+        ("fn f(b: u8) -> u64 { (b / 2 * 3) as u64 }", vec![255]),
+        ("fn f(a: u8, b: u8) -> u32 { (a * b) as u32 }", vec![16, 16]),
+        ("fn f(a: i8) -> i64 { (-a) as i64 }", vec![-128]),
+        ("fn f(a: i8) -> i64 { (a / -1) as i64 }", vec![-128]),
+        ("fn f(a: u8) -> u64 { (a / 0) as u64 }", vec![1]),
+        // A literal the operand width cannot hold does not compile there.
+        ("fn f(a: u8) -> u64 { (a + 300) as u64 }", vec![0]),
+        // No parameter names the group's type, or two widths do.
+        ("fn f(a: u8) -> u64 { (2 + 3) as u64 }", vec![0]),
+        ("fn f(a: u8, k: u16) -> u64 { (a + k) as u64 }", vec![1, 2]),
+        // A parameter of no recognized width, a shift, a comparison, a
+        // method or a nested cast inside the group.
+        ("fn f(a: Count) -> u64 { (a + 1) as u64 }", vec![1]),
+        ("fn f(a: usize) -> u64 { (a + 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a << 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a > 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a.min(4) + 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a as u16 + 1) as u64 }", vec![1]),
+        // The cast's target is not the width later results are held to.
+        ("fn f(a: u8) -> u64 { (a + 1) as u16 + 70000 }", vec![1]),
+        ("fn f(a: u8) -> usize { (a + 1) as usize }", vec![1]),
+    ];
+    for (body, arguments) in refused {
+        assert_eq!(
+            fold_function_value(body, &arguments),
+            None,
+            "{body} at {arguments:?}"
+        );
+    }
+}
+
+/// #17347: the both-versions fold reads the parenthesized cast operand, so
+/// asserted inputs at which a change inside it leaves the value alone
+/// withhold credit, and an input at which it differs keeps it.
+#[test]
+fn a_change_inside_a_cast_operand_no_asserted_input_separates_is_invisible() -> Result<(), String> {
+    let owner = "pub fn owner(b: u8) -> u64 {\n    ((b - 48) % 9) as u64\n}";
+    let (before, after) = ("(b - 48) as u64", "((b - 48) % 9) as u64");
+    let agreeing =
+        "#[test]\nfn t() {\n    assert_eq!(owner(51), 3);\n    assert_eq!(owner(55), 7);\n}";
+    let separating =
+        "#[test]\nfn t() {\n    assert_eq!(owner(51), 3);\n    assert_eq!(owner(57), 0);\n}";
+    assert!(invisible(owner, before, after, agreeing)?);
+    assert!(!invisible(owner, before, after, separating)?);
+    Ok(())
 }
 
 /// #14840: the both-versions fold reads a cast and a record parameter's
@@ -1345,5 +1452,63 @@ fn versions_reading_different_record_fields_are_not_compared() -> Result<(), Str
     assert!(!versions_differ_on_small_inputs(&current, &baseline));
     let same = OwnerFold::read("fn owner(p: P) -> i32 { -p.x }").ok_or("same reads")?;
     assert!(versions_differ_on_small_inputs(&same, &baseline));
+    Ok(())
+}
+
+// #17347: an owner that hands its changed payload to another function
+// (`level(n)` to `level(n.min(4))`) is read through the shared call: equal
+// payloads give equal results, so asserted inputs where both payloads agree
+// reach no difference.
+const CALL_WRAPPER: &str = "pub fn level(n: usize) -> Option<usize> {\n    if n <= 5 { Some(n) } else { None }\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    level(n.min(4))\n}";
+
+#[test]
+fn a_shared_call_wrapper_hides_a_clamp_no_asserted_input_reaches() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(3), owner(3));\n}";
+    assert_eq!(
+        invisible_reason(CALL_WRAPPER, "level(n)", "level(n.min(4))", test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shared_call_wrapper_input_past_the_clamp_keeps_the_credit() -> Result<(), String> {
+    // `owner(5)` passes 4 on the change and 5 on the baseline: the payloads
+    // differ, so the peel claims nothing (the wrapper might still map both to
+    // one value, which is why it never grants credit either).
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(4), owner(5));\n}";
+    assert!(!invisible(
+        CALL_WRAPPER,
+        "level(n)",
+        "level(n.min(4))",
+        test
+    )?);
+    Ok(())
+}
+
+#[test]
+fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() -> Result<(), String>
+{
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n}";
+    // A cast may leave the parameters' type, so the payload's width is unknown.
+    let cast = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: u8) -> Option<usize> {\n    level((n as usize).min(4))\n}";
+    assert!(!invisible(
+        cast,
+        "level(n as usize)",
+        "level((n as usize).min(4))",
+        test
+    )?);
+    // Parameters of two types name no single payload type.
+    let mixed = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: usize, _k: u8) -> Option<usize> {\n    level(n.min(4))\n}";
+    let mixed_test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1, 0));\n}";
+    assert!(!invisible(
+        mixed,
+        "level(n)",
+        "level(n.min(4))",
+        mixed_test
+    )?);
+    // A different callee on each side is not one shared wrapper.
+    let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
+    assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
     Ok(())
 }
