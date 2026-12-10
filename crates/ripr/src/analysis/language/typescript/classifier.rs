@@ -3187,26 +3187,10 @@ fn ts_input_class_literal_unreadable(argument: &str, target: &TsInputClassTarget
 /// the key, or an array literal shorter than the position. A spread, a
 /// computed key, an accessor, or a non-literal argument is unreadable.
 fn ts_input_class_slot_absent(argument: &str, target: &TsInputClassTarget) -> bool {
-    // An object literal inherits `Object.prototype`, so a missing own key
-    // with one of its names still reads a non-nullish value.
-    const OBJECT_PROTOTYPE_MEMBERS: [&str; 12] = [
-        "constructor",
-        "hasOwnProperty",
-        "isPrototypeOf",
-        "propertyIsEnumerable",
-        "toLocaleString",
-        "toString",
-        "valueOf",
-        "__proto__",
-        "__defineGetter__",
-        "__defineSetter__",
-        "__lookupGetter__",
-        "__lookupSetter__",
-    ];
     if target
         .field
         .as_deref()
-        .is_some_and(|field| OBJECT_PROTOTYPE_MEMBERS.contains(&field))
+        .is_some_and(|field| super::nullish_chain_guard::OBJECT_PROTOTYPE_MEMBERS.contains(&field))
     {
         return false;
     }

@@ -196,7 +196,8 @@ fn property_value(entries: &[String], prop: &str) -> Value {
     }
 }
 
-const OBJECT_PROTOTYPE_MEMBERS: [&str; 12] = [
+/// An ordinary object can inherit these keys even when the literal omits them.
+pub(super) const OBJECT_PROTOTYPE_MEMBERS: [&str; 12] = [
     "constructor",
     "toString",
     "valueOf",
