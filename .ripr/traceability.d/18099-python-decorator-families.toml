@@ -9,6 +9,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/template_registration/tests.rs::every_identity_method_on_a_template_library_is_transparent",
   "crates/ripr/src/analysis/language/python/template_registration/tests.rs::receiver_not_bound_to_a_django_library_stays_limited",
   "crates/ripr/src/analysis/language/python/template_registration/tests.rs::bare_inclusion_tag_stays_limited",
+  "crates/ripr/src/analysis/language/python/template_registration/tests.rs::call_with_a_non_literal_argument_stays_limited",
+  "crates/ripr/tests/python_decorator_families.rs::filter_called_with_a_function_keeps_the_limit",
   "crates/ripr/src/analysis/language/python/decorator_guidance/tests.rs::exemption_decorators_get_their_own_request_advice",
   "crates/ripr/tests/python_decorator_families.rs::bare_inclusion_tag_keeps_the_limit",
   "crates/ripr/src/analysis/language/python/decorator_guidance/tests.rs::marked_validator_gets_construction_advice",

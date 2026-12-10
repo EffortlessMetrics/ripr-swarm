@@ -37,6 +37,27 @@ fn bare_inclusion_tag_stays_limited() {
 }
 
 #[test]
+fn call_with_a_non_literal_argument_stays_limited() {
+    // `@register.filter(replace)` returns `replace`, so the owner's name binds
+    // `replace(owner)` and a direct call may never run the body.
+    for (decorator, call) in [
+        ("register.filter", "@register.filter(replace)"),
+        ("register.tag", "@register.tag(replace)"),
+        ("register.simple_tag", "@register.simple_tag(replace)"),
+        (
+            "register.filter",
+            "@register.filter(\"x\", filter_func=replace)",
+        ),
+        ("register.filter", "@register.filter(**options)"),
+    ] {
+        let source = FILTERS.replace("@register.filter\n", &format!("{call}\n"));
+        assert!(!registration(decorator, &source), "{call}");
+    }
+    let flags = FILTERS.replace("@register.filter\n", "@register.filter(is_safe=True)\n");
+    assert!(registration("register.filter", &flags));
+}
+
+#[test]
 fn decorator_must_be_on_the_owner_itself() {
     // The method name alone does not count: the owner's own `def` must carry
     // the registration, and the owner name must be bound once.

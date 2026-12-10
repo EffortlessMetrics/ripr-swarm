@@ -77,7 +77,10 @@ pub(super) fn is_template_registration_decorator(
 /// so only its call form (`@register.inclusion_tag("x.html")`) returns the
 /// function; bare `@register.inclusion_tag` passes the function as the file
 /// name and binds the owner's name to Django's inner decorator, which never
-/// runs the body. The other methods return the function in both forms.
+/// runs the body. The other methods return the function in both forms. A
+/// call form counts only when every argument is a literal: Django's methods
+/// also accept the function itself (`register.filter(fn)`), and then return
+/// that function, which wraps the owner (review of #18590).
 fn owner_decorated_in_returning_form(
     body: &[Stmt],
     owner: &str,
@@ -93,7 +96,22 @@ fn owner_decorated_in_returning_form(
     decorators.is_some_and(|decorators| {
         decorators.iter().any(|decorator| {
             let (target, called) = match decorator {
-                Expr::Call(call) => (call.func.as_ref(), true),
+                Expr::Call(call) => {
+                    // A callable argument changes what the call returns:
+                    // `@register.filter(replace)` registers and returns
+                    // `replace`, which then wraps the owner. Only literal
+                    // arguments (names, flags) leave the owner returned.
+                    let literal = |value: &Expr| matches!(value, Expr::Constant(_));
+                    if !call.args.iter().all(literal)
+                        || !call
+                            .keywords
+                            .iter()
+                            .all(|keyword| keyword.arg.is_some() && literal(&keyword.value))
+                    {
+                        return false;
+                    }
+                    (call.func.as_ref(), true)
+                }
                 other => (other, false),
             };
             let named = matches!(target, Expr::Attribute(attribute)

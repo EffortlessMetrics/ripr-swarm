@@ -67,6 +67,10 @@ fn filter_workspace(label: &str, source: &str) -> Result<PathBuf, String> {
         label,
         &[
             ("app/filters.py", source),
+            (
+                "app/wrap.py",
+                "def replace(fn):\n    return lambda days: \"fixed\"\n",
+            ),
             ("tests/test_filters.py", FILTER_TESTS),
             ("change.diff", &diff),
         ],
@@ -124,6 +128,28 @@ fn bare_inclusion_tag_keeps_the_limit() -> Result<(), String> {
     let out = check(&root)?;
     if !out.contains("Static exposure\n  exposed (") {
         return Err(format!("inclusion_tag(...) should be transparent:\n{out}"));
+    }
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn filter_called_with_a_function_keeps_the_limit() -> Result<(), String> {
+    // `@register.filter(replace)` returns `replace`, which then wraps the
+    // owner, so a direct call may never run the body (review of #18590).
+    // The import shares line 1 so the diff's line numbers stay put.
+    let source = FILTERS
+        .replace("@register.filter\n", "@register.filter(replace)\n")
+        .replace(
+            "from django import template\n",
+            "from django import template; from app.wrap import replace\n",
+        );
+    let root = filter_workspace("callable-filter", &source)?;
+    let out = check(&root)?;
+    if !out.contains("Static exposure\n  static_unknown (")
+        || !out.contains("decorator_indirection")
+    {
+        return Err(format!("callable filter argument lifted the limit:\n{out}"));
     }
     let _ = fs::remove_dir_all(&root);
     Ok(())

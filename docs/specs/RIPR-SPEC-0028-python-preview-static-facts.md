@@ -1354,7 +1354,9 @@ values defined in RIPR-SPEC-0026:
   or called, and `register.inclusion_tag(...)` in its call form only (bare
   `@register.inclusion_tag` takes the function as the template name and binds
   Django's inner decorator), are not this limit on a module-level function
-  bound once whose own `def` carries the registration, when `register` is bound once to `template.Library()` from
+  bound once whose own `def` carries the registration with only literal call
+  arguments (a function argument such as `@register.filter(replace)` returns
+  that function, which wraps the owner), when `register` is bound once to `template.Library()` from
   `from django import template` or to `Library()` from
   `from django.template import Library`, because they return the function
   unchanged (#18099). A pydantic validator (`field_validator`,
