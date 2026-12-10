@@ -2612,6 +2612,56 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
 
+## Route Factory and Router Inclusion Amendment (#14144, #14145)
+
+A route client may name the route's application indirectly. Two module-level
+shapes are read, each as a fact of the module that writes it, and tied to a
+route owner's decorator receiver by a workspace pass (`route_apps.rs`):
+
+- A factory: a plain, undecorated, synchronous module-level `def NAME():`
+  with no parameters and no `yield`, whose every `return` is the same name,
+  which the function does not rebind and the module binds exactly once (by
+  assignment, or by `from M import X`). A client built over a no-argument
+  call of that factory (`TestClient(build_app())`, `TestClient(app=build_app())`),
+  in the test body or in the client fixture, is the factory's application
+  when the test or fixture imports the factory from the factory's module
+  under its own symbol and does not rebind the name. A factory that is a
+  fixture parameter, a method, a call with arguments, or a factory whose
+  returned application is not the owner's (another module's `app`) leaves the
+  client unidentified.
+- An inclusion: a module-level statement `APP.include_router(ROUTER)` whose
+  router is a plain name the module binds once and whose application is a
+  name bound once. It identifies a client over `APP`, imported from that
+  module under its own symbol, as the owner's own only when the router is
+  defined in the owner's module by a call that takes no prefix (no `prefix`
+  or `url_prefix` keyword, at most two positional arguments, no `*`/`**`
+  argument), the workspace includes that router exactly once, and no module
+  spells `include_router` anywhere this read does not bind (inside a
+  function or a conditional, over a dotted or computed router, with a
+  computed prefix or a `**` argument, or as a string a `getattr` may read; a
+  `def include_router` is not an inclusion). A literal `prefix="/v1"` moves the
+  route: only a request to `prefix + path` is identified, and a request to
+  the decorator's own path through that application stays unidentified.
+  Other keywords (`tags=`, `dependencies=`) leave the path alone. Nested
+  router-in-router inclusion and Flask's `register_blueprint` are not read.
+
+Either alias only widens identity from unidentified to own; it never
+overrides a rival reading. Route-response credit is unchanged: the
+workspace's `include_router(` marker still withdraws it, so an exact
+response assertion through an included router reads `weakly_exposed`.
+
+Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`,
+`route_apps/tests.rs::a_client_fixture_over_the_factory_is_identified`,
+`route_apps/tests.rs::a_factory_the_reader_cannot_settle_leaves_the_client_unidentified`,
+`route_apps/tests.rs::a_rebound_or_foreign_factory_is_not_identified`,
+`route_apps/tests.rs::a_factory_in_another_module_returning_the_imported_app_is_identified`,
+`route_apps/tests.rs::a_client_over_the_application_that_includes_the_router_is_identified`,
+`route_apps/tests.rs::an_application_that_does_not_include_the_router_earns_no_credit`,
+`route_apps/tests.rs::a_prefixed_inclusion_matches_only_the_prefixed_path`,
+`route_apps/tests.rs::an_inclusion_the_reader_cannot_settle_fails_closed`,
+`route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion` and
+`route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
 ## Metrics
 
 In addition to the cross-language metrics in RIPR-SPEC-0026, the Python

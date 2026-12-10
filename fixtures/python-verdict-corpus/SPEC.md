@@ -95,6 +95,14 @@ this repository's license, one per test library or library feature:
   fixture. Each test only asserts the response is not `None`, so every mutant
   survives and the cases score how the client's application is read, not the
   oracle (run under Python 3.13.16 and pytest 9.1.1).
+- `authored-py-pytest-route-factory-exact` and `authored-py-pytest-route-routers`:
+  the same framework-free registry for #14144 and #14145. In the first, a
+  `client` conftest fixture builds its client over `build_app()`, which returns
+  the route's `app`, and the test asserts the exact response. In the second,
+  routes live on a router that `routeapps/main.py`'s `app` includes at module
+  level, and the tests' client is built over that `app`: one exact assertion
+  (discriminated) and one `is not None` assertion (not discriminated). Run under
+  Python 3.13.18 and pytest 9.1.1.
 - `authored-py-pytest-fixture-patch`: RIPR-SPEC-0238's fixture-substitution
   read, one directory per case so a conftest reaches only its own test. An
   autouse conftest fixture, a requested module fixture and a `setUp`
