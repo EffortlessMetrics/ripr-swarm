@@ -10316,6 +10316,50 @@ pub(crate) fn classify_resolved_owner(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     ast_shape: Option<TypeScriptProbeShape>,
 ) -> Option<Finding> {
+    // #17532: a module mock applies only to its own test file (and setup
+    // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
+    super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
+        classify_resolved_owner_once(
+            file,
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            owners,
+            context,
+            all_tests,
+            sources,
+            workspace_root,
+            reexport_index,
+            alias_map,
+            alias_unavailable,
+            ast_shape.clone(),
+        )
+    })
+}
+
+/// One classification of a changed line under exactly `context`; see
+/// [`classify_resolved_owner`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "13 structurally-distinct context tokens; bundling forces heap allocation; count is stable"
+)]
+fn classify_resolved_owner_once(
+    file: &Path,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    owners: &[TypeScriptOwner],
+    context: &OwnerLineContext<'_>,
+    all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    alias_unavailable: Option<&TsAliasMapLoadGap>,
+    ast_shape: Option<TypeScriptProbeShape>,
+) -> Option<Finding> {
     // RIPR-SPEC-0243 rule 21: a decorated-method reach observes only an edit
     // to the wrapper's pass-through return. Any other line of the decorator
     // keeps the reading it had before the relation existed.
@@ -10808,6 +10852,13 @@ pub(crate) fn classify_resolved_owner(
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, related_candidates, &pin_facts);
     }
+    let named_limitations_from_listed_field = ts_match_object_listed_field_limitation(
+        &probe_shape.family,
+        line_text,
+        old_line_text,
+        related_candidates,
+        &pin_facts,
+    );
     let push_facts = if matches!(probe_shape.family, ProbeFamily::SideEffect) {
         super::push_argument_guard::PushArgumentFacts::read(
             old_line_text,
@@ -12026,6 +12077,7 @@ pub(crate) fn classify_resolved_owner(
         .chain(alias_gap.iter().map(|gap| &gap.limitation))
         .chain(named_limitations_from_spy.iter())
         .chain(named_limitations_from_relative_import.iter())
+        .chain(named_limitations_from_listed_field.iter())
     {
         evidence.extend(named_limit.evidence_lines());
     }

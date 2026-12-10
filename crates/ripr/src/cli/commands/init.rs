@@ -352,6 +352,8 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     let mcp_path = options.mcp.then(|| options.root.join(MCP_CONFIG_FILE_NAME));
     let cursor_mcp_path = (options.mcp && init_agents::wants_cursor(&options.agents))
         .then(|| options.root.join(init_agents::CURSOR_MCP_FILE));
+    let codex_mcp_path = (options.mcp && init_agents::wants_codex(&options.agents))
+        .then(|| options.root.join(super::init_codex_mcp::CODEX_MCP_FILE));
     let agent_paths: Vec<PathBuf> = options
         .agents
         .iter()
@@ -362,6 +364,7 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         .chain(workflow_path.as_ref())
         .chain(mcp_path.as_ref())
         .chain(cursor_mcp_path.as_ref())
+        .chain(codex_mcp_path.as_ref())
         .chain(agent_paths.iter())
     {
         ensure_creatable_parent(path)?;
@@ -432,6 +435,10 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     if let Some(path) = cursor_mcp_path {
         targets.push(plan_mcp_target(path, options.force)?);
     }
+    // Codex reads `.codex/config.toml` in a trusted project (#17573).
+    if let Some(path) = codex_mcp_path {
+        targets.push(super::init_codex_mcp::plan_codex_mcp_target(path)?);
+    }
     // The instructions promise analysis only for languages `ripr check` will
     // run: the config this run writes, else the one it keeps. A config that
     // cannot be read enables nothing here (fail closed: no preview promise).
@@ -456,8 +463,8 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
 }
 
 /// Project-scoped MCP client config that Claude Code reads from the repository
-/// root. Codex keeps its servers in user-global config, which `init` never
-/// writes; the follow-up note prints its command instead.
+/// root. Codex reads its own `.codex/config.toml`, written only with
+/// `--agents codex` (see `init_codex_mcp`).
 const MCP_CONFIG_FILE_NAME: &str = ".mcp.json";
 const MCP_SERVER_NAME: &str = "ripr";
 
@@ -794,8 +801,18 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             } else {
                 " For Cursor add `--agents cursor --mcp`, which also writes `.cursor/mcp.json`."
             };
+            let codex_planned = plan
+                .iter()
+                .any(|target| target.path.ends_with(super::init_codex_mcp::CODEX_MCP_FILE));
+            let codex_hint = if codex_planned {
+                " Codex reads `.codex/config.toml` once you trust the project in Codex.".to_string()
+            } else {
+                format!(
+                    " For Codex add `--agents codex --mcp`, which also writes `.codex/config.toml`, or run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio` for every project."
+                )
+            };
             println!(
-                "Claude Code reads `{MCP_CONFIG_FILE_NAME}` and asks you to approve the project server before its tools appear. For Codex run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio`.{cursor_hint}"
+                "Claude Code reads `{MCP_CONFIG_FILE_NAME}` and asks you to approve the project server before its tools appear.{codex_hint}{cursor_hint}"
             );
         }
         if plan.iter().any(|target| {
@@ -807,10 +824,11 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             if !project_mcp_planned {
                 let claude_mcp = format!("ripr init --mcp{root_flag}");
                 let cursor_mcp = format!("ripr init --agents cursor --mcp{root_flag}");
+                let codex_mcp = format!("ripr init --agents codex --mcp{root_flag}");
                 println!(
-                    "MCP is optional. For Claude Code run `{claude_mcp}`; for Cursor run `{cursor_mcp}`. For Codex run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio`."
+                    "MCP is optional. For Claude Code run `{claude_mcp}`; for Codex run `{codex_mcp}`, or `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio` for every project; for Cursor run `{cursor_mcp}`."
                 );
-                for command in [&claude_mcp, &cursor_mcp] {
+                for command in [&claude_mcp, &codex_mcp, &cursor_mcp] {
                     if let Some(powershell) = output::markdown::powershell_text_variant(command) {
                         println!("(PowerShell) {powershell}");
                     }
