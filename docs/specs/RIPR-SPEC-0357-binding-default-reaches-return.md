@@ -62,7 +62,10 @@ of these hold:
 2. The function's tail expression is exactly one of: `NAME`; `&PATH[..NAME]`
    or `&PATH[NAME..]`; `PATH.get(..NAME)` or `PATH.get_unchecked(..NAME)`
    (also the `NAME..` start form), where `PATH` is an identifier or field path.
-   A single-line `unsafe { ... }` around the tail is read through.
+   A single-line `unsafe { ... }` around the tail is read through. A tuple
+   literal `(A, B, ..)` of two or more elements is a **tuple element** flow
+   when exactly one element is `NAME` and no other element mentions it
+   (#17430).
 3. No statement between the `let` and the tail contains `return`, `break` or
    `?`, and the statement before the tail is terminated (`;`, `{` or `}`), so
    the tail is not the continuation of a longer expression.
@@ -85,6 +88,21 @@ assertion holding both ways is `weakly_exposed`; anything unreadable stays
 (`NAME + 1`, a method, a range bound), a `return`/`break`/`?` before the
 changed `let`, a foreign same-name import of the owner, or a renamed
 binding is not evaluated.
+
+### Tuple-element evaluation (#17430)
+
+A tuple element flow is evaluated the same way, with the owner's return
+compared as a whole tuple. Each other element must be a literal-only
+expression over the parameters, or the initializer of an earlier unique
+single-line `let` directly in the body. A top-level
+`const NAME: &[u8; N] = b"..";` table may be indexed. These flows use an
+extended grammar of the shared evaluator: hex, octal and binary literals,
+byte literals, `|`, `^`, `&`, `>>` below 64, `as` casts that fit the target
+type for every in-scope value, byte-string indexing within bounds, and tuple
+literals. `<<` is not read. The evaluation refuses, and the finding keeps
+its earlier reading, when the diff adds or removes any other line in the
+owner, a block-level `let` rebinds a parameter, or a byte table line changed.
+The base grammar used by the other flows is unchanged.
 
 ### Credit (stage 2, not implemented)
 
@@ -133,6 +151,8 @@ A rebound, shadowed or captured binding never reaches stage 2.
 - Only `unwrap_or` and `unwrap_or_else`; `unwrap_or_default`, `map_or` and
   `match` defaults are not covered.
 - One binding and one function; no flow through helper calls or struct fields.
+- A tuple element flow reads only a literal tuple tail; a struct literal, an
+  array or a nested tuple around the binding is not read.
 - The value evaluator proves `None` only for the receivers it already
   evaluates (`find`, `rfind`, `strip_prefix`-style lookups on literals).
 - The retained row rewrites the combinator (`unwrap_or(D)` to
@@ -165,6 +185,9 @@ A rebound, shadowed or captured binding never reaches stage 2.
   `analysis/language/rust/probes.rs`.
 - Whole-binding evaluation: `analysis/classify/binding_return_flow/tests.rs`
   and corpus case `spec0096-named-binding-used`.
+- Tuple-element evaluation: `crates/ripr/tests/tuple_element_binding_return.rs`,
+  the extended grammar tests in `analysis/classify/const_flow/tests.rs` and the
+  tuple tail tests in `analysis/probes/binding_return/tests.rs`.
 
 ## Implementation Mapping
 
@@ -174,6 +197,9 @@ A rebound, shadowed or captured binding never reaches stage 2.
   `analysis/language/rust/probes.rs` (`attach_changed_binding_return_evidence`).
 - Whole-binding evaluation: `crates/ripr/src/analysis/classify/binding_return_flow.rs`
   (`evaluate_binding_return_flow`), applied from `classifier.rs`.
+- Tuple-element evaluation: `TupleReturn` in
+  `crates/ripr/src/analysis/classify/binding_return_flow.rs` and the extended
+  grammar in `crates/ripr/src/analysis/classify/const_flow/expr.rs`.
 - Stage 2: not implemented (see Credit).
 
 ## Metrics
