@@ -1548,6 +1548,20 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+For a changed `if` or `elif len(sequence) == N` threshold, a single
+`assert owner(*args) == expected` (either operand order) can establish an
+observed boundary (#16974). A direct pytest row must supply exactly one
+list or tuple argument inside the starred list or tuple, and a separate
+literal expected string. The single-parameter function may test the sequence
+directly, copy it with `list(items)`, or build `[str(item) for item in items]`.
+The reader follows empty and exact-length guards to the selected return on
+each side. A literal, index, plain f-string, concatenation or joined slice
+can establish a result. One row whose expectation accepts exactly one side
+is enough, including in a table with unresolved sibling values. Equal results
+or an expectation that rejects both sides provide no witness. When only an
+unresolved starred row or return could distinguish the change, the finding
+records an unsupported-syntax limit.
+
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
 different witness: a strong related call counts only when the old and the new

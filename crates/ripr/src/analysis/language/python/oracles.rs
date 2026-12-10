@@ -240,7 +240,7 @@ fn known_equality_candidate(
 }
 
 /// A dotted name made only of names and attribute accesses.
-fn plain_dotted_name(expr: &Expr) -> Option<String> {
+pub(super) fn plain_dotted_name(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name(name) => Some(name.id.to_string()),
         Expr::Attribute(attribute) => plain_dotted_name(attribute.value.as_ref())

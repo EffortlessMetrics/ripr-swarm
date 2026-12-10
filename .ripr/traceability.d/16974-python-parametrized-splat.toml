@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = ["crates/ripr/src/analysis/language/python/boundary/splat_length.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::parametrized_splat_length_requires_a_discriminating_return",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::parametrized_splat_length_checks_the_result_selected_by_each_guard",
+]
+fixtures = [
+  "fixtures/python_starred_pytest_row_changed_return",
+  "fixtures/python_starred_pytest_row_equal_return",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_starred_pytest_row_changed_return",
+  "fixtures/python_starred_pytest_row_equal_return",
+]
