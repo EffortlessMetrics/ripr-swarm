@@ -3155,7 +3155,7 @@ History options:
                                         default and relative --out / --out-md paths. Defaults to the
                                         current directory, then walks up to the enclosing workspace or
                                         package, or the git top level; `--root .` pins this directory.
-                                        Other input paths (including --history) are read as typed from the current directory; a relative --out-jsonl resolves against the root, and a --history equal to --out-jsonl (a rolling history) is read from that same file.
+                                        Other input paths (including --history) are read as typed from the current directory; a relative --out-jsonl resolves against the root, and a --history spelling the same path as --out-jsonl (a rolling history) is read from that same file.
   --current PATH                        Policy-operations JSON from `ripr policy operations`.
   --history PATH                        Optional policy history JSONL.
   --commit REV                          Optional current snapshot commit identity.
@@ -3264,7 +3264,7 @@ History options:
                                         default and relative --out / --out-md paths. Defaults to the
                                         current directory, then walks up to the enclosing workspace or
                                         package, or the git top level; `--root .` pins this directory.
-                                        Other input paths (including --history) are read as typed from the current directory; a relative --out-jsonl resolves against the root, and a --history equal to --out-jsonl (a rolling history) is read from that same file.
+                                        Other input paths (including --history) are read as typed from the current directory; a relative --out-jsonl resolves against the root, and a --history spelling the same path as --out-jsonl (a rolling history) is read from that same file.
   --current PATH                        Policy-operations JSON from `ripr policy operations`.
   --history PATH                        Optional policy history JSONL.
   --commit REV                          Optional current snapshot commit identity.

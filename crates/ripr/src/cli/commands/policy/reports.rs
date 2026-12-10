@@ -251,6 +251,16 @@ pub(crate) fn policy_operations(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether two typed paths spell the same file, ignoring `.` components, so
+/// `./roll.jsonl` and `roll.jsonl` count as one rolling history (#18181).
+fn same_typed_file(a: &Path, b: &Path) -> bool {
+    a.components()
+        .filter(|part| !matches!(part, std::path::Component::CurDir))
+        .eq(b
+            .components()
+            .filter(|part| !matches!(part, std::path::Component::CurDir)))
+}
+
 pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_history_options(args)?;
     // #18181: the appended JSONL is a file ripr writes, so it is anchored with
@@ -262,7 +272,9 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
     options.root = resolved_root.display().to_string();
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
-    if options.history.is_some() && options.history == options.out_jsonl {
+    if let (Some(history), Some(out_jsonl)) = (&options.history, &options.out_jsonl)
+        && same_typed_file(history, out_jsonl)
+    {
         options.history = options
             .history
             .as_ref()

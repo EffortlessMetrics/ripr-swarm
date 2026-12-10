@@ -878,7 +878,8 @@ fn rolling_policy_history_reads_and_appends_the_same_root_file() -> Result<(), S
         "--current",
         current.as_str(),
         "--history",
-        "roll.jsonl",
+        // A `./` spelling still names the same rolling file.
+        "./roll.jsonl",
         "--out-jsonl",
         "roll.jsonl",
     ];
