@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_result_match_arm_assertion.rs::premise_top_level_assertion_is_exposed",
+  "crates/ripr/tests/owner_result_match_arm_assertion.rs::arm_that_is_the_only_way_to_finish_is_credited",
+  "crates/ripr/tests/owner_result_match_arm_assertion.rs::arm_the_test_may_not_take_stays_unrevealed",
+  "crates/ripr/tests/owner_result_match_arm_assertion.rs::arm_head_that_binds_a_name_never_credits_the_owner_result",
+  "crates/ripr/tests/owner_result_match_arm_assertion.rs::arm_assertion_on_another_value_does_not_credit_the_owner",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]
