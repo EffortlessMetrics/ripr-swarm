@@ -69,9 +69,11 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
     let mut chains: BTreeMap<PathBuf, Vec<(PathBuf, Arc<DirRules>)>> = BTreeMap::new();
     let mut file_reasons: BTreeMap<PathBuf, Option<&'static str>> = BTreeMap::new();
     for test in tests.iter_mut() {
-        let chain = chains.entry(test.file.clone()).or_insert_with(|| {
-            let mut found: Vec<(PathBuf, Arc<DirRules>)> = test
-                .file
+        // pytest applies `python_files` to the module that collects the
+        // test, which an inherited test does not share (#17852).
+        let collected = test.collected_file().to_path_buf();
+        let chain = chains.entry(collected.clone()).or_insert_with(|| {
+            let mut found: Vec<(PathBuf, Arc<DirRules>)> = collected
                 .ancestors()
                 .skip(1)
                 .map(|dir| {
@@ -88,10 +90,10 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
         if chain.is_empty() {
             continue;
         }
-        let file_reason = *file_reasons.entry(test.file.clone()).or_insert_with(|| {
+        let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
-                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&test.file, dir)))
+                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&collected, dir)))
         });
         let reason = file_reason.or_else(|| {
             chain

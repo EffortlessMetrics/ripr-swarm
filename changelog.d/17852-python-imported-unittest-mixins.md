@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: `test*` methods a `unittest.TestCase` subclass inherits from a mixin in a sibling test module (`from . import CacheTestMixin` with the mixin in `tests/__init__.py`) are now read as that class's tests, so the change they exercise is no longer reported as having no test path. The related row points at the method where it is written and its verify command names the subclass's module. Such a test never takes a repair card, so ripr no longer routes the repair to a same-name method on another class instead (#17852, #6650).

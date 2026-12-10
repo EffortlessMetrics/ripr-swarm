@@ -871,6 +871,7 @@ fn classify_change_for_owner_inner<'a>(
                 .iter()
                 .filter(|candidate| candidate.relation.uses_oracle())
                 .find(|candidate| verify_command_for_test(candidate.test).is_some())
+                .filter(|candidate| candidate.test.collected_from.is_none())
                 .and_then(|candidate| {
                     module_constant
                         .weak_reads
