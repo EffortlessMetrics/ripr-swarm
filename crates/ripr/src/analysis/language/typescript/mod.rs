@@ -109,6 +109,7 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod named_object_calls;
 mod push_argument_guard;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -1301,6 +1302,13 @@ impl TypeScriptAdapter {
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.
+        let named_object_sites = named_object_calls::collect(
+            &source_cache,
+            &changed_paths,
+            &reexport_index,
+            alias_map_ref,
+            &options.root,
+        );
         let mut findings: Vec<Finding> = Vec::new();
         // Enum-member findings carry no probe owner, but their id was minted
         // over an `Enum::Member` identity; collision ranking needs it (#10349).
@@ -1701,6 +1709,11 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.named_object_sites = named_object_calls::sites_for(
+                                &named_object_sites,
+                                owner,
+                                &all_tests,
+                            );
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
@@ -1911,6 +1924,8 @@ impl TypeScriptAdapter {
                             alias_map_ref,
                             &cross_module_fan_in_limited,
                         );
+                        context.named_object_sites =
+                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);

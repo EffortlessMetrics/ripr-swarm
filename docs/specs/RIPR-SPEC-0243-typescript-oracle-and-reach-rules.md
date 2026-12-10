@@ -1458,6 +1458,16 @@ named-import reading; its default import is not credited. A type-only
 `export type { Cart as default }` exports no value and marks nothing, for a
 class and for a function owner alike.
 
+For a top-level named `export const options = { onFocus: subscribe }`, a
+Jest-style test can call `options.onFocus` after a named import or assign
+`require('pkg').options.onFocus` to a local and call it. When the export
+resolves to the changed module, this is a possible test path for `subscribe`
+(#17493). In the absence of a stronger relation the finding reads
+`static_unknown` and points to the registration. A literal test title can
+supply a related row with an unknown oracle. An unindexed template title
+supplies the file and line of its source. The check establishes neither
+runtime registration nor whether a callback assertion observes the edit.
+
 Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`
 object holds the top-level function (or `const` arrow function; a `let` or
