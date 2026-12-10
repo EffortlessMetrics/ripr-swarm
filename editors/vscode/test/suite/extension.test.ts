@@ -5587,6 +5587,192 @@ suite('Extension Smoke', () => {
     }
   });
 
+  // The Command Palette runs Copy Context with no target. A changed comparison
+  // is usually two findings on one line (predicate and return_value), and the
+  // `file:line` selector the palette fell back to is refused for such a line,
+  // so the copy failed with "ripr context failed" exactly where a user points.
+  async function withCursorFindings(
+    relativePath: string,
+    cursor: vscode.Position,
+    findings: Array<{ id: string; family: string; range: vscode.Range }>,
+    body: () => Promise<void>
+  ): Promise<void> {
+    const uri = workspaceFileUri(relativePath);
+    const collection = vscode.languages.createDiagnosticCollection('ripr-palette-copy-context');
+    try {
+      await writeWorkspaceFile(relativePath, 'pub fn gate(a: u8, b: u8) -> bool {\n    return a >= b;\n}\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      const editor = await vscode.window.showTextDocument(document);
+      editor.selection = new vscode.Selection(cursor, cursor);
+      collection.set(uri, findings.map((finding) => {
+        const diagnostic = new vscode.Diagnostic(finding.range, `no static path (${finding.family})`, vscode.DiagnosticSeverity.Warning);
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'no_static_path';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = {
+          finding_id: finding.id,
+          probe_id: finding.id,
+          probe_family: finding.family,
+        };
+        return diagnostic;
+      }));
+      await body();
+    } finally {
+      collection.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  }
+
+  const predicateId = 'probe:src_palette.rs:predicate:a3120ca3';
+  const returnId = 'probe:src_palette.rs:return_value:12c954c4';
+  const twoFindings = [
+    { id: predicateId, family: 'predicate', range: new vscode.Range(1, 11, 1, 17) },
+    { id: returnId, family: 'return_value', range: new vscode.Range(1, 4, 1, 18) },
+  ];
+
+  test('copyContext from the palette lets the user pick between two findings on the cursor line', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({
+      lspResult: { finding: 'return_value packet' },
+      quickPick: (items) => items.find((item) => item.description === returnId),
+    });
+    try {
+      await withCursorFindings('src/palette-two.rs', new vscode.Position(1, 0), twoFindings, async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.quickPickItems.length, 1, 'two findings on the line must be offered as a choice');
+        assert.deepStrictEqual(
+          context.quickPickItems[0].map((item) => item.description).sort(),
+          [predicateId, returnId].sort()
+        );
+        const request = context.client.requests.find((entry) => entry.method === 'workspace/executeCommand');
+        assert.ok(request, JSON.stringify(context.client.requests));
+        const sent = (request.params as { arguments: Array<{ finding_id?: string; line?: number }> }).arguments[0];
+        assert.strictEqual(sent.finding_id, returnId);
+        assert.strictEqual(sent.line, 2);
+        assert.strictEqual(context.runRiprCalls.length, 0);
+        assert.deepStrictEqual(JSON.parse(context.clipboardWrites[0]), { finding: 'return_value packet' });
+        assert.deepStrictEqual(context.warningMessages, []);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext from the palette copies the finding under the cursor without asking', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({ lspResult: { finding: 'predicate packet' } });
+    try {
+      // Column 12 is inside the predicate range only.
+      await withCursorFindings('src/palette-under.rs', new vscode.Position(1, 12), [
+        { id: predicateId, family: 'predicate', range: new vscode.Range(1, 11, 1, 17) },
+        { id: returnId, family: 'return_value', range: new vscode.Range(1, 4, 1, 10) },
+      ], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.quickPickItems.length, 0);
+        const request = context.client.requests.find((entry) => entry.method === 'workspace/executeCommand');
+        const sent = (request?.params as { arguments: Array<{ finding_id?: string }> } | undefined)?.arguments[0];
+        assert.strictEqual(sent?.finding_id, predicateId);
+        assert.deepStrictEqual(JSON.parse(context.clipboardWrites[0]), { finding: 'predicate packet' });
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext from the palette copies nothing when the finding choice is dismissed', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({ lspResult: { finding: 'unused' }, cliResult: '{"unused":true}' });
+    try {
+      await withCursorFindings('src/palette-dismiss.rs', new vscode.Position(1, 0), twoFindings, async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.quickPickItems.length, 1);
+        assert.ok(!context.client.requests.some((entry) => entry.method === 'workspace/executeCommand'));
+        assert.strictEqual(context.runRiprCalls.length, 0);
+        assert.deepStrictEqual(context.clipboardWrites, []);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext CLI fallback selects a known finding by id, not by its line', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({
+      lspResult: null,
+      cliResult: '{"fallback":"by-id"}\n',
+      quickPick: (items) => items.find((item) => item.description === predicateId),
+    });
+    try {
+      await withCursorFindings('src/palette-cli.rs', new vscode.Position(1, 0), twoFindings, async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.runRiprCalls.length, 1);
+        const args = context.runRiprCalls[0].args;
+        assert.strictEqual(args[args.indexOf('--at') + 1], predicateId);
+        assert.deepStrictEqual(JSON.parse(context.clipboardWrites[0]), { fallback: 'by-id' });
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  for (const profile of ['actionable', 'full'] as const) {
+    test(`copyContext names a line with several hidden findings instead of a bare failure (${profile})`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const relativePath = `src/palette-hidden-${profile}.rs`;
+      const refusal = `ripr: selector "${relativePath}:2" matched 2 findings; select one explicitly: ${predicateId}, ${returnId}; run \`ripr check --json\` to list available finding ids`;
+      const context = createControllerTestContext({
+        diagnosticProfile: profile,
+        runRiprHandler: () => { throw new Error(refusal); },
+      });
+      try {
+        // No diagnostics: the actionable profile withheld both findings.
+        await withCursorFindings(relativePath, new vscode.Position(1, 0), [], async () => {
+          await context.controller.start();
+          await context.controller.copyContext();
+
+          assert.strictEqual(context.runRiprCalls.length, 1);
+          const args = context.runRiprCalls[0].args;
+          assert.strictEqual(args[args.indexOf('--at') + 1], `${relativePath}:2`);
+          assert.deepStrictEqual(context.clipboardWrites, []);
+          assert.strictEqual(context.warningMessages.length, 1, context.warningMessages.join(' | '));
+          const warning = context.warningMessages[0];
+          assert.ok(warning.startsWith(`${relativePath}:2 has 2 ripr findings`), warning);
+          assert.ok(!warning.includes('ripr context failed'), warning);
+          assert.strictEqual(warning.includes('ripr.diagnosticProfile'), profile === 'actionable', warning);
+          assert.ok(context.outputLines.some((line) => line.includes('matched 2 findings')), context.outputLines.join('\n'));
+        });
+      } finally {
+        await context.dispose();
+      }
+    });
+  }
+
+  test('copyContext keeps the generic failure for a refusal that is not a several-findings line', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const relativePath = 'src/palette-miss.rs';
+    const context = createControllerTestContext({
+      runRiprHandler: () => { throw new Error(`ripr: selector "${relativePath}:2" matched no finding`); },
+    });
+    try {
+      await withCursorFindings(relativePath, new vscode.Position(1, 0), [], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.deepStrictEqual(context.warningMessages, [`ripr context failed for ${relativePath}:2.`]);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('copyContext falls back to CLI when seam LSP returns null', async () => {
     const context = createControllerTestContext({
       lspResult: null,
@@ -6814,6 +7000,8 @@ interface ControllerTestOptions {
   startupError?: Error;
   cliResult?: string;
   runRiprHandler?: (args: string[]) => string | Promise<string>;
+  quickPick?: (items: readonly vscode.QuickPickItem[]) => vscode.QuickPickItem | undefined;
+  warningChoice?: string;
   afterPhaseResult?: string;
   statusAttemptResult?: string;
   attemptStatusBar?: vscode.StatusBarItem;
@@ -7250,6 +7438,7 @@ function createControllerTestContext(options: ControllerTestOptions) {
   const infoMessages: string[] = [];
   const warningMessages: string[] = [];
   const errorMessages: string[] = [];
+  const quickPickItems: Array<readonly vscode.QuickPickItem[]> = [];
   let clientOptions: unknown;
   let experimentalCapabilities: unknown;
   const configResources: Array<vscode.Uri | undefined> = [];
@@ -7274,7 +7463,11 @@ function createControllerTestContext(options: ControllerTestOptions) {
     },
     workspaceRootState: () => configuredWorkspaceRootState,
     workspaceFolders: () => [],
-    showQuickPick: async () => undefined,
+    showQuickPick: async (items) => {
+      const listed = await items;
+      quickPickItems.push(listed);
+      return options.quickPick?.(listed) as never;
+    },
     resolveServer: async () => options.resolveFailure ?? ({
       command: 'ripr',
       source: 'path',
@@ -7335,9 +7528,11 @@ function createControllerTestContext(options: ControllerTestOptions) {
       infoMessages.push(message);
       return undefined;
     },
-    showWarningMessage: async (message) => {
+    showWarningMessage: async (message, ...items) => {
       warningMessages.push(message);
-      return undefined;
+      return options.warningChoice !== undefined && items.includes(options.warningChoice)
+        ? options.warningChoice
+        : undefined;
     },
     showErrorMessage: async (message) => {
       errorMessages.push(message);
@@ -7362,6 +7557,7 @@ function createControllerTestContext(options: ControllerTestOptions) {
     infoMessages,
     warningMessages,
     errorMessages,
+    quickPickItems,
     outputLines,
     clientOptions: () => clientOptions,
     experimentalCapabilities: () => experimentalCapabilities,
