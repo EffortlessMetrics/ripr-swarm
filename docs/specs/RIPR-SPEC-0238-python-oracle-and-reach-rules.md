@@ -2029,7 +2029,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     `s + '  '`). The display must be the whole returned or yielded value
     (optionally under `sorted`, `list`, `tuple`, `set` or `frozenset`); a
     display inside a slice, call, method call or assignment (`[a, b][:1]`,
-    `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of the value. An
+    `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of the value.
+    `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
+    still counts repeats. A permutation counts only when every element runs
+    no code of its own (no call, `await`, `yield`, `:=` or f-string field):
+    with `it = iter([1, 2])`, `[next(it), next(it) * 10]` and its swap
+    produce different values. An
     operand swap (`a - b` to `b - a`), a call-argument or dict-value swap, a
     nested reorder, interior whitespace and an identifier's case are value
     edits, so the wrapper keeps `exposed`; a dict display is never a

@@ -388,3 +388,53 @@ fn a_dict_display_is_never_a_reorder() {
     assert!(!swap.reorder_only && !swap.multiplicity_only);
     assert!(!coarse_with("assert sorted(f(2)) == [2]", swap));
 }
+
+#[test]
+fn assert_count_equal_hides_only_a_reorder() {
+    let reorder = EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    assert!(coarse_with("self.assertCountEqual(f(2), [1, 2])", reorder));
+    assert!(coarse_with("assertCountEqual(f(2), [1, 2])", reorder));
+    // Controls: it counts repeats and sees element values.
+    let repeat = EditShape::of(Some("return [n, n]"), "return [n, n, n]");
+    assert!(!coarse_with("self.assertCountEqual(f(2), [2, 2])", repeat));
+    let value = EditShape::of(Some("return [n, 1]"), "return [n, 2]");
+    assert!(!coarse_with("self.assertCountEqual(f(2), [1, 2])", value));
+    assert!(!coarse_with("self.assertEqual(f(2), [2, 1])", reorder));
+}
+
+#[test]
+fn reordering_elements_that_run_code_is_not_a_reorder() {
+    // With `it = iter([1, 2])`, `[next(it), next(it) * 10]` is `[1, 20]` and
+    // the swapped spelling is `[10, 2]`: `sorted(..)` sees the edit.
+    for (old, new) in [
+        (
+            "return [next(it), next(it) * 10]",
+            "return [next(it) * 10, next(it)]",
+        ),
+        ("return [g(), h()]", "return [h(), g()]"),
+        ("return [(y := y + 1), y]", "return [y, (y := y + 1)]"),
+        ("return [await a, await b]", "return [await b, await a]"),
+        ("return [f'{g()}', 1]", "return [1, f'{g()}']"),
+        ("return [x.pop(), 1]", "return [1, x.pop()]"),
+    ] {
+        let shape = EditShape::of(Some(old), new);
+        assert!(
+            !shape.reorder_only && !shape.multiplicity_only,
+            "{old} -> {new}"
+        );
+        assert!(
+            !coarse_with("assert sorted(f()) == [1, 20]", shape),
+            "{old} -> {new}"
+        );
+    }
+    // Controls: names, literals, arithmetic, grouping, `not (..)`,
+    // subscripts and attribute reads stay reorders.
+    for (old, new) in [
+        ("return [n, 1]", "return [1, n]"),
+        ("return [a.b, (c + 1) * 2]", "return [(c + 1) * 2, a.b]"),
+        ("return [not (a), 'x(y)']", "return ['x(y)', not (a)]"),
+        ("return [x[0], -a]", "return [-a, x[0]]"),
+    ] {
+        assert!(EditShape::of(Some(old), new).reorder_only, "{old} -> {new}");
+    }
+}

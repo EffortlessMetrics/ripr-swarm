@@ -468,6 +468,17 @@ fn display_edit(old: &str, new: &str) -> (bool, bool) {
     if old_display.open != new_display.open || old_display.elements == new_display.elements {
         return (false, false);
     }
+    // Reordering `[next(it), next(it) * 10]` changes which value each
+    // element sees, so the result is not a permutation of the old one. Only
+    // elements that run no code of their own can be moved freely.
+    if !old_display
+        .elements
+        .iter()
+        .chain(&new_display.elements)
+        .all(|element| runs_no_code(element))
+    {
+        return (false, false);
+    }
     let sorted = |elements: &[String]| {
         let mut elements = elements.to_vec();
         elements.sort_unstable();
@@ -482,6 +493,41 @@ fn display_edit(old: &str, new: &str) -> (bool, bool) {
         sorted(&old_display.elements) == sorted(&new_display.elements),
         distinct(&old_display.elements) == distinct(&new_display.elements),
     )
+}
+
+/// Whether evaluating the display element `element` cannot run code of its
+/// own: no call, `await`, `yield` or `:=`. A `{` inside a string literal
+/// fails closed, since an f-string field can call anything.
+fn runs_no_code(element: &str) -> bool {
+    let mut code = String::new();
+    for segment in segments(element) {
+        match segment {
+            Segment::Code(text) => code.push_str(&text),
+            Segment::Literal(text) if text.contains('{') => return false,
+            Segment::Literal(_) => code.push('_'),
+        }
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if code.contains(":=")
+        || code
+            .split(|c: char| !is_word(c))
+            .any(|word| matches!(word, "await" | "yield"))
+    {
+        return false;
+    }
+    !code.char_indices().any(|(at, c)| {
+        let before = code[..at].trim_end();
+        let word = before.rsplit(|ch: char| !is_word(ch)).next().unwrap_or("");
+        c == '('
+            && before
+                .chars()
+                .next_back()
+                .is_some_and(|p| is_word(p) || matches!(p, ')' | ']' | '}'))
+            && !matches!(
+                word,
+                "not" | "and" | "or" | "in" | "is" | "if" | "else" | "lambda"
+            )
+    })
 }
 
 /// `str` methods that fold letter case.
@@ -558,11 +604,17 @@ pub(super) fn owner_call_only_in_coarse_projection(
                         "assertTrue" | "assertFalse"
                     )
                 });
+                // `assertCountEqual` compares its operands as multisets, so it
+                // cannot see an edit that only reorders the result; it still
+                // counts repeats, so a multiplicity edit stays visible.
+                let ignores_order = walk.edit.reorder_only
+                    && expr_full_name(call.func.as_ref())
+                        .is_some_and(|name| name.rsplit('.').next() == Some("assertCountEqual"));
                 for argument in &call.args {
                     if asserts_truth {
                         walk.operands(argument);
                     } else {
-                        walk.visit(argument, false);
+                        walk.visit(argument, ignores_order);
                     }
                 }
                 for keyword in &call.keywords {
