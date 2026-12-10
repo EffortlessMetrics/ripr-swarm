@@ -582,17 +582,20 @@ Run each step as `check` prints it:
 ripr agent repair --gap-id 'gap:<language>:...' --base main --root /path/to/repo --phase before
 ```
 
-`check` prints this line with the real gap ID and your root.
+`check` prints this line with the real gap ID (quoted when it contains shell
+characters) and your root.
 
 1. Edit only the one test file the packet names; production code stays
    unchanged.
 2. **Commit** the test.
    Any other new file in the checkout counts as an edit and ends the attempt
-   without a receipt. The one exception is Vitest's cache under a Git-ignored
+   without a receipt, with two exceptions, so the focused test can run now.
+   Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
+   `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
+   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
    `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), so
-   with `node_modules/` in `.gitignore` you can run the focused Vitest test
-   now. Hold other runners, and anything that writes elsewhere (coverage
-   output, for example), until after `continue`.
+   put `node_modules/` in `.gitignore` first. Hold other JavaScript runners,
+   and anything that writes elsewhere, until after `continue`.
 3. Run the `ripr continue --attempt repair-attempt-...` line the previous command
    printed. It runs the after phase: when the gap reads `exposed` it writes the
    receipt under `target/ripr/reports/`. It compares static evidence only and

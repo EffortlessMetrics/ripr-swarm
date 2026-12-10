@@ -76,8 +76,8 @@ In a new repository the first `git commit` has no `HEAD` yet: with
 tree, so the first commit is analyzed like any other change instead of the hook
 failing with "base HEAD does not resolve". Only that literal base gets this;
 `--base <other>` on an unborn branch still exits 2. The diff guard (2000
-changed Rust lines) applies per file. A commit in which every changed file is
-over it (one large hand-written file, for example) exits 2, because ripr did
+changed Rust lines) applies per file. A commit in which every changed file ripr
+analyzes is over it (one large hand-written file, for example) exits 2, because ripr did
 not analyze it and does not call it clean. When another changed file fits, the
 hook exits 0 with a partial result that names the files it left out. Files
 matching the generated-file conventions (a `src/generated/` directory, a
