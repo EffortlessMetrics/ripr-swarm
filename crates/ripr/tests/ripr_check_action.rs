@@ -1230,6 +1230,10 @@ fn the_cache_is_saved_only_when_ripr_wrote_one() -> TestResult {
         "{save}"
     );
     assert!(save.contains("uses: actions/cache/save@"), "{save}");
+    // macOS find has no GNU `-quit`; an unsupported primary would silently
+    // read as "nothing written" there and never save.
+    let check = run_block(ACTION, "Run ripr check")?;
+    assert!(!check.contains("-quit"), "{check}");
     assert!(
         ACTION.contains("uses: actions/cache/restore@"),
         "restore must not save in a post step"

@@ -259,10 +259,11 @@ runs:
         # a cache entry. Restored entries alone, or a ripr without
         # `RIPR_CACHE_DIR` (0.10.0 and earlier), save nothing. A warm run
         # refreshes only its `.build-use` marker (local retention
-        # bookkeeping), which is not worth a new entry.
+        # bookkeeping), which is not worth a new entry. POSIX `find` primaries
+        # only (nothing GNU-specific), so macOS runners get the same answer.
         cache_written=false
         if [ -n "${RIPR_CACHE_DIR:-}" ] && [ -d "$RIPR_CACHE_DIR" ] \
-          && [ -n "$(find "$RIPR_CACHE_DIR" -type f -newer "$cache_mark" ! -path '*/.build-use/*' -print -quit 2>/dev/null)" ]; then
+          && [ -n "$(find "$RIPR_CACHE_DIR" -type f -newer "$cache_mark" ! -path '*/.build-use/*' -print 2>/dev/null)" ]; then
           cache_written=true
         fi
         [ -z "${GITHUB_OUTPUT:-}" ] || printf 'exit-code=%s\nreport=%s\ncache-written=%s\n' "$status" "$report" "$cache_written" >> "$GITHUB_OUTPUT"
