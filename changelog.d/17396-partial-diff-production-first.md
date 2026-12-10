@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A diff over the partial-selection budget now spends the budget on production files before test files within each language, so a large change whose test paths sort first (`src/__tests__/` before `src/logic/`, `tests/` before `src/`) still analyzes the changed behavior instead of only its tests. The partition identity's selection version is now `partial-diff-v3`. The `rust_partial_diff_budget` basis token is documented as the shared budget name on every partial run (#17396).
