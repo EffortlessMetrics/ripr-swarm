@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0217"
+tests = [
+  "crates/ripr/tests/check_repair_agree.rs::clean_default_branch_consumers_classify_the_changed_probe_once",
+]

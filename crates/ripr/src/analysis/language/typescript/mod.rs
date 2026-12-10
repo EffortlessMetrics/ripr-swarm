@@ -59,6 +59,7 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
 mod boundary_input_tests;
@@ -78,6 +79,7 @@ mod changed_return;
 mod class_entries;
 mod class_heritage;
 mod classifier;
+mod collapsed_ternary_guard;
 mod committed_snapshot;
 mod commonjs_default_class;
 mod commonjs_entries;
@@ -90,6 +92,7 @@ mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
 mod discovery;
+mod dropped_operand_guard;
 mod dropped_term_guard;
 mod enum_member_guard;
 mod error_payload_guard;
@@ -147,15 +150,18 @@ mod match_object_guard;
 mod method_receiver_witness_tests;
 mod method_replacement_guard;
 mod mock_payload_guard;
+mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
+mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
 mod nullish_chain_guard;
 mod object_rows;
+pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
 #[cfg(test)]
@@ -186,6 +192,7 @@ mod probe_shape;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
 mod repo;
@@ -219,6 +226,8 @@ mod boolean_pin_guard;
 mod close_to_guard;
 mod implementation_tables;
 #[cfg(test)]
+mod issue16244_masker_tests;
+#[cfg(test)]
 #[path = "tests/issue7483_masker_tests.rs"]
 mod issue7483_masker_tests;
 #[cfg(test)]
@@ -228,6 +237,7 @@ mod issue7813_alias_member_tests;
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
 mod rethrow_wrapper;
+mod returned_value_witness;
 #[cfg(test)]
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
@@ -255,6 +265,7 @@ pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
     typescript_changed_boundary_is_equality_negation, typescript_changed_boundary_text,
@@ -266,11 +277,13 @@ pub(crate) use call_lexer::inside_block_comment;
 pub(crate) use class_entries::*;
 pub(crate) use classifier::*;
 pub(crate) use close_to_guard::*;
+pub(crate) use collapsed_ternary_guard::*;
 pub(crate) use committed_snapshot::*;
 pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
 pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
+pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
 pub(crate) use error_payload_guard::*;
 pub(crate) use field_update_guard::*;
@@ -293,6 +306,7 @@ pub(crate) use paths::*;
 pub(crate) use probe_shape::*;
 pub(crate) use related_tests::*;
 pub(crate) use returned_state_guard::*;
+pub(crate) use returned_value_witness::*;
 pub(crate) use rounding_mode_guard::*;
 pub(crate) use row_miss::*;
 pub(crate) use spread_override_guard::*;
@@ -770,7 +784,12 @@ impl TypeScriptAdapter {
         // config is resolved for its own importers, so its content joins the
         // cache digest, and a map must exist even with no root config.
         let nested_configs = if options.resolve_tsconfig_paths {
-            tsconfig::nested_configs_fingerprint(&options.root, &workspace_files)
+            // The fingerprint only feeds the persisted-facts digest, so it
+            // reads the configs through the root's identity: `.` and the
+            // absolute spelling of one root must fingerprint alike (#17533).
+            let root_identity =
+                std::fs::canonicalize(&options.root).unwrap_or_else(|_| options.root.clone());
+            tsconfig::nested_configs_fingerprint(&root_identity, &workspace_files)
         } else {
             None
         };
@@ -806,6 +825,7 @@ impl TypeScriptAdapter {
         // Export facts of every cleanly parsed non-test file, kept for the
         // re-export index: the facts cache clears itself at its entry bound,
         // which a large workspace exceeds within this loop.
+        let mut plain_require_locals = std::collections::HashMap::new();
         let mut export_facts_by_file: std::collections::HashMap<PathBuf, ModuleExportFacts> =
             std::collections::HashMap::new();
         let mut pending_fact_stores: Vec<PendingFactStore> = Vec::new();
@@ -1096,6 +1116,9 @@ impl TypeScriptAdapter {
                         sites: Vec::new(),
                     });
                 }
+                if let Some(local) = &facts.export_facts.plain_require_local {
+                    plain_require_locals.insert(relative.clone(), local.clone());
+                }
                 all_tests.extend(tests);
             } else {
                 // #10071/#10044: owners came out of the same single parse as
@@ -1155,6 +1178,14 @@ impl TypeScriptAdapter {
             &mut all_tests,
         );
 
+        let classes = related_tests::ExportedClasses::from_owners(&all_owners);
+        reexport_index.prune_absent_class_imports(
+            &mut all_tests,
+            &plain_require_locals,
+            &classes,
+            &options.root,
+        );
+
         // A named import of `export * as ns from` reads as the namespace import
         // it binds (RIPR-SPEC-0095).
         reexport_index.rewrite_namespace_reexport_imports(
@@ -1167,7 +1198,7 @@ impl TypeScriptAdapter {
         // direct import of the declaring module (#13592 B3).
         reexport_index.rewrite_class_barrel_imports(
             &mut all_tests,
-            &related_tests::ExportedClasses::from_owners(&all_owners),
+            &classes,
             alias_map_ref,
             Some(&options.root),
         );
@@ -1175,6 +1206,14 @@ impl TypeScriptAdapter {
         // A member called on an ES namespace import of a barrel resolves
         // through the same chain a named import follows (#15923).
         reexport_index.record_barrel_namespace_members(
+            &mut all_tests,
+            alias_map_ref,
+            Some(&options.root),
+        );
+
+        // A second binding of an owner's module through a barrel counts for
+        // RIPR-SPEC-0243 rule 5 like one that names the module (#14083 A4).
+        reexport_index.record_barrel_reached_modules(
             &mut all_tests,
             alias_map_ref,
             Some(&options.root),
@@ -1644,6 +1683,7 @@ impl TypeScriptAdapter {
                             owner_plan.owners(),
                             context,
                             &all_tests,
+                            Some(&source_cache),
                             Some(&options.root),
                             &reexport_index,
                             alias_map_ref,
@@ -1682,7 +1722,12 @@ impl TypeScriptAdapter {
                         &finding,
                     )
                     .and_then(|best_test| {
-                        verify_command_for_discovery(&pkg_discovery, &best_test.file)
+                        verify_command_for_test_file(
+                            &pkg_discovery,
+                            &best_test.file,
+                            best_test.line,
+                            &options.root,
+                        )
                     });
                     if let Some(cmd) = inferred_cmd {
                         finding
@@ -1805,6 +1850,7 @@ impl TypeScriptAdapter {
                         std::slice::from_ref(owner),
                         context,
                         &all_tests,
+                        Some(&source_cache),
                         Some(&options.root),
                         &reexport_index,
                         alias_map_ref,

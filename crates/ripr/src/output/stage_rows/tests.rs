@@ -56,6 +56,7 @@ fn finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -141,6 +142,28 @@ fn stage_named_basis_entries_land_on_their_stage_row_only() -> Result<(), String
             .ok_or_else(|| format!("{name} row missing"))?;
         assert!(row.basis.is_empty(), "{name} claimed a finding-level cap");
     }
+    Ok(())
+}
+
+#[test]
+fn heuristic_related_test_only_cap_lands_on_reach_row() -> Result<(), String> {
+    let mut finding = finding();
+    finding.confidence_basis = vec![
+        ConfidenceCap::PreviewStagesNotModeled,
+        ConfidenceCap::SyntaxFirstNoTypeResolution,
+        ConfidenceCap::HeuristicRelatedTestOnly,
+    ];
+    let rows = evidence_stage_rows(&finding);
+    let reach = rows
+        .iter()
+        .find(|row| row.stage == "reach")
+        .ok_or("reach row missing")?;
+    assert_eq!(reach.basis.len(), 1);
+    assert_eq!(reach.basis[0].code, "heuristic_related_test_only");
+    assert_eq!(
+        reach.basis[0].summary,
+        "the related-test link is heuristic only"
+    );
     Ok(())
 }
 

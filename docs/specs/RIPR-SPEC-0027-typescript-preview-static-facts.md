@@ -180,6 +180,9 @@ Test discovery:
   suite is named by the computed-title placeholder `<computed title, line N>`
 - Jest/Vitest `test.each`, `it.each`, and table-driven variants when
   syntactically identifiable
+  - An inline generator function used as a row callback contributes no assertions.
+    Calling it returns an iterator without executing its body. This also applies
+    when the table cannot be resolved to literal rows (#14833).
   - An inline empty literal table (including erased TypeScript wrappers)
     registers no callback and contributes no test or descendant-suite evidence.
     Its dormant callback does not create a partial-extraction warning. Direct
@@ -743,6 +746,17 @@ boundary without changing the guards (#4104 E):
   the before and after check-findings artifacts already state (unchanged, or
   changed from one to the other). With no discriminator in the after artifact
   it appends nothing; the refusal reads as before and no reason is invented.
+- **Strictness flip whose branch returns a compared operand** (#17779): when
+  the only change flips `<` and `<=` (or `>` and `>=`) in a single-line guard
+  `if (left op right) return x;` (or `return left op right ? x : y;`) and `x`
+  is `left` or `right`, the changed input `left == right` reaches a branch
+  whose result equals both operands there. Whether the code after the guard
+  returns something else at that input is not modelled, so the finding names
+  no missing discriminator, emits no repair packet, and its next step asks the
+  reader to check that by hand. A branch that returns any other expression,
+  including one over a compared operand (`lo - 1`), keeps the boundary
+  discriminator. Fixtures: `javascript_boundary_flip_returns_compared_operand`
+  and the control `javascript_boundary_flip_returns_other_value`.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:

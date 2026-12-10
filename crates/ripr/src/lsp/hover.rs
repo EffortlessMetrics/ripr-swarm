@@ -64,6 +64,9 @@ pub(super) enum NoEvidenceState {
     AnalyzedNoScope {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
+        /// The whole disclosure when the saved diff only deleted files
+        /// (#16992): it names the deletion and drops the base retry.
+        deletion_only: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
     Analyzed,
@@ -166,8 +169,13 @@ pub(super) fn hover_response_without_evidence(
         // `empty_scope_hint` carries; only the surface wrapper differs, so a
         // no-scope session never dead-ends in the generic analyzed advice.
         NoEvidenceState::AnalyzedNoScope {
+            deletion_only: Some(disclosure),
+            ..
+        } => format!("**ripr** {disclosure}"),
+        NoEvidenceState::AnalyzedNoScope {
             kind,
             requested_base,
+            deletion_only: None,
         } => {
             let cause = kind.empty_scope_cause_sentence(
                 requested_base.as_deref(),
@@ -899,15 +907,17 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
 fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
+        // #17835: plain words. These lines are read by editor users, so they
+        // say what to do, not which internal state produced the line.
         FixInstructionState::FixSiteReady => {
-            "fix site ready — navigate to the test and inspect the oracle"
+            "test location found — open the related test and check what it asserts"
         }
         FixInstructionState::StaticLimitation => {
-            "static limitation — no bounded repair instruction available"
+            "none — this is a limit of static analysis, so ripr offers no repair step"
         }
-        FixInstructionState::Stale => "stale — refresh analysis before acting",
-        FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
-        FixInstructionState::Unavailable => "unavailable — no producer-owned witness",
+        FixInstructionState::Stale => "out of date — refresh the analysis before acting",
+        FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
+        FixInstructionState::Unavailable => "none — ripr has no evidence to base a fix on",
     }
     .to_string()
 }
@@ -917,18 +927,23 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     lines.push("## Missing check details".to_string());
     lines.push(format!("- kind: `{}`", witness.kind));
     lines.push(format!("- probe family: `{}`", witness.probe_family));
-    lines.push(format!(
-        "- changed expression: `{}`",
-        witness.changed_expression
-    ));
+    // #17414: producers can carry source indentation (a leading tab) into
+    // these fields; an inline code span shows it as stray whitespace.
+    let changed = witness.changed_expression.trim();
+    lines.push(format!("- changed expression: `{changed}`"));
     if let Some(before) = &witness.before {
-        lines.push(format!("- before: `{before}`"));
+        lines.push(format!("- before: `{}`", before.trim()));
     }
     if let Some(condition) = &witness.before_condition {
-        lines.push(format!("- old condition: `{condition}`"));
+        lines.push(format!("- old condition: `{}`", condition.trim()));
     }
     if let Some(after) = &witness.after {
-        lines.push(format!("- after: `{after}`"));
+        // #17414: with no old side to compare against, an `after` that only
+        // repeats the changed expression reads as a second, different fact.
+        let has_old_side = witness.before.is_some() || witness.before_condition.is_some();
+        if has_old_side || after.trim() != changed {
+            lines.push(format!("- after: `{}`", after.trim()));
+        }
     }
     if let Some(expected_sink) = &witness.expected_sink {
         lines.push(format!("- expected sink: `{expected_sink}`"));
@@ -1484,6 +1499,9 @@ fn push_editor_commands(
                 "- repair: no start offered while a dirty file whose name holds a line break is uncommitted"
                     .to_string(),
             ),
+            super::actions::SeamStartStep::Unreadable => lines.push(
+                "- repair: could not validate the prerequisites for the repair start".to_string(),
+            ),
             super::actions::SeamStartStep::Runnable => {
                 lines.push(format!("- repair (start here): `{repair}`"));
             }
@@ -1855,3 +1873,6 @@ mod top_limitation_parity_tests;
 
 #[cfg(test)]
 mod plain_hover_summary_tests;
+
+#[cfg(test)]
+mod witness_change_lines_tests;

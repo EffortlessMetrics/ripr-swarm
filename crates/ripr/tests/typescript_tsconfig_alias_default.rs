@@ -176,6 +176,40 @@ fn paths_without_base_url_do_not_credit_a_same_named_decoy() -> Result<(), Strin
     Ok(())
 }
 
+/// #12760 item 4, barrel half: the test imports a barrel whose re-export
+/// names the owner through a `paths` alias with no `baseUrl`. The alias
+/// decides which same-named module the barrel forwards, so only the module
+/// it actually names is credited.
+#[test]
+fn paths_without_base_url_through_a_barrel_credit_only_the_aliased_owner() -> Result<(), String> {
+    const BARREL_TEST: &str = "import { it, expect } from \"vitest\";\nimport { discountRate } from \"../lib/barrel\";\n\nit(\"pro discount\", () => {\n  expect(discountRate(\"pro\")).toBe(0.1);\n});\n";
+    const DECOY: &str = "export function discountRate(tier: string): number {\n  return tier === \"pro\" ? 0.1 : 0;\n}\n";
+    for (target, label) in [("./src/*", "aliased owner"), ("./other/*", "decoy")] {
+        let subject = Subject::create_with(
+            TYPESCRIPT_ON,
+            "tsconfig.json",
+            &format!("{{\"compilerOptions\":{{\"paths\":{{\"@/*\":[\"{target}\"]}}}}}}"),
+        )?;
+        subject.write(
+            "lib/barrel.ts",
+            "export { discountRate } from \"@/pricing\";\n",
+        )?;
+        subject.write("other/pricing.ts", DECOY)?;
+        subject.write("test/pricing.test.ts", BARREL_TEST)?;
+        let json = subject.json()?;
+        if target == "./src/*" {
+            expect_related(&json, label)?;
+        } else if json.contains("\"classification\": \"exposed\"")
+            || !json.contains("\"classification\": \"no_static_path\"")
+        {
+            return Err(format!(
+                "{label}: the barrel forwards other/, so src/ must not be credited: {json}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `tsc` rejects a non-relative target when no `baseUrl` is set (TS5090).
 /// The key still owns the import, so it stays unresolved and disclosed
 /// instead of being guessed against the config directory.
@@ -237,6 +271,80 @@ fn fallback_array_stops_at_a_first_target_it_cannot_rule_out() -> Result<(), Str
     expect_unresolved(&subject.json()?, "declaration file at the first target")
 }
 
+const SOLUTION_ROOT: &str = "{\"files\":[],\"references\":[{\"path\":\"./tsconfig.app.json\"},{\"path\":\"./tsconfig.node.json\"}]}";
+
+/// The Vite template layout: a solution-style root whose `paths` live in the
+/// `tsconfig.app.json` it references.
+#[test]
+fn solution_style_root_relates_the_test_through_its_referenced_project() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", SOLUTION_ROOT)?;
+    subject.write(
+        "tsconfig.app.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\"]}},\"include\":[\"src\"]}",
+    )?;
+    subject.write(
+        "tsconfig.node.json",
+        "{\"compilerOptions\":{\"strict\":true},\"include\":[\"vite.config.ts\"]}",
+    )?;
+    expect_related(&subject.json()?, "referenced sibling project")
+}
+
+/// Two referenced projects map the same alias to different files. Which one
+/// compiles the test is not modeled, so neither is credited.
+#[test]
+fn referenced_projects_that_disagree_leave_the_alias_unresolved() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", SOLUTION_ROOT)?;
+    subject.write(
+        "tsconfig.app.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\"]}}}",
+    )?;
+    subject.write(
+        "tsconfig.node.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./other/*\"]}}}",
+    )?;
+    subject.write(
+        "other/pricing.ts",
+        "export function discountRate(tier: string): number {\n  return tier === \"pro\" ? 0.1 : 0;\n}\n",
+    )?;
+    expect_unresolved(&subject.json()?, "disagreeing referenced projects")
+}
+
+/// A referenced project with no key for the alias but a `baseUrl` resolves
+/// the bare specifier under that anchor first. Once a file sits there, the
+/// sibling's alias is no longer the only answer and the test is not credited.
+#[test]
+fn referenced_project_base_url_target_leaves_the_alias_unresolved() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", SOLUTION_ROOT)?;
+    subject.write(
+        "tsconfig.app.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\"]}},\"include\":[\"src\"]}",
+    )?;
+    subject.write(
+        "tsconfig.node.json",
+        "{\"compilerOptions\":{\"baseUrl\":\"./tools\"},\"include\":[\"tools\"]}",
+    )?;
+    expect_related(&subject.json()?, "nothing under the sibling baseUrl")?;
+    subject.write(
+        "tools/@/pricing.ts",
+        "export function discountRate(tier: string): number {\n  return tier === \"pro\" ? 0.1 : 0;\n}\n",
+    )?;
+    expect_unresolved(
+        &subject.json()?,
+        "a same-named file under the sibling baseUrl",
+    )
+}
+
+/// A reference this reader cannot open is a project it cannot rule out.
+#[test]
+fn unreadable_reference_leaves_the_alias_unresolved() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", SOLUTION_ROOT)?;
+    subject.write(
+        "tsconfig.app.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\"]}}}",
+    )?;
+    expect_unresolved(&subject.json()?, "missing tsconfig.node.json")
+}
+
 /// The workspace index never lists a generated file, yet one appearing at
 /// the first target changes what the barrel's aliased re-export names. A
 /// second run over the unchanged barrel and config must read the tree as a
@@ -279,4 +387,35 @@ fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<()
     std::fs::remove_file(subject.0.join("generated/pricing.generated.ts"))
         .map_err(|e| e.to_string())?;
     expect_related(&subject.json()?, "first target gone again")
+}
+
+/// #18068: a nested `test/tsconfig.json` whose template climbs to a sibling
+/// directory (`../src/*`, the radashi layout) resolves as `tsc` resolves it,
+/// while a template that climbs above the workspace root stays unresolved.
+#[test]
+fn nested_config_template_with_parent_segment_relates_the_test() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", "{}")?;
+    subject.write(
+        "test/tsconfig.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../src/*\"]}}}",
+    )?;
+    let json = subject.json()?;
+    if !json.contains("\"classification\": \"exposed\"") || !json.contains("test/pricing.test.ts") {
+        return Err(format!(
+            "`../src/*` from test/ must relate the test: {json}"
+        ));
+    }
+
+    let escaping = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", "{}")?;
+    escaping.write(
+        "test/tsconfig.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../../src/*\"]}}}",
+    )?;
+    let json = escaping.json()?;
+    if !json.contains("\"classification\": \"no_static_path\"") {
+        return Err(format!(
+            "a template above the root must stay unresolved: {json}"
+        ));
+    }
+    Ok(())
 }

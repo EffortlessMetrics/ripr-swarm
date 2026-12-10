@@ -163,6 +163,59 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
     Ok(())
 }
 
+/// A repair start classifies the same seams as the ordinary walk but does not
+/// derive the compact family only the badge and summary renderers read.
+#[test]
+fn repair_inventory_skips_the_compact_family_the_ordinary_walk_publishes() -> Result<(), String> {
+    let _seam_limit_mutators = crate::analysis::hold_seam_limit_mutators();
+    if std::env::var_os(crate::analysis::REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
+        return Ok(());
+    }
+    let config = crate::config::RiprConfig::default();
+    let mut classified = Vec::new();
+    let mut published = Vec::new();
+    for repair in [false, true] {
+        let root = make_tempdir(if repair {
+            "compact-skip-repair"
+        } else {
+            "compact-skip-plain"
+        })?;
+        write_fixture_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = 'shop'\nversion = '0.1.0'\n",
+        )?;
+        write_fixture_file(
+            &root.join("src/lib.rs"),
+            "pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }\n",
+        )?;
+        let report = if repair {
+            crate::analysis::inventory_repair_seams_report(&root, &config, 20_000)?
+        } else {
+            crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?
+        };
+        classified.push(
+            report
+                .classified
+                .iter()
+                .map(|entry| (entry.seam.id().as_str().to_string(), entry.class))
+                .collect::<Vec<_>>(),
+        );
+        published.push(list_compact_family_entries(&root)?.len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    assert!(!classified[0].is_empty(), "fixture must classify a seam");
+    assert_eq!(
+        classified[0], classified[1],
+        "repair must classify identically"
+    );
+    assert_eq!(
+        published,
+        vec![1, 0],
+        "only the ordinary walk publishes compact"
+    );
+    Ok(())
+}
+
 #[test]
 fn refusal_document_keeps_the_format_contract_with_zeroed_metrics() -> Result<(), String> {
     // #7332: a refused repo-exposure run parses as repo-exposure-json —

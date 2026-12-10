@@ -42,7 +42,7 @@ Weakness
   - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
 
 Stop reasons:
-  - the changed line is a compile-time assertion, so a violating edit fails to build instead of failing a test (compile_time_invariant)
+  - the change involves a possible compile-time assertion, and a violation can prevent builds that evaluate it (compile_time_invariant)
     Next: Check the compile-time assertion by building with the target, features and cfg that include it (a gated assertion is not compiled otherwise); no test run observes it, so do not add a test for it.
   - the changed expression contains a macro call whose expansion ripr does not see (proc_macro_opaque)
     Next: Call the changed owner directly from a test, outside the macro, and assert on its result.
@@ -83,7 +83,7 @@ Weakness
   - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
 
 Stop reasons:
-  - the changed line is a compile-time assertion, so a violating edit fails to build instead of failing a test (compile_time_invariant)
+  - the change involves a possible compile-time assertion, and a violation can prevent builds that evaluate it (compile_time_invariant)
     Next: Check the compile-time assertion by building with the target, features and cfg that include it (a gated assertion is not compiled otherwise); no test run observes it, so do not add a test for it.
 
 Next step

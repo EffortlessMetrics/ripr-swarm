@@ -1,6 +1,6 @@
 use super::*;
 
-fn snapshot_with_head(head: Option<&str>) -> String {
+fn snapshot_with_head(head: Option<&str>) -> Value {
     match head {
         Some(head) => serde_json::json!({
             "schema_version": "0.3",
@@ -9,12 +9,17 @@ fn snapshot_with_head(head: Option<&str>) -> String {
         // The shape `ripr pilot` writes: no artifact identity at all.
         None => serde_json::json!({ "schema_version": "0.3" }),
     }
-    .to_string()
 }
 
-/// The disclosure must follow the artifacts. The three arms are the whole
-/// value domain, and the negative that matters is that no arm keeps the
-/// pre-#3963 claim that the artifacts carry no head when they do.
+fn head_provenance_disclosure(before: &Value, after: &Value) -> String {
+    OutcomeHeadIdentity {
+        before: ReportedHead::read(before),
+        after: ReportedHead::read(after),
+    }
+    .disclosure()
+}
+
+/// Two legacy repo-exposure artifacts naming the same commit still agree.
 #[test]
 fn head_disclosure_reports_matching_heads_instead_of_claiming_none_exist() {
     let head = "2bd22c0b0718157870e2e78c9a70b9da1c9c1b21";
@@ -63,7 +68,7 @@ fn head_disclosure_keeps_the_warning_when_either_side_has_no_head() {
         let line =
             head_provenance_disclosure(&snapshot_with_head(before), &snapshot_with_head(after));
         assert!(
-            line.contains("does not carry a head SHA"),
+            line.contains("does not carry a repository head"),
             "a missing head must keep the warning ({before:?}, {after:?}): {line}"
         );
     }
@@ -75,11 +80,11 @@ fn head_disclosure_keeps_the_warning_when_either_side_has_no_head() {
 ///
 /// The cases beyond today's `"unavailable"` are the point: the reader asks
 /// the producer's `is_full_sha` rather than matching that one spelling, so
-/// a renamed sentinel, a short SHA, or a non-hex value is still an absent
-/// head. A reader coupled to the string would pass every line below the
+/// a renamed sentinel, a short SHA, or a non-hex value is still unusable
+/// as a head. A reader coupled to the string would pass every line below the
 /// first.
 #[test]
-fn head_disclosure_treats_a_placeholder_as_no_head() {
+fn head_disclosure_reports_malformed_head_fields() {
     for placeholder in [
         "unavailable",
         "not_available",
@@ -93,9 +98,8 @@ fn head_disclosure_treats_a_placeholder_as_no_head() {
             &snapshot_with_head(Some(placeholder)),
         );
         assert!(
-            line.contains("does not carry a head SHA")
-                && !line.contains(&format!("head {placeholder}")),
-            "{placeholder:?} is not a Git object name and must read as an absent head: {line}"
+            line.contains("malformed repository head") && !line.contains(placeholder),
+            "{placeholder:?} is not a Git object name and must be disclosed as malformed: {line}"
         );
     }
 }
@@ -150,6 +154,87 @@ fn targeted_test_outcome_report_buckets_seam_movement() -> Result<(), String> {
     assert_eq!(report.removed.len(), 1);
     assert_eq!(report.before_counts.get("weakly_gripped"), Some(&2));
     assert_eq!(report.after_counts.get("strongly_gripped"), Some(&2));
+    Ok(())
+}
+
+/// #17342: a repo-wide snapshot pair with no movement printed one bullet per
+/// spot (533 on semver, 91 KB). Past the listing limit the markdown collapses
+/// quiet unchanged spots to a count per reason and points at the JSON, which
+/// still lists every spot; a spot whose evidence moved stays listed.
+#[test]
+fn targeted_test_outcome_markdown_collapses_many_quiet_unchanged_spots() -> Result<(), String> {
+    let quiet_ids: Vec<String> = (0..12).map(|i| format!("seam-quiet-{i:02}")).collect();
+    let mut before: Vec<_> = quiet_ids
+        .iter()
+        .map(|id| targeted_static_seam(id, "weakly_gripped"))
+        .collect();
+    let mut after: Vec<_> = quiet_ids
+        .iter()
+        .map(|id| targeted_static_seam(id, "weakly_gripped"))
+        .collect();
+    before.push(targeted_static_seam("seam-evidence", "weakly_gripped"));
+    let mut after_evidence = targeted_static_seam("seam-evidence", "weakly_gripped");
+    after_evidence.observed_values = vec!["100".to_string()];
+    after.push(after_evidence);
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+    )?;
+    assert_eq!(report.unchanged.len(), 13);
+
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(markdown.contains("| unchanged | 13 |"), "{markdown}");
+    for id in &quiet_ids {
+        assert!(
+            !markdown.contains(id.as_str()),
+            "{id} must collapse: {markdown}"
+        );
+    }
+    assert!(
+        markdown.contains("- 12 spots: grip class and"),
+        "the collapsed count must carry its reason: {markdown}"
+    );
+    assert!(
+        markdown.contains(
+            "12 unchanged spots are not listed one by one; rerun with `--format json` to list every spot."
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("`seam-evidence`") && markdown.contains("new observed value: 100"),
+        "an unchanged spot whose evidence moved stays listed: {markdown}"
+    );
+
+    let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| format!("targeted-test outcome JSON should parse: {err}"))?;
+    let listed = json["unchanged"].as_array().map_or(0, Vec::len);
+    assert_eq!(listed, 13, "the JSON keeps every unchanged spot");
+
+    // At the limit the spots are still listed one by one.
+    let at_limit: Vec<_> = before
+        .iter()
+        .take(markdown::UNCHANGED_LISTED_LIMIT)
+        .cloned()
+        .collect();
+    let small = build_targeted_test_outcome_report(
+        &at_limit,
+        &at_limit,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+    )?;
+    let small_markdown = render_targeted_test_outcome_md(&small);
+    assert!(
+        small_markdown.contains("`seam-quiet-00`"),
+        "{small_markdown}"
+    );
+    assert!(
+        !small_markdown.contains("not listed one by one"),
+        "{small_markdown}"
+    );
     Ok(())
 }
 
@@ -2198,13 +2283,14 @@ fn test_agent_verify_binding() -> AgentVerifyArtifactBinding {
 // and the cross-head mismatch as typed fields ---
 
 fn snapshot_json_with_head(head: Option<&str>) -> String {
-    let head_field = match head {
-        Some(head) => format!(r#""head": "{head}""#),
-        None => r#""head": "unavailable""#.to_string(),
-    };
-    format!(
-        r#"{{ "schema_version": "0.2", "artifact": {{ "repository": {{ "root": "/w", {head_field} }} }}, "seams": [{{ "seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped" }}] }}"#
-    )
+    let mut snapshot = serde_json::json!({
+        "schema_version": "0.2",
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped"}]
+    });
+    if let Some(head) = head {
+        snapshot["artifact"] = serde_json::json!({"repository": {"root": "/w", "head": head}});
+    }
+    snapshot.to_string()
 }
 
 /// A cross-head pair (two different repositories or a stale checkout) must

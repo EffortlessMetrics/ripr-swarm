@@ -69,9 +69,11 @@ use super::PythonOwner;
 use super::effect_alignment::self_attribute_mutation;
 use super::module_constants::mentions_identifier;
 use super::related_tests::PythonRelatedCandidate;
+use super::static_limits::PythonStaticLimit;
 use super::static_limits::is_simple_python_identifier;
 use super::{PythonImport, PythonTest};
-use crate::domain::OwnerKind;
+use crate::domain::{OwnerKind, StaticLimitKind};
+use std::collections::BTreeSet;
 
 /// Why a recorded-container edit is not discriminated.
 pub(super) struct SelfContainerGap {
@@ -79,6 +81,11 @@ pub(super) struct SelfContainerGap {
     pub(super) reason: String,
     /// The assertion to add, as one sentence.
     pub(super) advice: String,
+}
+
+pub(super) enum ContainerObservation {
+    Gap(SelfContainerGap),
+    Limited(PythonStaticLimit),
 }
 
 /// Fresh empty collections: a seed no caller can alias.
@@ -118,7 +125,7 @@ pub(super) fn python_self_container_reader_gap(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
-) -> Option<SelfContainerGap> {
+) -> Option<ContainerObservation> {
     let new_line = changed_record.text.trim();
     let old_line = changed_record.old_text?.trim();
     let line = changed_record.line;
@@ -205,7 +212,12 @@ pub(super) fn python_self_container_reader_gap(
             function.start_line > class.start_line && function.end_line <= class.end_line
         })
     };
+    let spelled = recorded.spelled();
+    let appends_to_private = !recorded.wide()
+        && mutator_of(new_line, &spelled) == Some("append")
+        && mutator_of(old_line, &spelled) == Some("append");
     let mut seeded = false;
+    let mut has_seeded_prefix = false;
     let mut readers = std::collections::BTreeSet::new();
     for (index, text) in lines.iter().enumerate() {
         if index == changed || !mentions_identifier(text, name) {
@@ -230,10 +242,16 @@ pub(super) fn python_self_container_reader_gap(
         if matches!(recorded, Recorded::SelfAttr(_))
             && function.name == "__init__"
             && in_class(function)
-            && is_fresh_seed(text, &recorded.spelled())
         {
-            seeded = true;
-            continue;
+            let seeded_prefix = appends_to_private && has_single_integer_seed(text, &spelled);
+            if seeded_prefix || is_fresh_seed(text, &spelled) {
+                if seeded && (has_seeded_prefix || seeded_prefix) {
+                    return None;
+                }
+                has_seeded_prefix |= seeded_prefix;
+                seeded = true;
+                continue;
+            }
         }
         if is_dunder(&function.name) {
             return None;
@@ -376,7 +394,6 @@ pub(super) fn python_self_container_reader_gap(
             return None;
         }
     }
-    let spelled = recorded.spelled();
     // A reader observes the recorded values when its body names the
     // container outside a direct `len(container)` projection, or when it
     // calls a reader that does. Every other reader observes only the size.
@@ -422,6 +439,31 @@ pub(super) fn python_self_container_reader_gap(
         == mutator_of(old_line, &spelled);
     let size_only_is_sound =
         cardinality_preserving && !size_only.is_empty() && builtin_len_is_unshadowed(owner_source);
+    // When the only name a test uses is a plain reader returning a list
+    // projection, inspect whether it consumes the return or discards it.
+    // A discarded call could still raise or have effects through dispatch.
+    let mut projections = BTreeSet::new();
+    if !recorded.wide() && cardinality_preserving {
+        let last = format!("return {spelled}[-1:]");
+        let copy = format!("return {spelled}[:]");
+        for reader in &value_readers {
+            if functions.iter().filter(|f| f.name == *reader).all(|f| {
+                let mut statements = body(f)
+                    .map(|line| line.trim())
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'));
+                in_class(f)
+                    && f.decorators.is_empty()
+                    && statements
+                        .next()
+                        .is_some_and(|line| line == last || line == copy)
+                    && statements.next().is_none()
+            }) {
+                projections.insert(*reader);
+            }
+        }
+    }
+    let mut discarded = false;
+    let mut prefix_pin = false;
     let mut size_only_mentioned: Vec<&str> = Vec::new();
     let mut eligible = related_candidates
         .iter()
@@ -430,11 +472,10 @@ pub(super) fn python_self_container_reader_gap(
     eligible.peek()?;
     for candidate in eligible {
         let test = candidate.test;
-        let observed = if recorded.wide() {
-            std::borrow::Cow::Borrowed(test.body_text.as_str())
-        } else {
-            body_without_assert_messages(test)
-        };
+        let evidence = reader_evidence(test, &projections, has_seeded_prefix.then_some(name));
+        let observed = evidence.body;
+        discarded |= evidence.discarded_call;
+        prefix_pin |= evidence.first_element;
         if !test.fixtures.is_empty()
             || !test.setup_receivers.is_empty()
             || !test.value_helpers.is_empty()
@@ -461,6 +502,28 @@ pub(super) fn python_self_container_reader_gap(
             }
             size_only_mentioned.extend(mentioned);
         }
+    }
+    if has_seeded_prefix {
+        // A nonempty seed only participates in the bounded first-element
+        // check. Other tests of seeded containers retain their prior result.
+        return prefix_pin.then(|| ContainerObservation::Limited(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: "static_limit unsupported_syntax: first element of pre-seeded recorded list"
+                .into(),
+            missing: format!(
+                "A related test compares the first element of `{spelled}` to an integer. The list starts with an element, and static analysis cannot establish that the appended value reaches index zero."
+            ),
+        }));
+    }
+    if discarded {
+        return Some(ContainerObservation::Limited(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: "static_limit unsupported_syntax: discarded recorded-value reader result"
+                .into(),
+            missing: format!(
+                "A related test calls a reader of `{spelled}` and discards its return. Static analysis cannot establish that an exception or other effect of that call distinguishes the changed recorded value."
+            ),
+        }));
     }
     let read_by = if readers.is_empty() {
         "nothing in this file reads it".to_string()
@@ -490,40 +553,120 @@ pub(super) fn python_self_container_reader_gap(
             owner.name
         )
     };
-    Some(SelfContainerGap {
+    Some(ContainerObservation::Gap(SelfContainerGap {
         discriminator: format!("the values `{}` records in `{spelled}`", owner.name),
         reason,
         advice: format!(
             "After calling `{}`, assert the values `{spelled}` holds, not only its size.",
             owner.name
         ),
-    })
+    }))
 }
 
-/// A passing bare assert never evaluates its message. Only omit messages of
-/// direct statements in a plain test: inside an exception handler or context
-/// manager, the exception and its message may themselves be the oracle.
-fn body_without_assert_messages(test: &PythonTest) -> std::borrow::Cow<'_, str> {
-    use rustpython_parser::ast::{Ranged, Stmt};
+#[derive(Default)]
+struct ReaderEvidence<'a> {
+    body: std::borrow::Cow<'a, str>,
+    discarded_call: bool,
+    first_element: bool,
+}
+
+/// Exclude direct statements or operands that cannot observe a recorded value.
+/// Nested assertions can be caught, so their messages remain potential oracles.
+fn reader_evidence<'a>(
+    test: &'a PythonTest,
+    projections: &BTreeSet<&str>,
+    seeded_prefix: Option<&str>,
+) -> ReaderEvidence<'a> {
+    use rustpython_parser::ast::{Constant, Expr, Ranged, Stmt};
     use std::borrow::Cow;
 
-    let mut body = Cow::Borrowed(test.body_text.as_str());
-    if !test.decorators.is_empty() || !body.contains(',') {
-        return body;
+    let mut evidence = ReaderEvidence {
+        body: Cow::Borrowed(test.body_text.as_str()),
+        ..Default::default()
+    };
+    if !test.decorators.is_empty()
+        || (!evidence.body.contains([',', '\'', '"'])
+            && projections.is_empty()
+            && seeded_prefix.is_none())
+    {
+        return evidence;
     }
     if let Some(statements) = super::source_utils::test_body(test) {
-        // Use the same source bytes the parser saw. Working backwards keeps
-        // the offsets of earlier messages valid, including multi-line ones.
-        for statement in statements.iter().rev() {
-            if let Stmt::Assert(assertion) = statement
-                && let Some(message) = &assertion.msg
-            {
-                let span = usize::from(message.start())..usize::from(message.end());
-                body.to_mut().replace_range(span, " ");
+        // Work backwards so each range still addresses the parser's source.
+        for (index, statement) in statements.iter().enumerate().rev() {
+            let span = match statement {
+                Stmt::Assert(assertion) => {
+                    if let Some(msg) = &assertion.msg {
+                        let span = msg.range();
+                        evidence
+                            .body
+                            .to_mut()
+                            .replace_range(usize::from(span.start())..usize::from(span.end()), " ");
+                    }
+                    if seeded_prefix
+                        .is_some_and(|name| compares_first_element(&assertion.test, name))
+                    {
+                        evidence.first_element = true;
+                        Some(assertion.test.range())
+                    } else {
+                        None
+                    }
+                }
+                // A standalone string after the docstring position discards its
+                // value. Keep f-strings, whose interpolations execute Python.
+                Stmt::Expr(expr)
+                    if index > 0
+                        && matches!(&*expr.value, Expr::Constant(c) if matches!(c.value, Constant::Str(_))) =>
+                {
+                    Some(expr.range())
+                }
+                Stmt::Expr(expr) if discarded_projection(&expr.value, projections) => {
+                    evidence.discarded_call = true;
+                    Some(expr.range())
+                }
+                _ => None,
+            };
+            if let Some(span) = span {
+                evidence
+                    .body
+                    .to_mut()
+                    .replace_range(usize::from(span.start())..usize::from(span.end()), " ");
             }
         }
     }
-    body
+    evidence
+}
+
+/// Only `name.container[0] == <literal int>` is a prefix-only assertion.
+/// Comparisons that also consume the list or execute calls keep their evidence.
+fn compares_first_element(expr: &rustpython_parser::ast::Expr, container: &str) -> bool {
+    use rustpython_parser::ast::{CmpOp, Constant, Expr};
+    let Expr::Compare(compare) = expr else {
+        return false;
+    };
+    let Expr::Subscript(subscript) = compare.left.as_ref() else {
+        return false;
+    };
+    let Expr::Attribute(attr) = subscript.value.as_ref() else {
+        return false;
+    };
+    compare.ops.as_slice() == [CmpOp::Eq]
+        && matches!(compare.comparators.as_slice(), [Expr::Constant(c)] if matches!(c.value, Constant::Int(_)))
+        && matches!(subscript.slice.as_ref(), Expr::Constant(c) if matches!(&c.value, Constant::Int(i) if *i == 0.into()))
+        && matches!(attr.value.as_ref(), Expr::Name(_))
+        && attr.attr.as_str() == container
+}
+
+fn discarded_projection(expr: &rustpython_parser::ast::Expr, readers: &BTreeSet<&str>) -> bool {
+    use rustpython_parser::ast::Expr;
+    let Expr::Call(call) = expr else { return false };
+    let Expr::Attribute(method) = call.func.as_ref() else {
+        return false;
+    };
+    call.args.is_empty()
+        && call.keywords.is_empty()
+        && matches!(method.value.as_ref(), Expr::Name(_))
+        && readers.contains(method.attr.as_str())
 }
 
 /// The mutator a recorded line calls on the exact container.
@@ -740,12 +883,21 @@ fn wide_container_is_unobserved(
     // A conftest fixture or hook may read the container around any test; a
     // module under a test directory (`tests.helpers`) may read it for any
     // test that imports from it.
-    !all_tests.iter().any(|test| {
-        test.constant_rebinding.implicit_reach
-            || mentions_identifier(&test.body_text, name)
+    let names_record = |text: &str| {
+        mentions_identifier(text, name)
             || readers
                 .iter()
-                .any(|reader| mentions_identifier(&test.body_text, reader))
+                .any(|reader| mentions_identifier(text, reader))
+    };
+    !all_tests.iter().any(|test| {
+        let possible_read = names_record(&test.body_text)
+            && (!related_candidates.iter().any(|candidate| {
+                candidate.relation.uses_oracle()
+                    && candidate.test.file == test.file
+                    && candidate.test.line == test.line
+            }) || names_record(&reader_evidence(test, &BTreeSet::new(), None).body));
+        test.constant_rebinding.implicit_reach
+            || possible_read
             || test.imports.iter().any(|import| {
                 let module = module_of(import);
                 import.imported == "*"
@@ -936,6 +1088,20 @@ fn is_fresh_seed(line: &str, target: &str) -> bool {
         None => rest.strip_prefix('='),
     };
     value.is_some_and(|value| FRESH_SEEDS.contains(&value.trim()))
+}
+
+/// A single fresh list containing one decimal integer is definitely
+/// nonempty immediately after initialization.
+fn has_single_integer_seed(line: &str, target: &str) -> bool {
+    let Some((lhs, rhs)) = line.split_once('=') else {
+        return false;
+    };
+    lhs.trim() == target
+        && rhs
+            .trim()
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .is_some_and(|v| !v.trim().is_empty() && v.trim().bytes().all(|c| c.is_ascii_digit()))
 }
 
 /// Whether `line` names `self` other than as the receiver of an attribute.

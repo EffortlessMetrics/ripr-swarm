@@ -3,6 +3,7 @@
 //! facade and renderers exchange.
 
 pub mod analysis_execution_identity;
+mod boundary_input_headline_row;
 pub mod candidate_relation;
 pub mod canonical_item;
 pub mod causal_delta;
@@ -18,6 +19,7 @@ pub mod feedback;
 pub mod finding_test_evidence;
 pub mod git_candidate;
 pub mod guard_refusal;
+mod headline_related_test;
 pub mod identity;
 pub mod intervention_study;
 pub mod language;

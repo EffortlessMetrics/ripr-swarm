@@ -878,7 +878,7 @@ fn agent_receipt_unchanged_class_missing_discriminator_keeps_add_discriminator_g
     ],
     "file": "src/pricing.rs",
     "grip_class": null,
-    "guidance_note": "Static evidence moved (see `seam.evidence_delta`) but the grip class stayed `weakly_gripped`; 1 discriminator is still missing (threshold equality); strengthen it, then rerun agent verify.",
+    "guidance_note": "Static evidence moved (see `seam.evidence_delta`) but the grip class stayed `weakly_gripped`; 1 discriminator is still missing (threshold equality).",
     "line": 42,
     "seam_id": "seam-static",
     "seam_kind": "predicate_boundary"
