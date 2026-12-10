@@ -5960,6 +5960,7 @@ impl OwnerReturnPin {
                                 index
                                     .files()
                                     .get(&owner.file)?
+                                    .data()
                                     .source
                                     .lines()
                                     .nth(owner.start_line.checked_sub(1)?)?
