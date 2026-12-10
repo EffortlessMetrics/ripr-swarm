@@ -11,7 +11,8 @@
 //! workspace root, so a root that changed during the debounce is the root the
 //! request names alongside the late-sampled authority epoch (#17025).
 
-use super::{Backend, INTERACTIVE_REFRESH_DEBOUNCE};
+use super::Backend;
+use super::refresh_orchestrator::INTERACTIVE_REFRESH_DEBOUNCE;
 use crate::config::LspDiagnosticProfile;
 use crate::lsp::refresh_scheduler::{RefreshReason, RefreshScope};
 use crate::lsp::state::WorkspaceRootAuthority;

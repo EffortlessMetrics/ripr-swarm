@@ -1,16 +1,24 @@
-//! Drive accepted LSP refresh attempts through queueing, completion and cancellation.
+//! Own LSP refresh admission, execution, publication and cancellation.
 
 mod execution;
+mod submission;
 mod transaction;
+
+#[cfg(test)]
+pub(super) use submission::INTERACTIVE_REFRESH_DEBOUNCE;
 
 pub(in crate::lsp) use transaction::RefreshTransaction;
 
+#[cfg(test)]
+use super::LspAnalysisConfig;
 use super::{
     AnalysisProgressEnd, Backend, RefreshAttemptOutcome, RefreshDecision, RefreshRequest,
     RefreshScheduler,
 };
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// A single session supplies both the scheduling authority and the state to publish.
@@ -30,6 +38,15 @@ pub(super) struct RefreshOrchestrator {
     pub(super) scheduler: Arc<RefreshScheduler>,
     /// At most one interactive trigger sleeps before sampling its workspace revision.
     debounce_window_open: AtomicBool,
+    workspace_revision: Mutex<u64>,
+    /// Highest workspace revision a published snapshot analyzed.
+    last_published_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
+    #[cfg(test)]
+    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
 }
 
 impl RefreshOrchestrator {
@@ -42,11 +59,11 @@ impl RefreshOrchestrator {
         self.debounce_window_open.store(open, Ordering::Release);
     }
 
-    pub(super) fn claim_debounce(&self) -> Option<InteractiveDebounceClaim<'_>> {
+    fn claim_debounce(&self) -> Option<InteractiveDebounceClaim<'_>> {
         InteractiveDebounceClaim::try_acquire(&self.debounce_window_open)
     }
 
-    pub(super) async fn drive(&self, backend: &Backend, decision: RefreshDecision) {
+    async fn drive(&self, backend: &Backend, decision: RefreshDecision) {
         // Dropping the handle detaches announcement from refresh completion.
         drop(backend.emit_progress_for_decision(&decision).await);
         let mut request = match decision {

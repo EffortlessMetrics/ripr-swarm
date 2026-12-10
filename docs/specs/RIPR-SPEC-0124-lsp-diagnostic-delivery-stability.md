@@ -140,6 +140,7 @@ analysis latency, runtime mutation outcomes, test adequacy, or correctness.
 | `crates/ripr/src/lsp/diagnostics.rs` | identity, canonicalization, normalized digest |
 | `crates/ripr/src/lsp/backend.rs` | session state and client telemetry |
 | `crates/ripr/src/lsp/backend/refresh_orchestrator.rs` | accepted refresh attempts, pending handoff and cancellation on drop |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator/submission.rs` | interactive debounce, request submission and covered workspace revisions |
 | `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` | per-attempt analysis, publication eligibility and generation/root checks |
 | `crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs` | snapshot preparation, diagnostic delivery plans, commit and rollback |
 | `crates/ripr/src/lsp/tests.rs` | publication-plan regression coverage |
