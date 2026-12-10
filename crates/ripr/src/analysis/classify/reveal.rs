@@ -203,13 +203,15 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `log::` sink the test installs before calling the owner.
     pub(in crate::analysis) captured_log_exact_membership_confirms:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
-    /// #18663: whether the error variant `(qualifier, variant)` a one-line
-    /// swap removed can no longer come out of the owner. True only when the
-    /// changed line is the owner's sole change and neither the owner's new
-    /// body nor a function it calls spells `qualifier::variant`; an input
-    /// reaching any other producer of the variant would pass on the new code
-    /// too, so a pin of it observes nothing the swap changed.
-    pub(in crate::analysis) swapped_out_variant_absent: &'a dyn Fn(&str, &str) -> bool,
+    /// #18663: whether the test's every owner call provably runs the changed
+    /// unconditional `return Err(..)` line: the line is the first statement
+    /// of a readable integer-comparison `if` that is a top-level statement of
+    /// the owner, nothing before it can leave the owner, and each owner call's
+    /// literal input makes the condition true. Such an input returns the old
+    /// line's variant on the old code and the new line's on the new code, so
+    /// a pin of the old variant passes before and fails after. Unknown or
+    /// undecidable is false.
+    pub(in crate::analysis) removed_exit_entered: &'a dyn Fn(&TestSummary) -> bool,
 }
 
 #[cfg(test)]
@@ -268,7 +270,7 @@ fn reveal_evidence_closed_constant(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
-            swapped_out_variant_absent: &|_, _| false,
+            removed_exit_entered: &|_| false,
         },
         None,
     );
@@ -323,7 +325,7 @@ fn reveal_evidence_with_exit(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
-            swapped_out_variant_absent: &|_, _| false,
+            removed_exit_entered: &|_| false,
         },
         None,
     );
@@ -397,7 +399,7 @@ fn reveal_evidence_proximity_reach_pinning(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
-            swapped_out_variant_absent: &|_, _| false,
+            removed_exit_entered: &|_| false,
             out_parameter_read: &|_, _| None,
         },
         None,
@@ -2553,9 +2555,8 @@ fn analyze_related_assertions(
         .flatten();
     // #18663: the variant a one-line swap at an `error_path` exit removed.
     // The paired old line must itself be an exact construction of the SAME
-    // enum with a DIFFERENT variant, and the owner must no longer produce it
-    // anywhere the test's input could reach (`swapped_out_variant_absent`).
-    // Anything else keeps today's reading.
+    // enum with a DIFFERENT variant. Whether a test's input reaches the
+    // changed line is decided per test (`removed_exit_entered`).
     let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
         .then(|| {
             let qualifier = error_construction_qualifier.as_deref()?;
@@ -2563,10 +2564,8 @@ fn analyze_related_assertions(
             let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
             let mut segments = removed.rsplit("::");
             let removed_variant = segments.next()?;
-            (segments.next()? == qualifier
-                && removed_variant != variant
-                && (return_admission.swapped_out_variant_absent)(qualifier, removed_variant))
-            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+            (segments.next()? == qualifier && removed_variant != variant)
+                .then(|| (qualifier.to_string(), removed_variant.to_string()))
         })
         .flatten();
     let match_context = RevealMatchContext {
@@ -3098,26 +3097,27 @@ fn analyze_related_assertions(
                     assertion,
                     import_defeats_owner,
                     cross_package_defeats_owner,
-                ) || match_context.removed_variant_arm.is_some_and(
-                    |(variant, selector)| {
-                        // The variant must sit in the compared operands, not in
-                        // a diagnostic message argument.
-                        let operands =
-                            crate::analysis::extract::assertion_oracle_text(&assertion.text);
-                        matches!(assertion.kind, OracleKind::ExactErrorVariant)
-                            && !match_context.owner_shadowed
-                            && operands
-                                .as_deref()
-                                .is_some_and(|text| contains_as_whole_word(text, variant))
-                            && selector.mentioned_by(test)
-                            && selector.observed_inputs(test).is_some()
-                            && !selector.binds_owner_result(test)
-                            && !import_defeats_owner
-                            && !cross_package_defeats_owner
-                            && (selector.assertion_selects(&assertion.text)
-                                || selector.pattern_pin_selects(test, assertion))
-                    },
-                ),
+                ) && (return_admission.removed_exit_entered)(test)
+                    || match_context
+                        .removed_variant_arm
+                        .is_some_and(|(variant, selector)| {
+                            // The variant must sit in the compared operands, not in
+                            // a diagnostic message argument.
+                            let operands =
+                                crate::analysis::extract::assertion_oracle_text(&assertion.text);
+                            matches!(assertion.kind, OracleKind::ExactErrorVariant)
+                                && !match_context.owner_shadowed
+                                && operands
+                                    .as_deref()
+                                    .is_some_and(|text| contains_as_whole_word(text, variant))
+                                && selector.mentioned_by(test)
+                                && selector.observed_inputs(test).is_some()
+                                && !selector.binds_owner_result(test)
+                                && !import_defeats_owner
+                                && !cross_package_defeats_owner
+                                && (selector.assertion_selects(&assertion.text)
+                                    || selector.pattern_pin_selects(test, assertion))
+                        }),
                 ..match_context
             };
             let (matched, mut has_token_match) = assertion_matches_probe_detail_with_literals(
@@ -3802,7 +3802,7 @@ fn names_only_sibling_variants(text: &str, qualifier: &str, variant: &str) -> bo
 
 /// Whether `text` spells the path `<qualifier>::<variant>` outside strings
 /// and comments (#18663).
-pub(in crate::analysis) fn spells_variant_path(text: &str, qualifier: &str, variant: &str) -> bool {
+fn spells_variant_path(text: &str, qualifier: &str, variant: &str) -> bool {
     scan_variant_paths(text, qualifier, variant).0
 }
 
@@ -3837,8 +3837,9 @@ fn scan_variant_paths(text: &str, qualifier: &str, variant: &str) -> (bool, bool
 
 /// #18663: an exact error-variant assertion whose compared operands spell
 /// the removed variant as `<qualifier>::<variant>` and call the owner by its
-/// bare name. The pin passes on the old owner and, because the new owner can
-/// no longer produce the variant, fails on the new one. A negative assertion
+/// bare name. The pin passes on the old owner and, because the owner's input
+/// reaches the changed line (`removed_exit_entered`, checked by the caller),
+/// fails on the new one. A negative assertion
 /// is not an `exact_error_variant` oracle (it reads as an inequality), and a
 /// variant spelled without its enum path names no established enum.
 fn removed_variant_exit_pinned(
@@ -3864,11 +3865,82 @@ fn removed_variant_exit_pinned(
     let Some(operands) = crate::analysis::extract::assertion_oracle_text(&assertion.text) else {
         return false;
     };
-    spells_variant_path(&operands, qualifier, variant)
-        && super::body_contains_owner_call(
-            &crate::analysis::extract::mask_comments_and_strings(&operands),
-            owner,
-        )
+    let masked = crate::analysis::extract::mask_comments_and_strings(&operands);
+    let Some((_, expected)) = owner_result_operands(&masked, owner) else {
+        return false;
+    };
+    // An or-pattern or guard (`Err(E::Other | E::Code(_))`) also accepts the
+    // new variant, so it does not pin the removed one.
+    !expected.contains('|')
+        && !contains_as_whole_word(expected, "if")
+        && spells_variant_path(expected, qualifier, variant)
+}
+
+/// The whole-assertion operands of an exact error-variant pin: the one that
+/// is exactly a bare `owner(..)` call, optionally followed by `.unwrap_err()`,
+/// and the one it is compared with. `assert_eq!(owner(..), expected)`, either
+/// order, or `assert!(matches!(owner(..), expected))`. A call that is only a
+/// piece of a larger expression (`owner(..).or(other)`, `wrap(owner(..))`)
+/// can hide a value the owner did not produce, so it is not read (#18663).
+fn owner_result_operands<'t>(masked: &'t str, owner: &str) -> Option<(&'t str, &'t str)> {
+    let open = masked.find('(')?;
+    let name = masked.get(..open)?.trim();
+    let inner = masked.get(open + 1..)?.trim_end().strip_suffix(')')?;
+    // `matches!(value, pattern)` has the value first only.
+    let (operands, value_first) = match name {
+        "assert_eq!" | "debug_assert_eq!" => (split_top_level_commas(inner), false),
+        "assert!" | "debug_assert!" => {
+            let matches = inner.trim().strip_prefix("matches!(")?;
+            (
+                split_top_level_commas(matches.trim_end().strip_suffix(')')?),
+                true,
+            )
+        }
+        "assert_matches!" | "debug_assert_matches!" => (split_top_level_commas(inner), true),
+        _ => return None,
+    };
+    let [first, second] = operands.as_slice() else {
+        return None;
+    };
+    let is_value = |operand: &str| {
+        let operand = operand.trim();
+        let operand = operand.strip_suffix(".unwrap_err()").unwrap_or(operand);
+        let Some(rest) = operand.strip_prefix(owner) else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        rest.starts_with('(')
+            && rest.ends_with(')')
+            && matching_close(rest, 0) == Some(rest.len() - 1)
+    };
+    if value_first {
+        return (is_value(first) && !is_value(second)).then_some((first.trim(), second.trim()));
+    }
+    if is_value(first) && !is_value(second) {
+        Some((first.trim(), second.trim()))
+    } else if is_value(second) && !is_value(first) {
+        Some((second.trim(), first.trim()))
+    } else {
+        None
+    }
+}
+
+/// The offset of the `)` matching the `(` at `open`.
+fn matching_close(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in text.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`

@@ -151,6 +151,29 @@ pub(in crate::analysis) use witness::{
 mod guard_entry;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
+/// #18663: the guard a test's input must enter to run the owner's changed
+/// unconditional `return Err(..)` line, for a free or inherent owner whose
+/// name no other indexed function shares. `old_line` is the whole removed
+/// line of the owner's sole change. `None` is "not established".
+pub(in crate::analysis) fn removed_exit_guard(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    old_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<GuardEntry> {
+    if !matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+            | crate::analysis::facts::FunctionContainer::Inherent { .. }
+    ) || !super::helper_transfer::callee_is_unique(&owner.name, index)
+    {
+        return None;
+    }
+    GuardEntry::establish_exit(probe, owner, old_line, |name| {
+        named_integer_bound(index, owner, name)
+    })
+}
+
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
 /// parameter by one division or remainder by a positive integer literal
 /// (`match status / 100`). An integer input is evaluated as Rust does, so

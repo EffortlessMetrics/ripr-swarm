@@ -303,24 +303,46 @@ enum: `assert_eq!(pay(0), Err(PayError::Other))`,
 `assert_eq!(pay(0).unwrap_err(), PayError::Other)` pass on the old owner and
 fail on the new one. Part B bound only the new variant, so such a pin read as a
 sibling pin. It now reads like a pin of the new variant when all of these hold:
-the paired old line is itself an exact construction (read by the same
-`changed_error_variant` owner) with the same enum qualifier and a different
-variant; the changed line is the owner's only changed line (one replaced line,
-nothing else added or removed inside it); neither the new owner body nor a
-function it calls spells the removed `Enum::Variant` path (so no other exit can
-still produce it); the assertion is an exact error-variant oracle whose
-compared operands spell the removed variant as `Enum::Variant` and call the
-owner by its bare name, with no foreign import, same-named function in the
-test's package or local shadow. A pin of any third variant, a negative
-assertion naming the removed variant (`assert_ne!`, `!matches!`: it passes on
-the new owner), an old line of another enum or that is not an exact
-construction, a payload-only edit of one variant, and a removed variant that
-another exit still returns stay below `exposed` exactly as before. A credited
-pin clears the new variant's obsolete missing-discriminator fact (as Part D).
-The guarded `match` form and repo mode (which reads only the current source and
-has no old text) are unchanged. Like Part B's new-variant credit, the rule
-cannot know that the test's input reaches the swapped exit rather than failing
-on both owners; that stays the test author's input choice.
+
+- the paired old line is itself an exact construction (read by the same
+  `changed_error_variant` owner) with the same enum qualifier and a different
+  variant, and the changed line is the owner's only changed line (one replaced
+  line, nothing else added or removed inside it);
+- both lines are exactly one `return Err(..);` statement (no `?`, no block);
+- the changed line is the first and only statement of an `if <parameter> <op>
+  <integer>` block (the same readable guard as RIPR-SPEC-0263: an immutable
+  integer parameter against an integer literal or a resolved integer `const`)
+  that is itself a top-level statement of the owner (not `else if`, not nested,
+  not a `let` initializer), and nothing before that `if` in the owner contains
+  `return`, `?`, a macro invocation, `break`, `continue` or any loop, `match`,
+  `if` or `else`;
+- the owner is a non-`async`, non-`unsafe` free or inherent function whose name
+  no other indexed function shares, in a workspace the index read completely;
+- every owner call in the pinning test is a readable direct call whose integer
+  literal (or once-bound integer `let`) argument makes the guard true: such an
+  input provably runs the changed line first and returns its value, so the pin
+  that passes on the old owner (`Err(PayError::Other)`) fails on the new one
+  (`Err(PayError::Code(8))`) whatever else the owner or its callees produce;
+- the assertion is an exact error-variant oracle, one operand of which is
+  exactly the bare owner call (optionally followed by `.unwrap_err()`) and the
+  other of which spells the removed variant as `Enum::Variant` without an
+  or-pattern or guard, with no foreign import, same-named function in the
+  test's package or local shadow.
+
+Unknown or undecidable is no credit. An opaque guard (`if flag`, `if a == 0 &&
+b`), an input that misses the guard, and a guard that is not the first branch
+are not credited, even when the owner's other routes (a callee, a `const`, a
+type alias, an `impl From`, a macro, a fn item passed by name) may yield the
+removed variant: the credit does not search for the removed variant elsewhere,
+it needs the input to reach the changed line, and where it does those routes
+cannot matter. A pin of any third
+variant, a negative assertion naming the removed variant (`assert_ne!`,
+`!matches!`: it passes on the new owner), an old line of another enum or that
+is not an exact construction, a payload-only edit of one variant, and a pin
+whose owner call is only a piece of a larger expression stay below `exposed`
+exactly as before. A credited pin clears the new variant's obsolete
+missing-discriminator fact (as Part D). The guarded `match` form and repo mode
+(which reads only the current source and has no old text) are unchanged.
 
 ## Non-Goals
 
@@ -449,6 +471,9 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `issue_18663_removed_line_of_another_enum_is_not_the_old_variant` | Part F |
 | `issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed` | Part F |
 | `issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin` | Part F |
+| `issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed` | Part F |
+| `issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed` | Part F |
+| `issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it` | Part F |
 
 ## Acceptance Examples
 
@@ -506,7 +531,7 @@ Evidence
 | Part C owner-enclosure gate and error sink | `crates/ripr/src/analysis/classify/flow.rs` |
 | Part C ReturnExpr enclosure for ErrorPath shapes (#6904) | `crates/ripr/src/analysis/syntax/ra.rs` |
 | Part C established witness edge, FFI word check | `crates/ripr/src/analysis/classify/propagation_witness.rs` |
-| Part F removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs` |
+| Part F removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs`, `crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 

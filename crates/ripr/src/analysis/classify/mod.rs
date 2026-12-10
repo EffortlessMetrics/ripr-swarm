@@ -105,7 +105,8 @@ pub(in crate::analysis) use activation::{
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
-    match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
+    match_arm_selection_witness_schema_version, removed_exit_guard,
+    unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, evaluate_binding_return_flow, same_file_binding_helpers,
@@ -292,7 +293,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{
     RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
-    predicate_initialized_field, spells_variant_path,
+    predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
     only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
