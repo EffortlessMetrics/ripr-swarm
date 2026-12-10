@@ -48,6 +48,14 @@ Registered `file::symbol` suffixes are currently advisory, not proof that the
 symbol exists, has a test role, ran, or establishes the behavior. Exact symbol
 and role verification belongs to #2345.
 
+To register fixtures that already declare their owning spec, run
+`cargo xtask specs fixture-links RIPR-SPEC-0090` with the relevant ID. It prints
+the missing fixture paths in a TOML fragment, in path order. Review that
+fragment and save it under `.ripr/traceability.d/` alongside the change.
+Existing links in the base manifest or a fragment count as registered.
+A fixture's `Spec:` declaration establishes its owner. Execution evidence
+still comes from the fixture check.
+
 ## Test Mapping
 
 Tests should make the behavior visible in names or comments.
