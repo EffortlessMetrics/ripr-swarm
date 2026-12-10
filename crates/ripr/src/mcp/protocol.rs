@@ -1397,6 +1397,7 @@ fn repair_card_output_schema() -> Value {
                     "item": { "type": "object" },
                     "card": { "type": "object" },
                     "finding_guidance": { "type": "object" },
+                    "repair_route": { "type": "object" },
                     "mcp_detail_routes": { "type": "array", "items": { "type": "object" } },
                     "currentness": { "type": "object" },
                     "claim_boundary": { "type": "string" },
