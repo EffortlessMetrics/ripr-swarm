@@ -18,6 +18,9 @@ pub(super) enum AssertionStyle {
     Matcher,
     /// `node:assert`: `assert.strictEqual(x, y)`.
     NodeAssert,
+    /// `node:test`'s test-context assertions (Node 22.2+), reached through
+    /// the callback's context: `t.assert.strictEqual(x, y)` (#17407).
+    NodeTestContext,
     /// AVA: `t.is(x, y)`.
     Ava,
     /// chai: `expect(x).to.equal(y)`.
@@ -46,6 +49,10 @@ fn style_of_assertion(text: &str) -> Option<AssertionStyle> {
     let text = text.trim_start();
     if text.starts_with("assert.") || text.starts_with("assert(") {
         Some(AssertionStyle::NodeAssert)
+    } else if text.starts_with("t.assert.") {
+        // node:test's `TestContext.assert` is an object of `node:assert`
+        // methods; AVA's `t.assert(value)` is a call and stays AVA (#17407).
+        Some(AssertionStyle::NodeTestContext)
     } else if text.starts_with("t.") {
         Some(AssertionStyle::Ava)
     } else if text.starts_with("expect(") {
@@ -78,6 +85,15 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         }
         (AssertionStyle::NodeAssert, Matcher::ToThrow) => {
             format!("assert.throws(() => {value}, {argument})")
+        }
+        (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
+            format!("t.assert.strictEqual({value}, {argument})")
+        }
+        (AssertionStyle::NodeTestContext, Matcher::ToThrow) if argument.is_empty() => {
+            format!("t.assert.throws(() => {value})")
+        }
+        (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
+            format!("t.assert.throws(() => {value}, {argument})")
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
         // AVA's expectation is an object (`{ instanceOf: E }`), not the

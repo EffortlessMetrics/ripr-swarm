@@ -1,7 +1,7 @@
 //! Tests for spelling a TypeScript repair shape in the related test's own
 //! assertion style (#17346).
 
-use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert};
+use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
 use super::{respell, style_of_assertion};
 
 #[test]
@@ -17,6 +17,23 @@ fn node_assert_spells_the_value_and_throw_shapes() {
     assert_eq!(
         respell("expect(parse(x)).toThrow()", NodeAssert),
         "assert.throws(() => parse(x))"
+    );
+}
+
+#[test]
+fn node_test_context_spells_through_t_assert() {
+    // node:test has no `t.is`; its context exposes node:assert as `t.assert`.
+    assert_eq!(
+        respell("expect(clamp(10)).toBe(expected)", NodeTestContext),
+        "t.assert.strictEqual(clamp(10), expected)"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(RangeError)", NodeTestContext),
+        "t.assert.throws(() => parse(x), RangeError)"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow()", NodeTestContext),
+        "t.assert.throws(() => parse(x))"
     );
 }
 
@@ -66,6 +83,13 @@ fn the_related_assertion_names_its_style() {
     );
     assert_eq!(style_of_assertion("assert(ok(1))"), Some(NodeAssert));
     assert_eq!(style_of_assertion("t.is(clamp(20), 10)"), Some(Ava));
+    assert_eq!(
+        style_of_assertion("t.assert.strictEqual(clamp(1), 1)"),
+        Some(NodeTestContext)
+    );
+    assert_eq!(style_of_assertion("t.assert.deepEqual(a, b)"), Some(NodeTestContext));
+    // AVA's truthy `t.assert(value)` is a call, not node:test's context object.
+    assert_eq!(style_of_assertion("t.assert(ok(1))"), Some(Ava));
     assert_eq!(style_of_assertion("expect(x).to.equal(1)"), Some(Chai));
     assert_eq!(style_of_assertion("expect(x).not.to.equal(1)"), Some(Chai));
     assert_eq!(style_of_assertion("expect(x).toBe(1)"), Some(Matcher));
