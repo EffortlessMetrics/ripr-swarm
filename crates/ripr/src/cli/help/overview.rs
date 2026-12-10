@@ -120,7 +120,7 @@ Setup:
   ripr cache clear [--root PATH] [--dry-run] [--force]
 
 Analysis:
-  ripr pilot [--root PATH] [--out PATH] [--mode draft] [--max-seams N] [--timeout-ms MS] [--format json] [--quiet]
+  ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode draft] [--max-seams N] [--timeout-ms MS] [--format json] [--quiet]
   ripr check [--base REV] [--worktree] [--diff PATH] [--mode draft] [--format FORMAT] [options]
   ripr diff [--root PATH] [--base REV] [--head REV] [--mode draft] [--format FORMAT] [--json] [--no-unchanged-tests]
   ripr explain [--base REV] [--worktree|--committed|--diff PATH] [options] <finding-id|file:line>
@@ -176,9 +176,11 @@ PR & Review:
   ripr assistant-loop health --proof PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Policy & Gate:
-  ripr gate check --base REV [--head REV] [--mode acknowledgeable|visible-only|baseline-check|calibrated-gate] [--label LABEL] [--labels-json PATH] [--out PATH]
+  ripr gate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE] [--out PATH] [options]
+  # with evaluator flags runs gate evaluate; with no arguments prints gate help
+  ripr gate check --base REV [--head REV] [--mode acknowledgeable|visible-only|baseline-check|calibrated-gate] [--label LABEL] [--labels-json PATH] [--out PATH] [options]
   # one-command CI gate: review-comments then gate evaluate; exit 3 blocked, 2 could not complete
-  ripr gate evaluate --pr-guidance PATH [--mode visible-only|acknowledgeable|baseline-check|calibrated-gate] [--baseline PATH] [--labels-json PATH] [--out PATH]
+  ripr gate evaluate --pr-guidance PATH [--mode visible-only|acknowledgeable|baseline-check|calibrated-gate] [--baseline PATH] [--labels-json PATH] [--out PATH] [options]
   # acknowledgeable mode blocks eligible gaps unless the PR carries the configured waiver label (default: ripr-waive)
   # baseline-check and calibrated-gate modes require --baseline PATH (otherwise exit 2, config_error)
   ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
