@@ -207,9 +207,16 @@ fn run_block() -> Result<String, String> {
 }
 
 /// Runs the workflow's script block with bash against the fake `gh` under `dir/bin`.
-fn spawn_block(dir: &Path, summary_path: &Path) -> Result<std::process::Output, String> {
+fn spawn_block(
+    dir: &Path,
+    summary_path: &Path,
+    envs: &[(&str, &str)],
+) -> Result<std::process::Output, String> {
     Command::new("bash")
         .arg(dir.join("block.sh"))
+        .env_remove("GITHUB_RUN_NUMBER")
+        .env_remove("WATCHDOG_BUDGET_SECONDS")
+        .envs(envs.iter().copied())
         .env(
             "PATH",
             format!(
@@ -228,6 +235,10 @@ fn spawn_block(dir: &Path, summary_path: &Path) -> Result<std::process::Output, 
 }
 
 fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
+    run_with_env(prs, case, &[])
+}
+
+fn run_with_env(prs: &[Pr], case: &str, envs: &[(&str, &str)]) -> Result<Outcome, String> {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("watchdog-conflicts-{}-{case}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -433,7 +444,7 @@ fn run(prs: &[Pr], case: &str) -> Result<Outcome, String> {
         fs::set_permissions(&path, mode).map_err(|e| e.to_string())?;
     }
     let summary_path = dir.join("summary.md");
-    let output = spawn_block(&dir, &summary_path)?;
+    let output = spawn_block(&dir, &summary_path, envs)?;
     if !output.status.success() {
         return Err(format!(
             "block exited {:?}: {}",
@@ -1505,7 +1516,7 @@ fn an_unreadable_open_pr_list_fails_the_sweep_after_retrying_and_says_so() -> Re
         fs::set_permissions(&path, mode).map_err(|e| e.to_string())?;
     }
     let summary_path = dir.join("summary.md");
-    let output = spawn_block(&dir, &summary_path)?;
+    let output = spawn_block(&dir, &summary_path, &[])?;
     let log = fs::read_to_string(dir.join("log")).unwrap_or_default();
     let summary = fs::read_to_string(&summary_path).unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
@@ -1523,6 +1534,127 @@ fn an_unreadable_open_pr_list_fails_the_sweep_after_retrying_and_says_so() -> Re
     assert!(
         summary.contains("Open PR list unreadable after 3 attempts"),
         "{summary}"
+    );
+    Ok(())
+}
+
+fn dirty_heads(first: u32, count: u32) -> Vec<Pr> {
+    (first..first + count).map(Pr::dirty).collect()
+}
+
+/// A sweep past its time budget stops before the next head, says how many it did not
+/// reach and still exits 0 with its totals (#18642).
+#[test]
+fn an_exhausted_time_budget_reports_every_unreached_head_and_still_exits_zero() -> Result<(), String>
+{
+    let outcome = run_with_env(
+        &dirty_heads(811, 3),
+        "budget-exhausted",
+        &[("WATCHDOG_BUDGET_SECONDS", "0")],
+    )?;
+    assert_eq!(
+        (outcome.comments, outcome.failures),
+        (0, 0),
+        "{}",
+        outcome.log
+    );
+    assert!(
+        !outcome.log.contains("/pulls/"),
+        "no head is started: {}",
+        outcome.log
+    );
+    assert!(
+        outcome
+            .summary
+            .contains("not reached before the time budget: 3"),
+        "{}",
+        outcome.summary
+    );
+    assert!(
+        outcome
+            .summary
+            .contains("Partial sweep: 3 head(s) not reached"),
+        "{}",
+        outcome.summary
+    );
+    assert!(
+        outcome
+            .stdout
+            .contains("::warning title=Partial sweep::3 of 3 open PR heads"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        outcome
+            .stdout
+            .contains("::notice title=Watchdog sweep totals::scanned=0 unreached=3"),
+        "{}",
+        outcome.stdout
+    );
+    Ok(())
+}
+
+/// Within budget nothing is unreached and no partial-sweep warning appears.
+#[test]
+fn a_sweep_within_its_budget_reaches_every_head_without_a_partial_warning() -> Result<(), String> {
+    let outcome = run_with_env(
+        &dirty_heads(821, 3),
+        "budget-ample",
+        &[("WATCHDOG_BUDGET_SECONDS", "600")],
+    )?;
+    assert!(
+        outcome
+            .summary
+            .contains("not reached before the time budget: 0"),
+        "{}",
+        outcome.summary
+    );
+    assert!(
+        outcome.stdout.contains("scanned=3 unreached=0"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        !outcome.stdout.contains("Partial sweep") && !outcome.summary.contains("Partial sweep"),
+        "{}{}",
+        outcome.stdout,
+        outcome.summary
+    );
+    assert_eq!(outcome.comments, 3, "{}", outcome.log);
+    Ok(())
+}
+
+/// The summary table starts at the rotated head, covers each head exactly once, and an
+/// unset run number keeps the listing order.
+#[test]
+fn the_sweep_rotates_its_start_by_run_number_and_covers_every_head_once() -> Result<(), String> {
+    let heads = dirty_heads(831, 5);
+    let order = |summary: &str| -> Vec<String> {
+        summary
+            .lines()
+            .filter_map(|l| l.strip_prefix("| #"))
+            .filter_map(|l| l.split(' ').next().map(str::to_string))
+            .collect()
+    };
+    let plain = run(&heads, "rotation-unset")?;
+    assert_eq!(
+        order(&plain.summary),
+        ["831", "832", "833", "834", "835"],
+        "{}",
+        plain.summary
+    );
+    // 1 * 97 % 5 = 2: the sweep starts at the third head and wraps.
+    let rotated = run_with_env(&heads, "rotation-set", &[("GITHUB_RUN_NUMBER", "1")])?;
+    assert_eq!(
+        order(&rotated.summary),
+        ["833", "834", "835", "831", "832"],
+        "{}",
+        rotated.summary
+    );
+    assert!(
+        rotated.stdout.contains("scanned=5 unreached=0"),
+        "{}",
+        rotated.stdout
     );
     Ok(())
 }
