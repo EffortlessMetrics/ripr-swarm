@@ -1,0 +1,82 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/returned_comparison_unread_argument/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach is_bulk: eleven_items_are_bulk
+  E2 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E3 [findings 1, 2]: local flow reaches returned value: qty > 10 (line 3)
+  E4 [findings 1, 2]: related test tests/orders.rs:4 eleven_items_are_bulk uses strong exact value oracle: assert_eq!(is_bulk(*qty), true);
+  E5 [findings 1, 2]: source assertion argument value true at line 6
+
+Finding 1: WARNING ./src/lib.rs:3
+  id: probe:src_lib.rs:predicate:33835045
+Changed
+  before: qty >= 10
+  after:  qty > 10
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::is_bulk
+  gap id (for scripts): gap:rust:src/lib.rs:is_bulk:predicate_boundary:predicate:qty==10
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1
+  - infection weak: Tests have literals [11], but no detected value matches changed boundary [10]
+  - propagation yes: Changed behavior appears to influence returned value: qty > 10
+  shared evidence: E2
+  - discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion
+  shared evidence: E3, E4, E5
+Weakness
+  - No detected boundary input for the changed predicate
+Next step
+  - Add boundary tests for below, equal, and above the changed threshold with exact assertions
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/returned_comparison_unread_argument/input --diff <cwd>/fixtures/returned_comparison_unread_argument/diff.patch --mode fast probe:src_lib.rs:predicate:33835045
+  ripr context --root <cwd>/fixtures/returned_comparison_unread_argument/input --diff <cwd>/fixtures/returned_comparison_unread_argument/diff.patch --mode fast --at probe:src_lib.rs:predicate:33835045
+
+Finding 2: WARNING ./src/lib.rs:3
+  id: probe:src_lib.rs:return_value:04aa0673
+Changed
+  before: qty >= 10
+  after:  qty > 10
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::is_bulk
+  gap id (for scripts): gap:rust:src/lib.rs:is_bulk:return_value:return_value:qty>10
+Static exposure
+  infection_unknown (warning, confidence 0.66)
+Evidence
+  shared evidence: E1
+  - infection unknown: Changed boundary input is unresolved: a related test passes `qty` an argument (`*qty`) whose value ripr does not read, so it cannot tell which side of the boundary that call reaches; activation/infection is unknown
+  - propagation yes: Complete propagation witness reaches returned value: qty > 10
+  shared evidence: E2
+  - discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  shared evidence: E3, E4, E5
+Weakness
+  - Changed boundary input is unresolved: a related test passes `qty` an argument (`*qty`) whose value ripr does not read, so it cannot tell which side of the boundary that call reaches; activation/infection is unknown
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+Next step
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/returned_comparison_unread_argument/input --diff <cwd>/fixtures/returned_comparison_unread_argument/diff.patch --mode fast probe:src_lib.rs:return_value:04aa0673
+  ripr context --root <cwd>/fixtures/returned_comparison_unread_argument/input --diff <cwd>/fixtures/returned_comparison_unread_argument/diff.patch --mode fast --at probe:src_lib.rs:return_value:04aa0673
