@@ -588,7 +588,7 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": relative}
             })
         })
-        // #14099: a change watcher for analyzed sources and a delete
+        // #14099: a create and change watcher for analyzed sources and a delete
         // watcher for every path under the root (a folder deleted as one
         // entry is reported as the folder) ride the same root-anchored
         // registration.
@@ -598,11 +598,19 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                     "baseUri": root_uri.as_str(),
                     "pattern": "**/*.{rs,py,pm,pl,t,psgi,ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 },
-                "kind": 2,
+                "kind": 3,
             }),
             serde_json::json!({
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": "**/*"},
                 "kind": 4,
+            }),
+            // The pytest configuration files the Python collection pass reads.
+            serde_json::json!({
+                "globPattern": {
+                    "baseUri": root_uri.as_str(),
+                    "pattern": "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}",
+                },
+                "kind": 3,
             }),
         ])
         // #15988: the detection inputs of packages below the root ride the
