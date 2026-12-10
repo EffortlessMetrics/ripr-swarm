@@ -15,7 +15,7 @@ The default for `os.environ.get("CACHE_DIR", ...)` changes from `"/tmp/cache"` t
 
 ## Then
 
-Both versions return the supplied `"/tmp/cache"`. The assertion passes on both versions and the finding identifies the untested fallback.
+Both versions return the supplied `"/tmp/cache"`. The assertion passes on both versions and the finding names the unexercised fallback.
 
 ```expected-classes
 probe:idioms_env_fallback.py:python_preview:a0d2a570 -> weakly_exposed
