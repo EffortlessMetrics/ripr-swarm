@@ -14,7 +14,9 @@
 //! [`super::ensure_path_within_root`]; Rust's standard library has no
 //! descriptor-relative file API there, and the crate forbids `unsafe`.
 
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 /// One destination file whose parent directory has been opened inside the
 /// workspace root.
@@ -193,8 +195,8 @@ mod unix {
         let refuse = |error: std::io::Error| {
             format!(
                 "refusing to write {what}: {} cannot be opened inside the workspace ({error}). \
-                 A directory on the way may have been replaced by a link while ripr was writing; \
-                 rerun once the workspace is stable",
+                 A directory on the way is missing, or was replaced by a link while ripr was \
+                 writing; check the path and rerun once the workspace is stable",
                 path.display()
             )
         };
