@@ -278,6 +278,9 @@ ripr agent receipt --root . --verify-json VERIFY_PATH --seam-id ID --attempt ATT
 Select the attempt explicitly; its retained packet supplies the binding rather
 than a later attempt's global compatibility packet. Without `--attempt`, the
 seam must have exactly one attempt; missing or ambiguous attempts are refused.
+The one case with no refusal is a repository that has neither a repair packet
+nor an attempt store (a manual verify pair only): the receipt is then written
+without an attempt binding.
 A manual verify pair alone cannot retroactively establish the pre-edit baseline.
 A regenerated compatibility receipt is not a substitute for the canonical after
 phase and retained terminal evidence. Inspect attempt status afterward.
