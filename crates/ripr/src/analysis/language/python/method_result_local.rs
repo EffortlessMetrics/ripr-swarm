@@ -65,6 +65,7 @@ pub(super) fn changed_result_selectors(
         Some((keys, _)) => keys
             .into_iter()
             .filter(|key| key.parse::<i64>().is_err())
+            .map(|key| string_selector(&key))
             .collect(),
         None => match old_line_text {
             Some(old) => changed_line_selectors(line_text, old),
@@ -350,7 +351,18 @@ fn literal_key(text: &str) -> Option<String> {
     }
     let quote = text.chars().next().filter(|ch| *ch == '"' || *ch == '\'')?;
     let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
-    (!inner.contains(quote) && !inner.contains('\\')).then(|| inner.to_string())
+    (!inner.contains(quote) && !inner.contains('\\')).then(|| string_selector(inner))
+}
+
+/// The selector for a string key. Integer keys are `#<int>`, so a string key
+/// that starts with `#` gains one more `#`: `"#0"` is `##0` and never meets
+/// the integer key `0` (#18730 review).
+fn string_selector(key: &str) -> String {
+    if key.starts_with('#') {
+        format!("#{key}")
+    } else {
+        key.to_string()
+    }
 }
 
 /// Whether the assertion text reads the result local whole (an operand of

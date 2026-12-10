@@ -80,6 +80,9 @@ fn only_a_changed_condition_selects_its_own_branch_stores() -> Result<(), String
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);
     assert_eq!(line_selectors("    out[0] += 1"), vec!["#0"]);
+    // #18730 review: a string key that starts with `#` is not an integer key.
+    assert_eq!(line_selectors("    out[\"#0\"] = 1"), vec!["##0"]);
+    assert_eq!(line_selectors("    return {\"#0\": 1}"), vec!["##0"]);
     assert_eq!(line_selectors("    self.kind = \"plain\""), vec!["kind"]);
     assert_eq!(
         line_selectors("    return Out(kind=\"plain\", status=200)"),
@@ -126,6 +129,9 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         "assert response[0] == 1",
         // #18730 review: the string key "1" is not the integer key 1.
         "assert response[\"1\"] == 2",
+        // #18730 review: nor is the string key "#1".
+        "assert response[\"#1\"] == 2",
+        "assert response.get('#1') == 2",
         "assert response[key] == 1",
         "assert len(response) == 2",
         "assert response.items() == []",
