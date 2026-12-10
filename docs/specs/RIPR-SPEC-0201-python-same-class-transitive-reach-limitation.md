@@ -109,20 +109,28 @@ relates through that dunder (#13776, example 7):
 2. A caller is a method of the same file and class whose `same_class_callees`
    path reaches the owner within five hops (the edges of the trigger
    condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
-   `super()`, nested function, lambda or `@staticmethod` edges).
+   `super()`, nested function, lambda or `@staticmethod` edges). A method
+   name the class body defines twice is no edge at any hop: only its last
+   definition is bound, and the edge list cannot tell which one that is.
    `__init_subclass__` and `__del__` are never callers; `__init__` is.
-3. A test relates when its own relation to a caller is oracle-eligible: it
-   calls the caller on a receiver bound to the class (`Parser().parse(...)`),
-   or constructs the class for `__init__` (`constructor_call`). The nearest
+3. A test relates when its own relation to a caller is oracle-eligible and
+   it calls the caller on a receiver bound to the class: `Parser(...).parse(`,
+   `Parser.parse(`, or `p.parse(` where every binding of `p` in the test body
+   (`=`, an annotated value, `with ... as p`) is a construction of the class
+   under its imported name, alias or `module.Class` spelling; or it constructs
+   the class for `__init__` (`constructor_call`). A class mention beside
+   `Other().parse(...)` does not count. The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 
 4. The test body names the owner's class through an import of the owner's
    module, names no other workspace class that defines a method of the
    owner's name (a subclass or namesake whose method may run instead), and
-   does not replace that name (a patch helper, `setattr`/`delattr`,
-   `obj.name = ...`, or its own `def name(` in the body; any patch decorator
-   on the test withholds it too). The same filter applies to a
+   does not replace that name (a patch helper, `setattr`/`delattr`, an
+   assignment whose parsed target is an attribute of that name, plain,
+   annotated, augmented or inside a tuple, list or starred target, or its own
+   `def name(` in the body; any patch decorator on the test withholds it too,
+   and so does a body that does not parse). The same filter applies to a
    method owner reached from a protocol dunder (example 7), so a test that
    patches the owner no longer relates through the dunder.
 
