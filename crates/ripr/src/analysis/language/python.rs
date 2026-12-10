@@ -379,6 +379,7 @@ mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod route_apps;
 mod route_client;
 mod row_discriminator_coverage;
 #[cfg(test)]
@@ -747,6 +748,12 @@ struct PythonOwner {
     /// response model; an unannotated handler keeps its credit.
     #[serde(default)]
     route_dict_annotation: bool,
+    /// Other names a client may build over to reach this owner's route
+    /// application: factories that return it and applications that include
+    /// its router (`route_apps.rs`, #14144/#14145). Empty until the
+    /// workspace pass fills it, which leaves such clients unidentified.
+    #[serde(default)]
+    route_app_aliases: Vec<route_apps::RouteAppAlias>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -1675,6 +1682,7 @@ impl PythonAdapter {
         let mut docstring_ranges_by_file: BTreeMap<PathBuf, Vec<RangeInclusive<usize>>> =
             BTreeMap::new();
         let mut star_facts_by_file: BTreeMap<PathBuf, reexports::PrimedStarFacts> = BTreeMap::new();
+        let mut route_apps_by_file: BTreeMap<PathBuf, route_apps::RouteAppFacts> = BTreeMap::new();
         let mut derived_bindings_by_file: BTreeMap<PathBuf, derived_expectation::FileBindings> =
             BTreeMap::new();
         let mut foreign_prior_by_file: BTreeMap<PathBuf, module_value::PriorFileFacts> =
@@ -1747,6 +1755,10 @@ impl PythonAdapter {
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
+                }
+                if facts.route_apps != route_apps::RouteAppFacts::default() {
+                    route_apps_by_file
+                        .insert(relative.clone(), std::mem::take(&mut facts.route_apps));
                 }
                 if let Some(star) = &facts.star_facts {
                     star_facts_by_file.insert(relative.clone(), star.clone());
@@ -1895,6 +1907,10 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
+        // A client over a factory that returns a route's application, or over
+        // an application that includes its router, is identified through
+        // these aliases (#14144, #14145).
+        route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
         // A rival route in an unread file cannot be ruled out, so a partial
         // walk or read refuses the route-response credit, as does any source
         // that reshapes responses or registers unrecorded routes (#13869).

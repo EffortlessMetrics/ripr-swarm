@@ -1,0 +1,9 @@
+[project]
+name = "routeapps"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["fastapi==0.141.1", "httpx==0.29.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

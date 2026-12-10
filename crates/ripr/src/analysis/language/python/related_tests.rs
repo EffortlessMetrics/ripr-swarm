@@ -3766,16 +3766,33 @@ fn api_client_route_calls_owner(test: &PythonTest, owner: &PythonOwner) -> Optio
             .get(index)
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let owner_receiver = owner.route_receivers.get(index).map(String::as_str);
         for receiver in &receivers {
-            if !body_calls_api_client_route(&test.body_text, receiver, route, verbs) {
+            let direct = body_calls_api_client_route(&test.body_text, receiver, route, verbs);
+            // An application that includes the route's router under a prefix
+            // serves it at `prefix + route` (#14145); only that application
+            // is identified by a request to the prefixed path.
+            let prefixed: Vec<&super::route_apps::RouteAppAlias> = owner
+                .route_app_aliases
+                .iter()
+                .filter(|alias| Some(alias.receiver.as_str()) == owner_receiver)
+                .filter(|alias| match &alias.kind {
+                    super::route_apps::RouteAppAliasKind::IncludingApplication { prefix } => {
+                        !prefix.is_empty()
+                            && body_calls_api_client_route(
+                                &test.body_text,
+                                receiver,
+                                &format!("{prefix}{route}"),
+                                verbs,
+                            )
+                    }
+                    super::route_apps::RouteAppAliasKind::Factory => false,
+                })
+                .collect();
+            if !direct && prefixed.is_empty() {
                 continue;
             }
-            match client_app_identity(
-                test,
-                owner,
-                receiver,
-                owner.route_receivers.get(index).map(String::as_str),
-            ) {
+            match client_app_identity(test, owner, receiver, owner_receiver, direct, &prefixed) {
                 ClientApp::Own => return Some(ClientRoute::Identified),
                 ClientApp::Unidentified => found = Some(ClientRoute::Unidentified),
                 ClientApp::Rival => {}
@@ -3784,6 +3801,8 @@ fn api_client_route_calls_owner(test: &PythonTest, owner: &PythonOwner) -> Optio
     }
     found
 }
+use super::route_client::ClientApplication;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClientApp {
     Own,
@@ -3797,10 +3816,13 @@ enum ClientApp {
 fn client_app_source(
     test: &PythonTest,
     receiver: &str,
-) -> Option<(String, Vec<PythonImport>, std::path::PathBuf)> {
+) -> Option<(ClientApplication, Vec<PythonImport>, std::path::PathBuf)> {
     if let Some(app) = super::route_client::client_app_name(&test.body_text, receiver) {
-        // An application name bound in the test body is not the import it spells.
-        if super::route_client::rebinds_name(&test.body_text, &app) || test.fixtures.contains(&app)
+        // An application or factory name bound in the test body is not the
+        // import it spells.
+        let name = app.spelled_name();
+        if super::route_client::rebinds_name(&test.body_text, name)
+            || test.fixtures.iter().any(|fixture| fixture == name)
         {
             return None;
         }
@@ -3817,13 +3839,32 @@ fn client_app_source(
         return None;
     }
     let def = test.fixture_defs.iter().find(|def| def.name == root)?;
-    let app = super::route_client::fixture_client_app_name(&def.body_text)?;
+    let application = super::route_client::fixture_client_app_name(&def.body_text)?;
     // The fixture's own local bindings are not module imports.
-    if super::route_client::rebinds_name(&def.body_text, &app) {
+    if super::route_client::rebinds_name(&def.body_text, application.spelled_name()) {
         return None;
     }
+    let app = match application {
+        // A factory the fixture takes as a parameter is whatever pytest
+        // supplies, not the import its name spells.
+        ClientApplication::FactoryCall(factory) => {
+            if super::route_client::is_unrebound_parameter(&def.body_text, &factory) {
+                return None;
+            }
+            return Some((
+                ClientApplication::FactoryCall(factory),
+                def.imports.clone(),
+                def.file.clone(),
+            ));
+        }
+        ClientApplication::Name(app) => app,
+    };
     if !super::route_client::is_unrebound_parameter(&def.body_text, &app) {
-        return Some((app, def.imports.clone(), def.file.clone()));
+        return Some((
+            ClientApplication::Name(app),
+            def.imports.clone(),
+            def.file.clone(),
+        ));
     }
     // The client fixture takes its application from another fixture
     // (#14141): follow the attached chain, capped when it was built, to
@@ -3845,7 +3886,11 @@ fn client_app_source(
             parameter = returned;
             continue;
         }
-        return Some((returned, next.imports.clone(), next.file.clone()));
+        return Some((
+            ClientApplication::Name(returned),
+            next.imports.clone(),
+            next.file.clone(),
+        ));
     }
     None
 }
@@ -3858,11 +3903,21 @@ fn client_app_source(
 /// cannot read, an app defined in the test, a router the application includes
 /// under another name, a decorator on an unrecognised receiver) is
 /// unidentified and does not earn oracle credit.
+///
+/// Two workspace aliases widen the pair (`route_apps.rs`): a client over a
+/// no-argument call of a factory that returns the receiver's application
+/// (#14144), and a client over an application that includes the receiver's
+/// router (#14145). Each is identified only through an import that names the
+/// alias's own module and symbol. `direct` says the request spells the
+/// route's own path; `prefixed` holds the including applications whose
+/// `prefix + path` the request spells instead.
 fn client_app_identity(
     test: &PythonTest,
     owner: &PythonOwner,
     receiver: &str,
     owner_receiver: Option<&str>,
+    direct: bool,
+    prefixed: &[&super::route_apps::RouteAppAlias],
 ) -> ClientApp {
     let Some(owner_receiver) = owner_receiver.filter(|name| !name.is_empty()) else {
         return ClientApp::Unidentified;
@@ -3870,9 +3925,72 @@ fn client_app_identity(
     // `source_file` is the file the application import lives in (the test
     // file, or the fixture file for a fixture-built client), so ambiguous
     // module names are judged from that file's context (#14141).
-    let Some((app_name, imports, source_file)) = client_app_source(test, receiver) else {
+    let Some((application, imports, source_file)) = client_app_source(test, receiver) else {
         return ClientApp::Unidentified;
     };
+    let aliases = owner
+        .route_app_aliases
+        .iter()
+        .filter(|alias| alias.receiver == owner_receiver);
+    let app_name = match application {
+        ClientApplication::FactoryCall(factory) => {
+            // A factory carries no rival reading of its own: one that returns
+            // another application has no alias here and stays unidentified.
+            let identified = direct
+                && aliases
+                    .filter(|alias| alias.kind == super::route_apps::RouteAppAliasKind::Factory)
+                    .any(|alias| {
+                        imports.iter().any(|import| {
+                            import_bound_name(import) == factory && alias.bound_by(import)
+                        })
+                    });
+            return if identified {
+                ClientApp::Own
+            } else {
+                ClientApp::Unidentified
+            };
+        }
+        ClientApplication::Name(app_name) => app_name,
+    };
+    let included = |alias: &&super::route_apps::RouteAppAlias| {
+        let path_matches = match &alias.kind {
+            super::route_apps::RouteAppAliasKind::IncludingApplication { prefix } => {
+                if prefix.is_empty() {
+                    direct
+                } else {
+                    prefixed.iter().any(|candidate| candidate == alias)
+                }
+            }
+            super::route_apps::RouteAppAliasKind::Factory => false,
+        };
+        path_matches
+            && imports
+                .iter()
+                .any(|import| import_bound_name(import) == app_name && alias.bound_by(import))
+    };
+    let pair = if direct {
+        pair_identity(owner, owner_receiver, &app_name, &imports, &source_file)
+    } else {
+        // Only an included application answers a prefixed path.
+        ClientApp::Unidentified
+    };
+    // An inclusion only settles a client the pair leaves unidentified; it
+    // never overrides a rival reading.
+    if pair == ClientApp::Unidentified && aliases.clone().any(|alias| included(&alias)) {
+        return ClientApp::Own;
+    }
+    pair
+}
+
+/// [`client_app_identity`]'s reading of the pair alone: the client's
+/// application name and its imports against the owner's decorator receiver.
+fn pair_identity(
+    owner: &PythonOwner,
+    owner_receiver: &str,
+    app_name: &str,
+    imports: &[PythonImport],
+    source_file: &std::path::Path,
+) -> ClientApp {
     // Where the owner's file itself got the receiver: a shared application
     // imported from a third module is the same object the test imports from there.
     let owner_origin = owner
@@ -3881,7 +3999,7 @@ fn client_app_identity(
         .find(|import| import_bound_name(import) == owner_receiver)
         .map(|import| (import.source_module.as_str(), import.imported.as_str()));
     let mut identity = ClientApp::Unidentified;
-    for import in &imports {
+    for import in imports {
         if import_bound_name(import) != app_name || import.source_module.is_empty() {
             continue;
         }
@@ -3898,7 +4016,7 @@ fn client_app_identity(
                 } else if import.imported == owner_receiver || import.imported == symbol {
                     // The owner's own module re-exports the app it imported; a
                     // package above it may define another `app`.
-                    if import_source_module_matches_owner(import, owner, &source_file) {
+                    if import_source_module_matches_owner(import, owner, source_file) {
                         ClientApp::Own
                     } else if owner_module_paths(&owner.file)
                         .iter()
@@ -3917,7 +4035,7 @@ fn client_app_identity(
             // `pkg/main.py`'s `app`).
             None => {
                 let names_owner_module =
-                    import_source_module_matches_owner(import, owner, &source_file)
+                    import_source_module_matches_owner(import, owner, source_file)
                         || owner_module_paths(&owner.file)
                             .iter()
                             .any(|path| path.starts_with(&format!("{}.", import.source_module)));

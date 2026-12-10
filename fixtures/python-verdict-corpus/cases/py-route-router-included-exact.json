@@ -1,0 +1,45 @@
+{
+  "case_id": "py-route-router-included-exact",
+  "subject_id": "authored-py-pytest-route-routers",
+  "diff": "cases/py-route-router-included-exact.diff",
+  "anchor": {
+    "file": "routeapps/routes.py",
+    "line": 8
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "value_return",
+  "test_shape": "pytest_client_over_an_app_that_includes_the_router_exact_assertion",
+  "hard_case": "the route is declared on a router that `routeapps/main.py`'s `app` includes, and the test's client is built over that `app` and asserts the exact response",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, FastAPI 0.141.1, httpx 0.29.0, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return {\"count\": 3}",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests/test_items.py::test_items_count",
+        "equivalence_review": "not equivalent: the item count changes and the exact assertion compares it"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "`items` is declared on `router` in `routeapps/routes.py`; `routeapps/main.py` includes that FastAPI `APIRouter` in its `app` at module level with no prefix, and the test builds its client over `app` imported from `routeapps.main` and asserts the exact response, so a changed count fails it. The inclusion fact ties the client to the router's application (#14145).",
+  "labeling_observation": {
+    "ripr_commit": "2b7f2112",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
