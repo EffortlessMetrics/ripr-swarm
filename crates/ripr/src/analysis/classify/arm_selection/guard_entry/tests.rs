@@ -505,3 +505,20 @@ fn establish_enclosing_branch_refuses_chained_and_unreadable_else_blocks() {
         assert!(branch_guard_of(source, line).is_none(), "{source}");
     }
 }
+
+#[test]
+fn a_same_line_statement_before_the_if_is_read_as_a_possible_rebinding() {
+    // `let x = 9; if x > 5 {` shadows the parameter before the guard reads
+    // it, so the guard is not the caller's value (#18656 review).
+    let shadowed = "pub fn add(x: u32) -> u32 {\n    let x = 9; if x > 5 {\n        6\n    } else {\n        x\n    }\n}\n";
+    assert!(branch_guard_of(shadowed, 3).is_none());
+    assert!(guard_of(shadowed, 3).is_none());
+    // `let x = if x > 5 {` binds only after the condition, but the prelude
+    // scan reads it as a rebinding too: refused, which keeps the previous
+    // reading rather than guessing.
+    let bound = "pub fn add(x: u32) -> u32 {\n    let x = if x > 5 {\n        6\n    } else {\n        x\n    };\n    x\n}\n";
+    assert!(branch_guard_of(bound, 3).is_none());
+    // A same-line statement that does not mention the parameter still reads.
+    let other = "pub fn add(x: u32) -> u32 {\n    let y = 9; if x > 5 {\n        y\n    } else {\n        x\n    }\n}\n";
+    assert!(branch_guard_of(other, 3).is_some());
+}

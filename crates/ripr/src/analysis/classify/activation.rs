@@ -4872,9 +4872,11 @@ pub(in crate::analysis) struct UnenteredIfBlock {
 /// this answers that block and those inputs. A test that may not run by
 /// default (`#[ignore]`) or may stop before a later call (`#[should_panic]`)
 /// carries no input. Any call input the reading cannot resolve, any call
-/// that enters the block, no test naming the owner, or an unread block
-/// shape answers `None`: the seam keeps the activation the owner call gave
-/// it.
+/// that enters the block, no test naming the owner, a related test that may
+/// reach the owner through a helper, an owner that may run again from inside
+/// its own call or is named outside the related tests' calls, or an unread
+/// block shape answers `None`: the seam keeps the activation the owner call
+/// gave it.
 pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     file: &std::path::Path,
     line: usize,
@@ -4904,6 +4906,27 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
         read_any = true;
     }
     if !read_any || inputs.is_empty() {
+        return None;
+    }
+    // The same indirect-entry refusals as `unselected_match_arm` (#18656
+    // review): a related test that reaches the owner through a helper (or
+    // an unread macro) may pass an entering input no read call shows, and
+    // an owner that may run again from inside its own call (a callee that
+    // calls it back, any mention outside the related tests' calls) may enter
+    // the block from a call that skips it. Asked last, so a seam no direct
+    // call skips never pays for the workspace walk.
+    let mut functions_by_name = std::collections::BTreeMap::<&str, Vec<_>>::new();
+    for function in index.functions() {
+        functions_by_name
+            .entry(function.name.as_str())
+            .or_default()
+            .push(function);
+    }
+    if related_tests
+        .iter()
+        .any(|test| may_reach_owner_unread(test, &owner.name, &functions_by_name))
+        || owner_may_call_itself(owner, &functions_by_name, index, related_tests)
+    {
         return None;
     }
     inputs.sort();

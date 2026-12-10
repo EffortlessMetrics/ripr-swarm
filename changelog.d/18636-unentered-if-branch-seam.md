@@ -6,5 +6,8 @@
   numeric literal (an `f32`/`f64` float literal included) or an integer
   `const`, and every related call passes a literal on the other side, the
   seam reads `activation_unknown`, as a seam inside an unselected `match` arm
-  already does. An input ripr cannot resolve, one call that enters the block,
-  or an `else` after an `else if` keeps the previous reading (#18636).
+  already does. An input ripr cannot resolve, one call that enters the block
+  in a test ripr reads (an `#[ignore]`d or `#[should_panic]` test carries no
+  input), a related test that reaches the owner through a helper, any other
+  caller of the owner, or an `else` after an `else if` keeps the previous
+  reading (#18636).

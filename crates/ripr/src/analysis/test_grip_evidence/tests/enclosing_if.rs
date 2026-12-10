@@ -185,3 +185,36 @@ else if rate > 0.5 {\n        0.6\n    } else {\n        rate\n    }\n}\n";
     assert_unentered(&full, &compact, class, "if rate > 0.5");
     Ok(())
 }
+
+#[test]
+fn a_test_that_may_enter_the_block_through_a_helper_keeps_todays_activation() -> Result<(), String>
+{
+    // `high()` reaches `discount(0.9)`, which enters the block the direct
+    // `discount(0.2)` skips (#18656 review).
+    let tests = "use pricing::*;\n\nfn high() -> f64 {\n    discount(0.9)\n}\n\n\
+#[test]\nfn rates() {\n    assert_eq!(discount(0.2), 0.2);\n    assert_eq!(high(), 0.6);\n}\n";
+    let (full, compact, _) = evidence(DISCOUNT, tests, SeamKind::ReturnValue, "0.6")?;
+    for evidence in [&full, &compact] {
+        assert!(
+            !evidence
+                .activate
+                .summary
+                .starts_with(super::super::ENCLOSING_IF_UNENTERED_REASON_PREFIX),
+            "{evidence:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_production_caller_no_test_runs_does_not_block_the_reading() -> Result<(), String> {
+    // `price` names the owner but nothing runs it, so it cannot enter the
+    // block under the tests (`owner_named_outside_related_tests` skips a
+    // function that provably never runs). A test that does run it reaches
+    // the owner through a helper, which keeps today's activation (above).
+    let source = format!("{DISCOUNT}\npub fn price(x: f64) -> f64 {{\n    discount(x) * 2.0\n}}\n");
+    let tests = discount_tests("    assert_eq!(discount(0.2), 0.2);");
+    let (full, compact, class) = evidence(&source, &tests, SeamKind::ReturnValue, "0.6")?;
+    assert_unentered(&full, &compact, class, "if rate > 0.5");
+    Ok(())
+}

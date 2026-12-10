@@ -231,9 +231,12 @@ impl GuardEntry {
         )
     }
 
-    /// The condition of the innermost `if` enclosing the probe's line, when
-    /// that block is one this module reads.
-    fn enclosing_condition(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
+    /// The masked owner body and the offset of the innermost `{` still open
+    /// at the start of the probe's line: the eligibility rule both enclosing
+    /// readings share. `None` when the line is outside the body or holds a
+    /// brace of its own (`} else { small(v); }`, `if y { v.push(x) }`): the
+    /// line then opens or closes a block the scan does not see.
+    fn innermost_block(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
         let relative = probe.location.line.checked_sub(owner.start_line)?;
         let masked = mask_comments_and_strings(&owner.body);
         let line_offset = masked
@@ -244,9 +247,6 @@ impl GuardEntry {
         if line_offset == 0 || line_offset > masked.len() {
             return None;
         }
-        // A brace on the changed line itself (`} else { small(v); }`,
-        // `if y { v.push(x) }`) means the line opens or closes a block the
-        // scan below does not see, so the enclosing `if` is not read.
         let probe_line = masked
             .get(line_offset..)?
             .lines()
@@ -255,36 +255,22 @@ impl GuardEntry {
         if probe_line.contains(['{', '}']) {
             return None;
         }
-        let before = masked.get(..line_offset)?;
-        let brace = innermost_open_brace(before)?;
-        let head = before.get(..brace)?;
-        if_condition_opening(head)
+        let brace = innermost_open_brace(masked.get(..line_offset)?)?;
+        Some((masked, brace))
+    }
+
+    /// The condition of the innermost `if` enclosing the probe's line, when
+    /// that block is one this module reads.
+    fn enclosing_condition(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        if_condition_opening(masked.get(..brace)?)
     }
 
     /// [`GuardEntry::enclosing_condition`] for the seam view: the innermost
     /// block may also be the plain `else` of a one-condition `if`.
     fn enclosing_branch(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize, Branch)> {
-        let relative = probe.location.line.checked_sub(owner.start_line)?;
-        let masked = mask_comments_and_strings(&owner.body);
-        let line_offset = masked
-            .split_inclusive('\n')
-            .take(relative)
-            .map(str::len)
-            .sum::<usize>();
-        if line_offset == 0 || line_offset > masked.len() {
-            return None;
-        }
-        let probe_line = masked
-            .get(line_offset..)?
-            .lines()
-            .next()
-            .unwrap_or_default();
-        if probe_line.contains(['{', '}']) {
-            return None;
-        }
-        let before = masked.get(..line_offset)?;
-        let brace = innermost_open_brace(before)?;
-        let head = before.get(..brace)?.trim_end();
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        let head = masked.get(..brace)?.trim_end();
         let Some(rest) = head.strip_suffix("else") else {
             let (condition, offset) = if_condition_opening(head)?;
             return Some((condition, offset, Branch::Then));
@@ -351,10 +337,10 @@ impl GuardEntry {
         if line_offset == 0 || line_offset > masked.len() {
             return None;
         }
-        // Nothing before the guard's own line may rebind the parameter: the
-        // prelude ends at the guard's line start, so the condition itself
-        // (which mentions the parameter by design) is never scanned as a
-        // rebinding.
+        // Nothing before the guard may rebind the parameter: the prelude
+        // ends at the guard's `if` keyword (or, for an inserted predicate,
+        // its line start), so the condition itself (which mentions the
+        // parameter by design) is never scanned as a rebinding.
         let prelude = masked.get(body_start..guard_line_offset)?;
         if declared.mutable || may_rebind_before(prelude, &parameter) {
             return None;
@@ -646,19 +632,21 @@ fn is_float_literal(text: &str) -> bool {
 }
 
 /// The condition of the `if` that opens the block whose `{` ends `head`,
-/// and the offset of the line it starts on: the rebinding prelude ends
-/// there, since the condition mentions the parameter by design (#12414
-/// regression guard). `None` when the text between the last `if` and the
-/// brace holds a statement end, a block or an arm arrow: it belongs to
-/// something else.
+/// and the offset of its `if` keyword: the rebinding prelude ends there, so
+/// the condition, which mentions the parameter by design, is never scanned
+/// as a rebinding (#12414 regression guard), while a statement before the
+/// `if` on its own line (`let x = 9; if x > 5 {`) still is (#18656 review).
+/// A `let x = if x > 5 {` therefore reads as a rebinding and is refused,
+/// which keeps the previous reading. `None` when the text between the last
+/// `if` and the brace holds a statement end, a block or an arm arrow: it
+/// belongs to something else.
 fn if_condition_opening(head: &str) -> Option<(String, usize)> {
     let keyword = *whole_word_offsets(head, "if").last()?;
-    let guard_line_offset = head[..keyword].rfind('\n').map_or(0, |newline| newline + 1);
     let condition = head.get(keyword + "if".len()..)?.trim();
     if condition.is_empty() || condition.contains(['{', '}', ';']) || condition.contains("=>") {
         return None;
     }
-    Some((condition.to_string(), guard_line_offset))
+    Some((condition.to_string(), keyword))
 }
 
 /// The offset of the `{` that the `}` at `close` closes, counting only
