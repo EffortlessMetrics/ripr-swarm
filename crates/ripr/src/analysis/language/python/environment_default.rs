@@ -5,8 +5,10 @@ use super::admission::dotted_name;
 use super::approx_band::parse_expression;
 use super::fixtures::fixture_injects_parameter;
 use super::module_constants::ModuleBindingFacts;
-use super::module_value::keep_unshadowed;
-use super::related_tests::{PythonRelatedCandidate, PythonRelationKind, owner_module_callees};
+use super::module_value::{ForeignWrites, keep_unshadowed};
+use super::related_tests::{
+    PythonRelatedCandidate, PythonRelationKind, owner_module_callees, owner_module_paths,
+};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, test_body};
 use super::{PythonFramework, PythonOwner};
@@ -77,8 +79,42 @@ fn returned_lookup(line: &str) -> Option<ReturnedLookup> {
     })
 }
 
+/// Only ordinary imports, declarations and known pytest.fixture registrations
+/// can establish the builtin here. An arbitrary decorator or a dynamic
+/// registration can publish `monkeypatch` under another Python name.
+pub(super) fn plain_fixture_scope(file: &std::path::Path, source: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+        return false;
+    };
+    let authentic_pytest = module.body.iter().any(|stmt| matches!(stmt, Stmt::Import(import)
+        if import.names.iter().any(|alias| alias.name.as_str() == "pytest" && alias.asname.is_none())))
+        && ModuleBindingFacts::of(source, &module.body).bound_once("pytest");
+    module.body.iter().all(|stmt| match stmt {
+        Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::Expr(expr) => string(&expr.value).is_some(),
+        Stmt::FunctionDef(def) => def.decorator_list.iter().all(|decorator| {
+            let callee = match decorator {
+                Expr::Call(call)
+                    if call.args.is_empty()
+                        && call.keywords.iter().all(|kw| {
+                            kw.arg.as_ref().is_some_and(|name| {
+                                matches!(name.as_str(), "autouse" | "params" | "scope" | "ids")
+                            })
+                        }) =>
+                {
+                    call.func.as_ref()
+                }
+                expr => expr,
+            };
+            authentic_pytest && dotted_name(callee).as_deref() == Some("pytest.fixture")
+        }),
+        _ => false,
+    })
+}
+
 pub(super) fn environment_default_reading(
     owner: &PythonOwner,
+    foreign: &ForeignWrites,
     source: &str,
     line: usize,
     before: &str,
@@ -90,6 +126,11 @@ pub(super) fn environment_default_reading(
         || !owner.parameters.is_empty()
         || !owner.decorators.is_empty()
         || !owner.class_path.is_empty()
+        || foreign.shares_module_name()
+        || foreign.reflection_elsewhere()
+        || [&owner.name[..], "os", "environ", "get", "setenv", "delenv"]
+            .iter()
+            .any(|name| foreign.may_rebind(name, &owner.file))
     {
         return None;
     }
@@ -204,8 +245,18 @@ fn row_distinguishes(
         (Expr::Call(call), literal) | (literal, Expr::Call(call)) => (call, string(literal)?),
         _ => return None,
     };
-    let callee = dotted_name(&call.func)?;
-    if !call.args.is_empty()
+    let Expr::Name(name) = call.func.as_ref() else {
+        return None;
+    };
+    let callee = name.id.to_string();
+    let modules = owner_module_paths(&owner.file);
+    let direct_import = test.imports.iter().any(|import| {
+        import.alias == callee
+            && import.imported == owner.name
+            && modules.contains(&import.source_module)
+    });
+    if !direct_import
+        || !call.args.is_empty()
         || !call.keywords.is_empty()
         || !keep_unshadowed(test, owner_module_callees(test, owner)).contains(&callee)
     {
@@ -259,6 +310,23 @@ mod tests {
             Some(&production),
         )
         .ok_or_else(|| "expected a changed return finding".to_owned())
+    }
+
+    #[test]
+    fn environment_default_requires_a_plain_fixture_registry() {
+        let path = Path::new("tests/conftest.py");
+        for registration in [
+            "@pytest.fixture(name\t= 'monkeypatch')",
+            "@pytest.fixture(**{'name': 'monkeypatch'})",
+            "@anything",
+        ] {
+            let source = format!("import pytest\n{registration}\ndef other():\n    return None\n");
+            assert!(!super::plain_fixture_scope(path, &source), "{registration}");
+        }
+        assert!(super::plain_fixture_scope(
+            path,
+            "import pytest\n@pytest.fixture(autouse=True)\ndef clean():\n    yield\n"
+        ));
     }
 
     #[test]

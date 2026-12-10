@@ -715,17 +715,19 @@ pub(super) fn side_effects_of(
 /// into it first), and no scope file but its own binds the name (a nearer
 /// conftest's `from helpers import account` replaces it). A third-party
 /// plugin fixture outside the workspace is not visible to this read.
-pub(super) fn mark_isolated_fixture_defs(
+pub(super) fn mark_isolated_fixture_defs<'src>(
     tests: &mut [PythonTest],
     defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
+    read_source: impl Fn(&Path) -> Option<&'src str>,
 ) {
     let module_files = ModuleFiles::new(side_by_file);
     // Tests of one file share a scope, so the answer is per (file, fixture).
     type Scope = (bool, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
     let mut monkeypatch_scopes = BTreeMap::new();
+    let mut monkeypatch_files = BTreeMap::new();
     for test in tests {
         let test_file = test.file.clone();
         // A parameter named monkeypatch may be supplied by a user fixture,
@@ -741,6 +743,13 @@ pub(super) fn mark_isolated_fixture_defs(
                             .chain(conftest_chain(&test_file))
                             .all(|file| {
                                 !is_unreadable_conftest(&file)
+                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
+                                        read_source(&file).is_none_or(|source| {
+                                            super::environment_default::plain_fixture_scope(
+                                                &file, source,
+                                            )
+                                        })
+                                    })
                                     && side_by_file.get(&file).is_none_or(|side| {
                                         !side.opaque
                                             && !side.bound.iter().any(|name| name == "monkeypatch")

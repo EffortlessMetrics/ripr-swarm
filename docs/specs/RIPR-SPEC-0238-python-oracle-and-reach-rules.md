@@ -2209,7 +2209,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     It requires a single related test, a literal key and values, an
     unshadowed fixture, and a direct zero-argument call to an owner that
     does nothing besides return the value. Other keys, ambient environment
-    values, substituted fixtures and non-discriminating absent-key pins keep
+    values, configured plugins, uncertain fixture registrations, rebound
+    owner names and non-discriminating absent-key pins keep
     the imported-name limitation.
 
 ### Verdict ladder

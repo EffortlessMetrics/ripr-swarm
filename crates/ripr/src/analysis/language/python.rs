@@ -1745,6 +1745,7 @@ impl PythonAdapter {
             &fixture_defs_by_file,
             &fixture_side_by_file,
             unreadable_conftest,
+            |file| workspace_read.sources.get(file).map(String::as_str),
         );
         param_fixtures::apply_literal_param_fixtures(&mut all_tests);
         fixtures::taint_admission_by_conftest(

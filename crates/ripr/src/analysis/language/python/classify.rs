@@ -1869,8 +1869,12 @@ fn classify_change_for_owner_inner<'a>(
         && fallback_limits().is_none()
     {
         owner_source.zip(old_line_text).and_then(|(source, old)| {
+            let module = owners
+                .iter()
+                .find(|module| module.is_module_owner() && module.file == owner.file)?;
             super::environment_default::environment_default_reading(
                 owner,
+                &module.foreign_writes,
                 source,
                 line,
                 old,
