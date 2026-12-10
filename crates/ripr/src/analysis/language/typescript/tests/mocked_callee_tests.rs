@@ -4,6 +4,9 @@
 //! the changed line calls, the mock can replace the changed value, so the
 //! finding reads `static_unknown`. Any other static limit is advisory: an
 //! `exposed` finding keeps the limit but not `typescript_mock_only_observer`.
+//! A mock off the owner's path (a module the owner neither is, imports nor is
+//! imported by) is dropped before the limit is chosen (#17574), so the finding
+//! keeps its own reason with no `mocked_module` limit.
 //! Each test first pins the parsed subject (owner imports, extracted test,
 //! collected mocks, assertion) and only then the class.
 
@@ -118,6 +121,27 @@ fn assert_exposed_with_advisory_mock(finding: &Finding) {
     );
 }
 
+/// A mock off the owner's path is dropped (#17574): the finding stays
+/// `exposed` and carries neither the `mocked_module` limit nor
+/// `typescript_mock_only_observer`.
+fn assert_exposed_without_mock_limit(finding: &Finding) {
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_ne!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::MockedModule)
+    );
+    assert!(finding.stop_reasons.is_empty());
+    assert_evidence_lacks(finding, "typescript_mock_only_observer");
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("Static limit `mocked_module`")),
+        "an off-path mock adds no limit: {:?}",
+        finding.missing
+    );
+}
+
 /// Example 24: the test mocks a module the owner does not import.
 #[test]
 fn spec0243_ex24_mock_of_unimported_module_stays_exposed_without_observer_limitation()
@@ -139,7 +163,7 @@ fn spec0243_ex24_mock_of_unimported_module_stays_exposed_without_observer_limita
         line: BASE_LINE,
         tests: &[("tests/lib.test.ts", source)],
     })?;
-    assert_exposed_with_advisory_mock(&finding);
+    assert_exposed_without_mock_limit(&finding);
     Ok(())
 }
 
@@ -200,7 +224,7 @@ fn spec0243_ex32_mock_of_unrelated_module_stays_exposed_without_observer_limitat
         line: FEE_LINE,
         tests: &[("tests/lib.test.ts", source)],
     })?;
-    assert_exposed_with_advisory_mock(&finding);
+    assert_exposed_without_mock_limit(&finding);
     Ok(())
 }
 

@@ -3018,10 +3018,10 @@ keys); do not take the next number.
     130); });`: `exact_value` / strong, `exposed` (today
     `no_static_path`).
 24. `jest.mock("../src/other");` and `expect(price(150)).toBe(130)`; the
-    base `src/lib.ts` imports nothing: `exposed`,
-    `static_limit_kind: mocked_module`, `gap_state: static_limitation`,
-    no `typescript_mock_only_observer` (today the class and limit kind are
-    the same, and `typescript_mock_only_observer` is present).
+    base `src/lib.ts` imports nothing: `exposed`, no
+    `typescript_mock_only_observer`, and since #17574 no `mocked_module`
+    limit, because `src/other.ts` is off the owner's path (before #17574:
+    `static_limit_kind: mocked_module`, `gap_state: static_limitation`).
 25. `jest.mock("../src/lib");` and `expect(price(150)).toBe(130)`: no
     trusted relation, `weakly_exposed` through `test_name`,
     `mocked_module` (unchanged).
@@ -3055,8 +3055,9 @@ keys); do not take the next number.
     `static_limit_kind: mocked_module`, `gap_state: static_limitation`,
     `typescript_mock_only_observer` (today `exposed`, measured in review).
 32. Same `src/lib.ts` and change; the test mocks `"../src/unrelated"`
-    instead: `exposed`, `static_limit_kind: mocked_module`, no
-    `typescript_mock_only_observer` (today `exposed` with it).
+    instead: `exposed`, no `typescript_mock_only_observer`, and since
+    #17574 no `mocked_module` limit, because `src/unrelated.ts` is off the
+    owner's path (before #17574: `static_limit_kind: mocked_module`).
 33. Same `src/lib.ts` and change, two test files: `tests/a.test.ts`
     has no mock and `expect(price(150)).toBe(130)`; `tests/b.test.ts`
     has the example 31 `jest.mock` and `expect(price(150)).toBe(5)`:
