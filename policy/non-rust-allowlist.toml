@@ -1113,6 +1113,15 @@ reason = "Pins the public check JSON evidence for direct dependent tests, a spec
 covered_by = ["cargo test -p ripr --test cross_crate_reach dependent_test_host_hint_yields_to_the_facade_witness", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/fixtures/owner_call_ranking.json"
+kind = "json_fixture"
+owner = "analysis/related-tests"
+surface = "fixtures"
+classification = "fixture"
+reason = "Pins public repo-exposure related-test ordering for connected and redirected named callers."
+covered_by = ["cargo test -p ripr --test related_window_near_owner named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/fixtures/causal-attribution/*.json"
 kind = "causal_attribution_fixture"
 owner = "analysis/causal-attribution"
