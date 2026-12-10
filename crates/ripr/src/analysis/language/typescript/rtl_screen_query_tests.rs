@@ -212,19 +212,31 @@ fn badge_finding_for(
         line_text.contains(new_marker),
         "fixture line must be the edited return"
     );
-    classify_change_with_alias_state(
+    // The render relation resolves `./Badge` against files on disk, so the
+    // fixture lives in a scratch workspace.
+    let root = crate::analysis::language::typescript::tests::ts_unique_tempdir("rtl-screen-query")?;
+    crate::analysis::language::typescript::tests::ts_write_file(
+        &root.join("src/Badge.tsx"),
+        badge,
+    )?;
+    crate::analysis::language::typescript::tests::ts_write_file(
+        &root.join("src/Badge.test.tsx"),
+        test_source,
+    )?;
+    let finding = classify_change_with_alias_state(
         Path::new("src/Badge.tsx"),
         2,
         line_text,
         Some(old_line),
         &owners,
         &tests,
-        None,
+        Some(&root),
         &ReExportIndex::empty(),
         None,
         None,
-    )
-    .ok_or_else(|| "fixture must produce a finding".to_string())
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    finding.ok_or_else(|| "fixture must produce a finding".to_string())
 }
 
 fn rtl_test(body: &str) -> String {
