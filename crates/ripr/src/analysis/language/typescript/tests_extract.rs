@@ -2171,15 +2171,34 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                 continue;
             }
             let open = after + (rest.len() - trimmed.len()) + 1;
-            if let Some(specifier) = quoted_literal_after(source, open)
-                && !specifiers.contains(&specifier)
-            {
+            // A load whose whole argument is not one plain literal
+            // (`require(path)`, `import(`./${name}`)`, `require('./' + x)`)
+            // may name any module, the owner's included; it is recorded as
+            // `*` so a reader that matches specifiers fails closed (#13750).
+            let specifier = quoted_literal_after(source, open)
+                .filter(|specifier| !specifier.contains("${"))
+                .filter(|specifier| {
+                    let literal_start =
+                        open + (source[open..].len() - source[open..].trim_start().len());
+                    // Quote, payload, quote: the argument list continues with
+                    // `)` or a second argument (import attributes).
+                    source
+                        .get(literal_start + specifier.len() + 2..)
+                        .map(str::trim_start)
+                        .is_some_and(|tail| tail.starts_with([')', ',']))
+                })
+                .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if !specifiers.contains(&specifier) {
                 specifiers.push(specifier);
             }
         }
     }
     specifiers
 }
+
+/// The entry `dynamic_load_specifiers` records for a load whose argument is
+/// not one plain string literal (#13750).
+pub(crate) const NON_LITERAL_LOAD: &str = "*";
 
 /// `(local, member)` for each default import whose local is used, across the
 /// whole file, only as its own `import local` binding and as direct calls

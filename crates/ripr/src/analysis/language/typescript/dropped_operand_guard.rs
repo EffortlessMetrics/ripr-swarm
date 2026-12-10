@@ -104,6 +104,142 @@ pub(crate) fn ts_dropped_boolean_operand(
     })
 }
 
+/// #13726: a boolean condition the change replaces with `true` or `false`.
+/// `typeof value === "string" ? value : JSON.stringify(value)` becoming
+/// `true ? value : JSON.stringify(value)` changes behavior only for an input
+/// on which the condition was the other value (a non-string `value`); an
+/// exact assertion on any other input passes on both versions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CollapsedCondition {
+    /// The condition the old line evaluated, as written.
+    pub(crate) condition: String,
+    /// The literal the new line holds in its place.
+    pub(crate) literal: bool,
+}
+
+impl CollapsedCondition {
+    /// The missing-evidence line for the owner.
+    pub(crate) fn limitation(&self, owner: &str) -> String {
+        let (literal, other) = if self.literal {
+            ("true", "false")
+        } else {
+            ("false", "true")
+        };
+        format!(
+            "The change to `{owner}` replaces the condition `{}` with `{literal}`, which changes behavior only for an input on which `{}` is {other}, and no related test is shown to pass one; an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` {other}. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds, so other cases are not credited.",
+            self.condition, self.condition, self.condition
+        )
+    }
+}
+
+/// The condition one line evaluates where the other holds a bare `true` or
+/// `false`, in either direction: a conditional test (`c ? a : b`), the
+/// parenthesized test of an `if` or `while`, or one operand of `&&`, `||`
+/// or `!`. The condition must be one balanced operand that names something
+/// (a literal is the same for every input), and neither span may cut a
+/// literal or a comment. Anything else is `None`, so the rule stays off.
+pub(crate) fn ts_collapsed_condition(old_line: &str, new_line: &str) -> Option<CollapsedCondition> {
+    collapsed_condition_one_way(old_line.trim(), new_line.trim())
+        .or_else(|| collapsed_condition_one_way(new_line.trim(), old_line.trim()))
+}
+
+/// `with_condition` holds the condition where `with_literal` holds the
+/// literal.
+fn collapsed_condition_one_way(
+    with_condition: &str,
+    with_literal: &str,
+) -> Option<CollapsedCondition> {
+    let masked_literal_line = ts_mask_literals_and_comments(with_literal);
+    let masked_condition_line = ts_mask_literals_and_comments(with_condition);
+    if masked_literal_line.len() != with_literal.len()
+        || masked_condition_line.len() != with_condition.len()
+    {
+        return None;
+    }
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    for (literal_text, literal) in [("true", true), ("false", false)] {
+        for (at, _) in masked_literal_line.match_indices(literal_text) {
+            let end = at + literal_text.len();
+            let before = &with_literal[..at];
+            let after = &with_literal[end..];
+            if before
+                .chars()
+                .next_back()
+                .is_some_and(|c| word(c) || c == '.')
+                || after.chars().next().is_some_and(word)
+            {
+                continue;
+            }
+            let Some(condition_end) = with_condition
+                .len()
+                .checked_sub(after.len())
+                .filter(|condition_end| *condition_end > at)
+            else {
+                continue;
+            };
+            if !with_condition.starts_with(before)
+                || !with_condition.ends_with(after)
+                || !with_condition.is_char_boundary(condition_end)
+            {
+                continue;
+            }
+            let span = &with_condition[at..condition_end];
+            // The span must not cut a literal or comment of its line.
+            if masked_condition_line.get(at..condition_end)
+                != Some(ts_mask_literals_and_comments(span).as_str())
+            {
+                continue;
+            }
+            let condition = span.trim();
+            if !is_single_operand(condition)
+                || !names_something(condition)
+                || !condition_position(before, after)
+            {
+                continue;
+            }
+            return Some(CollapsedCondition {
+                condition: condition.to_string(),
+                literal,
+            });
+        }
+    }
+    None
+}
+
+/// `true` when the operand between `before` and `after` is evaluated for its
+/// truth value: the test of a conditional, of an `if` or a `while`, or an
+/// operand of `&&`, `||` or `!`.
+fn condition_position(before: &str, after: &str) -> bool {
+    let head = before.trim_end();
+    let rest = after.trim_start();
+    // `c ? a : b`, not `c?.x` or `c ?? d`.
+    let conditional_test = rest.starts_with('?')
+        && !rest.starts_with("??")
+        && !(rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()));
+    if conditional_test && opens_operand(before) && !head.ends_with('!') {
+        return true;
+    }
+    let statement_test = head.strip_suffix('(').is_some_and(|keyword| {
+        let keyword = keyword.trim_end();
+        ["if", "while"].iter().any(|name| {
+            keyword.strip_suffix(name).is_some_and(|lead| {
+                !lead
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            })
+        })
+    }) && rest.starts_with(')');
+    if statement_test {
+        return true;
+    }
+    let logical_before = head.ends_with("&&")
+        || head.ends_with("||")
+        || (head.ends_with('!') && !head.ends_with("!!"));
+    let logical_after = rest.starts_with("&&") || rest.starts_with("||");
+    (logical_before && closes_operand(after)) || (logical_after && opens_operand(before))
+}
+
 /// `left && operand` with ` && operand` removed.
 fn trailing_operand(before: &str, removed: &str, after: &str) -> Option<DroppedBooleanOperand> {
     let rest = removed.trim_start();

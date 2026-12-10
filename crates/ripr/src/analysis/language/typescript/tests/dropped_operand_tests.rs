@@ -110,3 +110,102 @@ fn expression_bodied_arrow_owner_is_read_from_the_first_top_level_arrow() {
         assert!(!ts_owner_is_expression_bodied_arrow(source), "{source}");
     }
 }
+
+#[test]
+fn collapsed_condition_reads_condition_positions_in_both_directions() {
+    for (old, new, found) in [
+        // #13726: the ufo `URL.searchParams` mutant.
+        (
+            "typeof value === \"string\" ? value : JSON.stringify(value),",
+            "true ? value : JSON.stringify(value),",
+            Some(("typeof value === \"string\"", true)),
+        ),
+        // The other direction: the edit writes the condition.
+        (
+            "return false ? a : b;",
+            "return ready ? a : b;",
+            Some(("ready", false)),
+        ),
+        ("if (x > 0) {", "if (true) {", Some(("x > 0", true))),
+        (
+            "} else if (isOpen(door)) {",
+            "} else if (false) {",
+            Some(("isOpen(door)", false)),
+        ),
+        (
+            "while (queue.length) {",
+            "while (false) {",
+            Some(("queue.length", false)),
+        ),
+        (
+            "return n + (flag && n > 2 ? 1 : 0);",
+            "return n + (true && n > 2 ? 1 : 0);",
+            Some(("flag", true)),
+        ),
+        (
+            "return a || b.ok;",
+            "return a || true;",
+            Some(("b.ok", true)),
+        ),
+        (
+            "return !user.admin;",
+            "return !false;",
+            Some(("user.admin", false)),
+        ),
+        (
+            "const v = paid ? 1 : 2;",
+            "const v = true ? 1 : 2;",
+            Some(("paid", true)),
+        ),
+        // Not a condition position: an argument, an assignment, a return,
+        // a comparison operand or an operand of a tighter operator.
+        (
+            "out.push(format(value, strict));",
+            "out.push(format(value, true));",
+            None,
+        ),
+        ("const strict = mode === 'x';", "const strict = true;", None),
+        ("return isOpen(door);", "return true;", None),
+        (
+            "return x === y ? 1 : 2;",
+            "return x === true ? 1 : 2;",
+            None,
+        ),
+        ("return a + b ? 1 : 2;", "return a + true ? 1 : 2;", None),
+        // `c?.x` and `c ?? d` are not conditionals.
+        ("return c?.x;", "return true?.x;", None),
+        ("return c ?? d;", "return true ?? d;", None),
+        // A literal condition is the same for every input, and a span that
+        // cuts a literal or holds a looser operator is not one operand.
+        ("return false ? a : b;", "return true ? a : b;", None),
+        ("return 'x' ? a : b;", "return true ? a : b;", None),
+        ("log('if (x) {');", "log('if (true) {');", None),
+        ("return a ? b : c ? d : e;", "return true ? d : e;", None),
+        ("if (ok) {", "if (trueish) {", None),
+    ] {
+        assert_eq!(
+            ts_collapsed_condition(old, new)
+                .as_ref()
+                .map(|collapsed| (collapsed.condition.as_str(), collapsed.literal)),
+            found,
+            "{old} -> {new}"
+        );
+    }
+}
+
+#[test]
+fn collapsed_condition_limitation_names_the_input_side_it_needs() {
+    let collapsed = CollapsedCondition {
+        condition: "typeof value === \"string\"".to_string(),
+        literal: true,
+    };
+    let text = collapsed.limitation("searchParams");
+    assert!(
+        text.contains("replaces the condition `typeof value === \"string\"` with `true`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Add a case whose input makes `typeof value === \"string\"` false"),
+        "{text}"
+    );
+}

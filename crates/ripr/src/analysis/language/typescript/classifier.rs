@@ -12278,6 +12278,22 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #13726: a condition replaced by `true` or `false` changes behavior
+    // only for an input on which it was the other value, so an exact
+    // assertion on any other input passes on both versions (the ufo
+    // `typeof value === "string" ? ... : ...` equivalent mutant). The same
+    // old-versus-new evaluation as #16969 is the only witness. Every family
+    // is read, not only value seams: the edit changes which code runs, so an
+    // input on the other side is needed however the result is observed.
+    if let Some(old) = context.old_line_text
+        && let Some(collapsed) = ts_collapsed_condition(old, context.line_text)
+        && !ts_dropped_operand_witnessed(context, old)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![collapsed.limitation(&context.owner.name)];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
