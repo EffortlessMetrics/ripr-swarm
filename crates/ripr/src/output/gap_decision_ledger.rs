@@ -2837,7 +2837,7 @@ fn gap_record_from_python_no_repair_card_finding(
             )
         })
         .flatten();
-    // The producer distinguishes an unreadable computed operand from a proven
+    // The producer distinguishes an unreadable computed operand from an established
     // missing boundary. Read its stable code, independent of the Missing prose.
     let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
     let unplaced_operand = finding["confidence_basis"].as_array().is_some_and(|basis| {
