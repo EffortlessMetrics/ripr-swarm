@@ -210,7 +210,7 @@ fn event_drifts_committed_source(
     if !deleted && !created && event.typ != FileChangeType::CHANGED {
         return false;
     }
-    if let Some(drifts) = pytest_config_event_drifts(committed.root, &event.uri, deleted) {
+    if let Some(drifts) = pytest_config_event_drifts(committed, &event.uri, deleted) {
         return drifts;
     }
     if is_open(&event.uri) {
@@ -286,14 +286,33 @@ fn event_drifts_committed_source(
 }
 
 /// `Some` when the event names a pytest configuration file under the root:
-/// whether it drifts (present, or confirmed gone for a deletion, and outside
-/// the directories the Python walk never enters). `None` for any other path.
-fn pytest_config_event_drifts(root: &Path, uri: &Uri, deleted: bool) -> Option<bool> {
+/// whether it drifts (Python analysis is enabled for this session, the file
+/// is present, or confirmed gone for a deletion, and it sits outside the
+/// directories the Python walk never enters). `None` for any other path.
+///
+/// Without Python in the enabled languages (a Rust-only configuration, or a
+/// binary built without `lang-python`) no collection pass reads these files,
+/// so a `pyproject.toml` edited for other tooling schedules nothing. A change
+/// that turns Python detection on is answered by the configuration path
+/// (`event_may_change_detection_unclassified`), not here.
+fn pytest_config_event_drifts(
+    committed: &CommittedSources<'_>,
+    uri: &Uri,
+    deleted: bool,
+) -> Option<bool> {
     let path = path_from_file_uri(uri)?;
     let name = path.file_name()?.to_str()?;
     if !crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name) {
         return None;
     }
+    if !committed
+        .languages
+        .enabled()
+        .contains(&crate::domain::LanguageId::Python)
+    {
+        return Some(false);
+    }
+    let root = committed.root;
     let relative = file_uri_relative_to_root(root, uri)?;
     let normalized = relative.to_string_lossy().replace('\\', "/");
     if crate::analysis::path_enters_ignored_dir(&normalized)
