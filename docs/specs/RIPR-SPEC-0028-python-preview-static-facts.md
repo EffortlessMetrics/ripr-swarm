@@ -490,7 +490,15 @@ same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
 neither. Repository scans record the same project-relative names and test-local module shadows as diff checks (they do not run the src-layout ambiguity or rival-definition passes, so a rival root's module is withheld there by the project-root gate alone), except that a capped or discovery-incomplete scan records no project-relative names, and a
 package `__init__.py` of the owner's own project that re-exports the owner is
 also known by its project-relative name (`from pkg import f` for
-`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). Bare file stems and arbitrary path suffixes never count as module
+`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). That
+initializer may itself name the owner's module by an absolute project-relative
+import (`from pkg.core import f` in `svc/b/pkg/__init__.py`) in both modes when
+the initializer and the module sit in the same project and no other source file
+yields that dotted name under any repository- or project-relative path (a
+repo-root `pkg/core.py`, a sibling project's or a src-layout one); otherwise the
+re-export is not followed. A star import an initializer spells the same way
+(`from pkg.other import *`) is still read as a rival definition of the
+re-exported name. Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
@@ -521,6 +529,10 @@ return_value=...)` substitution or of a callee-only patch such as
 `patch("pricing.rate", return_value=3)` names the owner's module only while
 that module name identifies the owner for the test, so a test-local shadow
 (#13706) or a rival src-layout module (#4566) of that name gives none of them.
+The module-constant boundary and the `patch` target also accept the owner's
+project-relative names (#13675) under the same gate: `pricing.LIMIT` or
+`patch("clock.time.time", ...)` in a test of the owner's nested project names
+`svc/b/pricing.py` or `svc/b/clock.py`.
 The source-import reachability walk of `imported_call_operator` is deliberately
 not gated: a stricter walk would find fewer withholding operator definitions
 and so widen credit.

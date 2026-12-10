@@ -29,7 +29,7 @@
 //! relation still requires the test to call the owner's name through that
 //! path, so an unrelated name imported from the same package stays unrelated.
 
-use super::related_tests::owner_module_paths;
+use super::related_tests::{ProjectNameIndex, owner_module_paths};
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonOwner};
 use crate::domain::OwnerKind;
@@ -97,14 +97,22 @@ pub(super) fn apply_package_reexports<'s>(
     owners: &mut [PythonOwner],
     source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
+    project: Option<&ProjectNameIndex>,
 ) {
     let init_owners: Vec<PythonOwner> = owners
         .iter()
         .filter(|owner| owner.is_module_owner() && is_package_init(&owner.file))
         .cloned()
         .collect();
-    let definitions = TopLevelDefinitions::from_owners(owners.iter());
-    apply_with(owners, &init_owners, &definitions, source_of, star_facts_of);
+    let definitions = TopLevelDefinitions::from_owners(owners.iter(), project);
+    apply_with(
+        owners,
+        &init_owners,
+        &definitions,
+        source_of,
+        star_facts_of,
+        project,
+    );
 }
 
 /// Sets `reexport_modules` on `owners` from separately loaded package
@@ -117,10 +125,20 @@ pub(super) fn apply_package_reexports_from<'s>(
     init_owners: &[PythonOwner],
     definition_owners: &[PythonOwner],
     source_of: impl Fn(&Path) -> Option<&'s str>,
+    project: Option<&ProjectNameIndex>,
 ) {
-    let definitions =
-        TopLevelDefinitions::from_owners(owners.iter().chain(init_owners).chain(definition_owners));
-    apply_with(owners, init_owners, &definitions, source_of, &|_| None);
+    let definitions = TopLevelDefinitions::from_owners(
+        owners.iter().chain(init_owners).chain(definition_owners),
+        project,
+    );
+    apply_with(
+        owners,
+        init_owners,
+        &definitions,
+        source_of,
+        &|_| None,
+        project,
+    );
 }
 
 fn apply_with<'s>(
@@ -129,6 +147,7 @@ fn apply_with<'s>(
     definitions: &TopLevelDefinitions,
     source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
+    project: Option<&ProjectNameIndex>,
 ) {
     let exporters = package_exporters(init_owners, &source_of);
     let mut star_exports = StarExports {
@@ -177,7 +196,7 @@ fn apply_with<'s>(
             .map(|index| &exporters[index])
             .collect();
         owner.reexport_modules =
-            package_reexport_modules(owner, &candidates, definitions, &mut star_exports);
+            package_reexport_modules(owner, &candidates, definitions, &mut star_exports, project);
     }
     apply_class_reexports(owners, &star_exports.source_of);
 }
@@ -275,16 +294,23 @@ struct TopLevelDefinitions {
 }
 
 impl TopLevelDefinitions {
-    fn from_owners<'a>(owners: impl Iterator<Item = &'a PythonOwner>) -> Self {
+    /// With `project`, a file is also named by its project-relative names
+    /// (`from pkg.other import *` in a nested project's initializer), so a
+    /// rival star source spelled that way still fails the re-export closed.
+    fn from_owners<'a>(
+        owners: impl Iterator<Item = &'a PythonOwner>,
+        project: Option<&ProjectNameIndex>,
+    ) -> Self {
         let mut by_name: HashMap<String, Vec<Vec<String>>> = HashMap::new();
         for owner in owners {
             if owner.is_module_owner() || owner.qualified_name != owner.name {
                 continue;
             }
-            by_name
-                .entry(owner.name.clone())
-                .or_default()
-                .push(owner_module_paths(&owner.file));
+            let mut paths = owner_module_paths(&owner.file);
+            if let Some(project) = project {
+                paths.extend(project.project_names_of(&owner.file).iter().cloned());
+            }
+            by_name.entry(owner.name.clone()).or_default().push(paths);
         }
         Self { by_name }
     }
@@ -303,6 +329,7 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
     exporters: &[&PackageExporter<'_>],
     definitions: &TopLevelDefinitions,
     star_exports: &mut StarExports<'s, F>,
+    project: Option<&ProjectNameIndex>,
 ) -> Vec<String> {
     if owner.is_module_owner()
         || matches!(
@@ -325,13 +352,14 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
             if visited.contains(&exporter.file) || exporter.file == owner.file.as_path() {
                 continue;
             }
-            let reexports = frontier.iter().any(|(paths, source_file)| {
+            let spelled = frontier_for(&frontier, exporter.file, project);
+            let reexports = spelled.iter().any(|(paths, source_file)| {
                 exporter.imports.iter().any(|import| {
                     paths.contains(&import.source_module)
                         && imports_name(import, name, source_file, star_exports)
                 })
             });
-            if reexports && !binds_name_elsewhere(exporter, name, &frontier, definitions) {
+            if reexports && !binds_name_elsewhere(exporter, name, &spelled, definitions) {
                 visited.push(exporter.file);
                 for path in &exporter.module_paths {
                     if !out.contains(path) {
@@ -347,6 +375,33 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
         frontier = next;
     }
     out
+}
+
+/// The frontier as `exporter` may spell it: each module's repository-relative
+/// paths plus, inside one nested project, the project-relative names
+/// [`ProjectNameIndex::absolute_import_names`] admits (`from pkg.core import
+/// limit` in `svc/b/pkg/__init__.py`, #13737). The package's own paths stay
+/// repository-relative; the project pass gives it its project-relative name
+/// under the same root gate.
+fn frontier_for(
+    frontier: &[(Vec<String>, PathBuf)],
+    exporter: &Path,
+    project: Option<&ProjectNameIndex>,
+) -> Vec<(Vec<String>, PathBuf)> {
+    frontier
+        .iter()
+        .map(|(paths, file)| {
+            let mut paths = paths.clone();
+            if let Some(project) = project {
+                for name in project.absolute_import_names(file, exporter) {
+                    if !paths.contains(&name) {
+                        paths.push(name);
+                    }
+                }
+            }
+            (paths, file.clone())
+        })
+        .collect()
 }
 
 /// Whether the initializer may bind `name` to something other than the

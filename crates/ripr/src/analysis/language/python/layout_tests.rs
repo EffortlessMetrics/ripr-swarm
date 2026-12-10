@@ -319,7 +319,7 @@ fn a_package_reexport_beside_a_same_named_module_claims_no_bare_name() -> Result
 
 /// Repo-scan counterpart: the class `build_repo_evidence` (the production
 /// path of repository scans) gives line 2 of `owner_file` (#13737).
-fn repo_scan_class(
+pub(super) fn repo_scan_class(
     label: &str,
     files: &[(&str, &str)],
     owner_file: &str,

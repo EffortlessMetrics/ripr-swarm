@@ -53,8 +53,8 @@ use super::no_behavior::{
 };
 use super::related_tests::{
     PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
-    import_source_module_matches_owner, is_python_identifier_char, owner_module_callees,
-    owner_module_paths, python_text_hides_code, test_body_binds_local,
+    import_source_module_matches_owner, is_python_identifier_char, owner_import_modules_for,
+    owner_module_callees, python_text_hides_code, test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -2501,7 +2501,9 @@ fn imported_constant_value(
     test: &PythonTest,
     argument: &str,
 ) -> Option<String> {
-    let owner_modules = owner_module_paths(&owner.file);
+    // The project-relative names (#13675) a test inside the owner's nested
+    // project may import it under count too (#14035).
+    let owner_modules = owner_import_modules_for(owner, &test.file);
     let constant = constants.iter().find(|constant| {
         test.imports.iter().any(|import| {
             if test.constant_rebinding.rebinds(&import.alias) {

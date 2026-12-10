@@ -398,6 +398,24 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     );
     super::super::collection_config::apply_collection_config(&mut all_tests, root);
 
+    // Every selected non-test source file, for project-relative module names
+    // (#13737). A capped or incompletely discovered run cannot rule out a
+    // same-named module of another project, so it records none.
+    let discovery_complete = input.counts.capped == 0
+        && !matches!(
+            &input.status,
+            PythonRepoRunStatus::Capped
+                | PythonRepoRunStatus::Partial {
+                    reason: PartialRunReason::DiscoveryIncomplete { .. }
+                }
+        );
+    let mut project_names = discovery_complete.then(|| {
+        ProjectNameIndex::build(
+            input.production_files.iter().chain(&input.ambiguous_files),
+            |path| root.join(path).exists(),
+        )
+    });
+
     // Production subjects: owners + behavior items, related against the
     // evidence pool built above. The public Finding projection is built in
     // the same pass so both views share one read+parse per file (PR C).
@@ -437,31 +455,19 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         .production_files
         .iter()
         .filter(|relative| {
+            // A nested project's initializer may name a star source by its
+            // project-relative name (`from pkg.core import *`, #13737).
+            let project_relative = project_names
+                .as_ref()
+                .map_or(&[][..], |index| index.project_names_of(relative));
             owner_module_paths(relative)
                 .iter()
+                .chain(project_relative)
                 .any(|path| star_sources.contains(&path.as_str()))
         })
         .filter_map(|relative| load_facts_with_source(root, relative).ok())
         .flat_map(|(facts, _)| facts.owners)
         .collect();
-
-    // Every selected non-test source file, for project-relative module names
-    // (#13737). A capped or incompletely discovered run cannot rule out a
-    // same-named module of another project, so it records none.
-    let discovery_complete = input.counts.capped == 0
-        && !matches!(
-            &input.status,
-            PythonRepoRunStatus::Capped
-                | PythonRepoRunStatus::Partial {
-                    reason: PartialRunReason::DiscoveryIncomplete { .. }
-                }
-        );
-    let mut project_names = discovery_complete.then(|| {
-        ProjectNameIndex::build(
-            input.production_files.iter().chain(&input.ambiguous_files),
-            |path| root.join(path).exists(),
-        )
-    });
 
     // Every selected file, test and helper files included, for test-local
     // module shadows (#13706): `svc/a/tests/core.py` ahead on `sys.path`
@@ -518,6 +524,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                         .find(|(owner, _)| owner.file == file)
                         .map(|(_, init_source)| init_source.as_str())
                 },
+                project_names.as_ref(),
             );
             src_module_index.apply(&mut facts.owners);
             // Project-relative names follow the re-export pass, as in diff
