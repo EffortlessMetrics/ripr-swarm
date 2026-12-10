@@ -73,8 +73,7 @@ impl ReExportIndex {
             }) {
                 continue;
             }
-            // A third import can register a mock of either module before the
-            // test runs. Check every project import for an inert module body.
+            // Both imported modules must be inert until the test uses them.
             let defaults: Option<HashMap<_, _>> = reads
                 .project_imports
                 .iter()
@@ -544,8 +543,16 @@ fn isolated_spies(file: &Path, source: &str) -> Option<SpyReads> {
             if decl.import_kind.is_type() {
                 continue;
             }
-            if !matches!(decl.source.value.as_str(), "@jest/globals" | "vitest") {
-                project_imports.insert(decl.source.value.to_string());
+            // A second binding of the receiver can call its default function
+            // outside the visible spy and install a replacement on the owner.
+            if !matches!(decl.source.value.as_str(), "@jest/globals" | "vitest")
+                && (decl
+                    .specifiers
+                    .as_ref()
+                    .is_none_or(|bindings| bindings.len() != 1)
+                    || !project_imports.insert(decl.source.value.to_string()))
+            {
+                return None;
             }
             for specifier in decl.specifiers.iter().flatten() {
                 use oxc_ast::ast::ImportDeclarationSpecifier as Specifier;

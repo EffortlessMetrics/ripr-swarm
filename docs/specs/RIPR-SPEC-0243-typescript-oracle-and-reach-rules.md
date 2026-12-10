@@ -1324,7 +1324,8 @@ point to a fresh object with a callable `default` property. The test keeps
 the changed owner's assertion when source resolution establishes this
 separation. The proof requires a literal replacement result, a readable test
 registration, an unconfigured runner and two direct project imports: the
-changed owner and the unrelated receiver. Both have inert module bodies. The guard-entry reader can then disregard this isolated spy
+changed owner and the unrelated receiver. Each module has an inert body
+and exactly one imported binding. The guard-entry reader can then disregard this isolated spy
 when checking whether the asserted input entered the changed branch. A mock, shadow, escaped receiver, forwarded
 value, hidden module remapping, path outside the workspace or bare package
 spelling keeps the fabrication guard.
