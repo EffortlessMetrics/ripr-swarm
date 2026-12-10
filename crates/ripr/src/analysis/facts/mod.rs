@@ -22,6 +22,7 @@ pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(crate) use role_composition::unindexed_files_in_skipped_targets;
 pub(crate) mod cfg_predicates;
 pub(crate) mod drop_in;
 mod harness_registry;
@@ -628,6 +629,7 @@ pub use model::{
     SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary, UnresolvedPropertyMacroFact,
 };
 // Hot evidence loops hash each indexed file once and validate by digest.
+pub(crate) use model::EvidencePassFilesystemCurrentness;
 pub(crate) use model::WorkspaceFileAuthority;
 #[cfg(test)]
 pub(crate) use model::WorkspaceRootAuthority;

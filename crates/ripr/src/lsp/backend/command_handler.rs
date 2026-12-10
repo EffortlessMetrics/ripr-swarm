@@ -746,6 +746,7 @@ pub(super) fn collect_repair_packet_from_ledger(
     });
     let ledger_record = serde_json::json!({
         "typescript_package_root": record.typescript_package_root,
+        "verify_cwd": record.verify_cwd,
     });
     if let Some(clipboard) = crate::output::markdown::verify_command_clipboard_for_record(
         root,

@@ -1,0 +1,2 @@
+crates/ripr/tests/python_case_variant_sibling.rs|Command::new|1|cli-tests|#16385: runs the built ripr binary (`check --diff`) against an isolated temp workspace to prove a sibling module spelled only in another letter case does not withhold a Python row's no_assertion reason. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_case_variant_sibling.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

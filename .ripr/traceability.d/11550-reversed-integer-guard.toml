@@ -1,4 +1,6 @@
-# Reversing a built-in integer comparison leaves the selected arm unchanged.
+# Reversing a built-in integer comparison leaves the selected arm unchanged,
+# and flipping its strictness leaves the result unchanged when both arms are
+# the guard operands.
 [[extend]]
 id = "RIPR-SPEC-0348"
 tests = [
@@ -7,4 +9,6 @@ tests = [
   "crates/ripr/tests/invisible_change.rs::integer_guard_reversal_requires_the_same_typed_operands_and_the_whole_line",
   "crates/ripr/tests/invisible_change.rs::reversed_same_type_parameters_in_a_nonstrict_integer_guard_are_neutral",
   "crates/ripr/tests/invisible_change.rs::integer_spelling_bound_to_a_custom_type_keeps_the_predicate",
+  "crates/ripr/tests/invisible_change.rs::a_strictness_flip_whose_arms_meet_at_the_boundary_has_no_behavior_to_expose",
+  "crates/ripr/tests/invisible_change.rs::a_strictness_flip_keeps_the_predicate_unless_both_arms_are_guard_operands",
 ]

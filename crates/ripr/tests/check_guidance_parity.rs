@@ -983,3 +983,133 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
     assert_eq!(empty["summary"], go["summary"]);
     Ok(())
 }
+
+/// Run the ordinary gate → baseline delta → RIPR Zero route against an
+/// empty reviewed baseline and return the Zero report.
+fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
+    const BASELINE: &str = "target/ripr/zero-fixture/baseline.json";
+    const DECISION: &str = "target/ripr/zero-fixture/decision.json";
+    const GUIDANCE: &str = "target/ripr/zero-fixture/guidance.json";
+    const DELTA: &str = "target/ripr/zero-fixture/delta.json";
+    const ZERO: &str = "target/ripr/zero-fixture/zero.json";
+    std::fs::create_dir_all(root.join("target/ripr/zero-fixture")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join(BASELINE),
+        r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let steps: [(&str, Vec<&str>); 3] = [
+        (
+            "gate check",
+            vec![
+                "gate",
+                "check",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--mode",
+                "acknowledgeable",
+                "--guidance-out",
+                GUIDANCE,
+                "--out",
+                DECISION,
+            ],
+        ),
+        (
+            "baseline diff",
+            vec![
+                "baseline",
+                "diff",
+                "--baseline",
+                BASELINE,
+                "--current",
+                DECISION,
+                "--out",
+                DELTA,
+            ],
+        ),
+        (
+            "zero status",
+            vec![
+                "zero",
+                "status",
+                "--baseline",
+                BASELINE,
+                "--delta",
+                DELTA,
+                "--gate",
+                DECISION,
+                "--pr-guidance",
+                GUIDANCE,
+                "--out",
+                ZERO,
+            ],
+        ),
+    ];
+    for (label, args) in steps {
+        let output = run_ripr(root, &args)?;
+        if !output.status.success() {
+            return Err(diagnose(label, &output));
+        }
+    }
+    read_json(&root.join(ZERO))
+}
+
+#[test]
+fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "zero-excluded-language",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    let excluded_warning = |zero: &Value| {
+        zero["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("excluded from analysis (go)"))
+            })
+        })
+    };
+
+    // Rust only: visible debt, complete scope.
+    let rust = ripr_zero_after_gate(root, "HEAD^")?;
+    assert_eq!(rust["ripr_zero"]["state"], "not_yet", "{rust:#}");
+    assert_eq!(rust["status"], "advisory", "{rust:#}");
+    assert!(!excluded_warning(&rust), "{rust:#}");
+
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    // Go only: nothing analyzed, so zero findings is not a zero claim.
+    let go = ripr_zero_after_gate(root, "HEAD^")?;
+    assert_eq!(go["ripr_zero"]["state"], "unknown", "{go:#}");
+    assert_eq!(go["ripr_zero"]["visible_unresolved"], 0, "{go:#}");
+    assert_eq!(go["status"], "incomplete", "{go:#}");
+    assert!(excluded_warning(&go), "{go:#}");
+
+    // Rust + Go: the Rust debt signal survives; the Go exclusion is disclosed.
+    let mixed = ripr_zero_after_gate(root, "HEAD~2")?;
+    assert_eq!(mixed["ripr_zero"]["state"], "not_yet", "{mixed:#}");
+    assert_eq!(
+        mixed["ripr_zero"]["visible_unresolved"], rust["ripr_zero"]["visible_unresolved"],
+        "{mixed:#}"
+    );
+    assert_eq!(mixed["status"], "incomplete", "{mixed:#}");
+    assert!(excluded_warning(&mixed), "{mixed:#}");
+
+    // No changed source: the clean control still certifies.
+    let empty = ripr_zero_after_gate(root, "HEAD")?;
+    assert_eq!(empty["ripr_zero"]["state"], "achieved", "{empty:#}");
+    assert_eq!(empty["status"], "advisory", "{empty:#}");
+    assert!(!excluded_warning(&empty), "{empty:#}");
+    Ok(())
+}

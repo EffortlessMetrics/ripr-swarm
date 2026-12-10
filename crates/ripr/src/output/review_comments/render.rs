@@ -238,10 +238,11 @@ pub(super) fn gap_record_comment_json(
             "PR comments require only nonblank verification commands.",
         ));
     }
-    let package = record
-        .typescript_package_root
-        .as_deref()
-        .filter(|dir| record.language == "typescript" && !dir.is_empty() && *dir != ".");
+    let package = record.typescript_package_root.as_deref().filter(|dir| {
+        matches!(record.language.as_str(), "typescript" | "javascript")
+            && !dir.is_empty()
+            && *dir != "."
+    });
     if let Some(dir) = package
         && crate::output::markdown::confined_nested_directory(root, dir).is_none()
     {
@@ -607,14 +608,8 @@ pub(super) fn review_recommendation_json(
         .filter(|limitation| limitation.category == NO_TEST_REACHES_OWNER_CATEGORY)
         .map(|limitation| limitation.reason.clone());
     let non_claims = if gap_state == "static_limitation" {
-        let lang_status = entry
-            .evidence
-            .related_tests
-            .first()
-            .map(|_| "preview_advisory")
-            .unwrap_or("advisory");
         json!({
-            "language_status": lang_status,
+            "language_status": "advisory",
             "authority_boundary": "advisory_static_evidence_only",
         })
     } else {
@@ -858,6 +853,11 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
     // can tell `classified_seams_considered` is not the whole scope.
     if scope.unevaluated_seams > 0 {
         value["unevaluated_seams"] = json!(scope.unevaluated_seams);
+    }
+    // Present only when the review budget stopped the second stage (#12940):
+    // the guidance is then the changed-line and changed-owner head only.
+    if scope.budget_stopped_seams > 0 {
+        value["budget_stopped_seams"] = json!(scope.budget_stopped_seams);
     }
     if !scope.excluded_languages.is_empty() {
         value["excluded_languages"] = json!(
@@ -1118,6 +1118,13 @@ pub(super) fn push_analysis_scope_summary(
     if let Some(unevaluated) = scope.get("unevaluated_seams").and_then(Value::as_u64) {
         lines.push(format!(
             "- scoped seams not evaluated: {unevaluated} (changed-line seams filled every review slot)"
+        ));
+    }
+    if let Some(stopped) = scope.get("budget_stopped_seams").and_then(Value::as_u64) {
+        lines.push(format!(
+            "- scoped seams not evaluated: {stopped} (the review budget ran out; only seams on \
+             changed lines and in changed owner functions are listed, so this is not an all-clear \
+             for related-test or same-file seams)"
         ));
     }
     if let Some(absent) = scope
