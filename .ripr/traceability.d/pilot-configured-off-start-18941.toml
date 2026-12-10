@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0237"
+tests = [
+  "crates/ripr/src/output/pilot/tests.rs::pilot_json_row_reads_configured_off_beside_a_null_command",
+  "crates/ripr/src/output/pilot/tests.rs::pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off",
+  "crates/ripr/src/output/pilot/tests.rs::pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap",
+]

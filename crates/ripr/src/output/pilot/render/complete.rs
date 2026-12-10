@@ -1,6 +1,6 @@
 use super::render_helpers::{
-    no_repair_target_hand_step, push_markdown_recommendation, push_path_field, push_top_seam_json,
-    yes_no,
+    configured_off_gap, configured_off_start_note, no_repair_target_hand_step,
+    push_markdown_recommendation, push_path_field, push_top_seam_json, yes_no,
 };
 use super::why_line;
 use crate::agent::loop_commands::shell_path;
@@ -266,7 +266,7 @@ fn render_pilot_summary_json_with_start(
         if idx == 0 {
             out.push('\n');
         }
-        push_top_seam_json(&mut out, entry);
+        push_top_seam_json(&mut out, entry, context.config);
         if idx + 1 != top.len() {
             out.push_str(",\n");
         } else {
@@ -323,7 +323,7 @@ fn render_pilot_summary_json_with_start(
     }
     match top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry))
+        .and_then(|entry| repair_start_command(context.root, entry, context.config))
     {
         Some(command) => {
             // #16409: the start's premise, from the observation the human
@@ -575,16 +575,23 @@ fn observe_repair_start(
     };
     // The target's path-commit hazard is read only when the premise is
     // observed, the one path that prints a commit or start from it.
-    let target = uncommitted_inline_target(context.root, entry, observe_premise);
-    let premise =
-        (observe_premise && repair_start_command(context.root, entry).is_some()).then(|| {
-            crate::app::seam_start_premise(
-                context.root,
-                target.as_ref().map(|t| t.path.as_str()),
-                entry,
-            )
-        });
-    let step = repair_start_prerequisite(context.root, entry, premise.as_ref(), target.as_ref());
+    let target = uncommitted_inline_target(context.root, entry, observe_premise, context.config);
+    let premise = (observe_premise
+        && repair_start_command(context.root, entry, context.config).is_some())
+    .then(|| {
+        crate::app::seam_start_premise(
+            context.root,
+            target.as_ref().map(|t| t.path.as_str()),
+            entry,
+        )
+    });
+    let step = repair_start_prerequisite(
+        context.root,
+        entry,
+        premise.as_ref(),
+        target.as_ref(),
+        context.config,
+    );
     RepairStartObservation {
         target,
         premise,
@@ -685,10 +692,11 @@ fn repair_start_prerequisite(
     entry: &ClassifiedSeam,
     premise: Option<&crate::app::SeamStartPremise>,
     inline_target: Option<&HeldInlineTarget>,
+    config: Option<&crate::config::RiprConfig>,
 ) -> Option<StartStep> {
     let held = inline_target;
     let inline_target = held.map(|target| target.path.as_str());
-    repair_start_command(root, entry)?;
+    repair_start_command(root, entry, config)?;
     let premise = match premise? {
         crate::app::SeamStartPremise::Withheld(advisory)
         | crate::app::SeamStartPremise::Unreadable(advisory) => {
@@ -803,7 +811,7 @@ pub(crate) fn render_pilot_summary_md(
     let top = ranked_top(classified, context.max_seams, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry, false))
+        .and_then(|entry| uncommitted_inline_target(context.root, entry, false, context.config))
         .map(|target| target.path);
     render_pilot_summary_md_with_target(
         classified,
@@ -972,7 +980,7 @@ fn render_pilot_summary_md_with_target(
         if let Some(label) = current_change_label(context, top[0]) {
             out.push_str(&format!("- Current change: {}\n", label.markdown()));
         }
-        push_markdown_recommendation(&mut out, top[0]);
+        push_markdown_recommendation(&mut out, top[0], context.config);
         out.push('\n');
 
         // A ranked seam is a gap worth reading, not a repair offer. When none
@@ -980,7 +988,7 @@ fn render_pilot_summary_md_with_target(
         // them actionable (#4216 row 3).
         if top
             .iter()
-            .any(|entry| repair_start_command(context.root, entry).is_some())
+            .any(|entry| repair_start_command(context.root, entry, context.config).is_some())
         {
             out.push_str("## Ranked Actionable Seams\n\n");
             out.push_str(RANKING_ORDER_SENTENCE);
@@ -1089,7 +1097,7 @@ fn render_pilot_summary_md_with_target(
     out.push_str("## Next Commands\n\n");
     let repair = top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry));
+        .and_then(|entry| repair_start_command(context.root, entry, context.config));
     // One ordinary route (#3906): when the top seam can be repaired, the
     // repair transaction replaces the manual before/after snapshot pair.
     let routes = next_language_routes(context, top.is_empty(), withheld);
@@ -1323,7 +1331,7 @@ pub(crate) fn render_pilot_terminal(
     let top = ranked_top(classified, 1, context);
     let target = top
         .first()
-        .and_then(|entry| uncommitted_inline_target(context.root, entry, false))
+        .and_then(|entry| uncommitted_inline_target(context.root, entry, false, context.config))
         .map(|target| target.path);
     render_pilot_terminal_with_target(
         classified,
@@ -1511,7 +1519,7 @@ fn render_pilot_terminal_unescaped(
         // can still be ineligible, and offering a repair transaction there
         // would promise a target `agent repair` refuses. The closing block
         // uses the same builder, so the two lines cannot disagree (#3906).
-        let repair_command = repair_start_command(context.root, entry);
+        let repair_command = repair_start_command(context.root, entry, context.config);
         if let (Some(_), Some(advisory)) = (repair_command.as_deref(), prerequisite.withheld()) {
             // #16381: no commit clears this premise, so no start is shown.
             out.push_str(&format!("  repair this gap: {advisory}\n"));
@@ -1536,15 +1544,30 @@ fn render_pilot_terminal_unescaped(
             // The focused test above is a suggestion, not a repair offer. Say
             // so on the screen, so the README's "run the `ripr agent repair`
             // command pilot prints" is not left waiting for a command that
-            // will never appear.
-            out.push_str(&format!(
-                "  repair this gap: {TERMINAL_NO_REPAIR_START_LINE}\n"
-            ));
+            // will never appear. When configuration turned the gap's class
+            // off for agent results (#18941), say that instead of the
+            // generic line: the reader can change it.
+            if configured_off_gap(entry, context.config) {
+                out.push_str(&format!(
+                    "  repair this gap: {}\n",
+                    configured_off_start_note(entry)
+                ));
+            } else {
+                out.push_str(&format!(
+                    "  repair this gap: {TERMINAL_NO_REPAIR_START_LINE}\n"
+                ));
+            }
         }
         // #11292: the top gap has no repair route. When no gap in the whole
         // list has one either, say so, so one gap's "no test file" line is not
         // read as bad luck with the pick, and name the real remedy.
-        if repair_command.is_none() && routable_total(classified) == 0 {
+        // A configured-off top gap already states its own cause above; the
+        // generic note would say no gap has a route when the setting is the
+        // reason (#18941).
+        if repair_command.is_none()
+            && !configured_off_gap(entry, context.config)
+            && routable_total(classified, context.config) == 0
+        {
             out.push_str(&format!("  repair route: {NO_ROUTABLE_GAP_NOTE}\n"));
         }
         out.push('\n');
@@ -1652,7 +1675,7 @@ fn render_pilot_terminal_unescaped(
     ));
     if let Some(command) = top
         .first()
-        .and_then(|entry| repair_start_command(context.root, entry))
+        .and_then(|entry| repair_start_command(context.root, entry, context.config))
     {
         if let Some(advisory) = prerequisite.withheld() {
             out.push_str(&format!("Next:\n  {advisory}\n"));
@@ -1831,8 +1854,9 @@ fn uncommitted_inline_target(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
     with_hazard: bool,
+    config: Option<&crate::config::RiprConfig>,
 ) -> Option<HeldInlineTarget> {
-    repair_start_command(root, entry)?;
+    repair_start_command(root, entry, config)?;
     let path = repair_inline_target_file(entry)?;
     let held = crate::edit_cage::inline_target_uncommitted(root, &path, with_hazard)?;
     Some(HeldInlineTarget {
@@ -2694,7 +2718,12 @@ fn ranked_top<'a>(
     if unreadable_skips(context) > 0 {
         return Vec::new();
     }
-    top_actionable_seams(classified, max_seams, context.current_change)
+    top_actionable_seams(
+        classified,
+        max_seams,
+        context.current_change,
+        context.config,
+    )
 }
 
 const UNREADABLE_NEXT: &str = "Restore read access to the Rust path(s) named above, then rerun `ripr pilot`; no snapshot or outcome comparison applies until a gap is ranked.";

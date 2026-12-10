@@ -19991,7 +19991,8 @@ Field contract:
   `top_actionable_seams[].repair_ineligibility` — additive (#11977). Whether
   pilot offers a `ripr agent repair` start for this row, read from the same
   gate as the ranking's route preference and `next.repair_command`: the
-  fail-closed repair-packet flip plus a test target the edit cage can route.
+  fail-closed repair-packet flip, the agent-result policy the start itself
+  enforces (#18941), and a test target the edit cage can route.
   `repair_eligible: true` carries `repair_ineligibility: null`. Otherwise
   `repair_ineligibility` is `{"reason": <token>, "missing_evidence": [...]}`,
   where `reason` is the first failing gate: `route_not_ready` (the producer's
@@ -19999,7 +20000,9 @@ Field contract:
   needs, in the producer's own readiness strings),
   `cross_language_oracle_visibility_unresolved`,
   `cross_language_test_target_unresolved`, `class_not_headline_eligible`,
-  `named_static_limitation`, or `no_editable_test_target` (the flip holds, but
+  `named_static_limitation`, `configured_off` (the flip holds, but the
+  configuration turns the gap's class or file off for agent results, so the
+  start refuses it), or `no_editable_test_target` (the flip holds, but
   the recommended test is neither a test surface nor the gap's governed inline
   test module). `missing_evidence` is empty for every reason but
   `route_not_ready`. Do not run `ripr agent repair` for a row that reads
@@ -20007,10 +20010,9 @@ Field contract:
   row that reads `true` states the gap's own eligibility, not the working
   tree's: uncommitted files can still hold the start, which
   `next.repair_start_premise` reports for the top row. `true` is not a
-  promise that the start is admitted either: configuration that turns the
-  class or file off, an unresolved workspace identity or an unresolved
-  proposed test target can still make `ripr agent repair` refuse, and the
-  start's own refusal is the authority.
+  promise that the start is admitted either: an unresolved workspace identity
+  or an unresolved proposed test target can still make `ripr agent repair`
+  refuse, and the start's own refusal is the authority.
 - `python_first_use` — `null` when Python preview first-use projection was not
   collected for this pilot run. When present, it reports the Python preview
   status (`ready`, `no_python_findings`, `no_repair_cards`, or

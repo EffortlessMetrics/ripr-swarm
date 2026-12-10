@@ -12,6 +12,7 @@ fn timeout_json_retry_preserves_format_and_unknown_analysis() -> Result<(), Stri
         pilot_summary_md: packet.join("pilot-summary.md"),
     };
     let context = PilotSummaryContext {
+        config: None,
         root: Path::new(&root),
         timeout_ms: 100,
         ..pilot_context(&artifacts)

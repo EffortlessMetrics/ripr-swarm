@@ -103,7 +103,7 @@ fn named_panic_limit_with_concrete_stages_withholds_pilot_and_brief() -> Result<
         }
         let entries = [entry];
         assert_eq!(
-            top_actionable_seams(&entries, 5, None).len(),
+            top_actionable_seams(&entries, 5, None, None).len(),
             usize::from(!withheld)
         );
         let brief = select_agent_brief_seams(
@@ -141,9 +141,9 @@ fn named_panic_limit_withholds_pilot_and_brief_without_reclassifying() -> Result
     let entries = [entry];
     let change = changed("src/lib.rs", 2);
     assert!(change.touches(&entries[0]));
-    assert!(top_actionable_seams(&entries, 5, Some(&change)).is_empty());
+    assert!(top_actionable_seams(&entries, 5, Some(&change), None).is_empty());
     assert_eq!(actionable_total(&entries), 0);
-    assert_eq!(routable_total(&entries), 0);
+    assert_eq!(routable_total(&entries, None), 0);
     assert_eq!(actionable_in_change(&entries, &change), 0);
     assert_eq!(actionable_in_owner(&entries, &entries[0]), 0);
     assert_eq!(withheld_static_limitations(&entries), 1);
@@ -257,7 +257,7 @@ fn weak_asserting_should_panic_control_stays_actionable() -> Result<(), String> 
             .names_static_limit(StaticLimitKind::RustPanicOutcomeUnresolved)
     );
     let entries = [entry];
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert_eq!(ranked.len(), 1);
     assert_eq!(ranked[0].seam.id(), entries[0].seam.id());
     assert_eq!(actionable_total(&entries), 1);
@@ -313,7 +313,7 @@ fn source_mentions_do_not_manufacture_a_panic_limitation() -> Result<(), String>
                 Some(RepairPacketIneligibility::NamedStaticLimitation)
             );
             let entries = [ordinary.clone()];
-            assert_eq!(top_actionable_seams(&entries, 5, None).len(), 1);
+            assert_eq!(top_actionable_seams(&entries, 5, None, None).len(), 1);
             let brief = select_agent_brief_seams(
                 &entries,
                 &working_set,

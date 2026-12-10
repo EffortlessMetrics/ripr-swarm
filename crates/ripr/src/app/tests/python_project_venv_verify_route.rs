@@ -247,6 +247,7 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
     let pilot = render_pilot_summary_json(
         &[],
         PilotSummaryContext {
+            config: None,
             root,
             mode: &Mode::Draft,
             config_path: None,
