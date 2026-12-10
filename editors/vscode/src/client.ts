@@ -1715,7 +1715,7 @@ export class RiprClientController {
     }
     if (!inventory) {
       this.runtime.showInformationMessage(
-        'ripr could not read the repair attempt inventory; Start Current Repair is unavailable until agent status is readable.'
+        'ripr could not read the repair attempt inventory; starting a repair is unavailable until agent status is readable.'
       );
       return true;
     }
