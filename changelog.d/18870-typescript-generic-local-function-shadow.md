@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A TypeScript or JavaScript test that declares its own generic function with the owner's name (`function clamp<T>(...)`) and calls it no longer credits the imported owner. The local declaration now hides the import the way a non-generic `function clamp(...)` already did, so an edit to the real owner reads `weakly_exposed` instead of `exposed` when that test is its only evidence (#18870).
