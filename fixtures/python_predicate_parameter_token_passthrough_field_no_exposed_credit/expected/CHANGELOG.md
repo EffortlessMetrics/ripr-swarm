@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (2)
+
+Reason:
+RIPR-SPEC-0238: #17434 rebased over #17329; the operand reader keeps len(doc), so no boundary input is named and the weakly_exposed finding carries no repair card
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
