@@ -847,7 +847,7 @@ fn verify_command_framework_jest_produces_jest_command() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest tests/math.test.ts".to_string())
+        Some("npx --no-install jest --coverage=false tests/math.test.ts".to_string())
     );
 }
 
@@ -1013,7 +1013,7 @@ fn verify_command_monorepo_strips_package_root_prefix() {
         verify_command_for_discovery(&discovery, Path::new("packages/auth/tests/token.test.ts"));
     assert_eq!(
         result,
-        Some("pnpm exec jest tests/token.test.ts".to_string())
+        Some("pnpm exec jest --coverage=false tests/token.test.ts".to_string())
     );
 }
 
@@ -1052,7 +1052,7 @@ fn verify_command_hostile_filename_is_shell_quoted() {
         verify_command_for_discovery(&discovery, Path::new("tests/x$(evil-cmd|sh).test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
+        Some("npx --no-install jest --coverage=false 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
         "metacharacters must be neutralized by single-quoting"
     );
 }
@@ -1063,7 +1063,7 @@ fn verify_command_filename_with_space_is_shell_quoted() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/my file.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest 'tests/my file.test.ts'".to_string())
+        Some("npx --no-install jest --coverage=false 'tests/my file.test.ts'".to_string())
     );
 }
 
@@ -1073,7 +1073,7 @@ fn verify_command_filename_with_single_quote_is_escaped() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/o'brien.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest 'tests/o'\\''brien.test.ts'".to_string()),
+        Some("npx --no-install jest --coverage=false 'tests/o'\\''brien.test.ts'".to_string()),
         "embedded single quote must be escaped POSIX-style"
     );
 }
@@ -1085,7 +1085,7 @@ fn verify_command_plain_filename_stays_unquoted() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest tests/math.test.ts".to_string())
+        Some("npx --no-install jest --coverage=false tests/math.test.ts".to_string())
     );
 }
 
@@ -1103,7 +1103,7 @@ fn verify_command_launches_local_framework_binary_through_the_package_runner() {
     ];
     let frameworks = [
         (TsFramework::Vitest, "vitest run"),
-        (TsFramework::Jest, "jest"),
+        (TsFramework::Jest, "jest --coverage=false"),
         (TsFramework::Ava, "ava"),
     ];
     for (runner, launch) in runners {

@@ -872,6 +872,8 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.243`: a test whose one owner call the shared arm reading reads as
 /// selecting an enum-variant arm starts a match-arm repair (#11111); 1.242
 /// is claimed in flight (#17103).
+/// `1.248`: a changed binding returned as one tuple element is evaluated
+/// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
 /// `1.252`: same-named owners (cfg twins) carry a source-order `#<n>` suffix
 /// instead of `#L<line>` (#18075); 1.244 to 1.251 are claimed in flight.
 pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.252";
@@ -1147,6 +1149,7 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.252";
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.254`: same source-order twin owner suffix as full `1.252` (#18075).
 const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.254";
 
@@ -1423,6 +1426,7 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.254";
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.254`: same source-order twin owner suffix as full `1.252` (#18075).
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.254";
 
