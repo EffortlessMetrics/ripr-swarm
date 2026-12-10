@@ -59,7 +59,9 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    through `self.` / `cls.` calls, bound-method aliases (`fn = self.x` then
    `fn(`), or calls on a top-level local bound to the receiver's class
    (`cls = type(self)` or `cls = self.__class__`, then `cls.x(`; #17472),
-   depth 1..=5. A local bound to the class of any other value is not an edge.
+   depth 1..=5. A local bound to the class of any other value is not an edge,
+   and neither is one bound in a `@classmethod`, where `type(cls)` and
+   `cls.__class__` are the metaclass.
 3. A test import-provenances that class from the owner's module (full dotted
    module path, not a coincidental file stem) and either:
    - constructs it (`Class(` / alias / `module.Class(`), or

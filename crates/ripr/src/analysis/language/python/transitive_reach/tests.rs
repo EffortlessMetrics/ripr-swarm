@@ -579,6 +579,50 @@ class Version:
 }
 
 #[test]
+fn classmethod_type_of_cls_names_the_metaclass_not_the_class() {
+    // #17472 review: in a `@classmethod`, `type(cls)` and `cls.__class__` are
+    // the metaclass. When the class and its metaclass both define `helper`,
+    // `meta.helper()` calls the metaclass's, so the class's `helper` is not a
+    // same-class callee. The plain `cls.helper()` call still is.
+    let owners = extract_owners(
+        Path::new("src/version.py"),
+        r#"
+class Meta(type):
+    def helper(cls):
+        return "meta"
+
+class Version(metaclass=Meta):
+    @staticmethod
+    def helper():
+        return "class"
+
+    @classmethod
+    def through_type(cls):
+        meta = type(cls)
+        return meta.helper()
+
+    @classmethod
+    def through_dunder(cls):
+        meta = cls.__class__
+        return meta.helper()
+
+    @classmethod
+    def direct(cls):
+        return cls.helper()
+"#,
+    );
+    let callees = |name: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.name == name)
+            .map(|owner| owner.same_class_callees.clone())
+    };
+    assert_eq!(callees("through_type"), Some(Vec::new()));
+    assert_eq!(callees("through_dunder"), Some(Vec::new()));
+    assert_eq!(callees("direct"), Some(vec!["helper".to_string()]));
+}
+
+#[test]
 fn staticmethod_reached_through_a_type_self_alias_names_limitation() -> Result<(), String> {
     // #17472: the changed staticmethod is reached from `bump` through
     // `cls = type(self)`, and the test constructs the class.

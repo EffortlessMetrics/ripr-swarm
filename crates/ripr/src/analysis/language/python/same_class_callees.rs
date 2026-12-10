@@ -2,8 +2,9 @@
 //!
 //! Collects `self.helper(` / `cls.helper(` and bound-method aliases
 //! (`fn = self.helper` then `fn(`), also through a local bound to the
-//! receiver's class (`cls = type(self)` then `cls.helper(`, #17472). Nested functions and classes are not
-//! walked. `getattr`, `super()`, and non-receiver attributes are ignored.
+//! receiver's class (`cls = type(self)` then `cls.helper(`, #17472; instance
+//! methods only, since `type(cls)` in a classmethod is the metaclass). Nested
+//! functions and classes are not walked. `getattr`, `super()`, and non-receiver attributes are ignored.
 //! Used only to name a Python transitive-reach limitation (#4765).
 
 use rustpython_parser::ast::{self, Expr, Stmt};
@@ -23,7 +24,20 @@ pub(super) fn method_receiver_name<'a>(
     parameters.first().map(|parameter| parameter.name.as_str())
 }
 
-pub(super) fn same_class_callees_from_body(body: &[Stmt], receiver: Option<&str>) -> Vec<String> {
+/// Whether a method's receiver is an instance: not a `@classmethod` (or a
+/// `@staticmethod`, which has no receiver). For a classmethod, `type(cls)` is
+/// the metaclass, not the class (#17472).
+pub(super) fn receiver_is_instance(decorators: &[String]) -> bool {
+    !decorators
+        .iter()
+        .any(|decorator| decorator.ends_with("classmethod") || decorator.ends_with("staticmethod"))
+}
+
+pub(super) fn same_class_callees_from_body(
+    body: &[Stmt],
+    receiver: Option<&str>,
+    receiver_is_instance: bool,
+) -> Vec<String> {
     let Some(receiver) = receiver else {
         return Vec::new();
     };
@@ -35,8 +49,15 @@ pub(super) fn same_class_callees_from_body(body: &[Stmt], receiver: Option<&str>
     // `cls._helper(..)` is a same-class call too (python-semver
     // `bump_prerelease` -> `_increment_prerelease`). Only a top-level
     // assignment of the method body is read. These facts only name a "may"
-    // limitation, never credit.
-    for class_alias in class_receiver_aliases(body, receiver) {
+    // limitation, never credit. Only an instance receiver names its class
+    // this way: for a `@classmethod`, `type(cls)` and `cls.__class__` are the
+    // metaclass, whose methods are not the class's.
+    let class_aliases = if receiver_is_instance {
+        class_receiver_aliases(body, receiver)
+    } else {
+        Vec::new()
+    };
+    for class_alias in class_aliases {
         let mut alias_methods = Vec::new();
         collect_bound_method_aliases(body, &class_alias, &mut alias_methods);
         collect_receiver_calls(body, &class_alias, &alias_methods, &mut callees);
