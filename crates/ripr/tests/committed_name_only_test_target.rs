@@ -45,8 +45,17 @@ const NOTICED: &str = "1 appear noticed by tests";
 
 struct Repo(PathBuf);
 
+/// The worktree-only `tests/smoke/main.rs` that makes `cargo metadata` drop
+/// the committed `smoke` target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alternate {
+    None,
+    Staged,
+    Untracked,
+}
+
 impl Repo {
-    fn create(with_staged_alternate_layout: bool) -> Result<Self, String> {
+    fn create(alternate_layout: Alternate) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-committed-name-only-16054-{}-{}",
@@ -68,11 +77,13 @@ impl Repo {
         repo.git(&["commit", "-qm", "base"])?;
         repo.write("pkg/src/lib.rs", LIB_NEW)?;
         repo.git(&["commit", "-qam", "predicate"])?;
-        if with_staged_alternate_layout {
+        if alternate_layout != Alternate::None {
             repo.write(
                 "pkg/tests/smoke/main.rs",
                 "use pkg::bulk;\n\n#[test]\nfn smoke_dir() {\n    assert_eq!(bulk(100), 90);\n}\n",
             )?;
+        }
+        if alternate_layout == Alternate::Staged {
             repo.git(&["add", "pkg/tests/smoke/main.rs"])?;
         }
         Ok(repo)
@@ -124,7 +135,7 @@ impl Drop for Repo {
 
 #[test]
 fn committed_check_credits_smoke_when_alternate_layout_is_staged() -> Result<(), String> {
-    let repo = Repo::create(true)?;
+    let repo = Repo::create(Alternate::Staged)?;
     let check = repo.committed_check()?;
     if check.contains(NO_PATH) {
         return Err(format!(
@@ -140,8 +151,20 @@ fn committed_check_credits_smoke_when_alternate_layout_is_staged() -> Result<(),
 }
 
 #[test]
+fn committed_check_credits_smoke_when_alternate_layout_is_untracked() -> Result<(), String> {
+    let repo = Repo::create(Alternate::Untracked)?;
+    let check = repo.committed_check()?;
+    if check.contains(NO_PATH) || !check.contains(NOTICED) {
+        return Err(format!(
+            "untracked tests/smoke/main.rs must not drop the committed smoke target:\n{check}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn committed_check_control_without_staged_alternate_layout() -> Result<(), String> {
-    let repo = Repo::create(false)?;
+    let repo = Repo::create(Alternate::None)?;
     let check = repo.committed_check()?;
     if check.contains(NO_PATH) {
         return Err(format!("control must keep a test path:\n{check}"));
