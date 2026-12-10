@@ -2633,9 +2633,12 @@ route owner's decorator receiver by a workspace pass (`route_apps.rs`):
   router is a plain name the module binds once and whose application is a
   name bound once. It identifies a client over `APP`, imported from that
   module under its own symbol, as the owner's own only when the router is
-  defined in the owner's module by a call that takes no prefix (no `prefix`
-  or `url_prefix` keyword, at most two positional arguments, no `*`/`**`
-  argument), the workspace includes that router exactly once, and no module
+  defined in the owner's module by a call of FastAPI's `APIRouter` (the
+  unaliased `from fastapi import APIRouter`, or `fastapi.APIRouter` under
+  `import fastapi`) with no prefix (no `prefix` or `url_prefix` keyword, no
+  positional or `*`/`**` argument); any other constructor or factory
+  (`router = build_router()`) may return a router that already carries a
+  prefix, the workspace includes that router exactly once, and no module
   spells `include_router` anywhere this read does not bind (inside a
   function or a conditional, over a dotted or computed router, with a
   computed prefix or a `**` argument, or as a string a `getattr` may read; a
@@ -2659,7 +2662,8 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::an_application_that_does_not_include_the_router_earns_no_credit`,
 `route_apps/tests.rs::a_prefixed_inclusion_matches_only_the_prefixed_path`,
 `route_apps/tests.rs::an_inclusion_the_reader_cannot_settle_fails_closed`,
-`route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion` and
+`route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
+`route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
 
 ## Metrics

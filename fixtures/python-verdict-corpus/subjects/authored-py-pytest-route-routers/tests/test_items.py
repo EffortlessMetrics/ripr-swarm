@@ -1,5 +1,6 @@
+from fastapi.testclient import TestClient
+
 from routeapps.main import app
-from routeapps.mini import TestClient
 
 
 def test_items_count():

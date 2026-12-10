@@ -35,10 +35,11 @@ pub(super) struct RouteAppFacts {
     /// alias is trusted anywhere in the workspace.
     opaque_inclusion: bool,
     /// Route decorator receivers of this module bound once, at module level,
-    /// to a call that takes no prefix (no `prefix` or `url_prefix` keyword,
-    /// at most two positional arguments, no `*`/`**` arguments): routers
+    /// to a call of FastAPI's `APIRouter` with no prefix (no `prefix` or
+    /// `url_prefix` keyword, no positional or `*`/`**` argument): routers
     /// whose routes are served at the path their decorators spell when an
-    /// application includes them.
+    /// application includes them. Any other constructor or factory may
+    /// return a router that already carries a prefix.
     unprefixed_routers: Vec<String>,
 }
 
@@ -149,8 +150,10 @@ pub(super) fn route_app_facts(
             Stmt::Assign(assign) => {
                 if let ([Expr::Name(target)], Expr::Call(call)) =
                     (assign.targets.as_slice(), assign.value.as_ref())
-                    && call.args.len() <= 2
-                    && !call.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
+                    && calls_fastapi_router(call.func.as_ref(), imports, &bound_once)
+                    // `APIRouter` takes keywords only; a positional argument
+                    // is not a call this reader knows.
+                    && call.args.is_empty()
                     && call.keywords.iter().all(|keyword| {
                         keyword
                             .arg
@@ -240,6 +243,42 @@ fn inclusion(
         router: module_name(router.id.as_str())?,
         prefix,
     })
+}
+
+/// Whether `func` is FastAPI's `APIRouter` as the module binds it: the
+/// unaliased `from fastapi import APIRouter` (or `fastapi.routing`), or
+/// `fastapi.APIRouter` under a plain `import fastapi`. Any other callee,
+/// a factory function included (`router = build_router()`), may return a
+/// router that already carries a prefix, so it is not read as unprefixed.
+fn calls_fastapi_router(
+    func: &Expr,
+    imports: &[PythonImport],
+    bound_once: &dyn Fn(&str) -> bool,
+) -> bool {
+    const MODULES: [&str; 2] = ["fastapi", "fastapi.routing"];
+    match func {
+        Expr::Name(name) => {
+            name.id.as_str() == "APIRouter"
+                && bound_once("APIRouter")
+                && imports.iter().any(|import| {
+                    import.imported == "APIRouter"
+                        && import_binds(import, "APIRouter")
+                        && MODULES.contains(&import.source_module.as_str())
+                })
+        }
+        Expr::Attribute(attribute) => {
+            attribute.attr.as_str() == "APIRouter"
+                && matches!(attribute.value.as_ref(), Expr::Name(module)
+                if module.id.as_str() == "fastapi"
+                    && bound_once("fastapi")
+                    && imports.iter().any(|import| {
+                        import.source_module.is_empty()
+                            && import.imported == "fastapi"
+                            && import_binds(import, "fastapi")
+                    }))
+        }
+        _ => false,
+    }
 }
 
 fn import_binds(import: &PythonImport, name: &str) -> bool {

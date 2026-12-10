@@ -14,7 +14,7 @@
     "state": "not_discriminated",
     "method": "runtime_mutant_kill",
     "test_command": "python -m pytest -q -p no:cacheprovider",
-    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, FastAPI 0.141.1, httpx 0.29.0, x86_64-linux",
     "mutants": [
       {
         "replacement": "return {\"units\": 8}",

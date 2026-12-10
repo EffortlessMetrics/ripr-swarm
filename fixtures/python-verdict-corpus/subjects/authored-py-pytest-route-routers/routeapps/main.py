@@ -1,5 +1,6 @@
-from routeapps.mini import MiniApp
+from fastapi import FastAPI
+
 from routeapps.routes import router
 
-app = MiniApp()
+app = FastAPI()
 app.include_router(router)

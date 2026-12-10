@@ -14,7 +14,7 @@
     "state": "discriminated",
     "method": "runtime_mutant_kill",
     "test_command": "python -m pytest -q -p no:cacheprovider",
-    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, FastAPI 0.141.1, httpx 0.29.0, x86_64-linux",
     "mutants": [
       {
         "replacement": "return {\"count\": 3}",
@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "`items` is declared on `router` in `routeapps/routes.py`; `routeapps/main.py` includes that router in its `app` at module level with no prefix, and the test builds its client over `app` imported from `routeapps.main` and asserts the exact response, so a changed count fails it. The inclusion fact ties the client to the router's application (#14145).",
+  "reasoning": "`items` is declared on `router` in `routeapps/routes.py`; `routeapps/main.py` includes that FastAPI `APIRouter` in its `app` at module level with no prefix, and the test builds its client over `app` imported from `routeapps.main` and asserts the exact response, so a changed count fails it. The inclusion fact ties the client to the router's application (#14145).",
   "labeling_observation": {
     "ripr_commit": "2b7f2112",
     "full_checkout_verdict": "limited",

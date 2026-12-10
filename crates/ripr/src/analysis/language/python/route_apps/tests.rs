@@ -344,3 +344,47 @@ fn a_definition_of_include_router_is_not_an_inclusion() -> Result<(), String> {
     assert_eq!(relation(&files, "items", &test)?, IDENTIFIED);
     Ok(())
 }
+
+#[test]
+fn a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed() -> Result<(), String>
+{
+    // FastAPI 0.141.1: `build_router()` returning `APIRouter(prefix="/v1")`
+    // serves `@router.get("/items")` at `/v1/items` once included, and
+    // `/items` answers 404. The reader cannot see the prefix through the
+    // call, so neither request is identified through the inclusion.
+    let factory_built = "from fastapi import APIRouter\n\n\ndef build_router():\n    return APIRouter(prefix=\"/v1\")\n\n\nrouter = build_router()\n\n\n@router.get(\"/items\")\ndef items():\n    return {\"count\": 2}\n";
+    for routes in [
+        factory_built.to_string(),
+        // A stand-in class, an aliased or rebound `APIRouter`, a positional
+        // argument and a non-FastAPI `APIRouter` are not FastAPI's constructor.
+        ROUTES.replace(
+            "from fastapi import APIRouter",
+            "from app.web import APIRouter",
+        ),
+        ROUTES.replace(
+            "from fastapi import APIRouter\n\nrouter = APIRouter()",
+            "from fastapi import APIRouter as Router\n\nrouter = Router()",
+        ),
+        ROUTES.replace(
+            "router = APIRouter()",
+            "APIRouter = make\nrouter = APIRouter()",
+        ),
+        ROUTES.replace("APIRouter()", "APIRouter(options)"),
+    ] {
+        let files = [("app/routes.py", routes.as_str()), ("app/main.py", MAIN)];
+        for path in ["/items", "/v1/items"] {
+            let test = test_source("from app.main import app", "TestClient(app)", path);
+            let relation = relation(&files, "items", &test)?;
+            assert_ne!(relation, IDENTIFIED, "{routes} {path}");
+        }
+    }
+    // The same router built by FastAPI's constructor, spelled through the
+    // module, is identified.
+    let dotted = ROUTES
+        .replace("from fastapi import APIRouter", "import fastapi")
+        .replace("APIRouter()", "fastapi.APIRouter()");
+    let files = [("app/routes.py", dotted.as_str()), ("app/main.py", MAIN)];
+    let test = test_source("from app.main import app", "TestClient(app)", "/items");
+    assert_eq!(relation(&files, "items", &test)?, IDENTIFIED);
+    Ok(())
+}

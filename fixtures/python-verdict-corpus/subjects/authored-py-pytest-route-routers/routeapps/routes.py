@@ -1,6 +1,6 @@
-from routeapps.mini import MiniRouter
+from fastapi import APIRouter
 
-router = MiniRouter()
+router = APIRouter()
 
 
 @router.get("/items")
