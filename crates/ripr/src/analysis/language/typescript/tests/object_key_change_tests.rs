@@ -62,6 +62,27 @@ fn key_level_edits_name_the_fields_they_leave_alone() {
         Some((strings(&["mode"]), strings(&["retries", "timeout"]))),
         "moved-before-spread"
     );
+    // With two spreads, a field that moves across the first one is touched
+    // even though it stays before the last: with `a = { k: 9 }` the first
+    // literal yields `k === 1` and the second `k === 9`.
+    assert_eq!(
+        key_change(
+            "  return { ...a, k: 1, ...b };",
+            "  return { k: 1, ...a, ...b, added: 0 };"
+        ),
+        None,
+        "moved-across-first-of-two-spreads"
+    );
+    // A field before both unchanged spreads in both literals keeps its place
+    // in the override order and is left alone.
+    assert_eq!(
+        key_change(
+            "  return { k: 1, ...a, ...b };",
+            "  return { k: 1, ...a, ...b, added: 0 };"
+        ),
+        Some((strings(&["k"]), strings(&["added"]))),
+        "before-both-spreads"
+    );
 }
 
 #[test]

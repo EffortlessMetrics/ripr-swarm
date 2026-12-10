@@ -2007,22 +2007,21 @@ pub(crate) fn ts_object_key_change(
             _ => None,
         })
     };
-    // Index of the last spread member in a literal; a key before it may be
-    // overridden by what the spread holds.
-    let last_spread = |members: &[ObjectMember]| {
-        members
-            .iter()
-            .rposition(|member| matches!(member, ObjectMember::Spread(_)))
-    };
-    let after_spreads = |members: &[ObjectMember], key: &str| {
+    // The spread expressions that follow a key in a literal, in order; any
+    // of them may override it. `None` when the key is absent.
+    let spreads_after = |members: &[ObjectMember], key: &str| {
         let position = members
             .iter()
-            .position(|member| matches!(member, ObjectMember::Field(field, _) if field == key));
-        match (position, last_spread(members)) {
-            (Some(position), Some(spread)) => position > spread,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
+            .position(|member| matches!(member, ObjectMember::Field(field, _) if field == key))?;
+        Some(
+            members[position..]
+                .iter()
+                .filter_map(|member| match member {
+                    ObjectMember::Spread(text) => Some(text.clone()),
+                    ObjectMember::Field(..) => None,
+                })
+                .collect::<Vec<_>>(),
+        )
     };
     let mut untouched = Vec::new();
     let mut touched = Vec::new();
@@ -2034,11 +2033,13 @@ pub(crate) fn ts_object_key_change(
             (value_of(&old, key), value_of(&new, key)),
             (Some(old_value), Some(new_value)) if old_value == new_value
         );
-        // A field that moves across a spread changes which value wins even
-        // when the spread text itself is the same, so its side of the last
-        // spread must match in both literals.
-        let shielded = after_spreads(&old, key) == after_spreads(&new, key)
-            && (!spreads_changed || after_spreads(&new, key));
+        // A field that moves across any spread changes which value wins even
+        // when the spread text itself is the same, so the spreads that follow
+        // it must match in both literals; when the spread members changed,
+        // only a field no spread follows is left alone.
+        let (old_after, new_after) = (spreads_after(&old, key), spreads_after(&new, key));
+        let shielded = old_after == new_after
+            && (!spreads_changed || new_after.as_ref().is_some_and(Vec::is_empty));
         if same_value && shielded {
             untouched.push(key.clone());
         } else {

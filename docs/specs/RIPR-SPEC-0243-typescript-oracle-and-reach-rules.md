@@ -2401,8 +2401,10 @@ A key-level edit of a one-line returned literal follows the same reading
 (#18007): a key added, removed or renamed, or a spread member added, removed
 or changed. A field is untouched when the literal lists it on both lines
 with the same value (a shorthand `retries` counts as `retries: retries`)
-and, when a spread member changed, it sits after every spread member on both
-lines, so no spread can override it. A strong assertion whose outermost
+and the same spread members follow it, in the same order, on both lines
+(a field that moves across any spread, even the first of two, may now be
+overridden or now override); when a spread member changed, it also sits after
+every spread member, so no spread can override it. A strong assertion whose outermost
 plain field read off the owner's result names an untouched field
 (`f().retries` while `timeout` was added, `mode` removed or renamed, or
 `...extra` added before `retries`) reads `weakly_exposed`. A read of an added
