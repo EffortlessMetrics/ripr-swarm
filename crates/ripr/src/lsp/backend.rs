@@ -4568,6 +4568,21 @@ impl Backend {
         )
     }
 
+    /// The no-evidence hover, or none when it would only repeat the generic
+    /// "ripr estimates static RIPR exposure" pointer (#17338). That pointer
+    /// says nothing about the position, and an editor shows it under every
+    /// other hover (rust-analyzer's included) on every line of every file.
+    /// Hovers that carry a fact (paused evidence, an unanalyzed file, no
+    /// changed lines, an empty scope, analysis in progress) are kept.
+    fn informative_hover_without_evidence(&self, uri: &Uri) -> Option<Hover> {
+        let hover = self.hover_without_evidence(uri);
+        let generic = hover_response_without_evidence(
+            NoEvidenceState::Analyzed,
+            &self.configured_language_labels(),
+        );
+        (hover != generic).then_some(hover)
+    }
+
     /// The observed cause behind a `no_analyzed_saved_content` quarantine
     /// (#11452), read from the file, the committed snapshot and the latest
     /// attempt state.
@@ -7641,9 +7656,11 @@ impl LanguageServer for Backend {
             self.verbose_params_bytes(&params),
         )
         .await;
-        let result = Ok(Some(self.hover_for_position(&params).unwrap_or_else(
-            || self.hover_without_evidence(&params.text_document_position_params.text_document.uri),
-        )));
+        let result = Ok(self.hover_for_position(&params).or_else(|| {
+            self.informative_hover_without_evidence(
+                &params.text_document_position_params.text_document.uri,
+            )
+        }));
         self.trace_response("textDocument/hover", &result).await;
         result
     }
