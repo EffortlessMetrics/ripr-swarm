@@ -1922,32 +1922,37 @@ A helper in another file, a call under a
 condition or loop, a nested `describe` test, a computed argument, or a helper
 with control flow stays `no_static_path` exactly as before.
 
-**An exact assertion earns exact credit only for the owner value (#18185).** A
-value-seam `exact_value` assertion whose actual expression names the owner call
-but is not the owner value does not confirm the changed sink. The whitelist is the
-owner call (or a bare owner value) behind `await`, parentheses, a non-null `!`,
-`as T` or `satisfies T`, a receiver chain (`ns.score(1)`, `new C().m(1)`), and a
-read of the changed field of the returned object literal (`score(1).retries`
-while the edit moves `retries`). Any other property read is a
-projection the edit may keep and reads weak; `.length` counts as moved by the
-edit only when the changed line calls a length-changing method (`.slice(`,
-`.substring(`, `.substr(`, `.splice(`, `.concat(`, `.repeat(`, `.filter(`), and not
-for a swap of one returned literal for another (`"ab"` to `"cd"`, where whether
-the length is kept is the #17980 literal-collapse judgment) or a method that may
-keep it (`padStart`); the method list is a heuristic, not proof the length moved
-(`nanoid().length` after `return id` becomes
-`return id.slice(1)` stays `exposed`). When the changed line builds a class instance (`new Temperature(...)`), whose constructor fields are not resolved, a read of any field but `length` or `size` keeps the credit. A comparison, `typeof`, unary or
-arithmetic operator, ternary, `Math.*`, `String()` / `Number()`, a `.length`
-of a converted value, indexing, `.includes` or any other call around the owner reads
-`weakly_exposed` (`assert.strictEqual(score(1) > 0, true)` passes on `n + 1` and
-`n + 2`). `assert.strictEqual(score(1), 2)` stays `exposed`. The rule fails
-closed: an expression the whitelist does not recognise is no witness. A local
-initialized from such a projection (`const ok = score(1) > 0`) is no owner
-alias for the one-hop credit; the initializer is read to its statement end
-across lines and brackets, and one that cannot be closed is no alias. An alias
-of a property read earns no credit. Known limits (over-refusal, left weak):
-`score(1) + 1`, `String(score(1))` against an exact value, `score(1) ?? 0`,
-`<number>score(1)`, and `await` split from its operand by a newline.
+**An exact assertion on a collapsing projection of the owner earns no exact
+credit (#18185).** A value-seam `exact_value` assertion whose actual expression
+names the owner only inside projections that commonly map the old and the new
+result to the same answer does not confirm the changed sink and reads
+`weakly_exposed`: an ordering comparison (`<`, `>`, `<=`, `>=`, `instanceof`,
+`in`), `%`, boolean coercion (prefix `!`, a ternary condition, the left side of
+`&&`, `Boolean(...)`), `typeof` / `void`, `Math.sign`, `isNaN` / `isFinite` and
+the `Number.is*` / `Array.isArray` checks, a predicate method
+(`.includes`, `.has`, `.startsWith`, `.endsWith`, `.some`, `.every`, `.test`)
+on or around the owner value, the length or a character of a stringified value
+(`String(score(1)).length`, `String(score(1))[0]`), and `.length` / `.size` of
+the owner value when the changed line may keep the length (it returns a string
+or array literal, or pads with `padStart` / `padEnd`, and calls no
+length-changing method such as `.slice(`). `assert.strictEqual(score(1) > 0, true)`
+passes on `n + 1` and `n + 2`, so it reads weak.
+
+Every other expression keeps the reading it had before this rule. A lossless
+projection still discriminates: `String(score(1))`, `Number(score(1))`,
+`score(1) === 3`, `score(1) * 10`, `score(1) + 0`, `.toString()`, unary minus,
+member and index reads, and `??` / `||` fallbacks. Value-preserving wrappers
+(`await`, parentheses, non-null `!`, `as T`, `satisfies T`, a receiver chain,
+type arguments, one-argument `Array.from` / `JSON.stringify`) are read through
+before the context is judged. When the owner appears more than once, one
+value-bearing occurrence keeps the reading
+(`typeof price === 'function' ? price(150) : 0` is judged by `price(150)`). A
+local initialized from a collapsing projection (`const ok = score(1) > 0`) is no
+owner alias for the one-hop credit; the initializer is read to its statement end
+across lines and brackets, and one that cannot be closed keeps the prior
+reading. An alias has no changed-line context, so its `.length` is judged as a
+length the edit moves. Same-length literal swaps read through any other path are
+the #17980 literal-collapse judgment.
 
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`

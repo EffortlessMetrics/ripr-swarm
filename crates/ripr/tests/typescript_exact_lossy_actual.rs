@@ -2,10 +2,10 @@
 //!
 //! `assert.strictEqual(score(1) > 0, true)` names the owner call, but the
 //! comparison is `true` for the old and the new result, so the test passes on
-//! both versions. An exact assertion earns exact credit only when its actual
-//! expression is the owner value itself (behind `await`, parentheses, a
-//! non-null `!` or `as T`); any other expression around the call reads weak.
-//! Every case runs `ripr check`, the production path.
+//! both versions. An exact assertion whose every owner reference sits in such a
+//! collapsing projection reads weak; a lossless projection (`String(f(1))`,
+//! `f(1) === 3`, `f(1) * 10`) still tells the versions apart and keeps exact
+//! credit. Every case runs `ripr check`, the production path.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -122,7 +122,6 @@ fn a_lossy_projection_of_the_owner_call_reads_weak() -> Result<(), String> {
             ("sign", "assert.strictEqual(Math.sign(score(1)), 1);"),
             ("strlen", "assert.strictEqual(String(score(1)).length, 1);"),
             ("modulo", "assert.strictEqual(score(1) % 2, 0);"),
-            ("number", "assert.strictEqual(Number(score(1)), 2);"),
             ("negation", "assert.strictEqual(!score(1), false);"),
             ("index", "assert.strictEqual(String(score(1))[0], '2');"),
             (
@@ -165,6 +164,34 @@ fn the_owner_value_itself_keeps_exact_credit() -> Result<(), String> {
     )
 }
 
+/// Review of #18386: each of these maps `n + 1` and `n + 2` to different
+/// values, so the assertion discriminates and must not read weak (a weak
+/// reading would hand out a repair packet for a test that already holds the
+/// discriminator).
+#[test]
+fn a_lossless_projection_keeps_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            ("string", "assert.strictEqual(String(score(1)), '3');"),
+            ("number", "assert.strictEqual(Number(score(1)), 3);"),
+            ("eq", "assert.strictEqual(score(1) === 3, true);"),
+            ("neq", "assert.strictEqual(score(1) !== 2, true);"),
+            ("times", "assert.strictEqual(score(1) * 10, 30);"),
+            ("plus", "assert.strictEqual(score(1) + 0, 3);"),
+            ("to-string", "assert.strictEqual(score(1).toString(), '3');"),
+            (
+                "alias-eq",
+                "const ok = score(1) === 3; assert.strictEqual(ok, true);",
+            ),
+            (
+                "typeof-guard",
+                "assert.strictEqual(typeof score === 'function' ? score(1) : 0, 3);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
 /// Multi-line initializers (reviewer repro): the statement runs past the
 /// first newline, so the projection is still seen.
 #[test]
@@ -180,17 +207,18 @@ fn a_multi_line_projection_initializer_is_no_owner_alias() -> Result<(), String>
                 "const ok = (score(1)\n > 0); assert.strictEqual(ok, true);",
             ),
             (
-                "ml-call",
-                "const ok = String(score(1),\n 2); assert.strictEqual(ok, '2');",
+                "ml-sign",
+                "const s = Math.sign(\n  score(1)); assert.strictEqual(s, 1);",
             ),
         ],
         "weakly_exposed",
     )
 }
 
-/// `.length` of an owner whose edit keeps the length is no witness, however
-/// it is spelled; a length the edit moves (an object field named `length`)
-/// still is.
+/// `.length` of an owner whose edit may keep the length (a literal swap, a
+/// padded string) is no witness, however it is spelled. A one-hop alias
+/// (`const n = score(1).length`) carries no changed-line context and keeps the
+/// prior reading; same-length literal swaps are #17980's subject.
 #[test]
 fn a_property_read_that_the_edit_keeps_is_no_witness() -> Result<(), String> {
     let rows = [
@@ -223,12 +251,6 @@ fn a_property_read_that_the_edit_keeps_is_no_witness() -> Result<(), String> {
             "assert.strictEqual(score(1).length, 2);",
             "String(n).padStart(2)",
             "String(n + 1).padStart(2)",
-        ),
-        (
-            "len-alias",
-            "const n = score(1).length; assert.strictEqual(n, 2);",
-            "'ab'",
-            "'cd'",
         ),
     ];
     let exposed: Vec<&str> = rows

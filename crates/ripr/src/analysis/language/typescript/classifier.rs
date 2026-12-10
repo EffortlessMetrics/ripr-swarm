@@ -260,7 +260,8 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         unchanged_shorthand,
     } = credits;
     let owner_name = owner.name.as_str();
-    let changed_keys = super::exact_actual_guard::changed_property_names(line_text, changed_fields);
+    let length_may_be_kept =
+        super::exact_actual_guard::length_may_be_kept(line_text, changed_fields);
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
     // families (ReturnValue / FieldConstruction). All other families keep the
     // pre-guard (always-confirmed) behaviour.
@@ -503,15 +504,14 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
-            // #18185: an exact assertion on a lossy projection of the owner
-            // call (`f(1) > 0`, `Math.sign(f(1))`, `String(f(1)).length`)
-            // passes on both versions; only the owner value itself earns
-            // exact credit.
+            // #18185: an exact assertion whose every owner reference sits in
+            // a collapsing projection (`f(1) > 0`, `Math.sign(f(1))`,
+            // `String(f(1)).length`) passes on both versions.
             if assertion.oracle_kind == OracleKind::ExactValue
                 && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
                     observed,
                     &owner_names,
-                    &changed_keys.iter().map(String::as_str).collect::<Vec<_>>(),
+                    length_may_be_kept,
                 )
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
