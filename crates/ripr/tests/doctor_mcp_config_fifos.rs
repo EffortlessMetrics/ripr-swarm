@@ -111,7 +111,7 @@ fn doctor_within_deadline(root: &Path, what: &str) -> Result<(), String> {
     }
     let stderr = reader
         .join()
-        .map_err(|_| format!("{what}: stderr reader panicked"))?;
+        .map_err(|_panic| format!("{what}: stderr reader panicked"))?;
     if stderr.contains("internal error") || stderr.contains("panicked") {
         return Err(format!("{what}: panicked:\n{stderr}"));
     }
