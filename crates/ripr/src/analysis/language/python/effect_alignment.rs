@@ -217,8 +217,11 @@ impl ChangedEffect {
 /// call, f-string field, walrus, `await` or `yield`), and whose channel no
 /// other line of the owner mentions: no `stdout` / `stderr` read or rebind
 /// for a stream, no other use of the parameter for a call or file write
-/// (`return sink.sent` reads it back) and no file read after a write.
-/// `self` and module-object field writes keep their own rule (#10178).
+/// (`return sink.sent` reads it back) and no file read after a write, or a
+/// `self.attr` store whose field no other line reads (`self.total += x`
+/// beside `return self.count`). The rest of the body may read only its own
+/// names, with no call, so a helper cannot read the state back. Module-object
+/// field writes keep their own rule (#10178).
 /// Unknown source, span or shape reads `false`, which keeps the existing
 /// credit.
 pub(super) fn result_cannot_read_effect(
@@ -243,22 +246,6 @@ pub(super) fn result_cannot_read_effect(
     {
         return false;
     }
-    let Some(effect) = ChangedEffect::of(line_text, Some(old_line_text), owner, false) else {
-        return false;
-    };
-    let Some(old_effect) = ChangedEffect::of(old_line_text, None, owner, false) else {
-        return false;
-    };
-    if !effect.same_channel(&old_effect)
-        || matches!(
-            effect,
-            ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. }
-        )
-        || !arguments_run_no_code(line)
-        || !arguments_run_no_code(old_line_text.trim())
-    {
-        return false;
-    }
     // The owner's other lines; the changed line is the one statement that
     // spells it (a second copy may sit under a guard the body reads).
     let mut copies = 0;
@@ -277,13 +264,38 @@ pub(super) fn result_cannot_read_effect(
             rest.push('\n');
         }
     }
-    if copies != 1 {
+    if copies != 1 || !body_reads_only_own_names(&rest, owner) {
+        return false;
+    }
+    let old_line = old_line_text.trim();
+    if let Some(attr) = self_store(line, old_line, owner) {
+        return self_reads_leave_field_alone(&rest, attr, owner);
+    }
+    let Some(effect) = ChangedEffect::of(line_text, Some(old_line_text), owner, false) else {
+        return false;
+    };
+    let Some(old_effect) = ChangedEffect::of(old_line_text, None, owner, false) else {
+        return false;
+    };
+    if !effect.same_channel(&old_effect)
+        || matches!(
+            effect,
+            ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. }
+        )
+        || !arguments_run_no_code(line)
+        || !arguments_run_no_code(old_line)
+    {
         return false;
     }
     let mentions = super::term_activation::code_mention_count;
     match &effect {
+        // A caller in the same module may capture the stream and return it
+        // (`with redirect_stdout(buf): emit(n)`), so the whole file is read.
         ChangedEffect::Stdout | ChangedEffect::Stderr => {
-            mentions(&rest, "stdout") == 0 && mentions(&rest, "stderr") == 0
+            ["stdout", "stderr", "StringIO"]
+                .iter()
+                .all(|word| mentions(source, word) == mentions(line, word))
+                && !source.contains("redirect_")
         }
         // The signature spells the parameter once; any other mention may
         // read back what the call or write left on it.
@@ -298,14 +310,146 @@ pub(super) fn result_cannot_read_effect(
     }
 }
 
+/// Python keywords and literal names an owner body may spell without
+/// reading any state.
+const PLAIN_WORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// Whether the owner's other body lines (`rest`, the changed line removed)
+/// compute the result only from its own parameters and locals: no call (a
+/// helper such as `total()` may read the state the edit writes, through a
+/// module list the test also passed in), no module-level name, and only
+/// names the body itself binds. A print statement whose arguments run no
+/// code may stand beside the changed line. A decorator, or a header or body
+/// the reader cannot follow, reads `false`.
+fn body_reads_only_own_names(rest: &str, owner: &PythonOwner) -> bool {
+    let Some(bound) = owner.class_facts.bound_names.as_ref() else {
+        return false;
+    };
+    let Some(def_at) = rest.match_indices("def ").map(|(at, _)| at).find(|at| {
+        let before = rest[..*at].trim();
+        before.is_empty() || before == "async"
+    }) else {
+        return false;
+    };
+    let Some(open) = rest[def_at..].find('(').map(|at| def_at + at) else {
+        return false;
+    };
+    let Some(close) = super::no_behavior::matching_call_paren(rest, open) else {
+        return false;
+    };
+    let Some(body) = rest
+        .get(close..)
+        .and_then(|tail| tail.find(':').map(|colon| &tail[colon + 1..]))
+    else {
+        return false;
+    };
+    // Blanked as a whole, so a docstring spanning lines reads as one blank.
+    let blanked = super::sink_alignment::blank_quoted_strings(body);
+    blanked.lines().all(|text| {
+        let code = text.split('#').next().unwrap_or_default().trim();
+        if code.starts_with("global ") || code.starts_with("nonlocal ") {
+            return false;
+        }
+        if statement_call(code).is_some_and(|(callee, _)| callee == "print")
+            && arguments_run_no_code(code)
+        {
+            return true;
+        }
+        if code.contains('(') {
+            return false;
+        }
+        let mut words = Vec::new();
+        let mut start = None;
+        for (at, ch) in code
+            .char_indices()
+            .chain(std::iter::once((code.len(), ' ')))
+        {
+            match (start, is_python_identifier_char(ch)) {
+                (None, true) => start = Some(at),
+                (Some(from), false) => {
+                    let attribute = code[..from].trim_end().ends_with('.');
+                    words.push((&code[from..at], attribute));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        words.into_iter().all(|(word, attribute)| {
+            attribute
+                || word.starts_with(|ch: char| ch.is_ascii_digit())
+                || PLAIN_WORDS.contains(&word)
+                || bound.iter().any(|name| name == word)
+        })
+    })
+}
+
+/// The attribute both lines store into on `self` (`self.total += x` ->
+/// `self.total += 2 * x`) in a method, when the stored value runs no code.
+fn self_store<'a>(line: &'a str, old_line: &str, owner: &PythonOwner) -> Option<&'a str> {
+    let attr = self_attribute_write(line)?;
+    let value_ok = |text: &str| {
+        text.split_once('=')
+            .is_some_and(|(_, value)| value_runs_no_code(value))
+    };
+    (matches!(owner.owner_kind, Some(OwnerKind::Method))
+        && self_attribute_write(old_line) == Some(attr)
+        && value_ok(line)
+        && value_ok(old_line))
+    .then_some(attr)
+}
+
+/// Whether every other `self` use in the owner's body reads a plain field
+/// other than `attr`: not `attr` itself, not `self` handed on whole
+/// (`return self`), and not a name the class defines as a method or
+/// property (`self.average` may compute from `attr`), nor a dunder.
+fn self_reads_leave_field_alone(rest: &str, attr: &str, owner: &PythonOwner) -> bool {
+    let blanked = super::sink_alignment::blank_quoted_strings(rest);
+    // The signature spells `self` once; it has no attribute after it.
+    let mut uses = blanked.match_indices("self").filter(|(at, _)| {
+        let before = blanked[..*at].chars().next_back();
+        let after = blanked[at + 4..].chars().next();
+        !before.is_some_and(is_python_identifier_char)
+            && !after.is_some_and(is_python_identifier_char)
+    });
+    if uses.next().is_none() {
+        return false;
+    }
+    uses.all(|(at, _)| {
+        let Some(field) = blanked[at + 4..].strip_prefix('.') else {
+            return false;
+        };
+        let end = field
+            .find(|ch: char| !is_python_identifier_char(ch))
+            .unwrap_or(field.len());
+        let name = &field[..end];
+        !name.is_empty()
+            && name != attr
+            && !name.starts_with("__")
+            && !owner
+                .class_facts
+                .methods
+                .iter()
+                .any(|method| method == name)
+    })
+}
+
 /// Whether a call statement's argument text runs no code beyond reading
 /// names and literals: no nested call, f-string, walrus, `await`, `yield` or
 /// `lambda`.
 fn arguments_run_no_code(line: &str) -> bool {
-    let Some((_, args)) = statement_call(line) else {
-        return false;
-    };
-    let blanked = super::sink_alignment::blank_quoted_strings(args);
+    statement_call(line).is_some_and(|(_, args)| value_runs_no_code(args))
+}
+
+/// Whether an expression runs no code beyond reading names, attributes,
+/// items and literals: no call, f-string, walrus, `await`, `yield` or
+/// `lambda`.
+fn value_runs_no_code(text: &str) -> bool {
+    let blanked = super::sink_alignment::blank_quoted_strings(text);
     // String contents are blanked, so a letter right before a quote is a
     // prefix (`f"`, `rf'`), never the end of a string.
     let f_string = blanked.char_indices().any(|(at, ch)| {
@@ -808,7 +952,37 @@ pub(super) fn test_may_read_effect(
                         .any(|word| super::term_activation::code_mention_count(later, word) > 0)
                 })
         }
-        ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. } => true,
+        // The instance the test called the method on may be read after the
+        // call (`c.total`, `c.summary()`); one built inline in the call
+        // (`C().add(3)`) is gone once the assertion has its result.
+        ChangedEffect::SelfField { .. } => {
+            let calls = owner_calls(test, owner);
+            calls.is_empty()
+                || calls.iter().any(|(_, arglist)| {
+                    let start = arglist.as_ptr().addr() - test.body_text.as_ptr().addr();
+                    let end = start + arglist.len();
+                    let Some(receiver) = test
+                        .body_text
+                        .get(..start)
+                        .and_then(|head| head.strip_suffix('('))
+                        .and_then(|head| head.strip_suffix(owner.name.as_str()))
+                        .and_then(|head| head.strip_suffix('.'))
+                    else {
+                        return true;
+                    };
+                    let root_start = receiver
+                        .rfind(|ch: char| !is_python_identifier_char(ch) && ch != '.')
+                        .map_or(0, |at| at + 1);
+                    let root = receiver[root_start..].split('.').next().unwrap_or_default();
+                    if root.is_empty() {
+                        // `C().add(3)`: only a constructed temporary.
+                        return !receiver.ends_with(')');
+                    }
+                    let later = test.body_text.get(end..).unwrap_or_default();
+                    super::term_activation::code_mention_count(later, root) > 0
+                })
+        }
+        ChangedEffect::ModuleField { .. } => true,
     }
 }
 

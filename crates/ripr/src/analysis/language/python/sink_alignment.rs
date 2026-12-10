@@ -1670,8 +1670,16 @@ pub(super) fn sink_alignment_and_rows(
     // The gate holds only for a test with no other way to read the channel:
     // one that may read it keeps the result credit it had, rather than a
     // repair card asking for a check it may already make.
+    // A strong related test that reaches the owner only through a caller
+    // may see the effect through that caller (a caller that captures the
+    // owner's output and returns it), so the gate needs direct calls only.
+    let every_strong_test_calls_owner = result_unread_effect
+        && units.iter().all(|unit| {
+            unit.test
+                .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
+        });
     let unread_by_test = |unit: &AlignmentUnit<'_>| {
-        result_unread_effect
+        every_strong_test_calls_owner
             && effect
                 .as_ref()
                 .zip(unit.test)

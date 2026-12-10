@@ -277,7 +277,7 @@ fn a_method_print_is_not_credited_through_the_return_value() -> Result<(), Strin
     reads_as(
         old,
         &old.replace("\"ran\"", "\"done\""),
-        "from m import Doubler\n\n\ndef test_p():\n    assert Doubler().run(2) == 4\n",
+        "from m import Doubler\n\n\ndef test_p():\n    doubler = Doubler()\n    assert doubler.run(2) == 4\n",
         3,
         "weakly_exposed",
     )
@@ -341,6 +341,88 @@ fn a_written_file_read_after_the_call_keeps_exposed() -> Result<(), String> {
         &old.replace("v1", "v2"),
         "from m import run\n\n\ndef test_p(tmp_path):\n    assert run(tmp_path / \"o.txt\", 2) == 2\n    assert (tmp_path / \"o.txt\").read_text() == \"v1 2\"\n",
         2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_helper_that_reads_module_state_keeps_exposed() -> Result<(), String> {
+    // The test passes the module list itself, and `total()` reads it back.
+    let old = "LOG = []\n\n\ndef total():\n    return sum(LOG)\n\n\ndef record(sink, n):\n    sink.append(n)\n    return total()\n";
+    reads_as(
+        old,
+        &old.replace("sink.append(n)", "sink.append(n + 1)"),
+        "from m import LOG, record\n\n\ndef test_p():\n    LOG.clear()\n    assert record(LOG, 2) == 2\n",
+        9,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_caller_that_captures_the_output_keeps_exposed() -> Result<(), String> {
+    let old = "import contextlib\nimport io\n\n\ndef emit(n):\n    print(\"v1\", n)\n    return 0\n\n\ndef run(n):\n    buf = io.StringIO()\n    with contextlib.redirect_stdout(buf):\n        emit(n)\n    return buf.getvalue()\n";
+    let repo = Repo::create(
+        old,
+        &old.replace("\"v1\"", "\"v2\""),
+        "from m import emit, run\n\n\ndef test_run():\n    assert run(2) == \"v1 2\\n\"\n\n\ndef test_emit():\n    assert emit(2) == 0\n",
+    )?;
+    let finding = repo.finding(6)?;
+    if str_at(&finding, "classification") != Some("exposed") {
+        return Err(format!("expected exposed: {finding}"));
+    }
+    Ok(())
+}
+
+const COUNTER_OLD: &str = "class Counter:\n    def __init__(self):\n        self.total = 0\n        self.count = 0\n\n    def add(self, x):\n        self.total += x\n        self.count += 1\n        return self.count\n";
+
+#[test]
+fn a_self_field_the_result_never_reads_is_not_credited() -> Result<(), String> {
+    reads_as(
+        COUNTER_OLD,
+        &COUNTER_OLD.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 1\n",
+        7,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_self_field_read_after_the_call_keeps_exposed() -> Result<(), String> {
+    reads_as(
+        COUNTER_OLD,
+        &COUNTER_OLD.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 1\n    assert counter.total == 3\n",
+        7,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_self_field_read_through_a_property_keeps_exposed() -> Result<(), String> {
+    let old = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @property\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average\n";
+    reads_as(
+        old,
+        &old.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 3\n",
+        10,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_builder_that_returns_self_keeps_exposed() -> Result<(), String> {
+    let old =
+        "class Builder:\n    def set(self, n):\n        self.value = n * 3\n        return self\n";
+    reads_as(
+        old,
+        &old.replace("n * 3", "n * 4"),
+        "from m import Builder\n\n\ndef test_p():\n    builder = Builder()\n    assert builder.set(2).value == 6\n",
+        3,
         "exposed",
     )
     .map(drop)
