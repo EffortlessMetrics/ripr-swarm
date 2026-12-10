@@ -119,11 +119,14 @@
 //!   when every name the helper both binds and calls is a plain parameter
 //!   bound nowhere else (`mut` admitted, [`opaque_callable_param_names`]).
 //!   Such a call runs whatever the test passed, and this pass names none of
-//!   it: the parameter calls are not added to the test, and only the
-//!   assertions that call a function the helper names and mention no
-//!   parameter call are copied (`assert_eq!(*expected,
-//!   Flags::contains(&value, *input))`, never `assert_eq!(got, want)` after
-//!   `let got = f(..)`). The function value itself stays unrelated; an owner
+//!   it: the parameter calls are not added to the test, and an assertion is
+//!   copied only when it calls a function the helper names and every name
+//!   the helper binds that it reads is an immutable, uncalled parameter whose
+//!   type holds no `&mut`, `impl` or `dyn`, or a `for` binding over one
+//!   ([`lendable_names`]). That is an allowlist: `assert_eq!(*expected,
+//!   Flags::contains(&value, *input))` is copied; `let got = f(..)`,
+//!   `s.push(f(..))` or any other store into a local keeps the assertion that
+//!   reads it out. The function value itself stays unrelated; an owner
 //!   reached only through it keeps its RIPR-SPEC-0240 reading.
 //!
 //! The credited calls sit outside the test's line span. Value resolution
@@ -137,12 +140,12 @@
 
 use super::{FunctionFact, FunctionSourceRole, OracleFact, RustIndex, TestFact};
 use crate::analysis::syntax::{
-    ForwardedCallbackParam, InvokedCallbackParam, ModuleItemScopes, call_making_closure_positions,
-    closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns, module_item_scopes,
-    names_fed_by_calls, opaque_callable_param_names, param_never_mentioned,
-    parser_oracles_for_function, parser_oracles_for_functions_many, passes_call_making_closure,
-    passes_call_making_closure_many,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleItemScopes,
+    call_making_closure_positions, closure_argument_positions, closure_argument_positions_many,
+    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
+    lendable_names, macro_call_columns, module_item_scopes, opaque_callable_param_names,
+    param_never_mentioned, parser_oracles_for_function, parser_oracles_for_functions_many,
+    passes_call_making_closure, passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -425,25 +428,26 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             let assertions = if callback_names.is_empty() {
                 assertions
             } else if opaque_calls {
-                // An assertion that reads a parameter call, or a binding a
-                // parameter call may have fed (`let got = f(v)`), observes a
-                // function this pass cannot name. Only an assertion that itself calls a function the
-                // helper names, and mentions no parameter call, is lent.
+                // An allowlist, not a taint walk (#18633 review): a value a
+                // parameter call produced can reach any local the helper
+                // binds. An assertion is lent only when every name the helper
+                // binds that it reads is an immutable, uncalled parameter (or
+                // a `for` binding over one), and it calls a function the
+                // helper names.
+                let Some(names) = lendable_names(&helper.body, &callback_names) else {
+                    continue;
+                };
                 let named: Vec<String> = helper
                     .calls
                     .iter()
                     .filter(|call| !callback_names.contains(&call.name))
                     .map(|call| call.name.clone())
                     .collect();
-                let Some(fed) = names_fed_by_calls(&helper.body, &callback_names) else {
-                    continue;
-                };
-                let fed: Vec<String> = fed.into_iter().collect();
                 assertions
                     .into_iter()
                     .filter(|assertion| {
-                        !mentions_any(&assertion.text, &fed, false)
-                            && mentions_any(&assertion.text, &named, true)
+                        reads_only_lendable(&assertion.text, &names)
+                            && calls_any(&assertion.text, &named)
                     })
                     .collect::<Vec<_>>()
             } else {
@@ -1125,22 +1129,47 @@ fn opaque_parameter_calls(
     .then_some(called)
 }
 
-/// Whether `text`, with comments and strings masked, names any of `names` as
-/// a whole identifier; with `as_call`, only where `(` follows the name.
-fn mentions_any(text: &str, names: &[String], as_call: bool) -> bool {
+/// Whether `text`, with comments and strings masked, calls any of `names`:
+/// the name as a whole identifier followed by `(`.
+fn calls_any(text: &str, names: &[String]) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
-    names.iter().any(|name| {
-        masked.match_indices(name.as_str()).any(|(at, _)| {
-            let after = masked[at + name.len()..].trim_start();
-            !masked[..at].chars().next_back().is_some_and(is_ident)
-                && !masked[at + name.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_ident)
-                && (!as_call || after.starts_with('('))
-        })
+    identifier_spans(&masked).any(|(at, ident)| {
+        names.iter().any(|name| name == ident)
+            && masked[at + ident.len()..].trim_start().starts_with('(')
     })
+}
+
+/// Whether every identifier of `text` (comments and strings masked) that the
+/// helper binds is one an assertion may read (#9478). Unbound identifiers are
+/// paths, functions, constants, macro names and keywords.
+fn reads_only_lendable(text: &str, names: &LendableNames) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    identifier_spans(&masked)
+        .all(|(_, ident)| !names.bound.contains(ident) || names.readable.contains(ident))
+}
+
+/// Whole identifiers of `text` with their byte offsets.
+fn identifier_spans(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut spans = Vec::new();
+    let mut start: Option<usize> = None;
+    for (at, ch) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (start, is_ident(ch)) {
+            (None, true) => start = Some(at),
+            (Some(from), false) => {
+                let word = &text[from..at];
+                if !word.starts_with(|first: char| first.is_ascii_digit()) {
+                    spans.push((from, word));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    spans.into_iter()
 }
 
 /// Whether `assertion` starts at or after `end`, the (line, byte column)

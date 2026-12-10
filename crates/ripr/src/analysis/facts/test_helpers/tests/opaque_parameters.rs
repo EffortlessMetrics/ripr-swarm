@@ -119,54 +119,48 @@ fn assertion_reading_a_mutably_borrowed_argument_is_not_lent() -> Result<(), Box
 }
 
 #[test]
-fn names_fed_by_calls_follow_lets_loops_matches_and_assignments() {
-    let fed = |text: &str| {
-        crate::analysis::syntax::names_fed_by_calls(text, &["f".to_string()])
-            .map(|names| names.into_iter().collect::<Vec<_>>())
+fn lendable_names_admit_immutable_uncalled_parameters_and_for_bindings_over_them() {
+    let readable = |text: &str| {
+        crate::analysis::syntax::lendable_names(text, &["f".to_string()])
+            .map(|names| names.readable.into_iter().collect::<Vec<_>>())
     };
     assert_eq!(
-        fed("fn h(f: fn() -> u8, v: u8) { let a = f(); let b = a + 1; let c = v; }"),
-        Some(vec!["a".to_string(), "b".to_string(), "f".to_string()])
-    );
-    assert_eq!(
-        fed(
-            "fn h(f: fn() -> Vec<u8>) { for x in f() {} if let Some(y) = f().pop() {} match f().len() { n => {} } }"
+        readable(
+            "fn h(v: u8, rows: &[(u8, bool)], f: impl Fn(u8) -> bool) { for (i, e) in rows { let x = 1; } }"
         ),
         Some(vec![
-            "f".to_string(),
-            "n".to_string(),
-            "x".to_string(),
-            "y".to_string()
+            "e".to_string(),
+            "i".to_string(),
+            "rows".to_string(),
+            "v".to_string()
         ])
     );
+    // `mut`, a `&mut` type, a rebinding and a loop over a local all stay out.
     assert_eq!(
-        fed(
-            "fn h(f: fn(&mut u8, &u8)) { let mut m = 0; let mut k = 1; let r = 2; f(&mut m, &r); k = f2(r); }"
+        readable(
+            "fn h(mut a: u8, b: &mut Vec<u8>, c: u8, f: fn()) { let c = 2; let s = vec![1]; for x in s {} }"
         ),
-        Some(vec!["f".to_string(), "m".to_string()])
+        Some(Vec::new())
     );
-    assert_eq!(
-        fed(
-            "fn h(f: fn() -> u8) { let mut s = Vec::new(); let mut t = Vec::new(); s.push(f()); Vec::push(&mut t, f()); let mut w = String::new(); write!(w, \"{}\", f()); }"
-        ),
-        Some(vec![
-            "f".to_string(),
-            "s".to_string(),
-            "t".to_string(),
-            "w".to_string()
-        ])
-    );
+    assert_eq!(readable("fn h(&self, v: u8) {}"), None);
 }
 
 #[test]
-fn a_receiver_handed_a_parameter_fed_value_is_tainted() -> Result<(), Box<dyn Error>> {
-    // Second review of #18633: a method call stores the opaque value in its
-    // receiver, which the assertion then compares with the owner.
+fn a_value_stored_in_a_helper_local_is_never_lent() -> Result<(), Box<dyn Error>> {
+    // Second and third reviews of #18633: every store of the opaque value in a
+    // local the assertion then compares with the owner. Only immutable,
+    // uncalled parameters (and `for` bindings over them) are readable.
     let cases = [
         "let mut s = Vec::new();\n        s.push(f(&value, input));\n        assert_eq!(s[0], Flags::contains(&value, input));",
         "let mut s = std::collections::BTreeMap::new();\n        s.insert(0, f(&value, input));\n        assert_eq!(s[&0], Flags::contains(&value, input));",
         "let s = std::cell::Cell::new(false);\n        s.set(f(&value, input));\n        assert_eq!(s.get(), Flags::contains(&value, input));",
         "let mut s = Vec::new();\n        s.extend([f(&value, input)]);\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = Vec::new();\n        let r = &mut s;\n        r.push(f(&value, input));\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = vec![false];\n        let slot = &mut s[0];\n        *slot = f(&value, input);\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = vec![false];\n        for slot in s.iter_mut() {\n            *slot = f(&value, input);\n        }\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = Vec::new();\n        assert!({ s.push(f(&value, input)); true });\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = Vec::new();\n        dbg!(s.push(f(&value, input)));\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = Vec::new();\n        let _ = vec![{ s.push(f(&value, input)); 0 }];\n        assert_eq!(s[0], Flags::contains(&value, input));",
     ];
     for body in cases {
         let helper = format!(

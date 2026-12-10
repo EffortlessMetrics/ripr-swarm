@@ -12,9 +12,9 @@ mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    ForwardedCallbackParam, InvokedCallbackParam, call_making_closure_positions,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns, names_fed_by_calls,
+    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
     opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
     passes_call_making_closure_many, unconditionally_invoked_param_positions,
 };

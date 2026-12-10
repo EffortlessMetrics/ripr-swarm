@@ -179,161 +179,109 @@ pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSe
     Some(names)
 }
 
-/// Names in the free function in `function_text` that may hold a value one of
-/// the `called` names produced (#9478): the `called` names themselves, then,
-/// to a fixed point, every identifier bound by a `let`, `for`, `if let` /
-/// `while let` or `match` whose scrutinee, initializer or iterable mentions a
-/// tainted name, every name assigned (`x = ..`, `x += ..`) from one, every
-/// name a `called` call borrows mutably (`f(&mut s)`), and, for any call or
-/// method call whose arguments mention a tainted name, its `&mut` arguments
-/// and the method's receiver (`s.push(f(v))`, `m.insert(k, f(v))`), and the
-/// first operand of `write!`/`writeln!`. Other macros (assertions,
-/// formatting) are read as not writing. A shared borrow
-/// (`f(&value)`) is not tainted: a write through interior mutability is a
-/// documented residual. An
-/// assertion that mentions any of them may compare what an opaque parameter
-/// call returned (`let got = f(v); assert_eq!(got, owner(v))` with `f` the
-/// owner is a self-comparison), so the helper-credit pass does not lend it.
-/// Scope is ignored: a shadowed or out-of-scope name stays tainted, which
-/// only withholds. `None` for an unparsable text.
-pub(crate) fn names_fed_by_calls(
-    function_text: &str,
-    called: &[String],
-) -> Option<BTreeSet<String>> {
+/// The names an assertion in the free function in `function_text` may read
+/// when the helper's `called` parameters run opaque function values (#9478).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LendableNames {
+    /// Every name the function binds: parameters and any pattern or item
+    /// binding in its body.
+    pub(crate) bound: BTreeSet<String>,
+    /// The bound names an assertion may read: immutable plain parameters that
+    /// are not `called`, are bound once, and whose type holds no `&mut`, `impl`
+    /// or `dyn`; then, to a fixed point, the immutable single-binding names of
+    /// a `for` pattern whose iterable reads only such names or unbound paths.
+    pub(crate) readable: BTreeSet<String>,
+}
+
+/// [`LendableNames`] for the free function in `function_text`. An allowlist,
+/// not a taint walk: a value an opaque parameter call produced can reach a
+/// local through any store (`s.push(f(v))`, `*slot = f(v)` through a `&mut`
+/// alias, a block inside a macro argument), and no forward walk names them
+/// all. An immutable parameter of a type without `&mut` cannot be rebound or
+/// written through except by interior mutability behind a shared borrow,
+/// which is the documented residual. `None` for a method (`self`) or an
+/// unparsable text.
+pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<LendableNames> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
         .tree()
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    let mut tainted: BTreeSet<String> = called.iter().cloned().collect();
-    let mentions_tainted = |node: &ra_ap_syntax::SyntaxNode, tainted: &BTreeSet<String>| {
-        node.descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .any(|token| {
-                token.kind() == ra_ap_syntax::SyntaxKind::IDENT && tainted.contains(token.text())
-            })
-    };
-    let bound_names = |pattern: &ast::Pat| {
-        pattern
-            .syntax()
-            .descendants()
-            .filter_map(ast::IdentPat::cast)
-            .filter_map(|ident| ident.name().map(|name| name.text().to_string()))
-            .collect::<Vec<_>>()
-    };
-    loop {
-        let before = tainted.len();
-        for node in function.syntax().descendants() {
-            let mut fed: Vec<String> = Vec::new();
-            if let Some(statement) = ast::LetStmt::cast(node.clone()) {
-                if let (Some(pattern), Some(initializer)) =
-                    (statement.pat(), statement.initializer())
-                    && mentions_tainted(initializer.syntax(), &tainted)
-                {
-                    fed = bound_names(&pattern);
-                }
-            } else if let Some(each) = ast::ForExpr::cast(node.clone()) {
-                if let (Some(pattern), Some(iterable)) = (each.pat(), each.iterable())
-                    && mentions_tainted(iterable.syntax(), &tainted)
-                {
-                    fed = bound_names(&pattern);
-                }
-            } else if let Some(binding) = ast::LetExpr::cast(node.clone()) {
-                if let (Some(pattern), Some(scrutinee)) = (binding.pat(), binding.expr())
-                    && mentions_tainted(scrutinee.syntax(), &tainted)
-                {
-                    fed = bound_names(&pattern);
-                }
-            } else if let Some(choice) = ast::MatchExpr::cast(node.clone()) {
-                if let (Some(scrutinee), Some(arms)) = (choice.expr(), choice.match_arm_list())
-                    && mentions_tainted(scrutinee.syntax(), &tainted)
-                {
-                    fed = arms
-                        .arms()
-                        .filter_map(|arm| arm.pat())
-                        .flat_map(|pattern| bound_names(&pattern))
-                        .collect();
-                }
-            } else if let Some(call) = ast::CallExpr::cast(node.clone())
-                && let Some(arguments) = call.arg_list()
-                && (single_segment_callee(&call).is_some_and(|name| called.contains(&name))
-                    || mentions_tainted(arguments.syntax(), &tainted))
-            {
-                // `f(&mut s)` may write anything into `s`, and so may any
-                // call handed a tainted value beside a `&mut` borrow
-                // (`Vec::push(&mut s, f(v))`).
-                fed = mut_borrowed_names(&arguments);
-            } else if let Some(call) = ast::MethodCallExpr::cast(node.clone())
-                && let Some(arguments) = call.arg_list()
-                && mentions_tainted(arguments.syntax(), &tainted)
-            {
-                // `s.push(f(v))`, `m.insert(k, f(v))`, `c.set(f(v))`: the
-                // receiver may now hold the value.
-                fed = mut_borrowed_names(&arguments);
-                if let Some(receiver) = call.receiver() {
-                    fed.extend(identifier_texts(receiver.syntax()));
-                }
-            } else if let Some(call) = ast::MacroCall::cast(node.clone())
-                && call
-                    .path()
-                    .and_then(|path| path.segment())
-                    .is_some_and(|segment| {
-                        segment.syntax().text() == "write" || segment.syntax().text() == "writeln"
-                    })
-                && let Some(tree) = call.token_tree()
-                && mentions_tainted(tree.syntax(), &tainted)
-            {
-                // `write!(s, "{}", f(v))` writes into its first operand.
-                fed = tree
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|element| element.into_token())
-                    .skip_while(|token| token.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
-                    .take_while(|token| token.kind() != ra_ap_syntax::SyntaxKind::COMMA)
-                    .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                    .map(|token| token.text().to_string())
-                    .collect();
-            } else if let Some(binary) = ast::BinExpr::cast(node.clone())
-                && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
-                && let (Some(target), Some(value)) = (binary.lhs(), binary.rhs())
-                && mentions_tainted(value.syntax(), &tainted)
-            {
-                fed = target
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|element| element.into_token())
-                    .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                    .map(|token| token.text().to_string())
-                    .collect();
-            }
-            tainted.extend(fed);
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let mut counts = BTreeMap::<String, usize>::new();
+    for node in function.syntax().descendants() {
+        if node == *function.syntax() {
+            continue;
         }
-        if tainted.len() == before {
-            return Some(tainted);
+        if let Some(name) = ast::AnyHasName::cast(node).and_then(|named| named.name()) {
+            *counts.entry(name.text().to_string()).or_default() += 1;
         }
     }
-}
-
-/// Identifier texts under `node`.
-fn identifier_texts(node: &ra_ap_syntax::SyntaxNode) -> Vec<String> {
-    node.descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-        .map(|token| token.text().to_string())
-        .collect()
-}
-
-/// Identifiers under the `&mut` arguments of `arguments`.
-fn mut_borrowed_names(arguments: &ast::ArgList) -> Vec<String> {
-    arguments
-        .args()
-        .filter_map(|argument| match argument {
-            ast::Expr::RefExpr(borrow) if borrow.mut_token().is_some() => Some(borrow),
-            _ => None,
-        })
-        .flat_map(|borrow| identifier_texts(borrow.syntax()))
-        .collect()
+    let once = |name: &str| counts.get(name) == Some(&1);
+    let immutable_plain = |pattern: &ast::IdentPat| {
+        pattern.mut_token().is_none()
+            && pattern.ref_token().is_none()
+            && pattern.at_token().is_none()
+    };
+    let mut readable = BTreeSet::new();
+    for parameter in parameters.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            continue;
+        };
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let type_text = parameter
+            .ty()
+            .map(|ty| ty.syntax().text().to_string())
+            .unwrap_or_default();
+        let writable_type =
+            type_text.contains("mut") || type_text.contains("impl") || type_text.contains("dyn");
+        if immutable_plain(&pattern) && once(&name) && !called.contains(&name) && !writable_type {
+            readable.insert(name);
+        }
+    }
+    let bound: BTreeSet<String> = counts.keys().cloned().collect();
+    loop {
+        let before = readable.len();
+        for each in function
+            .syntax()
+            .descendants()
+            .filter_map(ast::ForExpr::cast)
+        {
+            let (Some(pattern), Some(iterable)) = (each.pat(), each.iterable()) else {
+                continue;
+            };
+            let reads_readable = iterable
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                .all(|token| readable.contains(token.text()) || !bound.contains(token.text()));
+            let names: Vec<ast::IdentPat> = pattern
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .collect();
+            let plain = names.iter().all(|ident| {
+                immutable_plain(ident) && ident.name().is_some_and(|name| once(name.text()))
+            });
+            if reads_readable && plain {
+                readable.extend(
+                    names
+                        .iter()
+                        .filter_map(|ident| ident.name().map(|name| name.text().to_string())),
+                );
+            }
+        }
+        if readable.len() == before {
+            return Some(LendableNames { bound, readable });
+        }
+    }
 }
 
 /// Whether the free function in `function_text` never names its parameter at

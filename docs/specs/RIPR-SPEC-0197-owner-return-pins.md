@@ -2857,22 +2857,22 @@ Such a helper is credited when the test hands it no call-making closure (the
 route's ordering rules), every name the helper both binds and calls is a plain
 identifier parameter bound nowhere else (`mut` admitted: whatever the call
 runs, it is credited to nothing), and the helper is otherwise plain. The
-parameter calls are opaque: they are not added to the test, and only the
-helper's parser-backed assertions that call a function the helper names and
-mention no parameter call are copied. `assert_eq!(*expected,
-Flags::contains(&value, *input))` is copied; `assert_eq!(*expected,
-inherent(&value, *input))` and `let got = f(v); assert_eq!(got, want)` are
-not. Any name a parameter call may have fed is tainted to a fixed point: the
-bindings of a `let`, `for`, `if let`/`while let` or `match` whose initializer,
-iterable or scrutinee mentions a tainted name, names assigned from one, and
-names the call borrows mutably (`f(&mut s)`); and, for any call or method
-call whose arguments mention a tainted name, its `&mut` arguments and the
-method's receiver (`s.push(f(v))`, `m.insert(k, f(v))`, `c.set(f(v))`,
-`s.extend([f(v)])`), plus the first operand of `write!`/`writeln!`. An
-assertion mentioning a
-tainted name is not lent, so `let got = f(v); assert_eq!(got, owner(v))`,
-a self-comparison when the test passes the owner as `f`, earns nothing. A
-write through interior mutability behind a shared borrow (`f(&value)`) is a
+parameter calls are opaque: they are not added to the test. An assertion is
+copied only when it calls a function the helper names and every name the
+helper binds that it reads is on an allowlist: an immutable plain parameter
+the helper does not call, bound once, whose type holds no `&mut`, `impl` or
+`dyn`, or, to a fixed point, an immutable `for` binding whose iterable reads
+only such names or unbound paths. Paths, functions, constants and macro names
+the helper does not bind are free to read. `assert_eq!(*expected,
+Flags::contains(&value, *input))` is copied. `assert_eq!(*expected,
+inherent(&value, *input))`, `let got = f(v); assert_eq!(got, owner(v))` (a
+self-comparison when the test passes the owner as `f`), and any assertion
+reading a local a parameter call may have filled (`s.push(f(v))`,
+`m.insert(k, f(v))`, `Cell::set`, `extend`, a `&mut` alias, `iter_mut()`, a
+store inside a macro argument block) are not. A forward taint walk was
+reviewed and rejected: two rounds of review each found stores it missed, and
+the allowlist needs no list of stores. A write through interior mutability
+behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
 documented residual. A local `let check = Flags::contains;` called in the helper is not a
 parameter and keeps the helper closed.
 
@@ -3789,9 +3789,9 @@ assertions. This repair shares the existing callback without that larger migrati
 - Opaque parameter calls (#9478): the controls in
   `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
   (bitflags-shaped positive; call-making closure, assertion on a parameter
-  result, parameter-fed self-comparison, mutably borrowed argument,
-  receiver-stored value and called
-  non-parameter binding negatives; the parameter-name and taint readers).
+  result, parameter-fed self-comparison, mutably borrowed argument, ten
+  local-store shapes from review and called non-parameter binding
+  negatives; the parameter-name and lendable-name readers).
 
 - Forwarded closure callbacks (#9981 forwarding residual):
   `plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_assertion`
