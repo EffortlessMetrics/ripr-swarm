@@ -190,6 +190,85 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
         }
     }
 
+    fn is_module(expression: &Expression<'_>) -> bool {
+        matches!(expression.get_inner_expression(), Expression::Identifier(id) if id.name == "module")
+    }
+
+    // `const { exports: cfg } = module` binds the exported object. Return the
+    // names bound to `exports`, or `None` when the pattern can carry it
+    // somewhere this reader does not follow (a rest copy or a computed key).
+    fn module_binding_aliases<'p>(
+        pattern: &'p oxc_ast::ast::ObjectPattern<'_>,
+    ) -> Option<Vec<&'p str>> {
+        use oxc_ast::ast::BindingPattern;
+        if pattern.rest.is_some() {
+            return None;
+        }
+        let mut names = Vec::new();
+        for property in &pattern.properties {
+            let key = property.key.static_name()?;
+            if key != "exports" {
+                continue;
+            }
+            let binding = match &property.value {
+                BindingPattern::AssignmentPattern(default) => &default.left,
+                binding => binding,
+            };
+            match binding {
+                BindingPattern::BindingIdentifier(name) => names.push(name.name.as_str()),
+                // Nested destructuring reads options out of the export;
+                // reading does not give those objects its identity.
+                BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {}
+                BindingPattern::AssignmentPattern(_) => return None,
+            }
+        }
+        Some(names)
+    }
+
+    // The assignment form, `({ exports: cfg } = module)`. A member
+    // destination stores the export on an object this reader does not track.
+    fn module_target_aliases<'p>(
+        pattern: &'p oxc_ast::ast::ObjectAssignmentTarget<'_>,
+    ) -> Option<Vec<&'p str>> {
+        use oxc_ast::ast::{
+            AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty,
+        };
+        if pattern.rest.is_some() {
+            return None;
+        }
+        let mut names = Vec::new();
+        for property in &pattern.properties {
+            let binding = match property {
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                    if property.binding.name == "exports" {
+                        names.push(property.binding.name.as_str());
+                    }
+                    continue;
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                    if property.name.static_name()? != "exports" {
+                        continue;
+                    }
+                    match &property.binding {
+                        AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(default) => {
+                            &default.binding
+                        }
+                        binding => binding.to_assignment_target(),
+                    }
+                }
+            };
+            match binding {
+                AssignmentTarget::AssignmentTargetIdentifier(name) => {
+                    names.push(name.name.as_str())
+                }
+                AssignmentTarget::ObjectAssignmentTarget(_)
+                | AssignmentTarget::ArrayAssignmentTarget(_) => {}
+                _ => return None,
+            }
+        }
+        Some(names)
+    }
+
     #[derive(Default)]
     struct PresetBindings {
         roots: Vec<String>,
@@ -199,15 +278,19 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
     impl PresetBindings {
         fn add_alias(&mut self, name: &str, value: &Expression<'_>) {
             if let Some(source) = preset_receiver_name(value) {
-                self.aliases
-                    .entry(source.to_owned())
-                    .or_default()
-                    .push(name.to_owned());
-                self.aliases
-                    .entry(name.to_owned())
-                    .or_default()
-                    .push(source.to_owned());
+                self.add_named_alias(name, source);
             }
+        }
+
+        fn add_named_alias(&mut self, name: &str, source: &str) {
+            self.aliases
+                .entry(source.to_owned())
+                .or_default()
+                .push(name.to_owned());
+            self.aliases
+                .entry(name.to_owned())
+                .or_default()
+                .push(source.to_owned());
         }
 
         fn add_root(&mut self, mut value: &Expression<'_>, program: &oxc_ast::ast::Program<'_>) {
@@ -408,7 +491,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
     super::super::parse::parse_on_worker(
         Path::new("runner.config.ts"),
         text,
-        |_, source, allocator| {
+        move |_, source, allocator| {
             let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
             if !parsed.errors.is_empty() {
                 return true;
@@ -418,7 +501,23 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 bindings: Vec<String>,
                 jest: bool,
                 presets: PresetBindings,
+                // Every read of the CommonJS `module` object must be one this
+                // reader follows; any other use can carry `module.exports`
+                // to an alias the preset scan never sees.
+                module_refs: usize,
+                module_accounted: usize,
                 unread: bool,
+            }
+            impl Exports<'_, '_> {
+                fn add_module_aliases(&mut self, names: Option<Vec<&str>>) {
+                    if let Some(names) = names {
+                        self.module_accounted += 1;
+                        for name in names {
+                            self.presets
+                                .add_named_alias(name, "module.exports");
+                        }
+                    }
+                }
             }
             impl<'a> Visit<'a> for Exports<'_, 'a> {
                 fn visit_variable_declarator(
@@ -431,6 +530,13 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     {
                         self.presets.add_alias(name.name.as_str(), value);
                     }
+                    if self.jest
+                        && let (oxc_ast::ast::BindingPattern::ObjectPattern(pattern), Some(value)) =
+                            (&decl.id, &decl.init)
+                        && is_module(value)
+                    {
+                        self.add_module_aliases(module_binding_aliases(pattern));
+                    }
                     walk::walk_variable_declarator(self, decl);
                 }
                 fn visit_assignment_expression(
@@ -441,6 +547,14 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                         && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left
                     {
                         self.presets.add_alias(name.name.as_str(), &assignment.right);
+                    }
+                    if self.jest
+                        && assignment.operator == oxc_ast::ast::AssignmentOperator::Assign
+                        && let oxc_ast::ast::AssignmentTarget::ObjectAssignmentTarget(pattern) =
+                            &assignment.left
+                        && is_module(&assignment.right)
+                    {
+                        self.add_module_aliases(module_target_aliases(pattern));
                     }
                     if commonjs(&assignment.left) {
                         if self.jest {
@@ -454,6 +568,35 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                         );
                     }
                     walk::walk_assignment_expression(self, assignment);
+                }
+                fn visit_identifier_reference(
+                    &mut self,
+                    reference: &oxc_ast::ast::IdentifierReference<'a>,
+                ) {
+                    if self.jest && reference.name == "module" {
+                        self.module_refs += 1;
+                    }
+                }
+                fn visit_member_expression(
+                    &mut self,
+                    member: &oxc_ast::ast::MemberExpression<'a>,
+                ) {
+                    if self.jest && is_module(member.object()) {
+                        self.module_accounted += 1;
+                    }
+                    walk::walk_member_expression(self, member);
+                }
+                fn visit_unary_expression(
+                    &mut self,
+                    unary: &oxc_ast::ast::UnaryExpression<'a>,
+                ) {
+                    if self.jest
+                        && unary.operator == oxc_syntax::operator::UnaryOperator::Typeof
+                        && is_module(&unary.argument)
+                    {
+                        self.module_accounted += 1;
+                    }
+                    walk::walk_unary_expression(self, unary);
                 }
                 fn visit_export_default_declaration(
                     &mut self,
@@ -508,10 +651,12 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 program: &parsed.program,
                 jest,
                 bindings: Vec::new(),
+                module_refs: 0,
+                module_accounted: 0,
                 unread: false,
             };
             exports.visit_program(&parsed.program);
-            if exports.unread {
+            if exports.unread || exports.module_refs > exports.module_accounted {
                 return true;
             }
             let mut writes = Writes {
