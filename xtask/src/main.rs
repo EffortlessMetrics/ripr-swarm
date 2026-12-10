@@ -15669,7 +15669,7 @@ fn check_public_api() -> Result<(), String> {
             fix_kind: FixKind::ReviewerDecisionRequired,
             recommended_fixes: &[
                 "Keep new implementation modules and items private unless they are part of the crate contract.",
-                "If the public export is intentional, add it to policy/public_api.txt with an explicit ` # unstable` (recorded, not endorsed) or ` # stable` (endorsed; needs an owner/contract note) classification and explain the contract in the PR.",
+                "If the public export is intentional, add it to policy/public_api.txt with an explicit ` # unstable` (recorded, not endorsed) or ` # stable` (endorsed; needs a maintainer decision recorded in docs/SEMVER.md) classification and explain the contract in the PR.",
                 "Prefer output DTOs and app APIs over exposing internal analyzer structures directly.",
                 "Avoid `pub use path::*`: the gate cannot expand a glob, so it records the glob itself.",
             ],

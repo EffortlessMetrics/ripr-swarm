@@ -68,7 +68,7 @@ pub(crate) struct ClassifiedEntry {
     pub(crate) stability: Stability,
 }
 
-const CLASSIFICATION_HELP: &str = "end the line with ` # stable` (endorsed; needs an owner/contract note) or ` # unstable` (recorded, not endorsed; see docs/SEMVER.md)";
+const CLASSIFICATION_HELP: &str = "end the line with ` # stable` (endorsed; needs a maintainer decision recorded in docs/SEMVER.md) or ` # unstable` (recorded, not endorsed; see docs/SEMVER.md)";
 
 /// Parse the allowlist text into classified entries.
 ///
@@ -123,7 +123,7 @@ pub(crate) fn public_api_violations(allowed: &[ClassifiedEntry], actual: &[Strin
     for line in actual {
         if !allowed_set.contains(line.as_str()) {
             violations.push(format!(
-                "public API item has no stability classification in policy/public_api.txt: {line}\n  add `{line} # unstable` (recorded, not endorsed) or, with an owner/contract note, `{line} # stable`"
+                "public API item has no stability classification in policy/public_api.txt: {line}\n  add `{line} # unstable` (recorded, not endorsed) or, once docs/SEMVER.md endorses it, `{line} # stable`"
             ));
         }
     }

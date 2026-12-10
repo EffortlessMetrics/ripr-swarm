@@ -50,26 +50,27 @@ release may narrow them with a changelog note.
 Every entry line of `policy/public_api.txt` ends in exactly one tag, and
 `cargo xtask check-public-api` enforces it:
 
-- `# stable`: endorsed compatibility under this document. An entry is tagged
-  stable only when an owner/contract note in that file (`owner:`, `reason:`,
-  `covered_by:`) governs it. Removing a stable entry fails the gate with a
-  message that points here; breaking one follows the Breaking-change process.
-- `# unstable`: recorded, not endorsed. The item is reachable today, but it
-  may be narrowed or removed without a semver-major bump. Narrowing is
-  tracked in #UNSTABLE_FOLLOWUP, which carries the per-item removal or
-  narrowing plan; the default for every item without a note is unstable.
+- `# stable`: the endorsed-stable subset above. Today that is exactly the
+  crate-root re-exports this document names or covers (`CheckInput`,
+  `check_workspace`, `CheckOutput`, `explain_finding`, `collect_context`,
+  `Mode`, `OutputFormat`, the root field types and the domain, analysis,
+  suppression and error re-exports), 34 entries. Removing a stable entry
+  fails the gate with a message that points here; breaking one follows the
+  Breaking-change process.
+- `# unstable`: recorded, not endorsed, including every item reached only
+  through `pub mod`, the unendorsed root re-exports listed above, the root
+  provider-contract re-exports and `set_verbose`/`set_stderr_diagnostics`.
+  The item is reachable today, but a minor release may narrow or remove it
+  with a changelog note. #19053 tracks the per-module disposition.
 
 A public item with no entry, an entry with no tag, and an entry with an
 unknown tag each fail the gate by name. The gate cannot judge whether a
-`# stable` tag is deserved; promotion is a reviewed edit that adds or extends
-an owner/contract note, and a reviewer must check the note names the item.
-Today the `# stable` set is exactly the items covered by such notes
-(provider contract, repair-card usability, `CommandError`, the global
-verbose and argv-normalizer owners, the closed-stdout classifier, the
-cargo-mutants importer, process ownership, and the shared diff-record owners).
-The integration surface named above is endorsed by this document but still
-carries `# unstable` until a note covering it lands; that mismatch is listed
-under Residuals.
+`# stable` tag is deserved; promotion is an explicit maintainer decision
+recorded in this document first, then the tag change. The owner/contract
+notes in `policy/public_api.txt` record why an item is exposed and are not
+an endorsement; #19053 lists the noted items as promotion candidates. This
+default is deliberately conservative: unstable can be promoted later, while
+a stable promise cannot be withdrawn in a minor release.
 
 Adding a field to an endorsed struct is an extension, not a break. These
 structs are not `#[non_exhaustive]`, so the promise depends on how a consumer
@@ -174,10 +175,8 @@ collector, which is separate work.
 
 ## Residuals
 
-- Narrow, remove, or promote each `# unstable` entry in
-  `policy/public_api.txt`; the per-item plan is tracked in #UNSTABLE_FOLLOWUP.
-- Add owner/contract notes for the integration surface named above and
-  promote it to `# stable`, so the endorsed prose list and the tags agree.
+- Narrow, move, or promote each `# unstable` entry in
+  `policy/public_api.txt` (#19053).
 - Close each collector blind spot above, or keep it disclosed here with its
   consumer impact.
 - Revisit this policy before 1.0: the endorsed subset and the breaking-change
