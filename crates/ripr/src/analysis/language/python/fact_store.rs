@@ -94,9 +94,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (#12515); older entries lack them, so that pass parsed every such file again.
 /// `34`: each test records the names its file spells outside test functions
 /// (`outside_test_names`, #16973); `33` entries lack them.
-/// `35`: stored `constant_rebinding` facts (opaque, module_opaque, attributes)
-/// count `patch` as a namespace writer only when it can be mock's (#18112);
-/// `34` entries recorded module-local `patch` names as opaque.
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.

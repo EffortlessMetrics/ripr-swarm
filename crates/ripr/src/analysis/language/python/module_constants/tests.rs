@@ -398,6 +398,12 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
         "def test_x(package_mocker):\n    package_mocker.patch('pkg.X', 5)\n",
         "import importlib\n\ndef f():\n    importlib.import_module('unittest.mock').patch('pkg.X', 5)\n",
         "from helpers import patch as p\n",
+        // #18337: an import after a suite colon binds `patch` too; `helpers`
+        // may re-export `unittest.mock.patch`, and no `mock` token is present.
+        "if True: from helpers import patch\n\npatch('pkg.X', 5)\n",
+        "try: from helpers import patch\nexcept ImportError: pass\n\npatch('pkg.X', 5)\n",
+        "if True: import helpers; from helpers import patch\n\npatch('pkg.X', 5)\n",
+        "class C: from helpers import patch\n\nC.patch('pkg.X', 5)\n",
         // A source module that patches its own class at import.
         "from unittest.mock import patch\n\nclass Ver:\n    def f(self):\n        return 1\n\npatch.object(Ver, \"f\", lambda self: 2).start()\n",
         "from unittest import mock\n\nclass Ver:\n    def f(self):\n        return 1\n\nmock.patch.object(Ver, \"f\", lambda self: 2).start()\n",
