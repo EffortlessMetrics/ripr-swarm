@@ -195,7 +195,17 @@ fn apply(literal: &str, steps: &[Step]) -> Option<String> {
             .is_some_and(|(whole, fraction)| digits(whole) && digits(fraction));
         value = match step {
             Step::Int if integer => value,
-            Step::Float if integer || float => value,
+            // `float` of an integer keeps the integer spelling only when
+            // binary64 holds that integer exactly: `float(9007199254740993)`
+            // is `9007199254740992.0`, so the local is not the literal
+            // (review on #18214).
+            Step::Float if integer => {
+                if !float_holds_integer(magnitude) {
+                    return None;
+                }
+                value
+            }
+            Step::Float if float => value,
             Step::Abs if integer || float => {
                 if negative {
                     magnitude.to_string()
@@ -207,6 +217,14 @@ fn apply(literal: &str, steps: &[Step]) -> Option<String> {
         };
     }
     Some(value)
+}
+
+/// Whether the unsigned decimal integer `digits` converts to binary64 and
+/// back without change. An integer too large to read is not held.
+fn float_holds_integer(digits: &str) -> bool {
+    digits.parse::<u128>().is_ok_and(|integer| {
+        (integer as f64) as u128 == integer && (integer as f64) < 2f64.powi(127)
+    })
 }
 
 #[cfg(test)]

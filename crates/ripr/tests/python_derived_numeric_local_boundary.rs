@@ -58,15 +58,25 @@ const ON_BOUNDARY: &str = "assert size(1, gnu=True) == \"1B\"";
 /// runs `setup` lines before the guard, and is called by a test whose body
 /// is `test`.
 fn verdict(header: &str, setup: &[&str], test: &str) -> Result<(String, bool), String> {
+    verdict_at("1", header, setup, test)
+}
+
+/// [`verdict`] for a guard that compares `n` with `boundary` instead of `1`.
+fn verdict_at(
+    boundary: &str,
+    header: &str,
+    setup: &[&str],
+    test: &str,
+) -> Result<(String, bool), String> {
     let setup: String = setup.iter().map(|line| format!("    {line}\n")).collect();
-    let before = "    if n == 1:";
-    let after = "    if n == 1 and not gnu:";
+    let before = &format!("    if n == {boundary}:");
+    let after = &format!("    if n == {boundary} and not gnu:");
     let owner = format!(
         "{header}\n{setup}{after}\n        return \"1 Byte\"\n    return f\"{{int(n)}}B\"\n"
     );
     let line = owner
         .lines()
-        .position(|text| text == after)
+        .position(|text| text == after.as_str())
         .map(|at| at + 1)
         .ok_or("the owner must hold the changed line")?;
     let diff = format!(
@@ -99,12 +109,18 @@ fn verdict(header: &str, setup: &[&str], test: &str) -> Result<(String, bool), S
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding: {json}"));
     };
-    if finding["canonical_gap"]["normalized_discriminator"] != "n==1_and_not_gnu" {
+    if finding["canonical_gap"]["normalized_discriminator"]
+        != format!("n=={boundary}_and_not_gnu").as_str()
+    {
         return Err(format!("the finding must be the changed guard: {finding}"));
     }
     let placed = finding["activation"]["observed_values"]
         .as_array()
-        .is_some_and(|values| values.iter().any(|value| value["value"] == "n == 1"));
+        .is_some_and(|values| {
+            values
+                .iter()
+                .any(|value| value["value"] == format!("n == {boundary}").as_str())
+        });
     Ok((
         finding["classification"].as_str().unwrap_or("").to_string(),
         placed,
@@ -277,5 +293,45 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
         assert_ne!(classification, "exposed", "{name}");
         assert!(!placed, "{name}");
     }
+    Ok(())
+}
+
+/// Review on #18214: `float` rounds an integer that binary64 cannot hold, so
+/// `int(float(9007199254740993))` is `9007199254740992` and a test passing
+/// the odd literal never places the local on a guard that names it. The
+/// test passes on the old and the new owner alike.
+#[test]
+fn an_integer_that_float_rounds_does_not_place_the_local() -> Result<(), String> {
+    const ROUNDED: &str = "9007199254740993";
+    const HELD: &str = "9007199254740992";
+    let setup: &[&str] = &["n = int(float(value))"];
+    let call =
+        |literal: &str, result: &str| format!("assert size({literal}, gnu=True) == \"{result}B\"");
+    for (name, boundary, literal) in [
+        ("a small exact integer", "7", "7"),
+        ("the largest run of exact integers", HELD, HELD),
+    ] {
+        assert_eq!(
+            verdict_at(boundary, HEADER, setup, &call(literal, literal))?,
+            ("exposed".to_string(), true),
+            "{name}"
+        );
+    }
+    // Python returns the rounded value, so this assertion holds at runtime.
+    let (class, placed) = verdict_at(ROUNDED, HEADER, setup, &call(ROUNDED, HELD))?;
+    assert!(
+        class != "exposed" && !placed,
+        "a rounded integer must stay unplaced: {class} {placed}"
+    );
+    // Without `float` the same literal is exact and places the local.
+    assert_eq!(
+        verdict_at(
+            ROUNDED,
+            HEADER,
+            &["n = int(value)"],
+            &call(ROUNDED, ROUNDED)
+        )?,
+        ("exposed".to_string(), true)
+    );
     Ok(())
 }
