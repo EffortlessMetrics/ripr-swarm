@@ -151,6 +151,36 @@
   ],
   "cases": [
     {
+      "id": "typescript_effect_failed_layer_blocks_payload_assertion",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_effect_failed_layer_negative",
+      "vector": "failed_effect_layer_setup_prevents_inner_payload_assertion",
+      "control": "must_stay_static_unknown",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "unknown",
+          "strength": "unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_repo_exposure_lib_test_false_skipped",
       "language": "rust",
       "tier": "pure",

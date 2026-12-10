@@ -1956,8 +1956,13 @@ pub(crate) enum ExpectBinding {
 }
 
 /// Modules whose `expect` export is the Jest/Vitest-style matcher API.
-const RUNNER_EXPECT_MODULES: [&str; 4] =
-    ["vitest", "@jest/globals", "@playwright/test", "bun:test"];
+const RUNNER_EXPECT_MODULES: [&str; 5] = [
+    "vitest",
+    "@effect/vitest",
+    "@jest/globals",
+    "@playwright/test",
+    "bun:test",
+];
 
 impl TypeScriptAssertionBindings {
     /// Collect the assertion-library bindings of a file from its extracted
@@ -1995,7 +2000,10 @@ impl TypeScriptAssertionBindings {
             // local value imports can establish the new runner credit.
             if let Statement::ImportDeclaration(import) = stmt {
                 if import.import_kind != ImportOrExportKind::Type
-                    && matches!(import.source.value.as_str(), "vitest" | "@jest/globals")
+                    && matches!(
+                        import.source.value.as_str(),
+                        "vitest" | "@effect/vitest" | "@jest/globals"
+                    )
                     && let Some(specifiers) = &import.specifiers
                 {
                     for specifier in specifiers {

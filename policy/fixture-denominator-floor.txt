@@ -204,6 +204,91 @@ case fixtures/dotnet-evidence-contract-corpus/corpus.json#reject_synthetic_dotne
 case fixtures/dotnet-evidence-contract-corpus/corpus.json#reject_unresolved_target_universal_claim
 case fixtures/dotnet-evidence-contract-corpus/corpus.json#theory_registration_without_activation
 case fixtures/dotnet-evidence-contract-corpus/corpus.json#visualbasic_late_binding
+case fixtures/effect-corpus/corpus.json#aliased-effect-registration
+case fixtures/effect-corpus/corpus.json#as-value-erasure
+case fixtures/effect-corpus/corpus.json#bounded-nontermination
+case fixtures/effect-corpus/corpus.json#caught-assertion
+case fixtures/effect-corpus/corpus.json#deferred-unrun
+case fixtures/effect-corpus/corpus.json#eager-argument
+case fixtures/effect-corpus/corpus.json#effect-each-registration
+case fixtures/effect-corpus/corpus.json#effect-fails-registration
+case fixtures/effect-corpus/corpus.json#effect-property-registration
+case fixtures/effect-corpus/corpus.json#effect-skipped-registration
+case fixtures/effect-corpus/corpus.json#empty-layer-registration
+case fixtures/effect-corpus/corpus.json#error-vs-defect
+case fixtures/effect-corpus/corpus.json#exit-materialized-unobserved
+case fixtures/effect-corpus/corpus.json#exit-nested-value
+case fixtures/effect-corpus/corpus.json#exit-reexecuted
+case fixtures/effect-corpus/corpus.json#fiber-joined-value
+case fixtures/effect-corpus/corpus.json#fiber-result-discarded
+case fixtures/effect-corpus/corpus.json#flatmap-executed
+case fixtures/effect-corpus/corpus.json#gen-returned
+case fixtures/effect-corpus/corpus.json#gen-unyielded
+case fixtures/effect-corpus/corpus.json#layer-registration
+case fixtures/effect-corpus/corpus.json#map-nested
+case fixtures/effect-corpus/corpus.json#raw-returned-effect
+case fixtures/effect-corpus/corpus.json#result-materialized-unobserved
+case fixtures/effect-corpus/corpus.json#retry-count
+case fixtures/effect-corpus/corpus.json#runpromise-awaited
+case fixtures/effect-corpus/corpus.json#runsync-value
+case fixtures/effect-corpus/corpus.json#schema-boundary
+case fixtures/effect-corpus/corpus.json#scope-before-close
+case fixtures/effect-corpus/corpus.json#scope-finalizer-observed
+case fixtures/effect-corpus/corpus.json#service-live-provider
+case fixtures/effect-corpus/corpus.json#service-replacement
+case fixtures/effect-corpus/corpus.json#stream-cardinality
+case fixtures/effect-corpus/corpus.json#stream-values
+case fixtures/effect-corpus/corpus.json#suspend-executed
+case fixtures/effect-corpus/corpus.json#sync-nested-effect
+case fixtures/effect-corpus/corpus.json#typed-error-observed
+case fixtures/effect-corpus/corpus.json#typed-error-recovered
+case fixtures/effect-corpus/corpus.json#v3-scope-registration
+case fixtures/effect-corpus/corpus.json#v4-eager-generator
+case fixtures/effect-corpus/corpus.json#v4-eager-map
+case fixtures/effect-corpus/corpus.json#v4-scope-registration
+case fixtures/effect-corpus/corpus.json#virtual-time-boundary
+case fixtures/effect-corpus/corpus.json#yielded-sync-value
+case fixtures/effect-corpus/static/corpus.json#as-erases-changed-value
+case fixtures/effect-corpus/static/corpus.json#await-run-promise
+case fixtures/effect-corpus/static/corpus.json#constant-gen-program
+case fixtures/effect-corpus/static/corpus.json#constant-succeed-program
+case fixtures/effect-corpus/static/corpus.json#constructed-but-unused
+case fixtures/effect-corpus/static/corpus.json#deferred-gen-result
+case fixtures/effect-corpus/static/corpus.json#different-effect-asserted
+case fixtures/effect-corpus/static/corpus.json#effect-fn-owner
+case fixtures/effect-corpus/static/corpus.json#effect-import-alias
+case fixtures/effect-corpus/static/corpus.json#effect-live-yield
+case fixtures/effect-corpus/static/corpus.json#effect-shadowed-in-test
+case fixtures/effect-corpus/static/corpus.json#effect-subpath-namespace
+case fixtures/effect-corpus/static/corpus.json#effect-test-yield
+case fixtures/effect-corpus/static/corpus.json#equivalent-numeric-spelling
+case fixtures/effect-corpus/static/corpus.json#failure-materialized-v3
+case fixtures/effect-corpus/static/corpus.json#failure-materialized-v4
+case fixtures/effect-corpus/static/corpus.json#failure-tag-only-v3
+case fixtures/effect-corpus/static/corpus.json#failure-tag-only-v4
+case fixtures/effect-corpus/static/corpus.json#flatmap-keeps-value
+case fixtures/effect-corpus/static/corpus.json#legacy-scoped-v3
+case fixtures/effect-corpus/static/corpus.json#map-erases-changed-value
+case fixtures/effect-corpus/static/corpus.json#map-identity-keeps-value
+case fixtures/effect-corpus/static/corpus.json#map-returned-inner-effect-unexecuted
+case fixtures/effect-corpus/static/corpus.json#negative-numeric-payload
+case fixtures/effect-corpus/static/corpus.json#owner-alias
+case fixtures/effect-corpus/static/corpus.json#owner-shadowed-in-test
+case fixtures/effect-corpus/static/corpus.json#recovery-erases-failure-v3
+case fixtures/effect-corpus/static/corpus.json#recovery-erases-failure-v4
+case fixtures/effect-corpus/static/corpus.json#removed-scoped-v4
+case fixtures/effect-corpus/static/corpus.json#returned-inner-effect-unexecuted
+case fixtures/effect-corpus/static/corpus.json#root-namespace-unrelated-module
+case fixtures/effect-corpus/static/corpus.json#run-sync-exact
+case fixtures/effect-corpus/static/corpus.json#run-sync-local
+case fixtures/effect-corpus/static/corpus.json#success-presence-only
+case fixtures/effect-corpus/static/corpus.json#sync-return-program
+case fixtures/effect-corpus/static/corpus.json#two-test-evidence-not-pooled
+case fixtures/effect-corpus/static/corpus.json#unawaited-run-promise
+case fixtures/effect-corpus/static/corpus.json#unknown-combinator
+case fixtures/effect-corpus/static/corpus.json#unrelated-literal-assertion
+case fixtures/effect-corpus/static/corpus.json#unyielded-owner-call
+case fixtures/effect-corpus/static/corpus.json#wrong-error-api-v4
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#javascript_awaited_forged_require_discards_callback
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#javascript_awaited_local_registration_discards_callback
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#javascript_awaited_rebound_runner_discards_callback
@@ -342,6 +427,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_test_r
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_nested_result_discarded
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_attribute_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_nested_root
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_parent_collected_test_shadow
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_reload_rebind_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_adjacent_list_tokens
@@ -350,7 +436,6 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_respons
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_duplicate_old_key
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_equivalent_number
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_float_floor_division
-case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_parent_collected_test_shadow
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_json_patch
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_list_subscript
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_parenthesized_alias
@@ -950,6 +1035,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_remo
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_multiple_calls
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_throwing_method
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_unbound_argument
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_failed_layer_blocks_payload_assertion
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_owner_result_local_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_empty_each_registers_no_test_evidence
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_canonical_alias
@@ -1856,6 +1942,7 @@ golden fixtures/python_parametrize_basic/expected human.txt
 golden fixtures/python_parametrize_collection_error/expected human-full.txt human.txt
 golden fixtures/python_parametrize_tuple_unpack/expected human-full.txt human.txt
 golden fixtures/python_parametrized_boundary_repair_gap/expected human.txt
+golden fixtures/python_parent_collected_test_shadow/expected human-full.txt human.txt
 golden fixtures/python_patched_callee_reachable_h/expected human-full.txt human.txt
 golden fixtures/python_patched_callee_reachable_unrevealed/expected github.txt human.txt sarif.json
 golden fixtures/python_property_based_limit/expected human.txt
@@ -1878,7 +1965,6 @@ golden fixtures/python_route_response_docs_route/expected human-full.txt human.t
 golden fixtures/python_route_response_duplicate_old_key/expected human-full.txt human.txt
 golden fixtures/python_route_response_equivalent_number/expected human-full.txt human.txt
 golden fixtures/python_route_response_float_floor_division/expected human-full.txt human.txt
-golden fixtures/python_parent_collected_test_shadow/expected human-full.txt human.txt
 golden fixtures/python_route_response_json_patch/expected human-full.txt human.txt
 golden fixtures/python_route_response_list_subscript/expected human-full.txt human.txt
 golden fixtures/python_route_response_parenthesized_alias/expected human-full.txt human.txt
@@ -2271,6 +2357,7 @@ golden fixtures/typescript_conditional_assertion_credit/expected human.txt
 golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
+golden fixtures/typescript_effect_failed_layer_negative/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt

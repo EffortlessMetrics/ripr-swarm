@@ -27,6 +27,19 @@ pub fn typescript_script_preview_related_test(finding: &Finding) -> Option<&Rela
     if tests.is_empty() {
         return None;
     }
+    // Effect's producer pairs a completed invocation with the exact assertion
+    // that discriminates its payload. The generic family tie-break cannot
+    // substitute a wrapper-tag test for that established witness, including when
+    // choosing the test file for a verification command.
+    if finding.class == super::ExposureClass::Exposed
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_effect_execution: observed")
+        && finding.has_headline_observer_evidence()
+    {
+        return finding.headline_observers().first().copied();
+    }
     let family = &finding.probe.family;
     let family_ranked = strongest_family_relevant_related_test(tests, family);
     if let Some(row) = related_test_for_typescript_oracle_evidence_ref(finding)
