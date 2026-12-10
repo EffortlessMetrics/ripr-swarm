@@ -65,7 +65,13 @@ pub(crate) fn summary_request(
 ) -> Option<SummaryRequest> {
     let digest = ReviewDigest::read(guidance);
     let existing = existing_summary_id(pages);
-    if digest.is_clean() && existing.is_none() && gate.verdict.is_none() {
+    // Changed preview-language files alone add no row this comment could
+    // show, so they do not start a comment; an existing one is still updated
+    // and then carries the digest's note (#17884).
+    if (digest.is_clean() || digest.only_preview_unlisted())
+        && existing.is_none()
+        && gate.verdict.is_none()
+    {
         return None;
     }
     let body = render_body(&digest, head_sha, run_url, gate);
