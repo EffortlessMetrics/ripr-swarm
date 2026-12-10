@@ -176,6 +176,18 @@ fn claims_return_finding(
     after: &str,
     dependency: &str,
 ) -> Result<Finding, String> {
+    let manifest = format!(
+        "[package]\nname = \"wire\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev-dependencies]\n{dependency}\n\n[workspace]\n"
+    );
+    claims_finding_with_manifest(source, before, after, &manifest)
+}
+
+fn claims_finding_with_manifest(
+    source: &str,
+    before: &str,
+    after: &str,
+    manifest: &str,
+) -> Result<Finding, String> {
     let line = source
         .lines()
         .position(|line| line.trim() == after)
@@ -185,9 +197,6 @@ fn claims_return_finding(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"
     );
     let repo = TempRepo::create(source, &patch)?;
-    let manifest = format!(
-        "[package]\nname = \"wire\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev-dependencies]\n{dependency}\n\n[workspace]\n"
-    );
     std::fs::write(repo.root.join("Cargo.toml"), manifest)
         .map_err(|error| format!("write claims manifest failed: {error}"))?;
     let findings = repo.findings()?;
@@ -406,6 +415,48 @@ fn only_an_evaluated_claims_operand_reaches_the_imported_owner() -> Result<(), S
         "{finding:?}"
     );
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn doc_claims_dependency_follows_cargo_edition_and_table_precedence() -> Result<(), String> {
+    let source = "/// ```\n/// use wire::checked_div; use claims::assert_ok;\n\
+        /// let q = assert_ok!(checked_div(17, 5));\n/// assert_eq!(q, 3);\n/// ```\n\
+        pub fn checked_div(a: u32, b: u32) -> Result<u32, ()> {\n\
+        if b == 0 { return Err(()); }\n    Ok(a / b)\n}\n";
+    let canonical = "[dev-dependencies]\nclaims='0.8'";
+    let legacy = "[dev_dependencies]\nclaims='0.8'";
+    let overridden = format!("{legacy}\n[dev-dependencies]");
+    let legacy_target = format!("{canonical}\n[target.'cfg(any())'.build_dependencies]");
+    for (edition, sections, exposed) in [
+        ("edition='2021'", legacy, true),
+        ("edition='2024'", canonical, true),
+        ("edition='2024'", legacy, false),
+        ("edition='2021'", &overridden, false),
+        ("edition='2024'", &legacy_target, false),
+        (
+            "edition.workspace=true\n[workspace.package]\nedition='2021'",
+            legacy,
+            true,
+        ),
+        (
+            "edition.workspace=true\n[workspace.package]\nedition='2024'",
+            legacy,
+            false,
+        ),
+    ] {
+        let manifest = format!("[package]\nname='wire'\nversion='0.0.0'\n{edition}\n{sections}\n");
+        let finding =
+            claims_finding_with_manifest(source, "Ok(a / b + 1)", "Ok(a / b)", &manifest)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{manifest}: {finding:?}"
+        );
+        if !exposed {
+            assert!(finding.related_tests.is_empty(), "{manifest}: {finding:?}");
+        }
+    }
     Ok(())
 }
 

@@ -134,7 +134,9 @@ bind ambiguous. A bare claims payload macro can use the example's own
 import. The holding package must declare an unconditional normal or dev
 dependency on the registry package. A plain Cargo version requirement,
 version-only table, or workspace inheritance of either can establish that
-dependency. A malformed requirement, renamed/path dependency, shadowed
+dependency. The holding package's edition determines whether Cargo accepts
+legacy underscored dependency tables. A hyphenated dev table takes precedence
+when both spellings appear. A malformed requirement, renamed/path dependency, shadowed
 crate or macro, and an import confined to the holding file supply no such
 proof. Other drop-in imports retain their binding refusal. A
 `std::`/`core::`-rooted `assert_eq!` anywhere in the example refuses.

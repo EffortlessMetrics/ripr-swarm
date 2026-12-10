@@ -442,14 +442,41 @@ fn verify(root: &Path, directory: &Path, requested: &str) -> bool {
             }
         }
     }
-    declared
-        && (!doctest_claims
-            || ["dependencies", "dev-dependencies", "dev_dependencies"]
-                .iter()
-                .any(|section| {
-                    own.get(*section)
-                        .is_some_and(|table| table.get("claims").is_some())
-                }))
+    declared && (!doctest_claims || doctest_claims_dependency(own, workspace))
+}
+
+/// Cargo prefers the hyphenated dev table when both spellings exist. Legacy
+/// underscored sections, including those under `target`, are errors in 2024.
+fn doctest_claims_dependency(own: &toml::Table, workspace: Option<&toml::Table>) -> bool {
+    if !standard_manifest_shape(own) {
+        return false;
+    }
+    let has_legacy = dependency_scopes(own).any(|scope| {
+        scope.contains_key("dev_dependencies") || scope.contains_key("build_dependencies")
+    });
+    if has_legacy {
+        let edition = own
+            .get("package")
+            .and_then(|package| package.get("edition"));
+        let year = match edition {
+            None => Some("2015"), // Cargo's default when the edition is omitted.
+            Some(value) if value.get("workspace").and_then(toml::Value::as_bool) == Some(true) => {
+                workspace.and_then(|ws| ws.get("package")?.get("edition")?.as_str())
+            }
+            Some(value) => value.as_str(),
+        };
+        if !matches!(year, Some("2015" | "2018" | "2021")) {
+            return false;
+        }
+    }
+    [
+        own.get("dependencies"),
+        own.get("dev-dependencies")
+            .or_else(|| own.get("dev_dependencies")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|table| table.get("claims").is_some())
 }
 
 /// Read Cargo's version requirement in an unconditional declaration. Keep
@@ -475,21 +502,23 @@ fn doctest_claims_requirement(spec: &toml::Value, workspace: Option<&toml::Table
 
 /// Every dependency table of one manifest, including `[target.*]` ones.
 fn dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
-    let direct = DEPENDENCY_TABLES
-        .iter()
-        .filter_map(|name| manifest.get(*name).and_then(toml::Value::as_table));
+    dependency_scopes(manifest)
+        .flat_map(|scope| {
+            DEPENDENCY_TABLES
+                .iter()
+                .filter_map(|name| scope.get(*name)?.as_table())
+        })
+        .collect()
+}
+
+fn dependency_scopes(manifest: &toml::Table) -> impl Iterator<Item = &toml::Table> {
     let targets = manifest
         .get("target")
         .and_then(toml::Value::as_table)
         .into_iter()
         .flat_map(|targets| targets.values())
-        .filter_map(toml::Value::as_table)
-        .flat_map(|target| {
-            DEPENDENCY_TABLES
-                .iter()
-                .filter_map(|name| target.get(*name).and_then(toml::Value::as_table))
-        });
-    direct.chain(targets).collect()
+        .filter_map(toml::Value::as_table);
+    std::iter::once(manifest).chain(targets)
 }
 
 fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> bool {
