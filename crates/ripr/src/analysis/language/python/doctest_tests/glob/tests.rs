@@ -151,6 +151,8 @@ fn executable_skip_or_fixture_access_refuses_only_its_file() -> Result<(), Strin
         ">>> fixture = getfixture('skip_here')",
         ">>> value = f\"{getfixture('skip_here')}\"",
         ">>> if True:\n...     getfixture('skip_here')",
+        // A bare `...` is a blank line inside the example, not its end.
+        ">>> import pytest\n>>> if True:\n...     marker = 1\n...\n...     pytest.skip('skipped')",
         // Both raise an outcome pytest's doctest runner re-raises, so the
         // later prompts never run (pytest 9.1: `1 skipped`, `1 xfailed`).
         ">>> import pytest\n>>> pytest.importorskip('numpy')",

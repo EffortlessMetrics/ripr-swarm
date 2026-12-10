@@ -137,8 +137,10 @@ fn refuses_examples(file: &Path, text: &str) -> bool {
         if let Some(code) = line.strip_prefix(">>> ") {
             in_example = true;
             prompts.push_str(code);
-        } else if let Some(code) = line.strip_prefix("... ").filter(|_| in_example) {
-            prompts.push_str(code);
+        } else if in_example && (line.trim_end() == "..." || line.starts_with("... ")) {
+            // A bare `...` is doctest's blank line inside an example; the
+            // example continues after it.
+            prompts.push_str(line.strip_prefix("... ").unwrap_or(""));
         } else {
             in_example = false;
             continue;
