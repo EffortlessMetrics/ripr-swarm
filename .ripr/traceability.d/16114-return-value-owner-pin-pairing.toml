@@ -1,0 +1,15 @@
+# A far-input owner-return pin no longer promotes a returned comparison (#16114).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_far_pin_in_one_test_and_a_bare_boundary_call_in_another_do_not_expose_the_return",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_intermediate_input_separates_a_multi_value_tail_threshold_move",
+]
+fixtures = [
+  "fixtures/split_test_boundary_oracle",
+  "fixtures/boundary_pairing_sibling_owner",
+  "fixtures/boundary_pairing_sibling_element",
+  "fixtures/returned_comparison_same_test_boundary_pin",
+]

@@ -27,8 +27,10 @@ The public diff analysis examines the predicate on `src/lib.rs` line 3.
 ## Then
 
 The predicate is `weakly_exposed`, with `same_test_pairing_missing` and
-confidence 0.92. Reach, infection, propagation, observation and the strong
-far-input oracle remain valid. The honesty corpus independently forbids
+confidence 0.92. The `return_value` finding on that line is `weakly_exposed`
+too: the `a::gate(11)` return pin is far from the boundary and the boundary
+assertion names the sibling `b::gate` (#16114). Reach, infection,
+propagation, observation and the strong far-input oracle remain valid. The honesty corpus independently forbids
 `exposed`; the integration controls include direct, let-bound and imported
 owner/sibling calls, plus executable original and wrong-operator variants.
 

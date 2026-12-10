@@ -20,10 +20,10 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
-    same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    reach_evidence_with_diff, returned_array_construction_plain, returned_comparison_view,
+    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -2166,7 +2166,25 @@ impl ClassifiedProbeEvidence {
             })?;
             pin_syntax.helper_loan(test, assertion, context.index)
         };
-        let discriminate = if matches!(context.probe.family, ProbeFamily::Predicate)
+        // #16114: a `return_value` probe whose changed expression is one bare
+        // returned comparison is that comparison's predicate, so it pairs
+        // exactly as the predicate does. A whole-return pin on one input
+        // (`assert_eq!(gate(100), true)`) cannot tell `>` from `>=`; only a
+        // test that also feeds the boundary input to the pinned owner can.
+        // Owner pins do not exempt it: they only count as the same-test
+        // oracle below.
+        let returned_comparison_pairing = matches!(context.probe.family, ProbeFamily::ReturnValue)
+            .then(|| returned_comparison_view(context.probe))
+            .flatten()
+            .map(|mut view| {
+                view.family = ProbeFamily::Predicate;
+                view
+            });
+        let pairing_probe = returned_comparison_pairing
+            .as_ref()
+            .unwrap_or(context.probe);
+        let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
+            || returned_comparison_pairing.is_some())
             && infect.state == StageState::Yes
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
@@ -2201,8 +2219,26 @@ impl ClassifiedProbeEvidence {
                         )
                     })
                 })
+            && !returned_comparison_pairing.as_ref().is_some_and(|view| {
+                context.owner_fn.is_some_and(|owner| {
+                    threshold_move_oracle_pairs(
+                        view,
+                        owner,
+                        &test_summaries,
+                        context.index,
+                        |test: &TestSummary, assertion: &OracleFact| {
+                            assertion_admitted(test, assertion)
+                                && (crate::analysis::classify::assertion_is_discriminating(
+                                    assertion,
+                                ) || owner_pin_admits(test, assertion))
+                                && !import_defeats(test, &owner.name)
+                                && !cross_package_defeats(test, &owner.name)
+                        },
+                    )
+                })
+            })
             && !has_same_test_boundary_oracle_pairing(
-                context.probe,
+                pairing_probe,
                 context.owner_fn,
                 &test_summaries,
                 &activation,
