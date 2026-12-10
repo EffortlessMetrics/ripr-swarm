@@ -563,3 +563,86 @@ fn unrelated_item_macro_keeps_the_dispatch() -> Result<(), String> {
     let fixture = Fixture::create(&lib, "0u128")?;
     assert_dispatch_reach(&fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?)
 }
+
+/// A `macro_rules!` impl the reading can expand runs only where its call and
+/// definition do. The live `impl Unsigned for Wide` (`type Wide = u128`) is
+/// not spelled `u128`, so a `cfg`-discarded `impl_unsigned!(u128)` would be
+/// the one `u128` candidate; its helper must not read as reached. The same
+/// call without the `cfg` is followed.
+#[test]
+fn cfg_gated_impl_macro_call_is_not_followed() -> Result<(), String> {
+    const OLD_DEAD_LINE: &str = "    let marker = buf.len();";
+    const NEW_DEAD_LINE: &str = "    let marker = buf.len() + 1;";
+    let impls = format!(
+        "{SOURCE_IMPLS}\ntype Wide = u128;\n{}",
+        UNSIGNED_IMPLS.replace("impl Unsigned for u128 {", "impl Unsigned for Wide {")
+    );
+    let base = format!("{ENTRY}{impls}");
+    let macro_def = r#"
+macro_rules! impl_unsigned {
+    ($t:ident) => {
+        impl Unsigned for $t {
+            fn fmt(self, buf: &mut [u8; 40]) -> usize {
+                dead_helper(buf)
+            }
+        }
+    };
+}
+
+fn dead_helper(buf: &mut [u8; 40]) -> usize {
+    let marker = buf.len();
+    marker
+}
+"#;
+    let mut failures = Vec::new();
+    for (shape, call, reached) in [
+        (
+            "cfg on the call",
+            "#[cfg(any())]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
+        (
+            "cfg on a module holding the call",
+            "#[cfg(any())]\nmod gated {\n    use super::*;\n    impl_unsigned!(u128);\n}\n",
+            false,
+        ),
+        ("unguarded call", "impl_unsigned!(u128);\n", true),
+    ] {
+        let lib = format!("{base}{macro_def}{call}");
+        let fixture = Fixture::create(&lib, "0u128")?;
+        let finding = fixture.finding(&lib, OLD_DEAD_LINE, NEW_DEAD_LINE)?;
+        // The helper's own class turns on its body, so the positive pins the
+        // reach and the relation only.
+        let outcome = if reached {
+            let reason = finding
+                .related_tests
+                .iter()
+                .find(|test| test.name == "formats_zero")
+                .and_then(|test| test.relation_reason);
+            if reason == Some(RelationReason::HelperOwnerCall)
+                && finding.ripr.reach.state.as_str() == "yes"
+                && finding.class != ExposureClass::Exposed
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the live macro impl must be followed: {}",
+                    dump(&finding)
+                ))
+            }
+        } else {
+            assert_no_dispatch_reach(
+                &finding,
+                &format!("a cfg-discarded impl macro call ({shape}) must not be followed"),
+            )
+        };
+        if let Err(error) = outcome {
+            failures.push(format!("{shape}: {error}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
