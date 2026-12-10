@@ -1,8 +1,25 @@
 use super::*;
+use crate::testing::stage_trace::StageTrace;
+
+/// The workspace-folder exchange runner with a stage log, so a timeout names
+/// the exchange step that stopped making progress (#18523).
+fn run_traced_exchange<Fut>(failure: &str, trace: &StageTrace, exchange: Fut) -> Result<(), String>
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(trace.within(Duration::from_secs(15), failure, exchange))
+}
 
 #[test]
 fn a_rejected_stack_watch_retries_only_the_stack_registration() -> Result<(), String> {
-    run_workspace_folder_transitions_exchange("reftable watch retry timed out", async {
+    let trace = StageTrace::default();
+    let step = trace.clone();
+    run_traced_exchange("reftable watch retry timed out", &trace, async move {
+        step.enter("git init --ref-format=reftable");
         let root = unique_lsp_test_root("stack-watch-retry")?;
         let init = lsp_scope_git_output(root.path(), &["init", "--ref-format=reftable"])?;
         if !init.status.success() {
@@ -14,6 +31,7 @@ fn a_rejected_stack_watch_retries_only_the_stack_registration() -> Result<(), St
             return Err(format!("git init --ref-format=reftable: {error}"));
         }
         let uri = file_uri_for_path(root.path())?;
+        step.enter("initialize");
         let mut client = WorkspaceFolderTransitionsClient::spawn();
         client
             .initialize_with_capabilities(
@@ -23,6 +41,7 @@ fn a_rejected_stack_watch_retries_only_the_stack_registration() -> Result<(), St
                 }}}),
             )
             .await?;
+        step.enter("answer the two ordinary watch registrations");
         let ordinary =
             read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
         assert!(
@@ -30,6 +49,7 @@ fn a_rejected_stack_watch_retries_only_the_stack_registration() -> Result<(), St
                 .iter()
                 .any(|r| r["id"] == "ripr-diagnostics-input-watch")
         );
+        step.enter("read the reftable stack watch registration");
         let first = read_lsp_request(&mut client.reader, "client/registerCapability").await?;
         let addition = &first["params"]["registrations"];
         assert_eq!(addition[0]["id"], "ripr-reftable-watch");
@@ -46,6 +66,7 @@ fn a_rejected_stack_watch_retries_only_the_stack_registration() -> Result<(), St
             }),
         )
         .await?;
+        step.enter("reject the stack watch and send ripr.refresh");
         let id = client.request_id();
         write_lsp_message(
             &mut client.writer,
@@ -55,18 +76,24 @@ fn a_rejected_stack_watch_retries_only_the_stack_registration() -> Result<(), St
             }),
         )
         .await?;
+        step.enter("answer the stack watch retry");
         let retry =
             read_and_answer_registrations(&mut client.reader, &mut client.writer, 1).await?;
         assert_eq!(serde_json::json!(retry), *addition);
+        step.enter("read the ripr.refresh response");
         let response = read_lsp_response(&mut client.reader, id).await?;
         assert!(response.get("error").is_none(), "{response}");
+        step.enter("shutdown");
         client.finish().await
     })
 }
 
 #[test]
 fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<(), String> {
-    run_workspace_folder_transitions_exchange("ordinary watch retry timed out", async {
+    let trace = StageTrace::default();
+    let step = trace.clone();
+    run_traced_exchange("ordinary watch retry timed out", &trace, async move {
+        step.enter("git init");
         let root = unique_lsp_test_root("ordinary-watch-once")?;
         let init = lsp_scope_git_output(root.path(), &["init"])?;
         if !init.status.success() {
@@ -76,6 +103,7 @@ fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<
             ));
         }
         let uri = file_uri_for_path(root.path())?;
+        step.enter("initialize");
         let mut client = WorkspaceFolderTransitionsClient::spawn();
         client
             .initialize_with_capabilities(
@@ -86,7 +114,12 @@ fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<
             )
             .await?;
         let mut rejected = false;
+        let mut registration = 0;
         while !rejected {
+            registration += 1;
+            step.enter(format!(
+                "registration request {registration} (rejecting the ordinary watch)"
+            ));
             let request = read_lsp_request(&mut client.reader, "client/registerCapability").await?;
             rejected = request["params"]["registrations"]
                 .as_array()
@@ -99,7 +132,8 @@ fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<
             };
             write_lsp_message(&mut client.writer, reply).await?;
         }
-        for _ in 0..2 {
+        for refresh in 1..=2 {
+            step.enter(format!("ripr.refresh {refresh}: send"));
             let id = client.request_id();
             write_lsp_message(
                 &mut client.writer,
@@ -109,6 +143,7 @@ fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<
                 }),
             )
             .await?;
+            step.enter(format!("ripr.refresh {refresh}: await response"));
             let response = loop {
                 let message = read_lsp_message(&mut client.reader).await?;
                 if message.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
@@ -133,6 +168,7 @@ fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<
             };
             assert!(response.get("error").is_none(), "{response}");
         }
+        step.enter("shutdown");
         client.finish().await
     })
 }
