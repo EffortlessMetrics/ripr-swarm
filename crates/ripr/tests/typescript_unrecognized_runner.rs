@@ -141,6 +141,20 @@ fn qunit_package_is_unknown_and_names_the_runner() -> Result<(), String> {
     Ok(())
 }
 
+/// Plain Vite builds the app; beside QUnit with no Vitest it is not runner
+/// evidence, so the package still reads as an unmodelled runner (#16962
+/// review).
+#[test]
+fn qunit_package_that_builds_with_vite_is_unknown() -> Result<(), String> {
+    let (class, text) = finding(
+        "qunit-vite",
+        r#"{"name":"p","scripts":{"build":"vite build","test":"qunit test"},"devDependencies":{"qunit":"^2.20.0","vite":"^5.0.0"}}"#,
+        QUNIT_TEST,
+    )?;
+    assert_unknown_naming(&class, &text, "qunit");
+    Ok(())
+}
+
 #[test]
 fn zora_package_is_unknown_and_names_the_runner() -> Result<(), String> {
     let (class, text) = finding(

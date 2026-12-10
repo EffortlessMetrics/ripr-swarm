@@ -649,7 +649,9 @@ const RECOGNIZED_RUNNER_DEPS: &[&str] = &[
     "babel-jest",
     "vitest",
     "@vitest/",
-    "vite",
+    // Not plain `vite`: a project can build with Vite and test with an
+    // unmodelled runner, so `vite` alone is not runner evidence (#16962
+    // review); Vitest names itself through `vitest`/`@vitest/*`.
     "bun-types",
     "mocha",
     "@types/mocha",
@@ -663,7 +665,6 @@ const RECOGNIZED_RUNNER_COMMANDS: &[&str] = &[
     "jest",
     "jest-cli",
     "vitest",
-    "vite",
     "mocha",
     "ava",
     "bun",

@@ -1334,7 +1334,7 @@ fn a_missing_test_script_cannot_take_a_file() {
 
 #[test]
 fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
-    let cases: [(&str, Option<&str>); 22] = [
+    let cases: [(&str, Option<&str>); 24] = [
         (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
         // The `playwright` script word does not hide component testing.
         (
@@ -1394,6 +1394,16 @@ fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
         ),
         (
             r#"{"devDependencies":{"@jest/globals":"29","zora":"1"}}"#,
+            None,
+        ),
+        // Plain Vite builds the app; it is not runner evidence (#16962
+        // review), while a Vitest dependency beside it still is.
+        (
+            r#"{"scripts":{"test":"qunit"},"devDependencies":{"qunit":"2","vite":"5"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"devDependencies":{"qunit":"2","vite":"5","vitest":"1"}}"#,
             None,
         ),
         // Free text is not evidence.
