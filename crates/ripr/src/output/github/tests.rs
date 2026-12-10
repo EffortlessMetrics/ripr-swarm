@@ -800,9 +800,8 @@ fn render_uses_notice_for_exposed_and_default_message_without_stop_reason() {
     assert!(!rendered.contains("Stop reason"));
 }
 
-#[test]
-fn render_uses_warning_annotation_for_warning_severity_findings() {
-    let output = CheckOutput {
+fn weak_signal_output() -> CheckOutput {
+    CheckOutput {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
         schema_version: "0.1".to_string(),
@@ -875,12 +874,65 @@ fn render_uses_warning_annotation_for_warning_severity_findings() {
         file_fact_cache: None,
 
         analyzed_revisions: None,
-    };
+    }
+}
+
+#[test]
+fn render_uses_warning_annotation_for_warning_severity_findings() {
+    let output = weak_signal_output();
 
     let rendered = render(&output);
 
     assert!(rendered.contains("::warning file=src/lib.rs,line=34,title=ripr weakly_exposed::"));
     assert!(rendered.contains("Add discriminator assertion"));
+}
+
+/// #17756: a reached-class finding whose reach is not established is a
+/// `notice`, the level the human report prints as `note`, not a configured
+/// `warning`. A callee-only reach reads the same way; reach `yes` keeps the
+/// `warning` above, and a configured `off` still drops the annotation.
+#[test]
+fn unconfirmed_reach_finding_annotates_as_notice_like_the_human_note() {
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        for reach in [
+            stage(StageState::Weak, "tests share only a name token"),
+            stage(StageState::Unknown, "reach not established"),
+            stage(
+                StageState::Yes,
+                &format!(
+                    "{}: observes_callee_outcome",
+                    crate::domain::CALLEE_ONLY_REACH_PREFIX
+                ),
+            ),
+        ] {
+            let mut output = weak_signal_output();
+            output.findings[0].class = class.clone();
+            output.findings[0].ripr.reach = reach;
+            let rendered = render(&output);
+            let commands = finding_annotation_commands(&rendered);
+            assert_eq!(commands.len(), 1, "{class:?}: {rendered}");
+            assert!(
+                commands[0].starts_with("::notice file=src/lib.rs,line=34,"),
+                "{class:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains("::warning file="),
+                "{class:?}: {rendered}"
+            );
+
+            let mut config = RiprConfig::default();
+            config.severity.findings.weakly_exposed = crate::config::ConfigSeverity::Off;
+            config.severity.findings.reachable_unrevealed = crate::config::ConfigSeverity::Off;
+            let off = super::render_with_config(&output, &config);
+            assert!(
+                finding_annotation_commands(&off).is_empty(),
+                "{class:?}: {off}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -84,6 +84,17 @@ const CASES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Fixtures whose finding is configured `warning` (JSON `severity`) but whose
+/// reach is unconfirmed, so SARIF and GitHub render the effective `note` /
+/// `notice` like the human report (#17756). Stated per fixture, not derived
+/// from the production severity helper. Every other visible case renders its
+/// configured JSON severity, including confirmed-reach `reachable_unrevealed`
+/// warnings such as `typescript_infection_shapes`.
+const RENDERED_NOTE_WHILE_CONFIGURED_WARNING: &[&str] = &[
+    "compile_time_marker_test_no_observation",
+    "python_patched_callee_reachable_unrevealed",
+];
+
 /// Classes each language must keep covered, stated independently of `CASES`
 /// so removing a row cannot shrink the parity matrix silently. No Python or
 /// TypeScript fixture produces `propagation_unknown` yet (#12925).
@@ -472,13 +483,16 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                     same(name, "JSON/SARIF", field, &json[field], &properties[field]);
                 }
                 // Literal contract mapping, independent of SARIF's mapper.
-                let level = if severity == "warning" {
-                    "warning"
-                } else {
-                    "note"
-                };
+                // JSON keeps the configured severity; the rendered level is
+                // the effective one, stated per fixture above.
+                let lowered = RENDERED_NOTE_WHILE_CONFIGURED_WARNING.contains(&name);
+                if lowered {
+                    assert_eq!(severity, "warning", "{name}: configured JSON severity");
+                }
+                let rendered_warning = severity == "warning" && !lowered;
+                let level = if rendered_warning { "warning" } else { "note" };
                 assert_eq!(result["level"], level, "{name}: JSON/SARIF severity");
-                let annotation_level = if severity == "warning" {
+                let annotation_level = if rendered_warning {
                     "warning"
                 } else {
                     "notice"
@@ -509,6 +523,12 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 "{name}: missing coverage"
             );
         }
+    }
+    for &lowered in RENDERED_NOTE_WHILE_CONFIGURED_WARNING {
+        assert!(
+            CASES.iter().any(|&(name, _, _)| name == lowered),
+            "{lowered}: lowered-severity fixture is not a conformance case"
+        );
     }
     for &(language, classes) in REQUIRED_CLASSES {
         if language_enabled(language) {
