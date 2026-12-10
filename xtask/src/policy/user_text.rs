@@ -1321,26 +1321,56 @@ fn resolve_ripr_binary(explicit: Option<&str>) -> Result<PathBuf, String> {
 /// Scratch directory outside the checkout. `.cargo/config.toml` forces TMPDIR
 /// into the repository, and `ripr` resolves its root by walking up to the
 /// nearest workspace `Cargo.toml`, so a scratch dir inside the checkout would
-/// not be a separate repository (nor a non-Git directory).
+/// not be a separate repository (nor a non-Git directory). A Unix host has
+/// `/tmp`; a Windows host has no such shared directory, so the per-user
+/// local application directory and the system temporary directory are the
+/// candidates there. An automatic candidate inside another Git work tree is
+/// refused for the same reason: `ripr` would resolve that work tree as the
+/// root of the scratch repository. An explicitly named scratch directory is
+/// the caller's own choice and is honoured wherever it is outside the
+/// checkout.
 fn scratch_base(root: &Path) -> Result<PathBuf, String> {
     let name = format!("ripr-user-text-{}", std::process::id());
-    let mut candidates = Vec::new();
     if let Some(explicit) = std::env::var_os("RIPR_USER_TEXT_SCRATCH") {
-        candidates.push(PathBuf::from(explicit));
-    }
-    candidates.push(std::env::temp_dir());
-    if cfg!(unix) {
-        candidates.push(PathBuf::from("/tmp"));
-    }
-    for candidate in candidates {
-        let Ok(absolute) = std::path::absolute(&candidate) else {
-            continue;
+        let Ok(absolute) = std::path::absolute(PathBuf::from(explicit)) else {
+            return Err(
+                "no scratch directory outside the checkout; set RIPR_USER_TEXT_SCRATCH".to_string(),
+            );
         };
         if !absolute.starts_with(root) {
             return Ok(absolute.join(name));
         }
     }
+    let mut candidates = Vec::new();
+    candidates.push(std::env::temp_dir());
+    if cfg!(unix) {
+        candidates.push(PathBuf::from("/tmp"));
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Temp"));
+        }
+        if let Some(system) = std::env::var_os("SystemRoot") {
+            candidates.push(PathBuf::from(system).join("Temp"));
+        }
+    }
+    for candidate in candidates {
+        let Ok(absolute) = std::path::absolute(&candidate) else {
+            continue;
+        };
+        if absolute.starts_with(root) || inside_git_work_tree(&absolute) {
+            continue;
+        }
+        return Ok(absolute.join(name));
+    }
     Err("no scratch directory outside the checkout; set RIPR_USER_TEXT_SCRATCH".to_string())
+}
+
+/// Whether `path` sits inside a Git work tree, which `ripr` would resolve as
+/// the root of the scratch repository rather than the scratch itself.
+fn inside_git_work_tree(path: &Path) -> bool {
+    path.ancestors()
+        .any(|ancestor| ancestor.join(".git").exists())
 }
 
 fn scan_live(bin: &Path, root: &Path, counts: &mut Counts) -> Result<Vec<String>, String> {
@@ -2020,6 +2050,33 @@ mod tests {
         let mut counts = Counts::new();
         scan_text(surface, "seed", text, &mut counts);
         counts
+    }
+
+    /// The scratch directory has to sit outside the checkout, because `ripr`
+    /// resolves its root by walking up to the nearest workspace manifest. The
+    /// repository's own `.cargo/config.toml` forces the temporary directory
+    /// into the checkout, so a host with no candidate outside it has no
+    /// scratch at all and the check cannot run.
+    #[test]
+    fn scratch_base_sits_outside_the_checkout() -> Result<(), Box<dyn std::error::Error>> {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let checkout = manifest
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("the repository root is not reachable from the crate manifest")?;
+        let scratch = scratch_base(checkout)?;
+        assert!(
+            !scratch.starts_with(checkout),
+            "the scratch directory {} is inside the checkout {}",
+            scratch.display(),
+            checkout.display()
+        );
+        assert!(
+            !inside_git_work_tree(&scratch),
+            "the scratch directory {} is inside a Git work tree",
+            scratch.display()
+        );
+        Ok(())
     }
 
     #[test]
