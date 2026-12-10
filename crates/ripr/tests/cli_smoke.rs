@@ -18,6 +18,9 @@ mod agent_brief_scoped_inventory;
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/agent_loop_work_budget.rs"]
+mod agent_loop_work_budget;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/agent_output_budget.rs"]
 mod agent_output_budget;
 #[cfg(feature = "lang-rust")]
