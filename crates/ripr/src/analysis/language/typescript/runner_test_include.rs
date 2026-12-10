@@ -172,7 +172,7 @@ pub(crate) fn runner_included_test_files_with<'s>(
             };
             path_glob_matches(pattern, relative)
         });
-        if matched && source(file).is_some_and(|source| registers_tests(&source)) {
+        if matched && source(file).is_some_and(|source| registers_tests(file, &source)) {
             out.insert(normalized);
         }
     }
@@ -190,59 +190,72 @@ fn is_config_named(file: &Path, stem: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// Cheap shape gate: the file calls a test registration function. The name
-/// must stand alone at a call position: `it(`, `test.each(`, ``it.each` ``
-/// or `describe.only(` match, while `split(`, `emit(`, `latest(`, `x.it(` and
-/// a declaration `function test(` do not, so a broad include pattern cannot
-/// turn production code that merely contains those letters into tests.
-fn registers_tests(source: &str) -> bool {
-    ["test", "it", "describe"]
-        .iter()
-        .any(|name| registration_call_at(source, name))
+/// Shape gate: the file calls a test registration function. Read from the
+/// syntax tree, so the name must be the root of a call's callee: `it(`,
+/// `test.each(`, ``test.each` `` or `describe.only(` count, while `split(`,
+/// `x.it(`, a declaration `function test(`, and `test(` inside a string or a
+/// comment do not, so a broad include pattern cannot turn production code
+/// into tests. A file that does not parse is not read as a test.
+fn registers_tests(file: &Path, source: &str) -> bool {
+    if !REGISTRATION_NAMES.iter().any(|name| source.contains(name)) {
+        return false;
+    }
+    parse_on_worker(file, source, |file, source, allocator| {
+        use oxc_ast_visit::Visit;
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() {
+            return false;
+        }
+        let mut finder = RegistrationFinder::default();
+        finder.visit_program(&ret.program);
+        finder.found
+    })
+    .unwrap_or(false)
 }
 
-fn registration_call_at(source: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    source.match_indices(name).any(|(at, _)| {
-        let before = &source[..at];
-        if before
-            .chars()
-            .next_back()
-            .is_some_and(|c| is_ident(c) || c == '.')
-        {
-            return false;
+/// Test registration functions.
+const REGISTRATION_NAMES: [&str; 3] = ["test", "it", "describe"];
+
+#[derive(Default)]
+struct RegistrationFinder {
+    found: bool,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for RegistrationFinder {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if registration_root(&call.callee).is_some() {
+            self.found = true;
+            return;
         }
-        if before.trim_end().ends_with("function")
-            && before
-                .trim_end()
-                .strip_suffix("function")
-                .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
-        {
-            return false;
-        }
-        let mut rest = &source[at + name.len()..];
-        let mut hopped = false;
-        // `it.each(`, `test.only(`, `describe.skip.each(`: member hops on the
-        // registration name before the call.
-        while let Some(tail) = rest.strip_prefix('.') {
-            let len = tail
-                .chars()
-                .take_while(|c| is_ident(*c))
-                .map(char::len_utf8)
-                .sum::<usize>();
-            if len == 0 {
-                return false;
-            }
-            rest = &tail[len..];
-            hopped = true;
-        }
-        if rest.chars().next().is_some_and(is_ident) {
-            return false;
-        }
-        let rest = rest.trim_start();
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_tagged_template_expression(
+        &mut self,
+        tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
         // A tagged template registers only through a member (`test.each`).
-        rest.starts_with('(') || (hopped && rest.starts_with('`'))
-    })
+        if registration_root(&tagged.tag).is_some_and(|hopped| hopped) {
+            self.found = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_tagged_template_expression(self, tagged);
+    }
+}
+
+/// `Some(hopped)` when `callee` is a registration name followed by static
+/// member hops (`it`, `test.each`, `describe.skip.each`); `hopped` says
+/// whether there was at least one hop.
+fn registration_root(callee: &Expression<'_>) -> Option<bool> {
+    match callee.get_inner_expression() {
+        Expression::Identifier(identifier) => REGISTRATION_NAMES
+            .contains(&identifier.name.as_str())
+            .then_some(false),
+        Expression::StaticMemberExpression(member) => {
+            registration_root(&member.object).map(|_| true)
+        }
+        _ => None,
+    }
 }
 
 /// Expanded include patterns of one config source, relative to its

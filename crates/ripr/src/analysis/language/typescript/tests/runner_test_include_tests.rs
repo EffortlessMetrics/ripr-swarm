@@ -179,6 +179,20 @@ fn a_broad_include_does_not_turn_production_code_into_tests() {
                     "src/decl.ts",
                     "export function test(x: number) { return x; }\n"
                 ),
+                // A registration spelled only in a string or a comment.
+                ("src/usage.ts", "export const usage = \"test(example)\";\n"),
+                (
+                    "src/template.ts",
+                    "export const usage = `describe('x', () => {})`;\n"
+                ),
+                (
+                    "src/comment.ts",
+                    "// it('documents', () => {});\nexport const x = 1;\n"
+                ),
+                (
+                    "src/block.ts",
+                    "/* test('a', () => {}) */\nexport const y = 2;\n"
+                ),
                 // Real registrations in several spellings.
                 ("src/a.ts", "it('a', () => {});\n"),
                 ("src/b.ts", "test.each([1])('b %d', () => {});\n"),
