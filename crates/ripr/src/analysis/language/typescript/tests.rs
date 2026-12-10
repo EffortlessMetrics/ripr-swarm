@@ -6946,6 +6946,66 @@ fn a_one_line_function_body_classifies_like_the_same_statement_on_its_own_line()
 }
 
 #[test]
+fn a_one_line_function_returned_comparison_is_its_boundary_like_its_own_line() {
+    // #17361: the closing brace of the one-line body must not hide the
+    // returned comparison, or `> 1` -> `>= 1` reads as a return value and an
+    // exact oracle at a non-boundary input is credited as exposed.
+    for (one_line, own_line) in [
+        (
+            "export function f(a: number) { return a >= 1; }",
+            "    return a >= 1;",
+        ),
+        ("function f(a) { return a > 1 }", "    return a > 1"),
+        (
+            "export async function ok(total: number): Promise<boolean> { return total <= limit; }",
+            "    return total <= limit;",
+        ),
+    ] {
+        assert_eq!(
+            classify_probe_shape(one_line),
+            (ProbeFamily::Predicate, DeltaKind::Control),
+            "{one_line}"
+        );
+        assert_eq!(
+            classify_probe_shape(one_line),
+            classify_probe_shape(own_line),
+            "{one_line}"
+        );
+        assert_eq!(
+            typescript_boundary_discriminator(one_line),
+            typescript_boundary_discriminator(own_line),
+            "{one_line}"
+        );
+        assert!(
+            typescript_boundary_discriminator(one_line).is_some(),
+            "{one_line}"
+        );
+    }
+    // Equality and compound returns stay return values in either layout.
+    for (one_line, own_line) in [
+        (
+            "export function f(a: number) { return a === 1; }",
+            "    return a === 1;",
+        ),
+        (
+            "export function f(a: number) { return a > 1 && ready; }",
+            "    return a > 1 && ready;",
+        ),
+    ] {
+        assert_eq!(
+            classify_probe_shape(one_line),
+            (ProbeFamily::ReturnValue, DeltaKind::Value),
+            "{one_line}"
+        );
+        assert_eq!(
+            classify_probe_shape(one_line),
+            classify_probe_shape(own_line),
+            "{one_line}"
+        );
+    }
+}
+
+#[test]
 fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     use super::probe_shape::{inline_guard_condition, one_line_function_body};
     // `function` must be a whole keyword (reviewer finding on #11564).
@@ -21725,6 +21785,41 @@ fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
         (4, "      return amount * 0.3;"),
         "module/namespace declaration",
     )
+}
+
+/// #17563: a module-scope loop that builds a lookup table belongs to no
+/// owner; its changed line is disclosed instead of a silent complete zero.
+#[test]
+fn owner_extraction_gap_discloses_module_scope_loop() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-module-loop",
+        "src/obs.js",
+        "'use strict'\nconst ALLOWED = new Uint8Array(256)\nfor (let i = 0x80; i < 0xff; i++) ALLOWED[i] = 1\n\nfunction isObsText (ch) {\n  return ALLOWED[ch.charCodeAt(0)] === 1\n}\nmodule.exports.isObsText = isObsText\n",
+        (3, "for (let i = 0x80; i < 0xff; i++) ALLOWED[i] = 1"),
+        "module-scope loop or branch",
+    )
+}
+
+/// #17563: a module-scope branch that holds a function is left to the owner
+/// extractor, so it gets no loop-or-branch disclosure.
+#[test]
+fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
+    let facts = |source: &str| {
+        let allocator = oxc_allocator::Allocator::default();
+        let ret =
+            oxc_parser::Parser::new(&allocator, source, source_type_for(Path::new("src/a.js")))
+                .parse();
+        let mut shapes = Vec::new();
+        super::owners::collect_gap_shapes_for_test(&ret.program.body, source, &mut shapes);
+        shapes.iter().map(|shape| shape.shape).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        facts("if (process.env.X) {\n  globalThis.y = 1\n}\nwhile (false) {}\n"),
+        ["module-scope loop or branch", "module-scope loop or branch"]
+    );
+    assert!(facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n").is_empty());
+    assert!(facts("try {\n  module.exports = () => 1\n} catch {}\n").is_empty());
+    assert!(facts("const a = 1\nmodule.exports = { a }\n").is_empty());
 }
 
 #[test]

@@ -923,7 +923,7 @@ Updated:
 ## Pending — typescript_parse_error_unsupported_syntax (44)
 
 Reason:
-RIPR-SPEC-0027: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+RIPR-SPEC-0027: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
 
 Command:
 `cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
