@@ -15,26 +15,31 @@ pub(super) fn outbound(
     imports: &[TypeScriptImport],
     repeated_classes: &BTreeSet<String>,
 ) -> Vec<OutboundImportCall> {
-    let eligible: BTreeSet<_> = owners
-        .iter()
-        .filter(|owner| {
-            owner.owner_kind == OwnerKind::ClassMethod
-                && owner.method_kind == TypeScriptMethodKind::Ordinary
-                && !owner.decorated
-        })
-        .filter_map(|owner| {
-            Some((
-                owner.class_name.as_deref()?,
-                owner.name.as_str(),
-                owner.start_line,
-                owner.end_line,
-            ))
-        })
-        .collect();
-    if eligible.is_empty() || imports.is_empty() {
+    if imports.is_empty() {
         return Vec::new();
     }
-    let class_names = eligible.iter().map(|(name, _, _, _)| *name);
+    let mut eligible = BTreeMap::new();
+    for owner in owners
+        .iter()
+        .filter(|owner| owner.owner_kind == OwnerKind::ClassMethod)
+    {
+        let Some(class) = owner.class_name.as_deref() else {
+            continue;
+        };
+        let key = (class, owner.name.as_str(), owner.start_line, owner.end_line);
+        let live = owner.method_kind == TypeScriptMethodKind::Ordinary && !owner.decorated;
+        // On a single source line an overwritten declaration and its
+        // replacement can have the very same owner key. Refuse both.
+        eligible
+            .entry(key)
+            .and_modify(|slot| *slot &= live)
+            .or_insert(live);
+    }
+    eligible.retain(|_, live| *live);
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+    let class_names = eligible.keys().map(|(name, _, _, _)| *name);
     let stable = static_class_receivers::stable_classes(&program.body, class_names);
     let assigned = module_entries::reassigned_names(&program.body);
     let mut bindings: BTreeMap<&str, Option<&TypeScriptImport>> = BTreeMap::new();
@@ -74,11 +79,22 @@ pub(super) fn outbound(
         };
         let Some(id) = &class.id else { continue };
         let class_name = id.name.as_str();
-        if !stable.contains(class_name) || merged.contains(class_name) || class.super_class.is_some() || class.declare || !class.decorators.is_empty() || repeated_classes.contains(class_name)
-            || assigned.contains(class_name) || class.body.body.iter().any(|element|
-                matches!(element, ClassElement::StaticBlock(_)) || (element.r#static() && (element.computed() || static_receiver_access(element)))
-                    || matches!(element, ClassElement::MethodDefinition(method) if !method.decorators.is_empty()))
-        { continue; }
+        let opaque_class = class.body.body.iter().any(|element| {
+            matches!(element, ClassElement::StaticBlock(_))
+                || element.has_decorator()
+                || (element.r#static() && (element.computed() || static_receiver_access(element)))
+        });
+        if class.declare
+            || class.super_class.is_some()
+            || !class.decorators.is_empty()
+            || opaque_class
+            || merged.contains(class_name)
+            || repeated_classes.contains(class_name)
+            || assigned.contains(class_name)
+            || !stable.contains(class_name)
+        {
+            continue;
+        }
         for element in &class.body.body {
             let ClassElement::MethodDefinition(method) = element else {
                 continue;
@@ -98,7 +114,7 @@ pub(super) fn outbound(
                     method.accessibility,
                     Some(TSAccessibility::Private | TSAccessibility::Protected)
                 )
-                || !eligible.contains(&(
+                || !eligible.contains_key(&(
                     class_name,
                     name,
                     source.line_for_offset(method.span.start as usize),

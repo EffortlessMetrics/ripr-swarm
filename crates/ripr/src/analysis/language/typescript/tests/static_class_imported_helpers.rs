@@ -36,6 +36,24 @@ fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Resu
     for (label, class) in [
         ("instance", CLASS.replace("static normalize", "normalize")),
         (
+            "same-line-overwrite",
+            CLASS.replace(
+                "return decode(p); }",
+                "return decode(p); } static normalize(p: string) { return p; }",
+            ),
+        ),
+        (
+            "reflection",
+            format!("{CLASS}Reflect.set(Codec, 'normalize', () => '');"),
+        ),
+        (
+            "deferred-class",
+            CLASS.replace(
+                "return decode(p)",
+                "return class Later { read() { return decode(p); } }",
+            ),
+        ),
+        (
             "private",
             CLASS.replace("static normalize", "private static normalize"),
         ),
