@@ -1,0 +1,307 @@
+//! RIPR-SPEC-0243 / #18059: an exact assertion credits a side-effect edit only
+//! when the asserted expression reads state the changed statement writes.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// A one-line replacement diff: `old_line` (1-based line `at` of `old`) became
+/// `new_line` in the committed `new` text.
+fn diff(old: &str, new: &str) -> Result<String, String> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    assert_eq!(old_lines.len(), new_lines.len(), "one replaced line");
+    let at = old_lines
+        .iter()
+        .zip(&new_lines)
+        .position(|(a, b)| a != b)
+        .ok_or("the seeded change must differ")?;
+    let mut out = format!(
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{n} +1,{n} @@\n",
+        n = old_lines.len()
+    );
+    for (index, line) in old_lines.iter().enumerate() {
+        if index == at {
+            out.push_str(&format!("-{line}\n+{}\n", new_lines[index]));
+        } else {
+            out.push_str(&format!(" {line}\n"));
+        }
+    }
+    Ok(out)
+}
+
+fn finding(old: &str, new: &str, test_body: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-effect-target-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
+    )?;
+    write_file(root, "src/m.ts", new)?;
+    write_file(
+        root,
+        "test/m.test.ts",
+        &format!("import {{ expect, test }} from 'vitest';\n{test_body}\n"),
+    )?;
+    write_file(root, "change.diff", &diff(old, new)?)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("ripr check exited {}", output.status));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    assert_eq!(findings.len(), 1, "one changed statement: {report}");
+    let finding = findings.first().ok_or("missing finding")?.clone();
+    // Fixture construction: the changed statement is a side effect that the
+    // one test reaches by a direct owner call with an exact assertion.
+    assert_eq!(finding["probe"]["family"], "side_effect", "{finding}");
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"], "direct_owner_call",
+        "{finding}"
+    );
+    assert_eq!(
+        finding["related_tests"][0]["oracle_strength"], "strong",
+        "{finding}"
+    );
+    Ok(finding)
+}
+
+fn class(old: &str, new: &str, test_body: &str) -> Result<String, String> {
+    let finding = finding(old, new, test_body)?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing class: {finding}"))
+}
+
+const LOG_TEST: &str = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['start']);\n});";
+
+fn owner(effect: &str, helper: &str) -> String {
+    format!(
+        "export const log: string[] = [];\nexport function process(n: number): number {{\n  log.push('start');\n  {effect}\n  return n * 2;\n}}\n{helper}\n"
+    )
+}
+
+#[test]
+fn a_call_that_never_writes_the_asserted_state_is_not_observed() -> Result<(), String> {
+    let helper = "function audit(msg: string): void {\n  void msg;\n}";
+    let old = owner("audit('processed ' + n);", helper);
+    let new = owner(";", helper);
+    assert_eq!(class(&old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_nested_helper_that_never_writes_the_asserted_state_is_not_observed() -> Result<(), String> {
+    let helper = "function audit(msg: string): void {\n  format(msg);\n}\nfunction format(msg: string): string {\n  return msg + '!';\n}";
+    let old = owner("audit('processed ' + n);", helper);
+    let new = owner(";", helper);
+    assert_eq!(class(&old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn the_statement_that_writes_the_asserted_state_is_still_observed() -> Result<(), String> {
+    let helper = "function audit(msg: string): void {\n  void msg;\n}";
+    let old = owner("audit('processed ' + n);", helper);
+    let new = old.replace("log.push('start');", "log.push('begin');");
+    assert_eq!(class(&old, &new, LOG_TEST)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_helper_that_writes_the_asserted_state_is_still_observed() -> Result<(), String> {
+    // Control: `record` pushes onto `log`, directly or one call down.
+    for helper in [
+        "function record(msg: string): void {\n  log.push(msg);\n}",
+        "function record(msg: string): void {\n  push(msg);\n}\nfunction push(msg: string): void {\n  log.push(msg);\n}",
+    ] {
+        let old = format!(
+            "export const log: string[] = [];\nexport function process(n: number): number {{\n  record('processed ' + n);\n  return n * 2;\n}}\n{helper}\n"
+        );
+        let new = old.replace("record('processed ' + n);", ";");
+        let test = LOG_TEST.replace("['start']", "['processed 2']");
+        assert_eq!(class(&old, &new, &test)?, "exposed", "{helper}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unresolvable_callee_keeps_the_side_channel_reading() -> Result<(), String> {
+    // The callee is not defined in the owner's file, so static reading cannot
+    // rule out that it writes the asserted state.
+    let old = "import { audit } from './audit';\nexport function process(n: number): number {\n  audit('processed ' + n);\n  return n * 2;\n}\n";
+    let new = old.replace("audit('processed ' + n);", ";");
+    assert_eq!(class(old, &new, LOG_TEST)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_computed_callee_keeps_the_side_channel_reading() -> Result<(), String> {
+    // `handlers[key]()` can run any callback the test passed in, so static
+    // reading cannot rule out that it writes the asserted state.
+    let old = "export function process(handlers: Record<string, () => void>, key: string): void {\n  handlers[key]();\n}\n";
+    let new = "export function process(handlers: Record<string, () => void>, key: string): void {\n  handlers.fallback();\n}\n";
+    let test = "import { process } from '../src/m';\ntest('p', () => {\n  let called = false;\n  process({ run: () => { called = true; } }, 'run');\n  expect(called).toBe(true);\n});";
+    assert_eq!(class(old, new, test)?, "exposed");
+    Ok(())
+}
+
+fn helper_case(helper: &str) -> Result<String, String> {
+    let old = owner("audit('processed ' + n);", helper);
+    let new = owner(";", helper);
+    class(&old, &new, LOG_TEST)
+}
+
+#[test]
+fn an_unresolvable_method_inside_a_helper_does_not_reach_the_asserted_state() -> Result<(), String>
+{
+    // `console.info`, `forEach` and `trim` are unresolvable methods whose
+    // receivers and arguments do not name `log`.
+    for helper in [
+        "function audit(msg: string): void {\n  console.info(msg);\n}",
+        "function audit(msg: string): void {\n  console.log(msg);\n}",
+        "function audit(msg: string): void {\n  [msg].forEach((x) => void x);\n}",
+        "function audit(msg: string): void {\n  msg.trim();\n}",
+    ] {
+        assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_property_or_string_named_like_the_asserted_state_is_not_the_state() -> Result<(), String> {
+    // `console.log(msg)` and a string mentioning `log` are not the module `log`.
+    let helper = "function audit(msg: string): void {\n  void msg;\n}";
+    let old = owner("audit('log ' + n);", helper);
+    let new = owner(";", helper);
+    assert_eq!(class(&old, &new, LOG_TEST)?, "weakly_exposed");
+    // `other.log.push(..)` writes a property of another object.
+    let helper = "const other = { log: [] as string[] };";
+    let old = owner("other.log.push('x' + n);", helper);
+    let new = owner(";", helper);
+    assert_eq!(class(&old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_method_on_an_instance_that_writes_other_state_is_not_observed() -> Result<(), String> {
+    let old = "export class P {\n  log: string[] = [];\n  other: string[] = [];\n  record(v: string) { this.other.push(v); }\n  process(n: number): number {\n    this.log.push('start');\n    this.record('x');\n    return n * 2;\n  }\n}\n";
+    let new = old.replace("    this.record('x');\n", "    ;\n");
+    let test = "import { P } from '../src/m';\ntest('p', () => {\n  const p = new P();\n  p.process(2);\n  expect(p.log).toEqual(['start']);\n});";
+    assert_eq!(class(old, &new, test)?, "weakly_exposed");
+    // Control: the same method writing `this.log` is observed.
+    let old = old.replace("this.other.push(v)", "this.log.push(v)");
+    let new = old.replace("    this.record('x');\n", "    ;\n");
+    let test = test.replace("['start']", "['start', 'x']");
+    assert_eq!(class(&old, &new, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_same_named_function_is_not_the_called_method() -> Result<(), String> {
+    // `new Other().audit(..)` runs the class method, not the top-level
+    // `audit` that writes `log`.
+    let old = "export const log: string[] = [];\nfunction audit(m: string): void {\n  log.push(m);\n}\nclass Other {\n  audit(m: string): void {\n    void m;\n  }\n}\nexport function process(n: number): number {\n  log.push('start');\n  new Other().audit('x' + n);\n  return n * 2;\n}\n";
+    let new = old.replace("  new Other().audit('x' + n);\n", "  ;\n");
+    assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_helper_handed_the_asserted_state_is_still_observed() -> Result<(), String> {
+    let old = "export const log: string[] = [];\nfunction add(arr: string[], v: string): void {\n  arr.push(v);\n}\nexport function process(n: number): number {\n  log.push('start');\n  add(log, 'x');\n  return n * 2;\n}\n";
+    let new = old.replace("  add(log, 'x');\n", "  ;\n");
+    let test = LOG_TEST.replace("['start']", "['start', 'x']");
+    assert_eq!(class(old, &new, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_parameter_type_literal_does_not_hide_the_helper_body() -> Result<(), String> {
+    let old = "export const log: string[] = [];\nfunction note(opts: { v: string }): void {\n  log.push(opts.v);\n}\nexport function process(n: number): number {\n  log.push('start');\n  note({ v: 'x' });\n  return n * 2;\n}\n";
+    let new = old.replace("  note({ v: 'x' });\n", "  ;\n");
+    let test = LOG_TEST.replace("['start']", "['start', 'x']");
+    assert_eq!(class(old, &new, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_call_statement_is_not_a_declaration_of_its_callee() -> Result<(), String> {
+    // `audit(..)` on a line of its own is a call, not a declaration whose
+    // "body" is the next block.
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  log.push('start');\n  audit('a' + n)\n  if (n) {\n    log.push('x');\n  }\n  return n * 2;\n}\nfunction audit(msg: string): void {\n  void msg;\n}\n";
+    let new = old.replace("  audit('a' + n)\n", "  ;\n");
+    assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn an_inherited_or_ambiguous_method_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18323 review: `this.record` resolves to no body in this file when it
+    // is inherited from an imported base class, and to two bodies when two
+    // classes declare it. Neither rules out a write to `this.log`.
+    let test = "import { P } from '../src/m';\ntest('p', () => {\n  const p = new P();\n  p.process(2);\n  expect(p.log).toEqual(['x']);\n});";
+    let inherited = "import { Base } from './base';\nexport class P extends Base {\n  process(n: number): number {\n    this.record('x');\n    return n * 2;\n  }\n}\n";
+    let ambiguous = "export class Q {\n  record(v: string) { void v; }\n}\nexport class P {\n  log: string[] = [];\n  record(v: string) { this.log.push(v); }\n  process(n: number): number {\n    this.record('x');\n    return n * 2;\n  }\n}\n";
+    for old in [inherited, ambiguous] {
+        let new = old.replace("    this.record('x');\n", "    ;\n");
+        assert_eq!(class(old, &new, test)?, "exposed", "{old}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_spy_call_record_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18323 review: a spy's recorded calls are written by the call it wraps
+    // (`console.log`), which no name path of `spy` follows.
+    let old =
+        "export function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  console.log('x');\n", "  ;\n");
+    for observed in ["spy.mock.calls.length", "spy.mock.calls[0].length"] {
+        let test = format!(
+            "import {{ vi }} from 'vitest';\nimport {{ process }} from '../src/m';\ntest('p', () => {{\n  const spy = vi.spyOn(console, 'log');\n  process(2);\n  expect({observed}).toBe(1);\n}});"
+        );
+        assert_eq!(class(old, &new, &test)?, "exposed", "{test}");
+    }
+    Ok(())
+}

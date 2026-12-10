@@ -684,6 +684,18 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                     continue;
                 }
+                // #18059: an exact assertion on state the changed statement
+                // cannot write does not witness it.
+                if !ts_effect_observed_may_reach_changed_statement(
+                    observed,
+                    line_text,
+                    owner,
+                    candidate.test,
+                    workspace_root,
+                ) {
+                    merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                    continue;
+                }
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
             }
         }
@@ -1581,6 +1593,179 @@ fn ts_effect_local_holds_owner_result(
         .filter(|rest| rest.starts_with(char::is_whitespace))
         .map_or(initializer, str::trim_start);
     ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
+}
+
+/// #18059: initializer spellings that make a spy or mock, whose recorded
+/// calls are written by the call it wraps rather than by naming it.
+const TS_TEST_DOUBLE_FACTORIES: &[&str] = &[
+    "mock.method(",
+    "mock.fn(",
+    "mock.getter(",
+    "mock.setter(",
+    "spyOn(",
+    "vi.fn(",
+    "jest.fn(",
+    "sinon.",
+    ".spy(",
+    ".stub(",
+];
+
+/// #18782: factory spellings that wrap one named method of a receiver in
+/// place (`spyOn(receiver, 'method')`).
+const TS_METHOD_SPY_FACTORIES: &[&str] = &["spyOn(", "mock.method(", "sinon.spy(", "sinon.stub("];
+
+/// How many times `name` occurs as a whole identifier in the code of `text`.
+fn ts_identifier_occurrences(text: &str, name: &str) -> usize {
+    ts_mask_literals_and_comments(text)
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|token| *token == name)
+        .count()
+}
+
+/// #18782: the `(receiver, method)` a test local spies on, when the local is
+/// declared once, never reassigned, and initialized by a method-spy factory
+/// call with a plain receiver path and a literal method name and nothing
+/// else (a third argument makes an accessor spy).
+fn ts_spied_method_of_local(test_body: &str, local: &str) -> Option<(String, String)> {
+    if local.is_empty() {
+        return None;
+    }
+    let declaration = single_local_initializer(test_body, local)?;
+    if declaration.is_mutable {
+        return None;
+    }
+    let raw = declaration.initializer.trim();
+    let masked = ts_mask_literals_and_comments(raw);
+    if masked.len() != raw.len() {
+        return None;
+    }
+    let open = masked.find('(')?;
+    let head = masked.get(..=open)?;
+    let factory = TS_METHOD_SPY_FACTORIES
+        .iter()
+        .find(|factory| head.ends_with(**factory))?;
+    let prefix = head.strip_suffix(factory)?;
+    let prefix_ok = prefix
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        && (prefix.is_empty() || prefix.ends_with('.'));
+    if !prefix_ok {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close = None;
+    let mut commas = Vec::new();
+    for (index, ch) in masked.char_indices().skip(open) {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(index),
+            _ => {}
+        }
+    }
+    let close = close?;
+    let [comma] = commas.as_slice() else {
+        return None;
+    };
+    let receiver = raw.get(open + 1..*comma)?.trim();
+    let name = raw.get(comma + 1..close)?.trim();
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
+    let receiver_ok = !receiver.is_empty()
+        && receiver.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment.chars().all(is_ident)
+                && !segment.starts_with(|c: char| c.is_ascii_digit())
+        });
+    let method = name
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+        .or_else(|| {
+            name.strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+        })?;
+    (receiver_ok && !method.is_empty() && method.chars().all(is_ident))
+        .then(|| (receiver.to_string(), method.to_string()))
+}
+
+/// #18059: whether the state `observed` reads may be written by the changed
+/// statement. Only a plain state read whose binding and callees resolve to
+/// something unrelated answers `false`.
+fn ts_effect_observed_may_reach_changed_statement(
+    observed: &str,
+    line_text: &str,
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let root: String = observed
+        .trim()
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .collect();
+    // #18782: a spy on one literal method records only that method's calls.
+    // The assertion must read that one record, and the test must name the
+    // spied receiver nowhere else (a second spy could rewire a sibling).
+    if effect_target::is_plain_state_read(observed)
+        && let Some((receiver, method)) = ts_spied_method_of_local(&test.body_text, &root)
+        && ts_identifier_occurrences(&test.body_text, receiver.split('.').next().unwrap_or("")) == 1
+    {
+        let source =
+            workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+        if !effect_target::changed_statement_may_call_spied_method(
+            &receiver,
+            &method,
+            line_text,
+            source.as_deref(),
+        ) {
+            return false;
+        }
+    }
+    // `fn.mock.calls` (Jest/Vitest/node:test) reads a call record.
+    let reads_call_record = ts_mask_literals_and_comments(observed)
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|segment| !segment.is_empty())
+        .nth(1)
+        == Some("mock");
+    let binding = if reads_call_record {
+        effect_target::ObservedRoot::Double
+    } else if test
+        .imports_in_file
+        .iter()
+        .any(|import| import.local == root)
+    {
+        effect_target::ObservedRoot::Plain
+    } else {
+        match single_local_initializer(&test.body_text, &root) {
+            Some(declaration) => {
+                let init = ts_mask_literals_and_comments(&declaration.initializer);
+                if TS_TEST_DOUBLE_FACTORIES
+                    .iter()
+                    .any(|factory| init.contains(factory))
+                {
+                    effect_target::ObservedRoot::Double
+                } else if init.contains('(') || init.contains("new ") {
+                    effect_target::ObservedRoot::Built
+                } else {
+                    effect_target::ObservedRoot::Plain
+                }
+            }
+            None => effect_target::ObservedRoot::Built,
+        }
+    };
+    let source =
+        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    effect_target::observed_may_reach_changed_statement(
+        observed,
+        binding,
+        line_text,
+        source.as_deref(),
+    )
 }
 
 /// `true` when `expr` is shaped as a call to a BARE callee (`callee(...)`)
