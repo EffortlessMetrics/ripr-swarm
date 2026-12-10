@@ -1494,6 +1494,12 @@ fn writes_namespace_dynamically(source: &str) -> bool {
 /// import may, or the module names `mock`, `mocker` or a dynamic importer.
 /// Otherwise `patch` is only a module-local name (a parameter, `def`,
 /// attribute or dict key such as `version.patch`) and writes nothing.
+///
+/// A statement can start after a suite colon on the same line
+/// (`if True: from helpers import patch`, `try: import patch`), so a colon
+/// also opens a statement. A colon elsewhere (a dict, slice, annotation or
+/// lambda) cannot be followed by `import` or by a statement-opening `from`,
+/// and a stray match only keeps `patch` a writer (#18337).
 fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
     let mut in_import = false;
     let mut line_start = true;
@@ -1501,6 +1507,10 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
         match token {
             Tok::Newline | Tok::Semi => {
                 in_import = false;
+                line_start = true;
+                continue;
+            }
+            Tok::Colon if !in_import => {
                 line_start = true;
                 continue;
             }
