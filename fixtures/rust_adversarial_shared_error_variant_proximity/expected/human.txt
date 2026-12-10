@@ -21,7 +21,7 @@ Start here:
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach deposit_cap: a_small_deposit_is_accepted
-    - infection weak: Every related test calls the owner with arguments that select another branch than the changed line
+    - infection weak: Every related test that can run the owner calls it with arguments that select another branch than the changed line
     - 10 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
