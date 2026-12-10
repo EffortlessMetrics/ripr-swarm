@@ -75,6 +75,7 @@ pub(super) fn table_readers<'o>(
             .iter()
             .any(|spelling| mentions_identifier(source, spelling))
         || !unsafe_table_uses_iterated(source, &|word| word == table, Some(first_line)).is_empty()
+        || owner.foreign_writes.may_replace_reader_code()
         || all_tests
             .iter()
             .any(|test| test.constant_rebinding.attributes.contains(&table))

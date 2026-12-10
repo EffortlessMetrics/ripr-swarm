@@ -205,3 +205,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_table_reexport_reflection (18)
+
+Reason:
+RIPR-SPEC-0028: #16975 a table row read by a tested same-module function is reached (weakly_exposed, reach only); a reflective file that never names the table does not withdraw reach, and no exposed credit is given
+
+Command:
+`cargo xtask goldens bless python_table_reexport_reflection --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
