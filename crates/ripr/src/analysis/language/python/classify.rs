@@ -1859,7 +1859,32 @@ fn classify_change_for_owner_inner<'a>(
         && strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
         && fallback_limits().is_none();
-    let static_limit = if imported_literal_gap {
+    // Resolve only the imported-name limit answered by this concrete
+    // environment default, preserving every other static limitation.
+    let environment = if no_behavior.sole_line_replacement
+        && line_text.contains("environ")
+        && static_limit
+            .as_ref()
+            .is_some_and(|limit| limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
+        && fallback_limits().is_none()
+    {
+        owner_source.zip(old_line_text).and_then(|(source, old)| {
+            super::environment_default::environment_default_reading(
+                owner,
+                source,
+                line,
+                old,
+                line_text,
+                &related_candidates,
+            )
+        })
+    } else {
+        None
+    };
+    let masked_environment = environment
+        .as_ref()
+        .filter(|reading| !reading.distinguishes);
+    let static_limit = if imported_literal_gap || environment.is_some() {
         None
     } else {
         static_limit
@@ -1987,6 +2012,27 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             vec![missing],
         )
+    } else if let Some(reading) = &environment {
+        if reading.distinguishes {
+            (
+                ExposureClass::Exposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Yes,
+                Vec::new(),
+            )
+        } else {
+            (
+                ExposureClass::WeaklyExposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Weak,
+                vec![format!(
+                    "The related test sets environment key `{}` before checking the return. The supplied value hides the changed fallback. Check the return with the key absent.",
+                    reading.key
+                )],
+            )
+        }
     } else if let Some(credit) = log_evidence
         .as_ref()
         .filter(|evidence| evidence.verdict == PythonLogVerdict::Rejects)
@@ -2510,6 +2556,7 @@ fn classify_change_for_owner_inner<'a>(
             || table_downgraded
             || band_downgraded
             || imported_literal_gap
+            || masked_environment.is_some()
         {
             StageState::Weak
         } else {
@@ -2549,6 +2596,11 @@ fn classify_change_for_owner_inner<'a>(
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
             "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string()
+        } else if let Some(reading) = masked_environment {
+            format!(
+                "The related test sets environment key `{}` before the call, so the edited fallback is not used.",
+                reading.key
+            )
         } else if imported_literal_gap {
             "Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate.".to_string()
         } else if band_downgraded {
@@ -2587,7 +2639,15 @@ fn classify_change_for_owner_inner<'a>(
         && !unproven_list_equality
         && !imported_literal_gap
     {
-        if let Some(reading) = module_read {
+        if let Some(reading) = masked_environment {
+            vec![MissingDiscriminatorFact {
+                value: format!("environment key `{}` absent", reading.key),
+                reason: "Setting the key supplies the same value on both versions. Removing it exercises the changed fallback.".to_string(),
+                flow_sink: flow_sink.clone(),
+                shape: DiscriminatorShape::Other,
+                drafted_boundary: None,
+            }]
+        } else if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
                 value: format!("{} == {}", reading.call, reading.new),
                 reason: format!(
@@ -2903,6 +2963,14 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
+    if let Some(reading) = &environment {
+        let reason = if reading.distinguishes {
+            "the test removes the key before an exact assertion that distinguishes the old and new fallback"
+        } else {
+            "the test supplies the key before an exact assertion satisfied by that value on both versions"
+        };
+        evidence.push(format!("environment_default: `{}`: {reason}", reading.key));
+    }
     if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(

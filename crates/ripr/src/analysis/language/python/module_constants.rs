@@ -625,6 +625,10 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) builtin_monkeypatch: bool,
     /// The test module's own scalar-literal constants: bound once at module
     /// scope, never `global`-rebound or attribute-assigned (#10707). Shared by
     /// every test of the module.
@@ -702,6 +706,7 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        builtin_monkeypatch: false,
         module_constants: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,

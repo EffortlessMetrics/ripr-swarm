@@ -352,6 +352,7 @@ mod discriminators;
 mod effect_alignment;
 #[cfg(test)]
 mod effect_order_tests;
+mod environment_default;
 #[cfg(test)]
 mod exception_body_call_tests;
 mod exception_variant;
@@ -1686,7 +1687,13 @@ impl PythonAdapter {
                     substitution_by_file.insert(relative.clone(), facts.substitution_scope.clone());
                 }
                 let side = fixtures::side_effects_of(&facts);
-                if side != fixtures::FixtureSideEffects::default() {
+                // Even an empty package initializer establishes the root of a
+                // fixture-free import such as `from idioms import memo`.
+                if side != fixtures::FixtureSideEffects::default()
+                    || relative
+                        .file_name()
+                        .is_some_and(|name| name == "__init__.py" || name == "os.py")
+                {
                     fixture_side_by_file.insert(relative.clone(), side);
                 }
                 helper_modules_by_file.insert(relative.clone(), facts.helper_module.clone());

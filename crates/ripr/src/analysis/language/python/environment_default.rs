@@ -1,0 +1,364 @@
+//! A changed literal fallback in os.environ.get is observable only when the
+//! test establishes that the key is absent. A write of that key masks it.
+
+use super::approx_band::parse_expression;
+use super::fixtures::fixture_injects_parameter;
+use super::module_constants::ModuleBindingFacts;
+use super::module_value::keep_unshadowed;
+use super::related_tests::{PythonRelatedCandidate, PythonRelationKind, owner_module_callees};
+use super::source_facts::parse_module_result;
+use super::source_utils::{SourceText, line_for_range_start, test_body};
+use super::{PythonFramework, PythonOwner, expr_full_name};
+use crate::domain::OwnerKind;
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+
+pub(super) struct EnvironmentReading {
+    pub(super) key: String,
+    pub(super) distinguishes: bool,
+}
+
+/// Only a single lookup, optionally surrounded by literal f-string text.
+struct ReturnedLookup {
+    key: String,
+    default: String,
+    prefix: String,
+    suffix: String,
+}
+
+fn string(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Constant(literal) => match &literal.value {
+            Constant::Str(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn returned_lookup(line: &str) -> Option<ReturnedLookup> {
+    let expr = parse_expression(line.trim().strip_prefix("return ")?)?;
+    let mut prefix = String::new();
+    let mut suffix = String::new();
+    let mut lookup = None;
+    if let Expr::JoinedStr(joined) = &expr {
+        for part in &joined.values {
+            if let Expr::FormattedValue(formatted) = part {
+                if lookup.is_some()
+                    || formatted.conversion != ast::ConversionFlag::None
+                    || formatted.format_spec.is_some()
+                {
+                    return None;
+                }
+                lookup = Some(formatted.value.as_ref());
+            } else if lookup.is_some() {
+                suffix.push_str(string(part)?);
+            } else {
+                prefix.push_str(string(part)?);
+            }
+        }
+    } else {
+        lookup = Some(&expr);
+    }
+    let Expr::Call(call) = lookup? else {
+        return None;
+    };
+    let [key, default] = call.args.as_slice() else {
+        return None;
+    };
+    if !call.keywords.is_empty() || expr_full_name(&call.func)?.as_str() != "os.environ.get" {
+        return None;
+    }
+    Some(ReturnedLookup {
+        key: string(key)?.to_owned(),
+        default: string(default)?.to_owned(),
+        prefix,
+        suffix,
+    })
+}
+
+pub(super) fn environment_default_reading(
+    owner: &PythonOwner,
+    source: &str,
+    line: usize,
+    before: &str,
+    after: &str,
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<EnvironmentReading> {
+    if !after.contains("environ")
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.parameters.is_empty()
+        || !owner.decorators.is_empty()
+        || !owner.class_path.is_empty()
+    {
+        return None;
+    }
+    let old = returned_lookup(before)?;
+    let new = returned_lookup(after)?;
+    if old.key.is_empty()
+        || old.key.contains(['\0', '='])
+        || old.key != new.key
+        || old.default == new.default
+        || old.prefix != new.prefix
+        || old.suffix != new.suffix
+    {
+        return None;
+    }
+    let Mod::Module(module) = parse_module_result(&owner.file, source).ok()? else {
+        return None;
+    };
+    let bindings = ModuleBindingFacts::of(source, &module.body);
+    if !bindings.bound_once("os") || !bindings.bound_once(&owner.name)
+        || bindings.may_assign_attribute("environ") || bindings.may_assign_attribute("get")
+        || !module.body.iter().any(|stmt| matches!(stmt, Stmt::Import(import)
+            if import.names.iter().any(|alias| alias.name.as_str() == "os" && alias.asname.is_none()))) {
+        return None;
+    }
+    let function = module.body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => Some(function),
+        _ => None,
+    })?;
+    // Ignore a docstring; no call, reassignment, early return or guard may
+    // intervene between entry and this return.
+    let body = match function.body.as_slice() {
+        [Stmt::Expr(doc), rest @ ..] if string(&doc.value).is_some() => rest,
+        rest => rest,
+    };
+    let [Stmt::Return(ret)] = body else {
+        return None;
+    };
+    if line_for_range_start(&SourceText::new(source), ret.range()) != line
+        || source.lines().nth(line.checked_sub(1)?)?.trim() != after.trim()
+    {
+        return None;
+    }
+    // The one eligible row owns both the setup and the exact assertion.
+    // Combining a masked row with an unresolved or a different observer
+    // would attribute the verdict to a setup it did not run.
+    let [candidate] = candidates else {
+        return None;
+    };
+    let distinguishes = row_distinguishes(owner, candidate, &old, &new)?;
+    Some(EnvironmentReading {
+        key: old.key,
+        distinguishes,
+    })
+}
+
+fn row_distinguishes(
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+    old: &ReturnedLookup,
+    new: &ReturnedLookup,
+) -> Option<bool> {
+    let test = candidate.test;
+    if !matches!(
+        candidate.relation,
+        PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+    ) || test.framework != PythonFramework::Pytest
+        || !test.decorators.is_empty()
+        || test.fixtures.as_slice() != ["monkeypatch"]
+        || !fixture_injects_parameter(&test.body_text, "monkeypatch")
+        || !test.constant_rebinding.builtin_monkeypatch
+        || test.constant_rebinding.fixture_substitution
+        || !test.activation_controls.is_empty()
+        || test.constant_rebinding.edited_in_diff
+        || test.qualified_name != test.name
+    {
+        return None;
+    }
+    let body = test_body(test)?;
+    let [Stmt::Expr(setup), Stmt::Assert(pin)] = body.as_slice() else {
+        return None;
+    };
+    let Expr::Call(setup) = setup.value.as_ref() else {
+        return None;
+    };
+    let (key, value) = match (
+        expr_full_name(&setup.func)?.as_str(),
+        setup.args.as_slice(),
+        setup.keywords.as_slice(),
+    ) {
+        ("monkeypatch.setenv", [key, value], []) => (string(key)?, Some(string(value)?)),
+        ("monkeypatch.delenv", [key], [kw])
+            if kw.arg.as_ref().is_some_and(|id| id.as_str() == "raising")
+                && matches!(&kw.value, Expr::Constant(c) if c.value==Constant::Bool(false)) =>
+        {
+            (string(key)?, None)
+        }
+        _ => return None,
+    };
+    if key != old.key || value.is_some_and(|v| v.contains('\0')) || pin.msg.is_some() {
+        return None;
+    }
+    let Expr::Compare(compare) = pin.test.as_ref() else {
+        return None;
+    };
+    if compare.ops.as_slice() != [ast::CmpOp::Eq] {
+        return None;
+    }
+    let [right] = compare.comparators.as_slice() else {
+        return None;
+    };
+    let (call, expected) = match (compare.left.as_ref(), right) {
+        (Expr::Call(call), literal) | (literal, Expr::Call(call)) => (call, string(literal)?),
+        _ => return None,
+    };
+    let callee = expr_full_name(&call.func)?;
+    if !call.args.is_empty()
+        || !call.keywords.is_empty()
+        || !keep_unshadowed(test, owner_module_callees(test, owner)).contains(&callee)
+    {
+        return None;
+    }
+    let result = |look: &ReturnedLookup| {
+        format!(
+            "{}{}{}",
+            look.prefix,
+            value.unwrap_or(&look.default),
+            look.suffix
+        )
+    };
+    let before = result(old) == expected;
+    let after = result(new) == expected;
+    if before != after {
+        return Some(true);
+    }
+    // Masked means a passing output pin on the supplied value; do not
+    // diagnose a fallback gap from an assertion that already fails.
+    (value.is_some() && before).then_some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::classify::{PythonNoBehaviorContext, classify_change_with_context};
+    use super::super::fixtures_tests::workspace;
+    use crate::domain::{ExposureClass, Finding};
+    use std::path::Path;
+
+    fn classify(after: &str, test: &str, conftest: &str) -> Result<Finding, String> {
+        let production = format!("import os\n\ndef config():\n    {after}\n");
+        let before = after.replace("'new'", "'old'");
+        let test = format!("from src.config import config\n\n{test}\n");
+        let (owners, tests) = workspace(&[
+            ("src/config.py", &production),
+            ("tests/test_config.py", &test),
+            ("tests/conftest.py", conftest),
+        ]);
+        classify_change_with_context(
+            Path::new("src/config.py"),
+            4,
+            after,
+            Some(&before),
+            &owners,
+            &tests,
+            PythonNoBehaviorContext {
+                sole_line_replacement: true,
+                ..Default::default()
+            },
+            Some(&production),
+        )
+        .ok_or_else(|| "expected a changed return finding".to_owned())
+    }
+
+    #[test]
+    fn environment_default_distinguishes_absence_and_masks_a_supplied_key() -> Result<(), String> {
+        for (expression, prefix) in [
+            ("return os.environ.get('APP_KEY', 'new')", ""),
+            (
+                "return f\"hello {os.environ.get('APP_KEY', 'new')}\"",
+                "hello ",
+            ),
+        ] {
+            let row = |setup, value| {
+                format!(
+                    "def test_config(monkeypatch):\n    {setup}\n    assert config() == '{prefix}{value}'"
+                )
+            };
+            let absent = classify(
+                expression,
+                &row("monkeypatch.delenv('APP_KEY', raising=False)", "old"),
+                "",
+            )?;
+            assert_eq!(
+                absent.class,
+                ExposureClass::Exposed,
+                "{:?}",
+                absent.evidence
+            );
+            let supplied = classify(
+                expression,
+                &row("monkeypatch.setenv('APP_KEY', 'real')", "real"),
+                "",
+            )?;
+            assert_eq!(
+                supplied.class,
+                ExposureClass::WeaklyExposed,
+                "{:?}",
+                supplied.evidence
+            );
+            assert!(
+                supplied
+                    .activation
+                    .missing_discriminators
+                    .iter()
+                    .any(|fact| fact.value == "environment key `APP_KEY` absent")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn environment_default_keeps_unresolved_keys_fixtures_and_oracles_limited() -> Result<(), String>
+    {
+        let change = "return os.environ.get('APP_KEY', 'new')";
+        let delete = "monkeypatch.delenv('APP_KEY', raising=False)";
+        let test = |param, setup, assertion| {
+            format!("def test_config({param}):\n    {setup}\n    {assertion}")
+        };
+        for (param, setup, assertion, conftest) in [
+            (
+                "monkeypatch",
+                "monkeypatch.setenv('OTHER', 'real')",
+                "assert config() == 'old'",
+                "",
+            ),
+            (
+                "monkeypatch",
+                "monkeypatch.delenv('APP_KEY')",
+                "assert config() == 'old'",
+                "",
+            ),
+            (
+                "monkeypatch",
+                "monkeypatch.setenv('APP_KEY', 'real')",
+                "assert config() == 'other'",
+                "",
+            ),
+            ("monkeypatch", delete, "assert config() == 'unrelated'", ""),
+            ("monkeypatch", delete, "assert config()", ""),
+            (
+                "monkeypatch",
+                delete,
+                "assert config() == 'old'",
+                "import pytest\n@pytest.fixture(name='monkeypatch')\ndef replacement():\n    return object()\n",
+            ),
+            ("monkeypatch=None", delete, "assert config() == 'old'", ""),
+        ] {
+            let finding = classify(change, &test(param, setup, assertion), conftest)?;
+            assert_ne!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{setup}: {assertion}"
+            );
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.starts_with("environment_default:")),
+                "{:?}",
+                finding.evidence
+            );
+        }
+        Ok(())
+    }
+}
