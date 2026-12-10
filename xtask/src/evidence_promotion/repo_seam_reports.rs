@@ -727,12 +727,12 @@ pub(super) fn check_report_digests(violations: &mut Vec<String>) -> Result<(), S
 }
 
 fn regenerate(subject: &Path, binary: &Path) -> Result<Value, String> {
-    serde_json::from_str(&regenerate_text(subject, binary)?)
+    serde_json::from_str(&regenerate_text(subject, binary, &[])?)
         .map_err(|error| format!("ripr check stdout was not JSON: {error}"))
 }
 
 /// The raw `repo-exposure-json` bytes `ripr check` prints for `subject`.
-fn regenerate_text(subject: &Path, binary: &Path) -> Result<String, String> {
+fn regenerate_text(subject: &Path, binary: &Path, envs: &[(&str, &str)]) -> Result<String, String> {
     let mut args = vec!["check".to_string()];
     for arg in REGENERATION_ARGS {
         args.push(arg.to_string());
@@ -741,7 +741,7 @@ fn regenerate_text(subject: &Path, binary: &Path) -> Result<String, String> {
     let output = capture_output_with_timeout(
         &binary.to_string_lossy(),
         &args,
-        &[],
+        envs,
         REGENERATION_TIMEOUT,
         "check-evidence-promotion-honesty repo-seam report regeneration",
     )?;
@@ -771,6 +771,17 @@ fn portable_capture(label: &str, text: &str, portable_root: &str) -> Result<Stri
     }
     let report: Value = serde_json::from_str(text)
         .map_err(|error| format!("{label}: capture is not JSON: {error}"))?;
+    // A capture that saw an enclosing checkout records that checkout's head
+    // and worktree state, which differ per checkout and commit. Re-sealing it
+    // would hide the leak, so refuse it (#17169).
+    for pointer in ["/artifact/repository/head", "/artifact/analysis/worktree"] {
+        let value = report.pointer(pointer).and_then(Value::as_str);
+        if value != Some("unavailable") {
+            return Err(format!(
+                "{label}: capture records {pointer} = {value:?}; the subject was read inside a Git checkout, so its identity is not portable"
+            ));
+        }
+    }
     let stored = report
         .pointer("/artifact/content_sha256")
         .and_then(Value::as_str)
@@ -802,8 +813,11 @@ fn portable_capture(label: &str, text: &str, portable_root: &str) -> Result<Stri
 
 /// `cargo xtask honesty-report-recapture <case-id>`: regenerate one repo-seam
 /// case's committed report from its subject and write it with a repo-relative
-/// root. The subject is copied to a fresh directory outside any Git checkout
-/// first, so the checkout's head and dirty state do not leak into the capture.
+/// root. The subject is copied to a fresh scratch directory, and `ripr` runs
+/// with `GIT_CEILING_DIRECTORIES` at that directory: under `cargo xtask` the
+/// temp directory is forced into this checkout's `target/`, and without the
+/// ceiling Git would find the checkout and its head and dirty state would leak
+/// into the capture. [`portable_capture`] refuses a capture that saw a head.
 pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
     let [case_id] = args else {
         return Err("usage: honesty-report-recapture <case-id>".to_string());
@@ -837,8 +851,14 @@ pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
             .as_nanos()
     ));
     let copy = scratch.join("subject");
-    let captured =
-        copy_subject(subject, &copy).and_then(|()| regenerate_text(&copy, &ripr_debug_binary()));
+    let ceiling = scratch.to_string_lossy().into_owned();
+    let captured = copy_subject(subject, &copy).and_then(|()| {
+        regenerate_text(
+            &copy,
+            &ripr_debug_binary(),
+            &[("GIT_CEILING_DIRECTORIES", ceiling.as_str())],
+        )
+    });
     let _ = std::fs::remove_dir_all(&scratch);
     let portable = portable_capture(&report_path, &captured?, &normalize_path(subject))?;
     std::fs::write(&report_path, portable)
@@ -1637,7 +1657,7 @@ mod tests {
     /// the given host would spell it.
     fn host_capture(root: &str) -> String {
         let text = format!(
-            "{{\n  \"artifact\": {{\"canonicalization\":\"{CONTENT_DIGEST_CANONICALIZATION}\",\"content_sha256\":\"{CONTENT_DIGEST_PLACEHOLDER}\",\"repository\":{{\"head\":\"unavailable\",\"root\":{}}}}},\n  \"seams\": []\n}}\n",
+            "{{\n  \"artifact\": {{\"canonicalization\":\"{CONTENT_DIGEST_CANONICALIZATION}\",\"analysis\":{{\"worktree\":\"unavailable\"}},\"content_sha256\":\"{CONTENT_DIGEST_PLACEHOLDER}\",\"repository\":{{\"head\":\"unavailable\",\"root\":{}}}}},\n  \"seams\": []\n}}\n",
             serde_json::Value::String(root.to_string())
         );
         let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
@@ -1698,5 +1718,34 @@ mod tests {
                 .is_some_and(|refusal| refusal.contains("exactly one")),
             "{refusal:?}"
         );
+    }
+
+    /// #17169: a capture that read an enclosing checkout carries its head and
+    /// worktree state, which change per checkout and commit; it must not be
+    /// re-sealed as portable.
+    #[test]
+    fn a_capture_that_saw_a_checkout_head_is_not_resealed() {
+        for (field, leaked) in [
+            ("\"head\":\"unavailable\"", "\"head\":\"03d9eee9\""),
+            ("\"worktree\":\"unavailable\"", "\"worktree\":\"dirty\""),
+        ] {
+            let text = host_capture("/tmp/a").replacen(field, leaked, 1);
+            let report: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let stored = report["artifact"]["content_sha256"].as_str().unwrap_or("");
+            let placeholder = text.replacen(stored, CONTENT_DIGEST_PLACEHOLDER, 1);
+            let sealed = placeholder.replacen(
+                CONTENT_DIGEST_PLACEHOLDER,
+                &format!("sha256:{:x}", Sha256::digest(placeholder.as_bytes())),
+                1,
+            );
+            assert_eq!(report_digest_problem("leaked", &sealed), None, "{leaked}");
+            let refusal = portable_capture("leaked", &sealed, "fixtures/x").err();
+            assert!(
+                refusal
+                    .as_deref()
+                    .is_some_and(|refusal| refusal.contains("not portable")),
+                "{leaked}: {refusal:?}"
+            );
+        }
     }
 }

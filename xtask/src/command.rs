@@ -2623,7 +2623,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "fixtures/evidence-promotion-honesty-corpus/reports/<case report>.json",
             false,
             false,
-            "Regenerates one repo-seam honesty case's committed report from its in-tree report_subject, copied outside any Git checkout, and writes it with a repo-relative artifact.repository.root and a re-sealed content_sha256, so a recapture is byte-identical on POSIX and Windows hosts (#16118, #16148).",
+            "Regenerates one repo-seam honesty case's committed report from a scratch copy of its in-tree report_subject, with Git discovery stopped at the copy, and writes it with a repo-relative artifact.repository.root and a re-sealed content_sha256; it refuses a capture that recorded a checkout head or worktree state. The root and repository identity then do not depend on the host or checkout; producer version, input hashes and timestamps still differ per build and run (#16118, #16148).",
         ),
         command_entry(
             "check-traceability",

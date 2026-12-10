@@ -171,7 +171,10 @@ type Triple = (u64, u64, u64);
 
 /// The half-open `[lower, upper)` release range a comparator admits, with
 /// `None` for an open bound. Only called for release (non-pre) versions.
-fn range(comparator: &Comparator) -> (Option<Triple>, Option<Triple>) {
+/// `None` overall is a bound past `u64::MAX`: an unchecked `+ 1` would wrap
+/// to a lower bound and admit releases Cargo rejects, so such a comparator is
+/// refused (#17169).
+fn range(comparator: &Comparator) -> Option<(Option<Triple>, Option<Triple>)> {
     let Comparator {
         op,
         major,
@@ -179,34 +182,35 @@ fn range(comparator: &Comparator) -> (Option<Triple>, Option<Triple>) {
         patch,
         ..
     } = *comparator;
+    let next = |part: u64| part.checked_add(1);
     let lower = (major, minor.unwrap_or(0), patch.unwrap_or(0));
     // The first release past every version that matches the given parts.
     let past_given = match (minor, patch) {
-        (None, _) => (major + 1, 0, 0),
-        (Some(minor), None) => (major, minor + 1, 0),
-        (Some(minor), Some(patch)) => (major, minor, patch + 1),
+        (None, _) => (next(major)?, 0, 0),
+        (Some(minor), None) => (major, next(minor)?, 0),
+        (Some(minor), Some(patch)) => (major, minor, next(patch)?),
     };
-    match op {
+    Some(match op {
         Op::Exact => (Some(lower), Some(past_given)),
         Op::GreaterEq => (Some(lower), None),
         Op::Greater => (Some(past_given), None),
         Op::Less => (None, Some(lower)),
         Op::LessEq => (None, Some(past_given)),
         Op::Tilde => match minor {
-            None => (Some(lower), Some((major + 1, 0, 0))),
-            Some(minor) => (Some(lower), Some((major, minor + 1, 0))),
+            None => (Some(lower), Some((next(major)?, 0, 0))),
+            Some(minor) => (Some(lower), Some((major, next(minor)?, 0))),
         },
         Op::Caret => {
             let upper = match (major, minor, patch) {
                 (0, None, _) => (1, 0, 0),
                 (0, Some(0), None) => (0, 1, 0),
-                (0, Some(0), Some(patch)) => (0, 0, patch + 1),
-                (0, Some(minor), _) => (0, minor + 1, 0),
-                (major, _, _) => (major + 1, 0, 0),
+                (0, Some(0), Some(patch)) => (0, 0, next(patch)?),
+                (0, Some(minor), _) => (0, next(minor)?, 0),
+                (major, _, _) => (next(major)?, 0, 0),
             };
             (Some(lower), Some(upper))
         }
-    }
+    })
 }
 
 fn comparator_matches(comparator: &Comparator, version: &Version) -> bool {
@@ -228,7 +232,9 @@ fn comparator_matches(comparator: &Comparator, version: &Version) -> bool {
             );
     }
     let triple = (version.major, version.minor, version.patch);
-    let (lower, upper) = range(comparator);
+    let Some((lower, upper)) = range(comparator) else {
+        return false;
+    };
     lower.is_none_or(|lower| triple >= lower) && upper.is_none_or(|upper| triple < upper)
 }
 
