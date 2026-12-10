@@ -2,85 +2,182 @@
 //! multiline strings from hiding executable escapes or inventing new ones.
 
 use super::PythonOwner;
-use super::source_utils::SourceText;
 use rustpython_parser::ast::{self, ExprContext, Fold, Ranged};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
+use std::rc::Rc;
 
-/// Last significant byte on each physical prefix line. Interior string lines
-/// and comment-only lines have no entry. Unknown execution/binding syntax
-/// refuses only the new guarded-write credit, leaving direct writes unchanged.
-pub(super) fn safe_prefix_line_ends(
+thread_local! {
+    static LAST_PREFIX: std::cell::RefCell<Option<Rc<GuardPrefix>>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    pub(super) static PREFIX_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Source facts shared by adjacent guarded writes in one owner. A byte end
+/// belongs to the token's starting physical line, even for a multiline string.
+pub(super) struct GuardPrefix {
+    source: String,
+    owner_start: usize,
+    owner_end: usize,
+    parameters: Vec<String>,
+    pub(super) body_start: usize,
+    pub(super) starts: Vec<usize>,
+    pub(super) ends: Vec<Option<usize>>,
+    eligible: Vec<bool>,
+}
+
+/// The cut remains the queried physical line: only earlier lines can block
+/// credit through their statements, while a semicolon on this line vetoes it.
+pub(super) fn safe_prefix(
     owner: &PythonOwner,
     source: &str,
     changed_index: usize,
-) -> Option<Vec<Option<usize>>> {
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
-        .collect();
-    // Below the whole `def` header: an annotated parameter on a continuation
-    // line (`kind: str,`) is not a body statement that writes it (#15292).
-    let body_start = *starts.get(super::guard_activation::owner_body_start(source, owner))?;
-    let changed_start = *starts.get(changed_index)?;
-    let text = SourceText::new(source);
-    let mut ends = vec![None; changed_index];
-    let mut tokens = Vec::new();
-    for result in lex(source, Mode::Module) {
-        let (token, range) = result.ok()?;
-        let start = usize::from(range.start());
-        if start >= changed_start {
-            if text.line_for_offset(start) > changed_index + 1 {
+) -> Option<Rc<GuardPrefix>> {
+    LAST_PREFIX.with_borrow_mut(|last| {
+        let prefix = match last {
+            Some(prefix)
+                if prefix.eligible.len() > changed_index
+                    && prefix.owner_start == owner.start_line
+                    && prefix.owner_end == owner.end_line
+                    && prefix.source == source
+                    && prefix
+                        .parameters
+                        .iter()
+                        .eq(owner.parameters.iter().map(|p| &p.name)) =>
+            {
+                prefix
+            }
+            _ => last.insert(Rc::new(GuardPrefix::read(
+                owner,
+                source,
+                owner.end_line.max(changed_index.saturating_add(1)),
+            ))),
+        };
+        prefix
+            .eligible
+            .get(changed_index)
+            .copied()?
+            .then(|| Rc::clone(prefix))
+    })
+}
+
+impl GuardPrefix {
+    fn read(owner: &PythonOwner, source: &str, limit: usize) -> Self {
+        #[cfg(test)]
+        PREFIX_LEXES.with(|count| count.set(count.get() + 1));
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        let body_start = super::guard_activation::owner_body_start(source, owner);
+        let body_offset = starts.get(body_start).copied();
+        let line_count = starts.len().min(limit);
+        let mut ends = vec![None; line_count];
+        let mut eligible = vec![body_offset.is_some(); line_count];
+        let mut statement = Vec::new();
+        let mut next_line = 0usize;
+        let mut blocked = false;
+        for result in lex(source, Mode::Module) {
+            let Ok((token, range)) = result else {
+                // The old prefix read stops on the first successful token
+                // *after* the queried line. A failure before that lookahead
+                // also refuses the last successfully lexed physical line.
+                eligible[next_line.saturating_sub(1)..].fill(false);
+                break;
+            };
+            let start = usize::from(range.start());
+            let line = starts.partition_point(|&offset| offset <= start) - 1;
+            // A successful lookahead beyond the owner completes its final cut.
+            if line >= line_count {
                 break;
             }
-            // The effect parser admits the first assignment on a line. A
-            // second statement can immediately mask it before any later row.
+            if line >= next_line {
+                if blocked {
+                    eligible[next_line..].fill(false);
+                    break;
+                }
+                // Delimited statements were already decided. Inside an open
+                // multiline statement, only tokens visible at this cut count.
+                if binds_owner(&statement, owner) {
+                    eligible[next_line..=line].fill(false);
+                }
+                next_line = line + 1;
+            }
             if matches!(token, Tok::Semi) {
-                return None;
+                eligible[line] = false;
             }
-            continue;
-        }
-        if start < body_start {
-            continue;
-        }
-        if matches!(
-            token,
-            Tok::Newline | Tok::Indent | Tok::Dedent | Tok::EndOfFile
-        ) {
-            tokens.push(token);
-            continue;
-        }
-        match &token {
-            Tok::Return
-            | Tok::Raise
-            | Tok::Assert
-            | Tok::Break
-            | Tok::Continue
-            | Tok::Yield
-            | Tok::While
-            | Tok::Try
-            | Tok::With
-            | Tok::Except
-            | Tok::Finally
-            | Tok::Match => return None,
-            // Formatted strings contain executable expressions; their token
-            // does not expose the embedded calls or binding targets.
-            Tok::String { kind, .. } if kind.is_any_fstring() => return None,
-            // Python normalizes identifiers with NFKC. Refuse unreadable
-            // spellings instead of confusing a distinct spelling with a name.
-            Tok::Name { name }
-                if !source.get(start..usize::from(range.end()))?.is_ascii()
-                    || matches!(name.as_str(), "exit" | "quit" | "_exit") =>
-            {
-                return None;
+            if body_offset.is_none_or(|offset| start < offset) || blocked {
+                continue;
             }
-            _ => {}
+            if !matches!(
+                token,
+                Tok::Newline | Tok::Indent | Tok::Dedent | Tok::EndOfFile
+            ) {
+                if prefix_blocker(&token, range, source) {
+                    blocked = true;
+                    continue;
+                }
+                let line_end = starts.get(line + 1).copied().unwrap_or(source.len());
+                ends[line] = Some(usize::from(range.end()).min(line_end));
+            }
+            if matches!(token, Tok::Newline | Tok::Semi) {
+                blocked = binds_owner(&statement, owner);
+                statement.clear();
+            } else {
+                statement.push(token);
+            }
         }
-        let line = text.line_for_offset(start).checked_sub(1)?;
-        let line_end = starts.get(line + 1).copied().unwrap_or(source.len());
-        *ends.get_mut(line)? = Some(usize::from(range.end()).min(line_end));
-        tokens.push(token);
+        if blocked || binds_owner(&statement, owner) {
+            eligible[next_line..].fill(false);
+        }
+        Self {
+            source: source.to_owned(),
+            owner_start: owner.start_line,
+            owner_end: owner.end_line,
+            parameters: owner.parameters.iter().map(|p| p.name.clone()).collect(),
+            body_start,
+            starts,
+            ends,
+            eligible,
+        }
     }
+}
+
+fn prefix_blocker(token: &Tok, range: TextRange, source: &str) -> bool {
+    let start = usize::from(range.start());
+    match token {
+        Tok::Return
+        | Tok::Raise
+        | Tok::Assert
+        | Tok::Break
+        | Tok::Continue
+        | Tok::Yield
+        | Tok::While
+        | Tok::Try
+        | Tok::With
+        | Tok::Except
+        | Tok::Finally
+        | Tok::Match => true,
+        // Formatted strings contain executable expressions; their token
+        // does not expose the embedded calls or binding targets.
+        Tok::String { kind, .. } if kind.is_any_fstring() => true,
+        // Python normalizes identifiers with NFKC. Refuse unreadable
+        // spellings instead of confusing a distinct spelling with a name.
+        Tok::Name { name }
+            if !source
+                .get(start..usize::from(range.end()))
+                .is_some_and(str::is_ascii)
+                || matches!(name.as_str(), "exit" | "quit" | "_exit") =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Each statement is delimited by a logical newline or semicolon. At a
+/// physical-line cutoff its tail can still be incomplete.
+fn binds_owner(tokens: &[Tok], owner: &PythonOwner) -> bool {
     for (index, token) in tokens.iter().enumerate() {
         let Tok::Name { name } = token else { continue };
         if !matches!(name.as_str(), "self" | "cls")
@@ -95,18 +192,14 @@ pub(super) fn safe_prefix_line_ends(
             continue;
         }
         let tail = &tokens[index + 1..];
-        let statement = tokens[..index]
-            .iter()
-            .rev()
-            .take_while(|token| !matches!(token, Tok::Newline | Tok::Semi))
-            .collect::<Vec<_>>();
+        let statement = &tokens[..index];
         let declaration = statement
             .iter()
             .any(|token| matches!(token, Tok::Import | Tok::From | Tok::Del));
         if matches!(tail.first(), Some(Tok::Dot)) && !declaration {
             continue;
         }
-        let definition = matches!(statement.first(), Some(Tok::Def | Tok::Class | Tok::As));
+        let definition = matches!(statement.last(), Some(Tok::Def | Tok::Class | Tok::As));
         // Formal parameters of a nested definition do not bind this owner.
         // Named expressions in defaults/annotations still execute here.
         let nested_header = statement
@@ -119,7 +212,7 @@ pub(super) fn safe_prefix_line_ends(
         // subscript target must not hide a later receiver/parameter target.
         let mut depth = 0usize;
         let mut loop_target = false;
-        for token in statement.iter().rev() {
+        for token in statement {
             match token {
                 Tok::For => loop_target = true,
                 Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
@@ -129,10 +222,10 @@ pub(super) fn safe_prefix_line_ends(
             }
         }
         if declaration || definition || loop_target || target_is_written(tail) {
-            return None;
+            return true;
         }
     }
-    Some(ends)
+    false
 }
 
 fn binding_operator(token: &Tok) -> bool {

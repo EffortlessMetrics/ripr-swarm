@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::entered_guard_stops_at_the_queried_line",
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::multiline_binding_is_read_only_through_the_queried_cut",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/guard_credit.rs",
+  "crates/ripr/src/analysis/language/python/guard_activation.rs",
+]
