@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a change to a local that a function returns under one dict key (`items = ...` then `return {"items": items, "errors": errors}`) is no longer read as `exposed` by a test that compares another key (`build(...)["errors"] == []`). A list or dict comparison of one unchanged key no longer counts as a comparison of the whole result, which also corrects the same reading for a change written inside the returned dict (#18851).

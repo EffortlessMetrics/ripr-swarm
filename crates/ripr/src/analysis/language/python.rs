@@ -377,6 +377,7 @@ mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod returned_dict_local;
 mod route_client;
 mod row_discriminator_coverage;
 #[cfg(test)]
@@ -2643,6 +2644,9 @@ mod membership_activation_tests;
 
 #[cfg(test)]
 mod nested_result_tests;
+
+#[cfg(test)]
+mod returned_dict_local_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;

@@ -965,8 +965,19 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
         )
     });
-    let literal_pair = owner_source
-        .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    // #18851: an edit to a local that only feeds some keys of the returned
+    // dict display is judged as an edit to those keys of the display.
+    let literal_pair = owner_source.and_then(|source| {
+        enclosing_literal_pair(source, line, line_text, old_line_text).or_else(|| {
+            super::returned_dict_local::substituted_return_pair(
+                source,
+                owner,
+                line,
+                line_text,
+                old_line_text,
+            )
+        })
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
