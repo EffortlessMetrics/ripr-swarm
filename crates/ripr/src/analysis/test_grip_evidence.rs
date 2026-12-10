@@ -5704,10 +5704,11 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
-                ) || smoke_owner_result::smoke_reads_owner_result(seam, oracle, owner_fn)
-                    || (seam.kind() == SeamKind::ReturnValue
-                        && matches!(oracle.kind, OracleKind::ExactErrorVariant)
-                        && exact_err_return_matches_error_pin(seam, &oracle.text))
+                ) || smoke_owner_result::smoke_reads_owner_result(
+                    seam, oracle, owner_fn, test, index,
+                ) || (seam.kind() == SeamKind::ReturnValue
+                    && matches!(oracle.kind, OracleKind::ExactErrorVariant)
+                    && exact_err_return_matches_error_pin(seam, &oracle.text))
             }
             ExpectedSink::ErrorChannel => matches!(
                 oracle.kind,

@@ -10,7 +10,8 @@
 //! discrimination keep their weak grades, and only a probe method applied
 //! directly to one owner call counts.
 
-use super::super::rust_index::{FunctionSummary, OracleFact};
+use super::super::classify::qualified_owner_calls_resolve;
+use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::super::seams::{RepoSeam, SeamKind};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::OracleKind;
@@ -26,6 +27,8 @@ pub(super) fn smoke_reads_owner_result(
     seam: &RepoSeam,
     oracle: &OracleFact,
     owner_fn: Option<&FunctionSummary>,
+    test: &TestSummary,
+    index: &RustIndex,
 ) -> bool {
     let Some(owner) = owner_fn else {
         return false;
@@ -40,6 +43,9 @@ pub(super) fn smoke_reads_owner_result(
     shape
         && oracle.kind == OracleKind::SmokeOnly
         && smoke_text_calls_owner(&oracle.text, &owner.name)
+        // The call must name this owner, not a same-named rival
+        // (`rival::discount(..)`) or a test-local `fn discount`.
+        && qualified_owner_calls_resolve(index, owner, test, &oracle.text, oracle.line)
 }
 
 /// Whether `line` holds the condition of an `if` (or `else if`) that is the

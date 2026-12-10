@@ -24,6 +24,13 @@ const STATEMENT_IF: &str = "pub fn discount(amount: u32, threshold: u32) -> Opti
 const SMOKE: &str =
     "#[test]\nfn big_orders_get_discount() { assert!(pricing::discount(500, 100).is_some()); }\n";
 
+/// The test reaches the owner through a discarded call, then smoke-checks a
+/// same-named rival in another module: the probe reads the rival's result.
+const RIVAL_SMOKE: &str = "mod rival {\n    pub fn discount(amount: u32, _threshold: u32) -> Option<u32> { Some(amount) }\n}\n#[test]\nfn big_orders_get_discount() {\n    let _ = pricing::discount(1, 2);\n    assert!(rival::discount(500, 100).is_some());\n}\n";
+
+/// The same shape with a test-local `fn discount` called bare.
+const LOCAL_SMOKE: &str = "fn discount(amount: u32, _threshold: u32) -> Option<u32> { Some(amount) }\n#[test]\nfn big_orders_get_discount() {\n    let _ = pricing::discount(1, 2);\n    assert!(discount(500, 100).is_some());\n}\n";
+
 const EXACT: &str = "#[test]\nfn big_orders_get_discount() { assert_eq!(pricing::discount(500, 100), Some(50)); }\n";
 
 struct Scratch(PathBuf);
@@ -136,5 +143,18 @@ fn an_exact_test_on_the_same_boundary_still_starts_a_repair() -> Result<(), Stri
 fn a_predicate_whose_result_never_reaches_the_return_keeps_the_refusal() -> Result<(), String> {
     let refused = Scratch::create(STATEMENT_IF, SMOKE)?.repair()?;
     assert_eq!(refused, Err("seam_not_repair_eligible".to_string()));
+    Ok(())
+}
+
+#[test]
+fn a_smoke_check_on_a_same_named_rival_keeps_the_refusal() -> Result<(), String> {
+    for test in [RIVAL_SMOKE, LOCAL_SMOKE] {
+        let refused = Scratch::create(TAIL_IF, test)?.repair()?;
+        assert_eq!(
+            refused,
+            Err("seam_not_repair_eligible".to_string()),
+            "{test}"
+        );
+    }
     Ok(())
 }
