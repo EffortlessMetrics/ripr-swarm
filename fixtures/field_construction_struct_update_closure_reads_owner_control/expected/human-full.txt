@@ -1,0 +1,71 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/field_construction_struct_update_closure_reads_owner_control/input
+
+Summary: 2 changed behavior(s) checked: 2 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach origin_shift: closure_reads_field_of_owner_value
+  E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E4 [findings 1, 2]: discriminator yes: Strong oracle found: exact value or pattern assertion
+  E5 [findings 1, 2]: related test tests/check.rs:4 closure_reads_field_of_owner_value uses strong exact value oracle: assert_eq!((|p: Point| p.lift)(p), 1);
+  E6 [findings 1, 2]: source function argument value dx = 3 at line 5
+  E7 [findings 1, 2]: source assertion argument value 1 at line 6
+
+Finding 1: INFO ./src/lib.rs:8
+  id: probe:src_lib.rs:field_construction:95f32f27
+Changed
+  before: lift: 0
+  after:  lift: 1
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::origin_shift
+  gap id (for scripts): gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:lift_1
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E2
+  - propagation yes: Complete propagation witness reaches constructed field: lift: 1
+  shared evidence: E3, E4
+  - local flow reaches constructed field: lift: 1 (line 8)
+  shared evidence: E5, E6, E7
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/input --diff <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/diff.patch --mode fast probe:src_lib.rs:field_construction:95f32f27
+  ripr context --root <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/input --diff <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/diff.patch --mode fast --at probe:src_lib.rs:field_construction:95f32f27
+
+Finding 2: INFO ./src/lib.rs:8
+  id: probe:src_lib.rs:return_value:81022a5f
+Changed
+  before: Point { x: dx, lift: 0 }
+  after:  Point { x: dx, lift: 1 }
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::origin_shift
+  gap id (for scripts): gap:rust:src/lib.rs:origin_shift:return_value:return_value:point_x_dx_lift_1
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E2
+  - propagation yes: Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }
+  shared evidence: E3, E4
+  - local flow reaches returned value: Point { x: dx, lift: 1 } (line 8)
+  shared evidence: E5, E6, E7
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/input --diff <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/diff.patch --mode fast probe:src_lib.rs:return_value:81022a5f
+  ripr context --root <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/input --diff <cwd>/fixtures/field_construction_struct_update_closure_reads_owner_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:81022a5f

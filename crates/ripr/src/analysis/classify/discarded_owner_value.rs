@@ -37,10 +37,15 @@
 //! whose text the body does not hold exactly once is read with every store
 //! counted. Whether a connected operand actually carries the value (masking,
 //! discarding inside the assertion) stays with `owner_value_sink`, which the
-//! predicate family uses (#14206). Scope: only `return_value` probes, and only
-//! tests related by a direct owner call whose body spells a call of the
-//! owner. A test that reaches the owner through a helper keeps today's token
-//! reading.
+//! predicate family uses (#14206). Scope: `return_value` probes, and
+//! `field_construction` probes on a field of the record literal the owner
+//! returns (#18807), and only tests related by a direct owner call whose body
+//! spells a call of the owner. A test that reaches the owner through a helper
+//! keeps today's token reading.
+//!
+//! #18807: the base of a struct update that sets every changed field itself
+//! (`..p` in `Point { lift: 1, ..p }`) and a closure's own parameters
+//! (`|p: Point| p.lift`) are not read as connections.
 //!
 //! Static evidence only: a connection says the syntax may carry the value,
 //! not that the test would fail.
@@ -69,8 +74,14 @@ pub(super) fn token_match_misses_owner_value(
     test: &TestSummary,
     assertion_text: &str,
     owner: Option<OwnerName<'_>>,
+    returned: ReturnedChange<'_>,
 ) -> bool {
-    if !matches!(family, ProbeFamily::ReturnValue) || reason != RelationReason::DirectOwnerCall {
+    let value_family = match family {
+        ProbeFamily::ReturnValue => true,
+        ProbeFamily::FieldConstruction => returned.record_field,
+        _ => false,
+    };
+    if !value_family || reason != RelationReason::DirectOwnerCall {
         return false;
     }
     let Some(owner) = owner.filter(|owner| !owner.name.is_empty()) else {
@@ -83,6 +94,7 @@ pub(super) fn token_match_misses_owner_value(
     let Some(operands) = assertion_oracle_text(assertion_text) else {
         return false;
     };
+    let operands = cut_unread_parts(&operands, returned.fields);
     let operands = mask_comments_and_strings(&operands);
     if spells_owner_call(&operands, owner) {
         return false;
@@ -91,6 +103,103 @@ pub(super) fn token_match_misses_owner_value(
         return false;
     };
     !names_holder(&operands, &holders)
+}
+
+/// #18807: what the change sets in the record the owner returns.
+#[derive(Clone, Copy)]
+pub(super) struct ReturnedChange<'a> {
+    /// A `field_construction` probe sets a field of the owner's returned
+    /// record literal, so the test sees it only through the call's value.
+    pub(super) record_field: bool,
+    /// The fields of that record the change sets (`lift` for `lift: 0` to
+    /// `lift: 1`). Empty when they are not known.
+    pub(super) fields: &'a [String],
+}
+
+/// #18807: `operands` (an assertion macro call) with the parts that cannot
+/// carry the changed fields blanked out, so neither an owner call nor a
+/// holder is read there:
+/// - the base of a struct update that sets every changed field itself
+///   (`..p` in `Point { lift: 1, ..p }`), since the update takes only the
+///   fields the literal does not name;
+/// - a closure's parameters and the reads of them in its body
+///   (`|p: Point| p.lift`), since such a `p` is the parameter, not the
+///   test's local of the same name.
+///
+/// Text that does not parse is returned as it is (today's reading).
+fn cut_unread_parts(operands: &str, fields: &[String]) -> String {
+    let Some(ast::Expr::MacroExpr(invocation)) =
+        super::owner_value_sink::parse_expression(operands)
+    else {
+        return operands.to_string();
+    };
+    let Some(arguments) = invocation
+        .macro_call()
+        .and_then(|call| super::owner_value_sink::macro_arguments(&call))
+    else {
+        return operands.to_string();
+    };
+    arguments
+        .iter()
+        .map(|argument| blank_unread(argument, fields))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One compared operand with the parts [`cut_unread_parts`] names blanked.
+fn blank_unread(operand: &str, fields: &[String]) -> String {
+    let Some(parsed) = super::owner_value_sink::parse_expression(operand) else {
+        return operand.to_string();
+    };
+    let origin = parsed.syntax().text_range().start();
+    let mut ranges = Vec::new();
+    for node in parsed.syntax().descendants() {
+        if let Some(record) = ast::RecordExpr::cast(node.clone())
+            && let Some(list) = record.record_expr_field_list()
+            && let Some(base) = list.spread()
+        {
+            let named: BTreeSet<String> = list
+                .fields()
+                .filter_map(|field| field.field_name())
+                .map(|name| name.text().trim_start_matches("r#").to_string())
+                .collect();
+            if !fields.is_empty() && fields.iter().all(|field| named.contains(field)) {
+                ranges.push(base.syntax().text_range());
+            }
+        }
+        if let Some(closure) = ast::ClosureExpr::cast(node)
+            && let Some(params) = closure.param_list()
+        {
+            let names: BTreeSet<String> = pattern_names(params.syntax()).into_iter().collect();
+            ranges.push(params.syntax().text_range());
+            if let Some(body) = closure.body() {
+                ranges.extend(
+                    body.syntax()
+                        .descendants()
+                        .filter_map(ast::PathExpr::cast)
+                        .filter(|path| {
+                            root_local(&ast::Expr::PathExpr(path.clone()))
+                                .is_some_and(|name| names.contains(&name))
+                        })
+                        .map(|path| path.syntax().text_range()),
+                );
+            }
+        }
+    }
+    let mut text = operand.to_string();
+    for range in ranges {
+        let (Some(start), Some(end)) = (
+            range.start().checked_sub(origin),
+            range.end().checked_sub(origin),
+        ) else {
+            continue;
+        };
+        let (start, end) = (usize::from(start), usize::from(end));
+        if end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
+            text.replace_range(start..end, &" ".repeat(end - start));
+        }
+    }
+    text
 }
 
 /// The locals that may hold an owner call's value where `assertion_text`
