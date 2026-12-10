@@ -19,19 +19,25 @@ index 1111111..2222222 100644
      }
 ";
 
+const CONSTRUCTOR: &str = "    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Version {
+            major,
+            minor: patch,
+            patch,
+        }
+    }";
+
 fn lib(display: &str) -> String {
+    lib_with(CONSTRUCTOR, display)
+}
+
+fn lib_with(constructor: &str, display: &str) -> String {
     format!(
         "use std::fmt;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Version {{ pub major: u64, pub minor: u64, pub patch: u64 }}
 impl Version {{
-    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {{
-        Version {{
-            major,
-            minor: patch,
-            patch,
-        }}
-    }}
+{constructor}
 }}
 {display}
 "
@@ -50,6 +56,10 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(lib: &str, test: &str) -> Result<Self, String> {
+        Self::create_diff(lib, test, DIFF)
+    }
+
+    fn create_diff(lib: &str, test: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-display-field-pin-{}-{}",
@@ -68,11 +78,15 @@ impl TempRepo {
         )?;
         write("src/lib.rs", lib)?;
         write("tests/test_version.rs", test)?;
-        write("diff.patch", DIFF)?;
+        write("diff.patch", diff)?;
         Ok(Self { root })
     }
 
     fn field(&self) -> Result<Finding, String> {
+        self.field_at(8, "minor: patch")
+    }
+
+    fn field_at(&self, line: usize, needle: &str) -> Result<Finding, String> {
         let output = check_workspace(CheckInput {
             root: self.root.clone(),
             base: None,
@@ -84,8 +98,8 @@ impl TempRepo {
         })?;
         let mut fields = output.findings.into_iter().filter(|finding| {
             finding.probe.family == ProbeFamily::FieldConstruction
-                && finding.probe.location.line == 8
-                && finding.probe.expression.contains("minor: patch")
+                && finding.probe.location.line == line
+                && finding.probe.expression.contains(needle)
         });
         match (fields.next(), fields.next()) {
             (Some(finding), None) => Ok(finding),
@@ -232,5 +246,138 @@ fn display_credit_refuses_a_second_display_impl_of_the_type() -> Result<(), Stri
     );
     let finding = exposed(&twice, ISSUE_DISPLAY)?;
     assert_gap_survives(&finding, "ambiguous type name");
+    Ok(())
+}
+
+/// The rendering the expected string is compared with is the one the
+/// constructor builds: `new(1, 2, 3)` renders `1.2.3` before the diff and
+/// `1.3.3` after it.
+#[test]
+fn display_credit_requires_the_expected_string_to_equal_one_rendering() -> Result<(), String> {
+    for (label, body, credited) in [
+        ("before rendering", "\"1.2.3\"", true),
+        ("after rendering", "\"1.3.3\"", true),
+        ("neither rendering", "\"9.9.9\"", false),
+        ("empty", "\"\"", false),
+        ("a value matching neither version", "\"1.4.3\"", false),
+        ("a prefix of a rendering", "\"1.2\"", false),
+    ] {
+        let finding = exposed(
+            READS_MINOR,
+            &format!("assert_eq!(Version::new(1, 2, 3).to_string(), {body});"),
+        )?;
+        if credited {
+            assert_eq!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{label}: {finding:?}"
+            );
+        } else {
+            assert_gap_survives(&finding, label);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn display_credit_renders_escaped_braces_and_refuses_a_template_without_the_field()
+-> Result<(), String> {
+    let fmt = |template: &str, args: &str| {
+        format!(
+            "impl fmt::Display for Version {{\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n        write!(f, \"{template}\", {args})\n    }}\n}}"
+        )
+    };
+    let all = fmt("{{}}{}.{}.{}", "self.major, self.minor, self.patch");
+    let finding = exposed(
+        &all,
+        "assert_eq!(Version::new(1, 2, 3).to_string(), \"{}1.2.3\");",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // The placeholder text is not the rendering: the braces are literal.
+    let finding = exposed(
+        &all,
+        "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");",
+    )?;
+    assert_gap_survives(&finding, "escaped braces missing from the expected text");
+    let unprinted = fmt("{{}} {}.{}", "self.major, self.patch");
+    let finding = exposed(
+        &unprinted,
+        "assert_eq!(Version::new(1, 2, 3).to_string(), \"{} 1.3\");",
+    )?;
+    assert_gap_survives(&finding, "template without the changed field");
+    Ok(())
+}
+
+#[test]
+fn display_credit_refuses_a_printed_field_the_closed_reader_cannot_evaluate() -> Result<(), String>
+{
+    let constructor = "    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Version {
+            major,
+            minor: patch,
+            patch: scale(patch),
+        }
+    }";
+    let finding = TempRepo::create(
+        &format!(
+            "{}\nconst fn scale(n: u64) -> u64 {{ n }}\n",
+            lib_with(constructor, READS_MINOR)
+        ),
+        &test_file(ISSUE_DISPLAY),
+    )?
+    .field()?;
+    assert_gap_survives(&finding, "printed field set by a call");
+    Ok(())
+}
+
+#[test]
+fn display_credit_refuses_an_expected_panic_test() -> Result<(), String> {
+    let test = "use f1::Version;\n#[test]\n#[should_panic]\nfn t() {\n    assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n}\n";
+    let finding = TempRepo::create(&lib(READS_MINOR), test)?.field()?;
+    assert_gap_survives(&finding, "should_panic");
+    Ok(())
+}
+
+/// The diff also changes a `let` the field reads: the field is `2` on both
+/// versions, so no rendering differs, though the new `let` joined to the old
+/// field line would read `3`.
+#[test]
+fn display_credit_refuses_when_the_diff_changes_another_line_of_the_constructor()
+-> Result<(), String> {
+    const MULTI: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,8 +5,8 @@ impl Version {
+     pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+-        let k = 1;
++        let k = 2;
+         Version {
+             major,
+-            minor: k + 1,
++            minor: k,
+             patch,
+         }
+     }
+";
+    let constructor = "    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        let k = 2;
+        Version {
+            major,
+            minor: k,
+            patch,
+        }
+    }";
+    for expected in ["1.2.3", "1.3.3"] {
+        let finding = TempRepo::create_diff(
+            &lib_with(constructor, READS_MINOR),
+            &test_file(&format!(
+                "assert_eq!(Version::new(1, 2, 3).to_string(), \"{expected}\");"
+            )),
+            MULTI,
+        )?
+        .field_at(9, "minor: k")?;
+        assert_gap_survives(&finding, expected);
+    }
     Ok(())
 }

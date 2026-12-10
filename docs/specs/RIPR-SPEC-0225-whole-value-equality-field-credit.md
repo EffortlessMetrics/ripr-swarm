@@ -498,22 +498,32 @@ rejected alternative. Any can be reversed later without touching the rest.
     pins a changed integer field when all of these hold, and otherwise the
     gap stays: the owner is already admitted by this spec's whole-value
     gates (so `T` has derived `PartialEq`, one unwrapped struct-literal
-    tail); the expected operand is a plain string literal; the field is a
-    primitive integer whose two versions the closed owner subset evaluates
-    to different values for the call's literal arguments (a shorthand
-    initializer `minor,` reads as `minor: minor`); `T` has exactly one
-    `Display` impl, the standard one, uncfg-gated, in a parsed file, whose
-    `fmt` is only `write!(f, "<template>", ..)` with plain `{}` placeholders
-    and an argument spelled exactly `self.<field>` (or `&self.<field>`); `T`
-    is declared once, has no competing `to_string`, and `write!` is not
-    rebound. A `Display` that does not print the field, reads it
-    conditionally, through an expression or by delegation, a flagged or
-    `{:?}` placeholder, `assert_ne!`, `contains`, `starts_with`, a
-    `{:?}`/derived-`Debug` rendering, a value not built by the changed
-    owner and a call whose arguments make the two versions agree stay
-    `weakly_exposed`. Derived `Debug` is not credited (its output is not
-    modelled). The repo-wide seam audit has no second version, so it
-    credits nothing here.
+    tail); the diff changes the owner's one line and no other line of it
+    (the old constructor is then the new one with that line swapped back; an
+    earlier changed `let` would pair the new binding with the old field
+    line); `T` has exactly one `Display` impl, the standard one,
+    uncfg-gated, in a parsed file, whose `fmt` is only
+    `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
+    `}}` are literal braces), every argument spelled exactly `self.<field>`
+    (or `&self.<field>`) and every such field a primitive integer; `T` is
+    declared once, has no competing `to_string`, and `write!` is not
+    rebound. The text is then rendered exactly: every printed field is read
+    by the closed owner subset for the call's literal arguments on the old
+    and the new constructor (the changed field from the diff, the others
+    from their unchanged initializers, a shorthand `minor,` reading as
+    `minor: minor`), each value is printed in decimal into the template, and
+    the expected operand, a plain string literal, must equal exactly one of
+    the two renderings while the renderings differ (the convention of
+    `ClosedChange::pin_discriminates`: the old or the new value, either
+    direction). An expected text equal to neither rendering, an empty one,
+    a printed field the closed reader cannot evaluate, a `Display` that
+    does not print the field, reads it conditionally, through an expression
+    or by delegation, a flagged or `{:?}` placeholder, `assert_ne!`,
+    `contains`, `starts_with`, a `{:?}`/derived-`Debug` rendering, a value
+    not built by the changed owner, a test that expects a panic and a call
+    whose arguments make the two versions agree stay `weakly_exposed`.
+    Derived `Debug` is not credited (its output is not modelled). The
+    repo-wide seam audit has no second version, so it credits nothing here.
 
 ## Required Evidence
 
@@ -634,9 +644,13 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   controls pass an owner result directly or through a custom default.
 - Decision 12: `crates/ripr/tests/display_field_pin.rs` (the exact
   `to_string`, reversed, `format!("{}")` and `let`-bound renderings read
-  `exposed`; formatters that skip, condition, delegate, flag or compute the
-  field, weak assertion shapes, a `{:?}` rendering, agreeing arguments, a
-  literal-built value, another type and a second `Display` keep the gap).
+  `exposed`, and so do escaped-brace templates and the new-side rendering;
+  an expected text equal to neither rendering, a template without the field,
+  an unevaluable printed field, a `should_panic` test, a second changed line
+  in the constructor, formatters that skip, condition, delegate, flag or
+  compute the field, weak assertion shapes, a `{:?}` rendering, agreeing
+  arguments, a literal-built value, another type and a second `Display` keep
+  the gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
@@ -659,7 +673,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `an_expected_helper_or_default_base_reads_as_its_literal`.
 
 - `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 12's
-  formatter reading (`display_prints_field`), consumed by
+  formatter reading and exact rendering (`display_pin`, `DisplayPin::pins_rendering`), consumed by
   `establish_whole_value_field` and `admits_candidate` in `owner_pin.rs`.
 
 - `crates/ripr/src/analysis/classify/element_field_pin.rs`: decision 9

@@ -2,13 +2,16 @@
 //!
 //! `assert_eq!(Version::new(1, 2, 3).to_string(), "1.2.3")` observes the
 //! `minor` the constructor stores when `Display::fmt` writes `self.minor`
-//! through a `{}` placeholder, unconditionally. This module reads only the
+//! through a `{}` placeholder, unconditionally. This module reads the
 //! formatter side: whether the one `Display` impl of `type_name` is
 //! `fn fmt(&self, f) { write!(f, "<template>", .., self.field, ..) }` with
-//! plain `{}` placeholders and no other statement, for a field whose integer
-//! rendering names its value. Whether a test calls the constructor, and
-//! whether the two versions of the constructor give the field different
-//! values, are the pin's other gates.
+//! plain `{}` placeholders, every argument a primitive-integer field read by
+//! value, and no other statement. It then renders the template for the call's
+//! literal arguments on both versions of the constructor ([`DisplayPin`]): the
+//! pin credits only an expected string equal to exactly one of the two
+//! renderings, the convention of `ClosedChange::pin_discriminates`. Whether a
+//! test calls the constructor and whether the diff changes only the one line
+//! are the pin's other gates.
 //!
 //! Anything else fails closed: a second `fmt`, a conditional or delegated
 //! body, a field read through an expression or a method, a width, precision,
@@ -16,6 +19,8 @@
 //! library's, a rebound `write!`, a cfg-gated impl or a derived or
 //! hand-written `Debug` (a `{:?}` rendering is not read here).
 
+use super::super::owner_value::ClosedChange;
+use super::helper_arguments::string_contents;
 use super::{
     FunctionContainer, FunctionSummary, INTEGER_TYPES, RustIndex, declaring_file_rebinds,
     indexed_item_nesting, parse_clean_source_file, workspace_declares_trait,
@@ -28,16 +33,81 @@ use ra_ap_syntax::{
     ast::{self, HasArgList},
 };
 
-/// Whether `type_name`'s one `Display` impl prints `field`, an integer of
-/// declared type `field_ty`, unconditionally and by value.
-pub(super) fn display_prints_field(
+/// The two renderings of `type_name`'s `Display` for one call: the template
+/// and, for each `{}` placeholder in order, the closed reading of the field it
+/// prints on both versions of the constructor.
+#[derive(Clone, Debug)]
+pub(super) struct DisplayPin {
+    template: String,
+    values: Vec<ClosedChange>,
+}
+
+impl DisplayPin {
+    /// Whether `expected` (a string literal) equals exactly one of the two
+    /// renderings of the built value `call` (the lowered `name(1, 2, 3)`)
+    /// and the renderings differ: the assertion passes on one version of the
+    /// constructor and fails on the other. Every printed field must evaluate
+    /// for the call's literal arguments; `false` is "no evidence".
+    pub(super) fn pins_rendering(&self, name: &str, call: &str, expected: &str) -> bool {
+        let Some(expected) = string_contents(expected) else {
+            return false;
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for value in &self.values {
+            let Some((old, new)) = value.plain_values(name, call) else {
+                return false;
+            };
+            before.push(old);
+            after.push(new);
+        }
+        let (before, after) = (
+            render(&self.template, &before),
+            render(&self.template, &after),
+        );
+        before != after && (expected == before || expected == after)
+    }
+}
+
+/// `template` with each `{}` replaced by the next value's decimal and `{{` /
+/// `}}` read as braces. The template is one [`plain_placeholders`] accepted.
+fn render(template: &str, values: &[i128]) -> String {
+    let mut out = String::new();
+    let mut values = values.iter();
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match (ch, chars.peek().copied()) {
+            ('{', Some('{')) | ('}', Some('}')) => {
+                chars.next();
+                out.push(ch);
+            }
+            ('{', Some('}')) => {
+                chars.next();
+                if let Some(value) = values.next() {
+                    out.push_str(&value.to_string());
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// The renderer of `type_name`'s one standard `Display` impl, when it prints
+/// only integer fields, unconditionally and by value, including `field`, the
+/// changed one (read as `change`). `owner_body` is the constructor, whose
+/// unchanged initializers give the other printed fields; `field_type` is a
+/// field's declared type.
+pub(super) fn display_pin(
     type_name: &str,
     field: &str,
-    field_ty: &str,
+    change: &ClosedChange,
+    owner_body: &str,
+    owner_name: &str,
+    field_type: impl Fn(&str) -> Option<String>,
     index: &RustIndex,
-) -> bool {
-    if !INTEGER_TYPES.contains(&field_ty) || field.starts_with("r#") {
-        return false;
+) -> Option<DisplayPin> {
+    if field.starts_with("r#") {
+        return None;
     }
     let mut formatters = index.functions().iter().filter(|function| {
         function.name == "fmt"
@@ -45,12 +115,30 @@ pub(super) fn display_prints_field(
             && impl_self_type_name(&function.id.0).as_deref() == Some(type_name)
     });
     let (Some(fmt), None) = (formatters.next(), formatters.next()) else {
-        return false;
+        return None;
     };
-    fmt_is_standard_display(fmt, type_name, index)
+    if !(fmt_is_standard_display(fmt, type_name, index)
         && display_dispatch_is_unambiguous(index, fmt)
-        && !workspace_declares_trait(index, "Display")
-        && body_prints_field(&fmt.body, field)
+        && !workspace_declares_trait(index, "Display"))
+    {
+        return None;
+    }
+    let (template, printed) = body_template(&fmt.body)?;
+    if !printed.iter().any(|printed| printed == field) {
+        return None;
+    }
+    let values = printed
+        .iter()
+        .map(|printed| {
+            let ty = field_type(printed).filter(|ty| INTEGER_TYPES.contains(&ty.as_str()))?;
+            if printed == field {
+                Some(change.clone())
+            } else {
+                ClosedChange::read_unchanged_field(owner_body, owner_name, printed, &ty)
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(DisplayPin { template, values })
 }
 
 /// The impl is `impl Display for T` or `impl fmt::Display for T` of the
@@ -84,74 +172,70 @@ fn fmt_is_standard_display(fmt: &FunctionSummary, type_name: &str, index: &RustI
             .is_some_and(|nesting| !nesting.cfg_gated)
 }
 
-/// `fn fmt(&self, f: ..) -> .. { write!(f, "<template>", ..) }` whose one
-/// `{}` placeholder at the position of an argument spelled `self.<field>`
-/// (or `&self.<field>`) renders the field.
-fn body_prints_field(body: &str, field: &str) -> bool {
-    let Some(parse) = parse_clean_source_file(body) else {
-        return false;
-    };
-    let Some(function) = parse.tree().syntax().descendants().find_map(ast::Fn::cast) else {
-        return false;
-    };
-    let Some(block) = function.body() else {
-        return false;
-    };
-    let Some(list) = block.stmt_list() else {
-        return false;
-    };
+/// `fn fmt(&self, f: ..) -> .. { write!(f, "<template>", ..) }` whose `{}`
+/// placeholders each take an argument spelled `self.<field>` (or
+/// `&self.<field>`): the template's text and the fields in placeholder order.
+fn body_template(body: &str) -> Option<(String, Vec<String>)> {
+    let parse = parse_clean_source_file(body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let block = function.body()?;
+    let list = block.stmt_list()?;
     if list.statements().next().is_some() {
-        return false;
+        return None;
     }
     let Some(ast::Expr::MacroExpr(tail)) = list.tail_expr() else {
-        return false;
+        return None;
     };
-    let Some(call) = tail.macro_call() else {
-        return false;
-    };
+    let call = tail.macro_call()?;
     if call
         .path()
         .is_none_or(|path| path.syntax().text() != "write")
     {
-        return false;
+        return None;
     }
-    let Some(tokens) = call.token_tree() else {
-        return false;
-    };
+    let tokens = call.token_tree()?;
     let text = tokens.syntax().text().to_string();
-    let Some(inner) = text
+    let inner = text
         .trim()
         .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    else {
-        return false;
-    };
-    let Some(formatter) = function
+        .and_then(|rest| rest.strip_suffix(')'))?;
+    let formatter = function
         .param_list()
         .and_then(|params| params.params().next())
         .and_then(|param| param.pat())
-        .map(|pat| pat.syntax().text().to_string())
-    else {
-        return false;
-    };
-    let Some(arguments) = macro_arguments(inner) else {
-        return false;
-    };
+        .map(|pat| pat.syntax().text().to_string())?;
+    let arguments = macro_arguments(inner)?;
     let [first, template, values @ ..] = arguments.as_slice() else {
-        return false;
+        return None;
     };
-    let Some(placeholders) = plain_placeholders(template) else {
-        return false;
-    };
+    let placeholders = plain_placeholders(template)?;
     if first.trim() != formatter || placeholders != values.len() {
-        return false;
+        return None;
     }
-    let read = format!("self.{field}");
-    let mut named = values.iter().filter(|value| {
-        let value = value.trim();
-        value.strip_prefix('&').map_or(value, str::trim_start) == read
-    });
-    named.next().is_some()
+    let fields = values
+        .iter()
+        .map(|value| {
+            let value = value.trim();
+            let field = value
+                .strip_prefix('&')
+                .map_or(value, str::trim_start)
+                .strip_prefix("self.")?;
+            (is_plain_identifier(field)).then(|| field.to_string())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((template.trim().trim_matches('"').to_string(), fields))
+}
+
+fn is_plain_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The comma-separated arguments of a macro call, each as source text. A

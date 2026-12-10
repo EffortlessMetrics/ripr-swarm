@@ -664,17 +664,49 @@ impl ClosedChange {
         )
     }
 
-    /// #18826: whether both versions provably return different plain values
-    /// for `call` (the lowered `name(1, 2, 3)`), so a rendering of the changed
-    /// field that is injective in its value (an integer's `{}`) differs
-    /// between them. `false` is "no evidence", never "they agree".
-    pub(super) fn versions_differ(&self, name: &str, call: &str) -> bool {
-        let Some(arguments) = call_arguments(call, name) else {
-            return false;
+    /// #18826: the plain value the two versions return for `call` (the
+    /// lowered `name(1, 2, 3)`), as `(before, after)`. `None` is "no
+    /// evidence": an argument outside the subset or a value that is not a
+    /// plain integer.
+    pub(super) fn plain_values(&self, name: &str, call: &str) -> Option<(i128, i128)> {
+        let arguments = call_arguments(call, name)?;
+        match (self.before.run(&arguments)?, self.after.run(&arguments)?) {
+            (Outcome::Plain(before), Outcome::Plain(after)) => Some((before, after)),
+            _ => None,
+        }
+    }
+
+    /// #18826: an initializer the diff does not change, for a field another
+    /// field's rendering is read with: the one line of the owner's body after
+    /// its opening brace that initializes `field`, standing in for both
+    /// versions. Zero or several such lines (a wrapped signature that names the
+    /// parameter, a repeated initializer) leave it unread.
+    pub(super) fn read_unchanged_field(
+        definition: &str,
+        name: &str,
+        field: &str,
+        field_ty: &str,
+    ) -> Option<Self> {
+        let lines: Vec<&str> = definition.lines().collect();
+        let item = lines
+            .iter()
+            .position(|line| line.contains(&format!("fn {name}")))?;
+        let open = (item..lines.len()).find(|at| lines[*at].contains('{'))?;
+        let mut initializers = lines
+            .iter()
+            .enumerate()
+            .skip(open + 1)
+            .filter(|(_, line)| field_initializer(line, field, false).is_some());
+        let (Some((at, line)), None) = (initializers.next(), initializers.next()) else {
+            return None;
         };
-        matches!(
-            (self.after.run(&arguments), self.before.run(&arguments)),
-            (Some(Outcome::Plain(after)), Some(Outcome::Plain(before))) if after != before
+        Self::read_field(
+            definition,
+            name,
+            at,
+            line.trim().trim_end_matches(',').trim_end(),
+            field,
+            field_ty,
         )
     }
 

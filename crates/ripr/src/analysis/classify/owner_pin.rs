@@ -5485,10 +5485,17 @@ struct WholeValueField {
     /// diff, when both read as the closed integer subset. A pinned field value
     /// that neither computes for the call fails on both versions.
     closed: Option<Box<super::owner_value::ClosedChange>>,
-    /// #18826: the type's one `Display` impl prints this integer field
-    /// unconditionally (`display_field`), so an exact string rendering of the
-    /// built value observes it when the two versions give different values.
-    display: bool,
+    /// #18826: the type's one `Display` impl prints this integer field with
+    /// every other printed field integer too (`display_field`), so an exact
+    /// rendering of the built value observes the change when the expected
+    /// string equals exactly one version's rendering.
+    display: Option<Box<display_field::DisplayPin>>,
+    /// #18826: the diff changes no other line of the owner, so the old
+    /// constructor is the new one with the changed line swapped back and the
+    /// closed readings of both versions are of the real owners. Set by
+    /// [`OwnerReturnPin::confirm_display_sole_change`] from the diff; a pin
+    /// nothing confirmed does not credit a rendering.
+    display_sole_change: bool,
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5800,6 +5807,18 @@ impl OwnerReturnPin {
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
+    }
+
+    /// #18826: records whether the diff changes the probe's line and nothing
+    /// else inside the owner (`sole_change`, from `owner_sole_change`). The
+    /// rendering credit reads the old constructor as the new one with that
+    /// line swapped back; another changed line (an earlier `let`) would make
+    /// the closed readings of the two versions a mix of old and new.
+    pub(in crate::analysis) fn confirm_display_sole_change(mut self, sole_change: bool) -> Self {
+        if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
+            gate.display_sole_change = sole_change;
+        }
+        self
     }
 
     /// #14387: whether a guard-return pin's rebuilt old line is the diff's own
@@ -6335,13 +6354,32 @@ impl OwnerReturnPin {
                 )
                 .map(Box::new)
             });
-        // #18826: the wrapper-free value's `Display` prints the field; the
-        // closed reading of both versions is what proves the rendering differs.
-        let display = tail.wrapper.is_none()
-            && closed.is_some()
-            && field_ty.as_deref().is_some_and(|field_ty| {
-                display_field::display_prints_field(&type_name, field, field_ty, index)
-            });
+        // #18826: the wrapper-free value's `Display` prints the field; both
+        // versions' closed readings of every printed field render it.
+        let display = if tail.wrapper.is_none() {
+            closed.as_deref().and_then(|change| {
+                display_field::display_pin(
+                    &type_name,
+                    field,
+                    change,
+                    &owner.body,
+                    &owner.name,
+                    |printed| {
+                        derived_equality(&type_name, index).and_then(|(facts, _)| {
+                            facts
+                                .fields
+                                .iter()
+                                .find(|candidate| candidate.name.as_deref() == Some(printed))
+                                .map(|candidate| candidate.ty.clone())
+                        })
+                    },
+                    index,
+                )
+                .map(Box::new)
+            })
+        } else {
+            None
+        };
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6362,6 +6400,7 @@ impl OwnerReturnPin {
                 string_from_may_be_rebound: wrapper_may_be_rebound("String", index),
                 closed,
                 display,
+                display_sole_change: false,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -7168,7 +7207,7 @@ impl OwnerReturnPin {
                 // #18826: `owner(..).to_string()` / `format!("{}", owner(..))`
                 // against a string literal, for a field `Display` prints.
                 .or_else(|| {
-                    (matches!(&self.path, ReturnPathGate::WholeValueField(gate) if gate.display)
+                    (matches!(&self.path, ReturnPathGate::WholeValueField(gate) if gate.display.is_some())
                         && !self.awaited)
                         .then(|| {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
@@ -7705,17 +7744,22 @@ impl OwnerReturnPin {
             (path, _) => {
                 if display_pin.get() {
                     // #18826: the expected value is the rendering, not a
-                    // record; the two versions must render the field
-                    // differently for this call's literal arguments.
+                    // record; it must equal exactly one version's rendering
+                    // of this call, and the renderings must differ.
                     let ReturnPathGate::WholeValueField(gate) = path else {
                         return false;
                     };
-                    let (Some(closed), Some(call)) = (&gate.closed, derived_call.get()) else {
+                    let (Some(display), Some(call)) = (&gate.display, derived_call.get()) else {
                         return false;
                     };
                     if helper.is_some()
                         || substituted.is_some()
-                        || !closed.versions_differ(&self.name, self.closed_call_text(call))
+                        || !gate.display_sole_change
+                        || !display.pins_rendering(
+                            &self.name,
+                            self.closed_call_text(call),
+                            expected,
+                        )
                     {
                         return false;
                     }

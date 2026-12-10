@@ -1119,6 +1119,8 @@ impl ClassifiedProbeEvidence {
             // with only the changed line swapped back, which holds only when
             // the diff changes no other line of the owner.
             .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
+            // #18826: a Display rendering reads the same swapped-back owner.
+            .map(|pin| pin.confirm_display_sole_change(context.owner_sole_change.is_some()))
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.
                 let sole_change = context

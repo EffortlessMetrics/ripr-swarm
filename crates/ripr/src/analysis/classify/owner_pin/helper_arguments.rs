@@ -275,7 +275,7 @@ fn template_and_call(inner: &str) -> Option<(&str, &str)> {
 
 /// The decoded text of a plain `"..."` literal whose only escapes are `\"`
 /// and `\\`.
-fn string_contents(text: &str) -> Option<String> {
+pub(super) fn string_contents(text: &str) -> Option<String> {
     let inner = text.trim().strip_prefix('"')?.strip_suffix('"')?;
     let mut decoded = String::with_capacity(inner.len());
     let mut chars = inner.chars();
