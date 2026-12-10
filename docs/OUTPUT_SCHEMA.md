@@ -6584,8 +6584,9 @@ Field contract:
   - `category: "language_scope_unsupported"` in the same `limitations[]`
     (with `run_status: "limited_seam_evidence"`) names an unchanged Rust
     directory or file the repo walk could not read (permissions) and skipped
-    instead of aborting (#13624): it carries the same fields, with `scope:
-    "path"` (not `"pass_wide"`) and the skipped `path`.
+    instead of aborting (#13624). A portable name yields `scope: "path"` and
+    the skipped `path`. When the name cannot be represented, the limitation
+    has `scope: "pass_wide"` and omits `path`.
     Tests or owners in that path are not part of the evidence, so the run is
     never `complete`. An unreadable scan root is still an error. `repo-seams-*`
     has no limitation channel and still refuses.

@@ -862,7 +862,7 @@ fn render_pilot_summary_md_with_target(
     }
     if rust_excluded(context).is_some() {
         out.push_str("- Rust scan: not run (Rust is not enabled)\n");
-    } else if no_rust_source(context) {
+    } else if no_rust_source(context) && unreadable_skips(context) == 0 {
         out.push_str("- Rust scan: not run (no Rust code found)\n");
     } else if let Some(limit) = context.seam_limit {
         // #5371: name how the analyzed slice was chosen. The pilot budget
@@ -2298,6 +2298,11 @@ fn push_inventory_evidence_limitations(
                 };
                 format!("Rust path {path} could not be read and was skipped")
             }
+            None if limitation.kind
+                == crate::analysis_outcome::AnalysisLimitationKind::LanguageScopeUnsupported =>
+            {
+                "an unreadable Rust path was skipped and its name could not be included in this report".to_string()
+            }
             None => limitation.kind.plain_label().to_string(),
         };
         out.push_str(&terminal_safe(format!(
@@ -2588,6 +2593,9 @@ const NO_ANALYZED_LANGUAGE_COMMAND: &str =
     "No follow-up command applies: review changes in these languages with their own tests.";
 
 fn unanalyzed_only<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [(&'static str, usize)]> {
+    if unreadable_skips(context) > 0 {
+        return None;
+    }
     context
         .language_routes
         .and_then(PilotLanguageRoutes::unanalyzed_only)
@@ -2603,7 +2611,7 @@ fn unanalyzed_label(unanalyzed: &[(&'static str, usize)]) -> String {
 
 /// Routes that replace an empty Rust ranking's next step.
 fn required_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
-    if scope_is_incomplete(context) {
+    if scope_is_incomplete(context) || unreadable_skips(context) > 0 {
         return None;
     }
     context
@@ -2746,7 +2754,7 @@ fn ranked_top<'a>(
     top_actionable_seams(classified, max_seams, context.current_change)
 }
 
-const UNREADABLE_NEXT: &str = "Restore read access to the Rust path(s) named above, then rerun `ripr pilot`; no snapshot or outcome comparison applies until a gap is ranked.";
+const UNREADABLE_NEXT: &str = "Restore read access to the skipped workspace paths and rerun `ripr pilot`. A snapshot or outcome comparison needs a ranked gap.";
 
 const UNREADABLE_RANKING_WITHHELD: &str = "a Rust path could not be read and was skipped, so a gap here may be only a test hidden in the skipped path; no gap is ranked and no repair is offered. Restore read access, then rerun `ripr pilot`.";
 
