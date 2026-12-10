@@ -615,7 +615,9 @@ caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit
 `python_transitive_reach_unresolved` rather than `no_static_path`: a test may
 call the unfollowed caller. A chain followed to its end with no test on it
-stays `no_static_path`. Of the edges, a duplicate helper name, a
+stays `no_static_path`. The 64-caller bound takes callers in hop order and,
+within a hop, in file order, so a helper with more direct callers than that
+loses the tests of the rest. Of the edges, a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or
 string text make no edge, nor does a caller wrapped by any decorator
 (including one whose name cannot be read, or a call form such as

@@ -150,8 +150,8 @@ impl StaticLimitKind {
                  arm), not only that an error occurred."
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
-                "Call the changed method directly on an instance of its class in a test and \
-                 assert on the result."
+                "Call the changed function, or the changed method on an instance of its class, \
+                 directly in a test and assert on the result."
             }
             StaticLimitKind::RustAssertionContextUnresolved => {
                 "Add an ungated test that uses the standard assertion macro on the changed value, \

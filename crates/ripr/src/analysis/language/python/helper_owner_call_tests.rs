@@ -269,6 +269,81 @@ fn given_more_callers_than_the_walk_follows_then_the_nearest_are_kept_and_the_re
     Ok(())
 }
 
+fn wide_callers(count: usize) -> String {
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for index in 0..count {
+        source.push_str(&format!("\n\ndef c{index:03}(x):\n    return leaf(x)\n"));
+    }
+    source
+}
+
+#[test]
+fn given_exactly_as_many_callers_as_the_walk_follows_then_nothing_is_cut() -> Result<(), String> {
+    let count = related_tests::MAX_HELPER_CALLERS;
+    let source = wide_callers(count);
+    let last = count - 1;
+    let tests = format!(
+        "from src.version import c{last:03}\n\n\ndef test_last():\n    assert c{last:03}(1)\n"
+    );
+    assert_eq!(
+        helper_relations(&source, &tests, "leaf")?,
+        vec![format!("test_last via c{last:03} as helper_owner_call")]
+    );
+    // With every caller followed and no test on any, the edit is a gap.
+    let finding = chain_finding(&source, "def test_other():\n    assert 1 == 1\n")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_the_cap_reached_at_the_end_of_a_hop_then_a_caller_on_the_next_hop_is_cut()
+-> Result<(), String> {
+    let mut source = wide_callers(related_tests::MAX_HELPER_CALLERS);
+    source.push_str("\n\ndef top(x):\n    return c000(x)\n");
+    let tests = "from src.version import top\n\n\ndef test_top():\n    assert top(1)\n";
+    assert!(helper_relations(&source, tests, "leaf")?.is_empty());
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_duplicate_helper_name_past_the_bound_then_no_limit_is_named() -> Result<(), String> {
+    // The walk is not made for a name two definitions share, so no bound
+    // stopped it.
+    let mut source = caller_chain(related_tests::MAX_HELPER_CALLER_DEPTH + 1);
+    source.push_str("\n\ndef leaf(x):\n    return x > 1\n");
+    let owners = extract_owners(Path::new("src/version.py"), &source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "leaf")
+        .ok_or("fixture must parse owner `leaf`")?;
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    Ok(())
+}
+
+#[test]
+fn given_a_method_that_calls_a_deep_caller_then_a_test_of_the_method_is_reach_only()
+-> Result<(), String> {
+    let mut source = caller_chain(5);
+    source.push_str("\n\nclass Box:\n    def check(self, x):\n        return f5(x)\n");
+    let tests =
+        "from src.version import Box\n\n\ndef test_box():\n    assert Box().check(1) == True\n";
+    assert_eq!(
+        helper_relations(&source, tests, "leaf")?,
+        vec!["test_box via Box.check as helper_owner_call".to_string()]
+    );
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.related_tests[0].oracle, None);
+    Ok(())
+}
+
 #[test]
 fn given_a_test_that_calls_the_helper_directly_then_no_helper_relation_is_added()
 -> Result<(), String> {
