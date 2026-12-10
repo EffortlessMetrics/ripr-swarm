@@ -138,6 +138,9 @@ struct Line {
 
 impl Line {
     fn read(text: &str, source_type: SourceType) -> Option<Line> {
+        // JSX text keeps its spaces (`<b>a b</b>` renders them), so text
+        // outside the containers is compared as written, past the indent.
+        let text = text.trim();
         let masked = ts_mask_literals_and_comments_for_source_type(text, source_type);
         if masked.len() != text.len() {
             return None;
@@ -149,7 +152,7 @@ impl Line {
             match c {
                 '{' => {
                     if depth == 0 {
-                        outside.push(normalize(text.get(last..at)?));
+                        outside.push(text.get(last..at)?.to_string());
                         last = at + 1;
                     }
                     depth += 1;
@@ -167,7 +170,7 @@ impl Line {
         if depth != 0 {
             return None;
         }
-        outside.push(normalize(text.get(last..)?));
+        outside.push(text.get(last..)?.to_string());
         Some(Line {
             outside,
             containers,
@@ -472,8 +475,36 @@ fn element_prop_value(body: &str, masked: &str, start: usize, prop: &str) -> Opt
     }
 }
 
+/// An expression with the whitespace between its tokens removed. Text
+/// inside a string or template literal is kept as written: `'a b'` and
+/// `'ab'` are different values.
 fn normalize(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in text.chars() {
+        match quote {
+            Some(open) => {
+                out.push(c);
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == open {
+                    quote = None;
+                }
+            }
+            None => {
+                if matches!(c, '\'' | '"' | '`') {
+                    quote = Some(c);
+                }
+                if !c.is_whitespace() {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_plain_identifier(text: &str) -> bool {

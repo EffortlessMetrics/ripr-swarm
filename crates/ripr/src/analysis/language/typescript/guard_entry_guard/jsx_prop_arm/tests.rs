@@ -63,6 +63,42 @@ fn reads_the_changed_alternate_and_a_negated_condition() -> Result<(), &'static 
 }
 
 #[test]
+fn spaces_inside_a_literal_are_part_of_the_arm() {
+    // Both arms change: `'a b'` -> `'ab'` is a real edit to the falsy arm.
+    let owner = BTN.replace("'busy' : 'go'", "'busy' : 'ab'");
+    assert_eq!(
+        arm(
+            &owner,
+            "  <button>{loading ? 'busy' : 'ab'}</button>",
+            "  <button>{loading ? 'wait' : 'a b'}</button>",
+        ),
+        None,
+        "a space removed inside the other arm's string is an edit to that arm"
+    );
+    // Spaces between tokens are not an edit.
+    assert!(
+        arm(
+            BTN,
+            NEW,
+            "  <button>{ loading  ?  'wait'  :  'go' }</button>"
+        )
+        .is_some(),
+        "token spacing is not a second edit"
+    );
+    // JSX text keeps its spaces.
+    let text_owner = BTN.replace("<button>{", "<button>Go now{");
+    assert_eq!(
+        arm(
+            &text_owner,
+            "  <button>Go now{loading ? 'busy' : 'go'}</button>",
+            "  <button>Gonow{loading ? 'wait' : 'go'}</button>",
+        ),
+        None,
+        "a change to JSX text outside the ternary is another edit"
+    );
+}
+
+#[test]
 fn refuses_a_defaulted_renamed_or_reused_prop() {
     let defaulted = BTN.replace("({ loading }", "({ loading = true }");
     assert_eq!(
