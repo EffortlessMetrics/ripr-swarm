@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if column_index >= len(self.columns) - 1:","line":12}
       ],
       "evidence": ["owner: Table._get_padding_width", "owner_kind: method"],
-      "missing": ["No Python test references `_get_padding_width(`; add a pytest or unittest test that calls the changed owner."],
+      "missing": ["ripr found no Python test that references `_get_padding_width(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."],
       "assertion_texts": {
       },
       "activation": {

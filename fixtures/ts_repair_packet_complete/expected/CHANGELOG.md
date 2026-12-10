@@ -1012,11 +1012,13 @@ Updated:
 ## Pending — ts_repair_packet_complete (52)
 
 Reason:
-RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
 
 Command:
 `cargo xtask goldens bless ts_repair_packet_complete --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`
 - `expected/human-full.txt`
+- `expected/sarif.json`
