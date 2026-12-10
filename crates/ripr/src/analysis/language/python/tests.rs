@@ -7607,7 +7607,7 @@ fn pep758_except_clause_shapes() {
     ] {
         assert!(!super::pep758_except_clause(line), "{line}");
     }
-    let source = "try:\n    pass\nexcept A, B:\n    pass\n";
+    let source = "try:\n    pass\nexcept KeyError, OSError:\n    pass\n";
     let comma = source.find(',').unwrap_or_default();
     assert!(super::pep758_except_at_error(
         source,
