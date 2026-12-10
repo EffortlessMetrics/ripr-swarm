@@ -167,7 +167,9 @@ pub(crate) struct SeamCardFacts<'a> {
 /// Gather the live authorities for one classified seam and assemble its card.
 ///
 /// `base` is the diff base the caller was given (`ripr repair --base`), used
-/// for the witness pass; `None` resolves the repository's default base.
+/// for the witness pass; `None` resolves the repository's default base. A
+/// base that does not resolve binds no witness; it is never replaced by the
+/// default base.
 pub(crate) fn repair_card_for_entry(
     entry: &ClassifiedSeam,
     root: &Path,
@@ -953,15 +955,16 @@ fn witness_for_seam(
     let output = match checked {
         Ok((output, _, _)) => output,
         // #17670: the witness only enriches the card for a seam the caller
-        // already named; it is not the repair decision. With no base given
-        // and no default base in the repository (a `trunk` default branch
-        // without `origin/HEAD`), `ripr repair <seam>` had already started
-        // its attempt and then failed the whole command here. Bind no
-        // witness instead; every other analysis failure still fails closed.
+        // already named; it is not the repair decision. When the comparison
+        // base does not resolve (no default base in the repository, such as
+        // a `trunk` branch without `origin/HEAD`, or a `ripr repair --base`
+        // whose ref the selection already warned about), bind no witness.
+        // An explicit base is never swapped for the default one, so the card
+        // never shows evidence from a comparison the caller did not ask for.
+        // Every other analysis failure still fails closed.
         Err(error)
-            if base.is_none()
-                && error.check_failure_kind()
-                    == Some(crate::core_error::CheckFailureKind::BaseUnresolvable) =>
+            if error.check_failure_kind()
+                == Some(crate::core_error::CheckFailureKind::BaseUnresolvable) =>
         {
             return Ok(SeamWitnessBinding::default());
         }

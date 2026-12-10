@@ -604,6 +604,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             &existing,
             options.json,
             unscoped.as_ref(),
+            options.base.as_deref(),
         );
     }
     // The start's stdout is held until the handoff card renders too: a
@@ -646,15 +647,9 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             root: options.root.clone(),
             root_explicit: true,
             seam_id: seam_id.clone(),
-            // The card's witness reads the same diff the selection read. When
-            // the selection fell back to the unscoped list because `--base`
-            // did not resolve, the card falls back too instead of failing on
-            // that base after the attempt started (#17670).
-            base: if unscoped.is_some() {
-                None
-            } else {
-                options.base.clone()
-            },
+            // The card's witness compares against the same base the selection
+            // was asked for (#17670); an unresolvable base binds no witness.
+            base: options.base.clone(),
             json: false,
         },
         &before_stdout,
@@ -718,6 +713,7 @@ fn resume_awaiting_attempt(
     existing: &crate::app::task_first::ReusableAttempt,
     json: bool,
     unscoped: Option<&UnscopedSelection>,
+    base: Option<&str>,
 ) -> Result<(), CommandError> {
     if json {
         // The existing attempt's typed status document, from the same
@@ -746,7 +742,9 @@ fn resume_awaiting_attempt(
         root: root.to_path_buf(),
         root_explicit: true,
         seam_id: seam_id.to_string(),
-        base: None,
+        // The retry's card compares against the base this retry was given,
+        // the same comparison a first start with that base uses.
+        base: base.map(str::to_owned),
         json: false,
     })
     .map_err(|error| {
