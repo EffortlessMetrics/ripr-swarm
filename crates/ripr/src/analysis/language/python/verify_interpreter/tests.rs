@@ -482,6 +482,19 @@ const DJANGO_17837_CASES: &[DjangoCase] = {
             ],
             false,
         ),
+        // `os.putenv` leaves `os.environ`, which Django reads, unchanged.
+        (
+            "unittest-putenv",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nos.putenv(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
         // A dict key outside `environ.update(` writes nothing.
         (
             "unittest-plain-dict-key",

@@ -153,11 +153,13 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
 /// write (#17837):
 ///
 /// - `environ["KEY"] = ...` (an `os.environ` subscript assignment);
-/// - `environ.setdefault("KEY", ...)` or `putenv("KEY", ...)`;
+/// - `environ.setdefault("KEY", ...)`;
 /// - `"KEY": ...` in the dict literal passed straight to `environ.update(`.
 ///
 /// A read (`environ["KEY"]`, `environ.get("KEY")`, `getenv("KEY")`,
-/// `"KEY" in environ`) or any other position is not a write. Aliased
+/// `"KEY" in environ`) or any other position is not a write. Neither is
+/// `os.putenv("KEY", ...)`: it changes the process environment without
+/// updating `os.environ`, which is what Django reads. Aliased
 /// receivers (`env = os.environ`) are not followed, so they keep the lower
 /// confidence.
 fn writes_environ_key(tokens: &[Tok], at: usize) -> bool {
@@ -182,12 +184,8 @@ fn writes_environ_key(tokens: &[Tok], at: usize) -> bool {
             )
             && name_is(lpar.and_then(|index| index.checked_sub(3)), "environ")
     };
-    // environ.setdefault("KEY", value) / putenv("KEY", value)
-    if matches!(after(1), Some(Tok::Comma))
-        && (receiver_method(before(1), "setdefault")
-            || (matches!(before(1).map(|index| &tokens[index]), Some(Tok::Lpar))
-                && name_is(before(2), "putenv")))
-    {
+    // environ.setdefault("KEY", value)
+    if matches!(after(1), Some(Tok::Comma)) && receiver_method(before(1), "setdefault") {
         return true;
     }
     // environ.update({"KEY": value, ...}): the innermost open bracket is the

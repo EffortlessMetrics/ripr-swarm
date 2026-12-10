@@ -301,10 +301,12 @@ Test discovery:
   settings when its code writes the string literal
   `"DJANGO_SETTINGS_MODULE"` into the environment
   (`os.environ["DJANGO_SETTINGS_MODULE"] = ...`,
-  `os.environ.setdefault(...)`, `os.putenv(...)` or a key of the dict
-  passed to `os.environ.update(...)`) or calls `settings.configure(`; a
-  read (`os.environ[...]`, `.get(...)`, `os.getenv(...)`, `in os.environ`),
-  a message or an aliased environment receiver does not (#17837). For
+  `os.environ.setdefault(...)` or a key of the dict passed to
+  `os.environ.update(...)`) or calls `settings.configure(`; a read
+  (`os.environ[...]`, `.get(...)`, `os.getenv(...)`, `in os.environ`), a
+  message, an aliased environment receiver, or `os.putenv(...)` (which
+  leaves `os.environ`, the mapping Django reads, unchanged) does not
+  (#17837). For
   `python -m unittest`, established means the test module and the package
   `__init__.py` files between the project directory and the test both name
   the settings and call `django.setup()`: setting the variable alone does
