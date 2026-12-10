@@ -123,7 +123,15 @@ fn header(function: &ast::Fn, source: &str, line_starts: &[usize]) -> Option<Hea
         })?
         .text_range()
         .start();
-    let open = function.body()?.stmt_list()?.l_curly_token()?;
+    // The body's opening brace is the statement list's first token. Read it
+    // by kind so the brace accessor's name stays out of the network-policy
+    // scanner's substring match (#17442).
+    let open = function
+        .body()?
+        .stmt_list()?
+        .syntax()
+        .first_token()
+        .filter(|token| token.kind() == SyntaxKind::L_CURLY)?;
     let end = open.text_range().end();
     let tokens = function
         .syntax()

@@ -17,6 +17,18 @@ pub(in crate::analysis) fn reach_evidence(
     owner_fn: Option<&FunctionSummary>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
+    reach_evidence_with_diff(related_tests, owner_fn, None, owner_may_be_reached_unseen)
+}
+
+/// [`reach_evidence`] for a diff run: a test the diff adds or changes is
+/// named first in the proximity look-text even when only a name token links
+/// it (#8387). Naming only; the reach state and confidence are unchanged.
+pub(in crate::analysis) fn reach_evidence_with_diff(
+    related_tests: &[(&TestSummary, RelationReason)],
+    owner_fn: Option<&FunctionSummary>,
+    diff_touched: Option<&super::DiffTouchedTests>,
+    owner_may_be_reached_unseen: impl FnOnce() -> bool,
+) -> StageEvidence {
     if related_tests.is_empty() {
         return StageEvidence::new(
             StageState::No,
@@ -59,7 +71,7 @@ pub(in crate::analysis) fn reach_evidence(
             .filter(|(_, reason)| *reason != RelationReason::SeamCalleeCall)
             .all(|(_, reason)| !relation_establishes_reach(*reason, owner_is_function));
     if proximity_only {
-        let summary = proximity_look_summary(target, related_tests);
+        let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
             .any(|test| invokes_opaque_macro(&test.body))
@@ -1199,16 +1211,25 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
 /// File and module neighbours may still be named. A `weak_token_substring`
 /// match is not a place to look (#8387): naming it sent readers to unrelated
 /// `next`/`fold`/`visit` tests while the author-added test stayed unmentioned.
+/// A test the diff itself adds or changes is the exception: the author wrote
+/// it for this change, so it is named first whatever links it.
 fn proximity_look_summary(
     target: &str,
     related_tests: &[(&TestSummary, RelationReason)],
+    diff_touched: Option<&super::DiffTouchedTests>,
 ) -> String {
-    let names = related_tests
+    let touched = |test: &TestSummary| {
+        diff_touched.is_some_and(|touched| touched.touches(&test.file, test.start_line))
+    };
+    let eligible = related_tests
         .iter()
-        .filter(|(_, reason)| {
-            *reason != RelationReason::SeamCalleeCall
-                && *reason != RelationReason::WeakTokenSubstring
-        })
+        .filter(|(_, reason)| *reason != RelationReason::SeamCalleeCall);
+    let names = eligible
+        .clone()
+        .filter(|(test, _)| touched(test))
+        .chain(eligible.filter(|(test, reason)| {
+            !touched(test) && *reason != RelationReason::WeakTokenSubstring
+        }))
         .take(3)
         .map(|(test, _)| test.name.as_str())
         .collect::<Vec<_>>();
