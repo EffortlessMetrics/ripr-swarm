@@ -1,0 +1,9 @@
+diff --git a/src/pkg/manager.py b/src/pkg/manager.py
+--- a/src/pkg/manager.py
++++ b/src/pkg/manager.py
+@@ -4,4 +4,4 @@ class Manager:
+         self.blocked = []
+ 
+     def is_blocked(self, n):
+-        return len(self.blocked) >= n
++        return len(self.blocked) > n
