@@ -228,8 +228,8 @@ separate supply-chain boundary.
   Defaults to `true`.
 - `ripr.seamDiagnostics`: publish repository seam diagnostics in addition to
   diff-derived findings. Defaults to `true`. Takes effect only with
-  `ripr.diagnosticProfile` set to `full`, and runs on `ripr: Refresh Full
-  Analysis` rather than on open or save (#17338).
+  `ripr.diagnosticProfile` set to `full`, and runs on
+  `ripr: Refresh Full Analysis` rather than on open or save (#17338).
 - `ripr.diagnosticProfile`: `actionable` (default) publishes only
   producer-backed bounded routes; `full` keeps audit and debug visibility.
 - `ripr.gitTimeoutMs`: deadline for each git invocation in the server's refresh
