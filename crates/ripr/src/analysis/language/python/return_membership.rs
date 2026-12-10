@@ -2,13 +2,14 @@
 //! This evidence only withholds a repair. Membership alone cannot prove that
 //! the selected container distinguishes the two revisions.
 
-use super::admission::dotted_name;
+use super::admission::{dotted_name, mentions_word};
 use super::imported_call_operator::same_expression;
 use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
 use super::source_utils::{normalized_path, test_body};
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, parse};
 
 pub(super) fn key_membership_test(
@@ -170,15 +171,49 @@ fn independent_collection(
     test: &PythonTest,
 ) -> bool {
     let value = if let Expr::Name(local) = collection {
-        let Some(initializer) = before.iter().rev().find_map(|statement| {
-            let Stmt::Assign(assign) = statement else {
-                return None;
-            };
-            matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id == local.id)
-                .then_some(assign.value.as_ref())
-        }) else {
+        let Some((index, initializer)) = before.iter().enumerate().rev().find_map(
+            |(index, statement)| {
+                let Stmt::Assign(assign) = statement else {
+                    return None;
+                };
+                matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id == local.id)
+                    .then_some((index, assign.value.as_ref()))
+            },
+        ) else {
             return false;
         };
+        // The initializer only says what the container holds at the
+        // assertion if nothing in between can reach it: `cache.clear()`,
+        // `del cache[k]`, an alias or a helper call may empty it, and an
+        // empty container makes `not in` pass for both revisions. Any later
+        // mention of the name, even in a string, withdraws the read. Another
+        // membership check on the container only reads it.
+        let text = |range: TextRange| {
+            test.body_text
+                .get(usize::from(range.start())..usize::from(range.end()))
+        };
+        let reaches = |statement: &Stmt| {
+            let Some(whole) = text(statement.range()) else {
+                return true;
+            };
+            if !mentions_word(whole, local.id.as_str()) {
+                return false;
+            }
+            // Outside the container operand itself, the check must not name it.
+            let Some((_, Expr::Name(container), _)) = membership_operands(statement, test) else {
+                return true;
+            };
+            container.id != local.id
+                || [
+                    TextRange::new(statement.range().start(), container.range.start()),
+                    TextRange::new(container.range.end(), statement.range().end()),
+                ]
+                .into_iter()
+                .any(|rest| text(rest).is_none_or(|rest| mentions_word(rest, local.id.as_str())))
+        };
+        if before[index + 1..].iter().any(reaches) {
+            return false;
+        }
         initializer
     } else {
         collection
@@ -269,5 +304,5 @@ fn contrasting_number_keys(left: &Expr, right: &Expr) -> bool {
     integer
         .to_string()
         .parse::<i32>()
-        .is_ok_and(|i| f64::from(i) == float)
+        .is_ok_and(|i| f64::from(i).total_cmp(&float).is_eq())
 }

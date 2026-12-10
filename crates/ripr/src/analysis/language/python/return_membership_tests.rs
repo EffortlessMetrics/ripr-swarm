@@ -154,3 +154,56 @@ fn an_opaque_project_cache_needs_the_contrasting_key_checks() -> Result<(), Stri
     assert!(finding.missing.iter().all(|s| !s.contains("assertIn(")));
     Ok(())
 }
+
+#[test]
+fn a_reach_into_the_container_after_its_initializer_keeps_the_repair() -> Result<(), String> {
+    // An emptied container makes `not in` pass for both revisions, so the
+    // initializer no longer says what the assertion reads (review on #18548).
+    let check = "self.assertNotIn(pkg.keys.typedkey(1.0), cache)";
+    for between in [
+        "cache.clear()",
+        "del cache[pkg.keys.typedkey(1)]",
+        "alias = cache",
+        "reset(cache)",
+        "print('cache')",
+        "self.assertIn(pkg.keys.typedkey(1), cache, cache.clear())",
+    ] {
+        let test = unittest(&format!("{between}\n        {check}"));
+        let finding = classify_key(AFTER, &test)?;
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|s| !s.starts_with("uncredited_key_membership: ")),
+            "{test}"
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s.starts_with("suggested_test_file: ")),
+            "{test}"
+        );
+    }
+    let pytest = "from pkg.keys import typedkey as key\n\ndef test_cache():\n    cache = {key(1): 0}\n    cache.clear()\n    assert key(1.0) not in cache\n";
+    let cleared = classify_key(AFTER, pytest)?;
+    assert!(
+        cleared
+            .evidence
+            .iter()
+            .all(|s| !s.starts_with("uncredited_key_membership: "))
+    );
+    // A statement that does not name the container, or another membership
+    // check that only reads it, leaves the read intact.
+    for between in ["caches = 1", "self.assertIn(pkg.keys.typedkey(1), cache)"] {
+        let test = unittest(&format!("{between}\n        {check}"));
+        let kept = classify_key(AFTER, &test)?;
+        assert!(
+            kept.evidence
+                .iter()
+                .any(|s| s.starts_with("uncredited_key_membership: ")),
+            "{test}"
+        );
+    }
+    Ok(())
+}
