@@ -307,9 +307,9 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
         let mut definitions = index.functions().iter().filter(|function| {
             function.name == callee && matches!(function.impl_context, FunctionImplContext::Free)
         });
-        definitions.next().is_some_and(|first| {
-            calls_owner(first) && definitions.all(|function| calls_owner(function))
-        })
+        definitions
+            .next()
+            .is_some_and(|first| calls_owner(first) && definitions.all(&calls_owner))
     };
     let owner_call = |call: &ast::CallExpr, position: usize| {
         let Some(ast::Expr::PathExpr(path)) = call.expr() else {
