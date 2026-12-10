@@ -1,0 +1,2 @@
+crates/ripr/tests/python_installed_package_cross_project.rs|Command::new|1|cli-tests|#17534: runs the built ripr binary (`check --diff`) against an isolated temp workspace to prove a sibling project's test of an installed flat-layout package name is credited and a same-named module of another project is not related. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_installed_package_cross_project.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
