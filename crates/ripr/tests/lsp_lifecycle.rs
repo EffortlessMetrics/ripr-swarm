@@ -12,7 +12,8 @@
 //! 5. `shutdown` returns a `null` result and transitions state;
 //! 6. requests after `shutdown` fail `-32600` (InvalidRequest per LSP);
 //! 7. the `exit` notification terminates the process;
-//! 8. stdin EOF / malformed frames do not hang the server;
+//! 8. stdin EOF / malformed frames do not hang the server, and a refused
+//!    well-framed body is answered without ending the session (#14219);
 //! 9. transport/typed-payload bounds stay bounded under adversarial input
 //!    (issue #2034);
 //! 10. `ripr.collectContext` / `ripr.collectEvidenceContext` with a missing
@@ -1054,6 +1055,70 @@ fn malformed_frame_yields_parse_error_then_the_server_exits() -> Result<(), Stri
     ))
 }
 
+/// #14219: one well-framed body the codec refuses gets the codec's own
+/// null-id error, and the session keeps serving the frames behind it: a
+/// request is answered and `shutdown` then `exit` still exits 0. Unlike a
+/// header violation (above), the frame boundary is intact, so there is a
+/// next frame to recover at.
+fn refused_body_is_answered_and_the_session_keeps_serving(
+    body: &[u8],
+    code: i64,
+    case: &str,
+) -> Result<(), String> {
+    let mut session = LspSession::spawn()?;
+    handshake(&mut session)?;
+    session.send_frame(body)?;
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let reply = loop {
+        let message = session.await_message(deadline, case)?;
+        if message.get("error").is_some() {
+            break message;
+        }
+    };
+    if !reply.get("id").is_some_and(serde_json::Value::is_null) {
+        return Err(format!(
+            "{case}: the reply must carry a null id, got: {reply}"
+        ));
+    }
+    if reply
+        .pointer("/error/code")
+        .and_then(serde_json::Value::as_i64)
+        != Some(code)
+    {
+        return Err(format!("{case}: expected error {code}, got: {reply}"));
+    }
+    let hover = session.request("textDocument/hover", hover_params())?;
+    expect_result(&hover, &format!("hover after {case}"))?;
+    shutdown_exit_and_wait(&mut session)
+}
+
+#[test]
+fn lone_surrogate_did_open_is_answered_and_the_session_keeps_serving() -> Result<(), String> {
+    // `JSON.stringify` writes an unpaired surrogate in a JavaScript string
+    // as this escape; serde_json refuses it, so before #14219 the whole
+    // session ended and an editor reopening the buffer looped on restarts.
+    refused_body_is_answered_and_the_session_keeps_serving(
+        br#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///ripr-lsp-lifecycle/lone.rs","languageId":"rust","version":1,"text":"fn f() {} // \ud800"}}}"#,
+        PARSE_ERROR,
+        "lone-surrogate didOpen",
+    )
+}
+
+#[test]
+fn invalid_request_body_is_answered_and_the_session_keeps_serving() -> Result<(), String> {
+    refused_body_is_answered_and_the_session_keeps_serving(
+        br#"{"jsonrpc":"2.0","id":3,"method":7}"#,
+        INVALID_REQUEST,
+        "request with a numeric method",
+    )?;
+    refused_body_is_answered_and_the_session_keeps_serving(
+        b"42",
+        INVALID_REQUEST,
+        "bare JSON number",
+    )?;
+    refused_body_is_answered_and_the_session_keeps_serving(b"{nope", PARSE_ERROR, "non-JSON body")
+}
+
 // ── `InitializeParams.processId` (documented limitation) ──
 
 #[test]
@@ -1214,13 +1279,8 @@ fn deeply_nested_json_is_rejected_bounded() -> Result<(), String> {
     if rendered.contains("[[[[") {
         return Err("deeply nested JSON: rejection must not echo the payload".to_string());
     }
-    let status = session.wait_exit(EXIT_TIMEOUT)?;
-    if status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "deeply nested JSON: expected exit code 0 after rejection, got: {status}"
-    ))
+    // The frame boundary is intact, so the session keeps serving (#14219).
+    shutdown_exit_and_wait(&mut session)
 }
 
 #[test]
