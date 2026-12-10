@@ -12095,6 +12095,21 @@ fn projected_standard_roots_shadowed(index: &RustIndex) -> bool {
 
 fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &RustIndex) -> bool {
     let names_constructor = |name: String| name.strip_prefix("r#").unwrap_or(&name) == constructor;
+    // A local glob carries its target module's imports, so a prelude derive
+    // is admitted under one only when no indexed file can rebind a derive
+    // name. Computed once, and only when such a derive is met.
+    let workspace_rebinds_derive = std::cell::OnceCell::new();
+    let derive_rebound_somewhere = || {
+        *workspace_rebinds_derive.get_or_init(|| {
+            index.files().iter().any(|(_, facts)| {
+                parse_clean_source_file(&facts.source).is_none_or(|parsed| {
+                    crate::analysis::facts::inert_attribute::source_rebinds_builtin_derive(
+                        &parsed.tree(),
+                    )
+                })
+            })
+        })
+    };
     index.files().iter().any(|(file, facts)| {
         #[cfg(test)]
         PROJECTED_WORKSPACE_FILE_VISITS.with(|count| count.set(count.get() + 1));
@@ -12136,7 +12151,7 @@ fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &R
             // derives the file cannot rebind (#18073); expansion is not
             // type-identity evidence.
             ast::Attr::cast(node.clone()).is_some_and(|attr| {
-                !attribute_cannot_bind(&attr, &parsed.tree())
+                !attribute_cannot_bind(&attr, &parsed.tree(), &derive_rebound_somewhere)
             }) ||
             // Arbitrary expansion can introduce a constructor binding that
             // the parsed item index never saw. The two observation macros
@@ -12171,9 +12186,14 @@ fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &R
 
 /// Whether an attribute is known to introduce no binding: `#[test]`, a
 /// plain `cfg`, an inert built-in or a prelude derive the file cannot rebind.
-fn attribute_cannot_bind(attr: &ast::Attr, file: &ast::SourceFile) -> bool {
+fn attribute_cannot_bind(
+    attr: &ast::Attr,
+    file: &ast::SourceFile,
+    derive_rebound_somewhere: &dyn Fn() -> bool,
+) -> bool {
     use crate::analysis::facts::inert_attribute::{
-        attribute_is_inert_builtin, builtin_derive_only, source_rebinds_builtin_derive,
+        attribute_is_inert_builtin, builtin_derive_only, source_has_local_module_glob,
+        source_rebinds_builtin_derive,
     };
     let text = attr.syntax().text().to_string();
     collapse_whitespace(&text) == "#[test]"
@@ -12183,7 +12203,9 @@ fn attribute_cannot_bind(attr: &ast::Attr, file: &ast::SourceFile) -> bool {
             .and_then(|meta| meta.simple_name())
             .is_some_and(|name| name == "cfg")
         || attribute_is_inert_builtin(attr)
-        || (builtin_derive_only(attr) && !source_rebinds_builtin_derive(file))
+        || (builtin_derive_only(attr)
+            && !source_rebinds_builtin_derive(file)
+            && !(source_has_local_module_glob(file) && derive_rebound_somewhere()))
 }
 
 /// RIPR-SPEC-0225 rule 4: whether a field type compares by value: a

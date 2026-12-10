@@ -68,3 +68,14 @@ fn imports_that_could_rename_a_derive_are_detected() {
         "use super::{inner::*};"
     )));
 }
+
+#[test]
+fn local_module_globs_are_found_for_the_workspace_check() {
+    let parse = |source: &str| SourceFile::parse(source, Edition::Edition2024).tree();
+    assert!(source_has_local_module_glob(&parse("use super::*;")));
+    assert!(source_has_local_module_glob(&parse(
+        "mod tests { use crate::*; }"
+    )));
+    assert!(!source_has_local_module_glob(&parse("use other::*;")));
+    assert!(!source_has_local_module_glob(&parse("use super::Bag;")));
+}

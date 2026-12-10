@@ -61,7 +61,10 @@ fn workspace_collection_memo_preserves_refusals_and_constructor_keys() {
         ("#[allow(dead_code)] pub struct Bag;", (false, false)),
         // A non-prelude derive, or one the file can rebind, still refuses.
         ("#[derive(serde::Serialize)] pub struct Bag;", (false, true)),
-        ("use other::Clone;\n#[derive(Clone)] pub struct Bag;", (false, true)),
+        (
+            "use other::Clone;\n#[derive(Clone)] pub struct Bag;",
+            (false, true),
+        ),
         ("unknown!();", (false, true)),
         ("pub struct Bag {", (false, true)),
     ] {
@@ -89,6 +92,42 @@ fn workspace_collection_memo_preserves_refusals_and_constructor_keys() {
         &index,
         ProjectedCollectionWorkspaceKey::Constructor(TESTS.into(), "Other".into()),
         || projected_constructor_shadowed("Other", Path::new(TESTS), &index),
+    ));
+}
+
+/// #18221 review: a child module's `use super::*;` imports its parent's
+/// private `use` bindings, so a parent `use derive_more::Debug;` makes the
+/// child's `#[derive(Debug)]` a user macro that the child file alone cannot
+/// show. Without the parent import the prelude derive stays admitted.
+#[test]
+fn prelude_derive_under_a_local_glob_reads_the_workspace_imports() {
+    let child = "use super::*;\n#[derive(Debug)] pub struct Other;";
+    let admitted = index(&[(LIB, "mod helpers;\npub struct Bag;"), (HELPERS, child)]);
+    assert!(!projected_constructor_shadowed(
+        "Bag",
+        Path::new(LIB),
+        &admitted
+    ));
+    let rebound = index(&[
+        (
+            LIB,
+            "use derive_more::Debug;\nmod helpers;\npub struct Bag;",
+        ),
+        (HELPERS, child),
+    ]);
+    assert!(projected_constructor_shadowed(
+        "Bag",
+        Path::new(LIB),
+        &rebound
+    ));
+    let external_glob = index(&[
+        (LIB, "use derive_more::*;\nmod helpers;\npub struct Bag;"),
+        (HELPERS, child),
+    ]);
+    assert!(projected_constructor_shadowed(
+        "Bag",
+        Path::new(LIB),
+        &external_glob
     ));
 }
 

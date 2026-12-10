@@ -146,7 +146,10 @@ fn owner_references_are_unknown_when_hidden_uses_are_possible() {
     let admitted = "use super::*;\n#[cfg(test)]\nmod m { #[test] fn t() { mean(); } }";
     assert_eq!(owner_reference_count(admitted, "mean"), Some(1));
     // Built-ins that expand to nothing neither add nor hide a reference (#18073).
-    assert_eq!(owner_reference_count("#[inline]\nfn mean() {}", "mean"), Some(1));
+    assert_eq!(
+        owner_reference_count("#[inline]\nfn mean() {}", "mean"),
+        Some(1)
+    );
 }
 
 #[test]

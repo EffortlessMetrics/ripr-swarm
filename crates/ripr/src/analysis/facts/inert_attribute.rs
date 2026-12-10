@@ -90,8 +90,21 @@ pub(crate) fn source_rebinds_builtin_derive(file: &ast::SourceFile) -> bool {
     })
 }
 
+/// Whether the parsed file holds a workspace-local glob (`use super::*;` and
+/// the like). Such a glob also imports the target module's private `use`
+/// bindings, and glob names shadow the std prelude, so a derive name another
+/// workspace file imports can reach this file through it. The caller decides
+/// that across the workspace; this file alone cannot.
+pub(crate) fn source_has_local_module_glob(file: &ast::SourceFile) -> bool {
+    file.syntax()
+        .descendants()
+        .filter(|node| ast::Use::can_cast(node.kind()))
+        .any(|node| local_module_glob(&node.text().to_string()))
+}
+
 /// `use super::*;`, `use self::*;`, `use crate::*;` and chains of those reach
-/// only workspace modules, whose own imports this scan also reads.
+/// only workspace modules. They are not rebinds by themselves, but they carry
+/// whatever those modules import ([`source_has_local_module_glob`]).
 fn local_module_glob(text: &str) -> bool {
     let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
     let Some(path) = compact
