@@ -14,6 +14,19 @@ use std::path::Path;
 /// reaches the seam from another crate is not a target.
 pub(super) const NO_REPAIR_TARGET_FOCUSED_TEST: &str = "none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here";
 
+/// #17340: the first piece of evidence the seam's repair route still lacks, in
+/// plain words, when that, not test placement, is why no test can be shaped.
+/// Pilot used to print only the generic placement example ("the only tests
+/// are inline `#[cfg(test)]` ...") even on a crate whose `tests/` directory
+/// holds a direct caller. `None` leaves that generic placement text.
+pub(super) fn missing_route_evidence(entry: &ClassifiedSeam) -> Option<String> {
+    crate::analysis::repair_route::repair_packet_eligibility(entry)
+        .readiness
+        .missing_evidence
+        .first()
+        .map(|evidence| crate::analysis::repair_route::humanize_evidence(evidence))
+}
+
 /// The hand step that replaces a repair start when the top seam has no
 /// repair target: a test in the seam's own crate. Never a pilot rerun, which
 /// would only rank the same seam again.
@@ -91,9 +104,14 @@ pub(super) fn push_markdown_recommendation(out: &mut String, entry: &ClassifiedS
     ));
     out.push_str(&format!("- Why it matters: {}\n", why_line(entry)));
     if outline.is_not_applicable() {
-        out.push_str(&format!(
-            "- Focused test: {NO_REPAIR_TARGET_FOCUSED_TEST}\n"
-        ));
+        match missing_route_evidence(entry) {
+            Some(needed) => out.push_str(&format!(
+                "- Focused test: none that `ripr agent repair` can shape yet: it still needs {needed}; add one by hand\n"
+            )),
+            None => out.push_str(&format!(
+                "- Focused test: {NO_REPAIR_TARGET_FOCUSED_TEST}\n"
+            )),
+        }
     } else {
         out.push_str(&format!(
             "- Focused test: add `{}` in `{}`\n",

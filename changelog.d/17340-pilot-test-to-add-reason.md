@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr pilot`: when no test can be shaped for the top gap because its repair route still lacks evidence, the "test to add" and "Focused test" lines now name that evidence. For example: "none that ripr can shape yet: it still needs a test assertion that checks the changed field value; add one by hand". Before, they printed a generic example ("the only tests are inline `#[cfg(test)]` ... or live in another crate") even on crates whose `tests/` directory calls the function (#17340).

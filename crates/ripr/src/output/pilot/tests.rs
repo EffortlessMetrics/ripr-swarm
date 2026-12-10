@@ -1273,7 +1273,8 @@ fn pilot_summary_md_spells_out_first_screen_recommendation() {
         " weak (`weakly_gripped`) src/pricing.rs:88 ",
         "- weak, weakly_gripped\n",
         "- Why it matters: missing discriminator: input that hits the boundary: amount >= discount_threshold",
-        "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here",
+        // #17340: the route's own missing evidence, not a generic placement example.
+        "- Focused test: none that `ripr agent repair` can shape yet: it still needs a test assertion that pins the changed boundary value exactly; add one by hand",
         "Target seam:",
         "Target placement blocked:",
         "## Ranked Seams\n\nOrder: change-touched seams first, then seams ripr can start a repair for, then grip class, then one pick per owning function per round, then missing-discriminator evidence, related tests, and assertion readiness.\n\nNone of these seams can start a repair attempt (`ripr agent repair`); they are ranked for inspection by hand. Repair scope: `ripr agent repair --help`.",
@@ -1663,7 +1664,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "Top recommendation:",
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
-        "test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here",
+        "test to add: none that ripr can shape yet: it still needs a test assertion that pins the changed boundary value exactly; add one by hand",
         "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
@@ -6738,8 +6739,9 @@ fn pilot_terminal_names_the_function_a_test_must_call_for_an_unreached_gap() {
     assert!(!terminal.contains("has no test file to use"), "{terminal}");
 }
 
-/// The control: a gap tests do reach keeps its own reason and the
-/// no-test-file wording.
+/// The control: a gap tests do reach keeps its own reason, and its test line
+/// names the evidence its route still needs (#17340) rather than the
+/// unreached-owner call or a generic test-placement example.
 #[test]
 fn pilot_terminal_keeps_the_reached_gap_wording() {
     let entry = classified_in_owner(
@@ -6751,7 +6753,11 @@ fn pilot_terminal_keeps_the_reached_gap_wording() {
     let artifacts = pilot_artifacts();
     let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
     assert!(!terminal.contains("no test is seen calling"), "{terminal}");
-    assert!(terminal.contains("has no test file to use"), "{terminal}");
+    assert!(
+        terminal.contains("  test to add: none that ripr can shape yet: it still needs "),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("has no test file to use"), "{terminal}");
 }
 
 /// #15278 review: an unreached effect-only gap (a call that may or may not
