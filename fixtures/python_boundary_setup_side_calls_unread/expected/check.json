@@ -1,0 +1,469 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_boundary_setup_side_calls_unread/input",
+  "config_path": "<cwd>/fixtures/python_boundary_setup_side_calls_unread/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":4,"findings":4,"exposed":0,"weakly_exposed":4,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:61f5cfa1ceeda4b3caa895c0930e9671c06b92c3be89e6c75052e72610809890","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":8,"candidate_line_count":4,"probe_count":4,"finding_count":4},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_retries.py:python_preview:12afe94b",
+      "canonical_gap_id": "gap:python:src/retries.py:module_level:predicate_boundary:predicate:retries<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/retries.py:module_level:predicate_boundary:predicate:retries<=0",
+        "language": "python",
+        "file": "src/retries.py",
+        "owner": "module_level",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "retries<=0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_retries.py:python_preview:12afe94b",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/retries.py",
+        "line": 2,
+        "expression": "    if retries <= 0:",
+        "owner": "python:src/retries.py::module_level"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `module_level`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `module_level`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if retries <= 0: (line 2)", "related test tests/test_module_level.py:6 test_positive_count uses strong exact value oracle: assert module_level(2) == 2", "source function argument value retries = 2 at line 7"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if retries <= 0:","line":2}
+      ],
+      "evidence": ["owner: module_level", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_module_level.py", "suggested_test_name: test_positive_count", "suggested_test_node_id: tests/test_module_level.py::test_positive_count", "suggested_verify_command: python -m pytest tests/test_module_level.py::test_positive_count", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_positive_count)", "test_verify_command: python -m pytest tests/test_module_level.py::test_positive_count (test_positive_count)", "related_test_relation: syntactic_call (test_positive_count)", "test_oracle: exact_value strong (test_positive_count)"],
+      "missing": ["A strong Python oracle reaches `module_level`, but static evidence does not place a related test input at the changed predicate boundary. code outside the test functions of tests/test_module_level.py (module scope, a class body, a setup hook, a fixture or a helper) names `module_level`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`."],
+      "assertion_texts": {
+        "7": "assert module_level(2) == 2"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 7,
+            "value": "retries = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 7,
+          "value": "retries = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_positive_count",
+          "file": "tests/test_module_level.py",
+          "line": 6,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert module_level(2) == 2"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_module_level.py",
+        "suggested_test_name": "test_positive_count",
+        "suggested_test_node_id": "tests/test_module_level.py::test_positive_count",
+        "verify_command": "python -m pytest tests/test_module_level.py::test_positive_count",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "retries",
+      "observed_sink": "assert module_level(2) == 2",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_retries.py:python_preview:f0c9e5e1",
+      "canonical_gap_id": "gap:python:src/retries.py:setup_hook:predicate_boundary:predicate:retries<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/retries.py:setup_hook:predicate_boundary:predicate:retries<=0",
+        "language": "python",
+        "file": "src/retries.py",
+        "owner": "setup_hook",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "retries<=0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_retries.py:python_preview:f0c9e5e1",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/retries.py",
+        "line": 8,
+        "expression": "    if retries <= 0:",
+        "owner": "python:src/retries.py::setup_hook"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `setup_hook`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `setup_hook`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if retries <= 0: (line 8)", "related test tests/test_setup_hook.py:10 test_positive_count uses strong exact value oracle: self.assertEqual(setup_hook(2), 2)", "source function argument value retries = 2 at line 11"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if retries <= 0:","line":8}
+      ],
+      "evidence": ["owner: setup_hook", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_setup_hook.py", "suggested_test_name: test_positive_count", "suggested_test_qualified_name: SetupHookTest.test_positive_count", "suggested_verify_command: python -m unittest tests.test_setup_hook.SetupHookTest.test_positive_count", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_positive_count)", "test_verify_command: python -m unittest tests.test_setup_hook.SetupHookTest.test_positive_count (test_positive_count)", "related_test_relation: syntactic_call (test_positive_count)", "test_oracle: exact_value strong (test_positive_count)"],
+      "missing": ["A strong Python oracle reaches `setup_hook`, but static evidence does not place a related test input at the changed predicate boundary. code outside the test functions of tests/test_setup_hook.py (module scope, a class body, a setup hook, a fixture or a helper) names `setup_hook`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`."],
+      "assertion_texts": {
+        "11": "self.assertEqual(setup_hook(2), 2)"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 11,
+            "value": "retries = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 11,
+          "value": "retries = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_positive_count",
+          "file": "tests/test_setup_hook.py",
+          "line": 10,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertEqual(setup_hook(2), 2)"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_setup_hook.py",
+        "suggested_test_name": "test_positive_count",
+        "verify_command": "python -m unittest tests.test_setup_hook.SetupHookTest.test_positive_count",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "retries",
+      "observed_sink": "self.assertEqual(setup_hook(2), 2)",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_retries.py:python_preview:9b67bcae",
+      "canonical_gap_id": "gap:python:src/retries.py:same_file_fixture:predicate_boundary:predicate:retries<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/retries.py:same_file_fixture:predicate_boundary:predicate:retries<=0",
+        "language": "python",
+        "file": "src/retries.py",
+        "owner": "same_file_fixture",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "retries<=0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_retries.py:python_preview:9b67bcae",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/retries.py",
+        "line": 14,
+        "expression": "    if retries <= 0:",
+        "owner": "python:src/retries.py::same_file_fixture"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `same_file_fixture`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `same_file_fixture`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if retries <= 0: (line 14)", "related test tests/test_same_file_fixture.py:11 test_positive_count uses strong exact value oracle: assert same_file_fixture(2) == 2", "related test tests/test_same_file_fixture.py:15 test_zero_count uses no oracle", "source function argument value retries = 2 at line 12"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if retries <= 0:","line":14}
+      ],
+      "evidence": ["owner: same_file_fixture", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_same_file_fixture.py", "suggested_test_name: test_positive_count", "suggested_test_node_id: tests/test_same_file_fixture.py::test_positive_count", "suggested_verify_command: python -m pytest tests/test_same_file_fixture.py::test_positive_count", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_positive_count)", "test_verify_command: python -m pytest tests/test_same_file_fixture.py::test_positive_count (test_positive_count)", "related_test_relation: syntactic_call (test_positive_count)", "test_oracle: exact_value strong (test_positive_count)", "test_framework: pytest (test_zero_count)", "test_fixtures: zero (test_zero_count)", "test_verify_command: python -m pytest tests/test_same_file_fixture.py::test_zero_count (test_zero_count)", "related_test_relation: fixture_owner_call (test_zero_count)", "related_test_uncertain: fixture_owner_call (test_zero_count)"],
+      "missing": ["A strong Python oracle reaches `same_file_fixture`, but static evidence does not place a related test input at the changed predicate boundary. code outside the test functions of tests/test_same_file_fixture.py (module scope, a class body, a setup hook, a fixture or a helper) names `same_file_fixture`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`."],
+      "assertion_texts": {
+        "12": "assert same_file_fixture(2) == 2"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 12,
+            "value": "retries = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 12,
+          "value": "retries = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_positive_count",
+          "file": "tests/test_same_file_fixture.py",
+          "line": 11,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert same_file_fixture(2) == 2"
+        },
+        {
+          "name": "test_zero_count",
+          "file": "tests/test_same_file_fixture.py",
+          "line": 15,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_same_file_fixture.py",
+        "suggested_test_name": "test_positive_count",
+        "suggested_test_node_id": "tests/test_same_file_fixture.py::test_positive_count",
+        "verify_command": "python -m pytest tests/test_same_file_fixture.py::test_positive_count",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "retries",
+      "observed_sink": "assert same_file_fixture(2) == 2",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_retries.py:python_preview:48234c32",
+      "canonical_gap_id": "gap:python:src/retries.py:conftest_fixture:predicate_boundary:predicate:retries<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/retries.py:conftest_fixture:predicate_boundary:predicate:retries<=0",
+        "language": "python",
+        "file": "src/retries.py",
+        "owner": "conftest_fixture",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "retries<=0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_retries.py:python_preview:48234c32",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/retries.py",
+        "line": 20,
+        "expression": "    if retries <= 0:",
+        "owner": "python:src/retries.py::conftest_fixture"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `conftest_fixture`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `conftest_fixture`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if retries <= 0: (line 20)", "related test tests/conftest_case/test_conftest_fixture.py:4 test_positive_count uses strong exact value oracle: assert conftest_fixture(2) == 2", "related test tests/conftest_case/test_conftest_fixture.py:8 test_zero_count uses no oracle", "source function argument value retries = 2 at line 5"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if retries <= 0:","line":20}
+      ],
+      "evidence": ["owner: conftest_fixture", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/conftest_case/test_conftest_fixture.py", "suggested_test_name: test_positive_count", "suggested_test_node_id: tests/conftest_case/test_conftest_fixture.py::test_positive_count", "suggested_verify_command: python -m pytest tests/conftest_case/test_conftest_fixture.py::test_positive_count", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_positive_count)", "test_verify_command: python -m pytest tests/conftest_case/test_conftest_fixture.py::test_positive_count (test_positive_count)", "related_test_relation: syntactic_call (test_positive_count)", "test_oracle: exact_value strong (test_positive_count)", "test_framework: pytest (test_zero_count)", "test_fixtures: zero (test_zero_count)", "test_verify_command: python -m pytest tests/conftest_case/test_conftest_fixture.py::test_zero_count (test_zero_count)", "related_test_relation: fixture_owner_call (test_zero_count)", "related_test_uncertain: fixture_owner_call (test_zero_count)"],
+      "missing": ["A strong Python oracle reaches `conftest_fixture`, but static evidence does not place a related test input at the changed predicate boundary. `test_zero_count` in tests/conftest_case/test_conftest_fixture.py requests a fixture that calls `conftest_fixture`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`."],
+      "assertion_texts": {
+        "5": "assert conftest_fixture(2) == 2"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "retries = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "retries = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_positive_count",
+          "file": "tests/conftest_case/test_conftest_fixture.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert conftest_fixture(2) == 2"
+        },
+        {
+          "name": "test_zero_count",
+          "file": "tests/conftest_case/test_conftest_fixture.py",
+          "line": 8,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/conftest_case/test_conftest_fixture.py",
+        "suggested_test_name": "test_positive_count",
+        "suggested_test_node_id": "tests/conftest_case/test_conftest_fixture.py::test_positive_count",
+        "verify_command": "python -m pytest tests/conftest_case/test_conftest_fixture.py::test_positive_count",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "retries",
+      "observed_sink": "assert conftest_fixture(2) == 2",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/retries.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/retries.py","digest":"sha256:aa9c7bba5ce9e845fc87420995fe5ca9dd64ec0359af6fd768675dad0dc77c5c"}]}
+}

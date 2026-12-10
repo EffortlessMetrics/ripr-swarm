@@ -1,0 +1,27 @@
+diff --git a/src/retries.py b/src/retries.py
+--- a/src/retries.py
++++ b/src/retries.py
+@@ -1,4 +1,4 @@
+ def module_level(retries=3):
+-    if retries < 0:
++    if retries <= 0:
+         raise ValueError("retries")
+     return retries
+@@ -7,4 +7,4 @@
+ def setup_hook(retries=3):
+-    if retries < 0:
++    if retries <= 0:
+         raise ValueError("retries")
+     return retries
+@@ -13,4 +13,4 @@
+ def same_file_fixture(retries=3):
+-    if retries < 0:
++    if retries <= 0:
+         raise ValueError("retries")
+     return retries
+@@ -19,4 +19,4 @@
+ def conftest_fixture(retries=3):
+-    if retries < 0:
++    if retries <= 0:
+         raise ValueError("retries")
+     return retries

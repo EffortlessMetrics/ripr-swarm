@@ -309,6 +309,11 @@ pub(super) fn python_boundary_evidence(
         gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
+    // A call the runner makes outside the related test bodies (module scope,
+    // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
+    // rows alone cannot show that no call reaches the boundary.
+    let setup_side = setup_side::setup_side_owner_channel(owner, related_candidates);
+    let gaps = gaps || setup_side.is_some();
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -784,6 +789,10 @@ pub(super) fn python_boundary_evidence(
         && observed_old
     {
         format!("A strong related test call places {old_left} equal to {old_right}")
+    } else if let Some(channel) = &setup_side {
+        format!(
+            "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
     } else if unplaced_call_input {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
@@ -2936,6 +2945,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     let colon = close + text[close..].find(':')?;
     text.get(colon + 1..)
 }
+
+mod setup_side;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
