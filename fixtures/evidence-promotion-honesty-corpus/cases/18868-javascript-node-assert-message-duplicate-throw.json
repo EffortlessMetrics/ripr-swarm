@@ -1,0 +1,23 @@
+{
+  "id": "javascript_node_assert_message_duplicate_throw",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_node_assert_message_duplicate_throw",
+  "vector": "assert_throws_message_object_pinned_by_another_unchanged_throw",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
