@@ -5767,7 +5767,7 @@ impl FileUseStatements {
 /// are already masked, so a masked-out `use` inside a string or comment
 /// never appears). Consuming each statement whole keeps a later
 /// same-tuned text inside one import from re-matching.
-fn all_use_statements(masked: &str) -> Vec<String> {
+pub(in crate::analysis::classify) fn all_use_statements(masked: &str) -> Vec<String> {
     let bytes = masked.as_bytes();
     let mut out = Vec::new();
     let mut index = 0usize;
