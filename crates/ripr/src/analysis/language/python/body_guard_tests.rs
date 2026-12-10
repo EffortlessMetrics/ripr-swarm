@@ -40,7 +40,7 @@ fn function(body: &str) -> String {
     format!("{HEADER}def test_threshold():\n{body}\n")
 }
 
-const DEAD_BODIES: [(&str, &str, &str); 7] = [
+const DEAD_BODIES: [(&str, &str, &str); 9] = [
     (
         "    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
@@ -63,6 +63,17 @@ const DEAD_BODIES: [(&str, &str, &str); 7] = [
     ),
     (
         "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    // `if(` and `if<tab>` are the same keyword (review on #18189).
+    (
+        "    if(sys.platform == \"plan9\"):\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "    if\tsys.platform == \"plan9\":\n        assert is_adult(18) is True",
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
     ),

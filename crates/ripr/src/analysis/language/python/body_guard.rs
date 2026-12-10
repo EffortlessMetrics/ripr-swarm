@@ -71,7 +71,7 @@ thread_local! {
 /// The first guard behind which every assertion of the test sits, or None.
 pub(super) fn body_guard(test: &PythonTest) -> Option<BodyGuard> {
     // Nearly every test has no `if` at all; answer those without a lookup.
-    if !test.body_text.contains("if ") {
+    if !mentions_if_keyword(&test.body_text) {
         return None;
     }
     use std::hash::{Hash, Hasher};
@@ -91,11 +91,21 @@ pub(super) fn body_guard(test: &PythonTest) -> Option<BodyGuard> {
     guard
 }
 
+/// Whether `text` has `if` as a whole word: `if x`, `if(x)` and `if\tx` all
+/// count (review on #18189). A cheap prefilter; the parse decides.
+fn mentions_if_keyword(text: &str) -> bool {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices("if").any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(word)
+            && !text[at + 2..].chars().next().is_some_and(word)
+    })
+}
+
 fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     let text = test.body_text.as_str();
     // A walrus, `global` or `match` can bind a name the scan below would not
     // see as the test's own.
-    if !text.contains("if ")
+    if !mentions_if_keyword(text)
         || text.contains(":=")
         || text.contains("global ")
         || text.contains("nonlocal ")
