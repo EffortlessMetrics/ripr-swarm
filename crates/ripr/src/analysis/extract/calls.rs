@@ -209,8 +209,8 @@ pub(crate) fn attribute_ranges(masked: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-fn is_call_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
+fn is_call_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 fn is_ascii_ident_byte(byte: u8) -> bool {
@@ -369,16 +369,18 @@ pub(crate) fn call_name_bounds_before_paren(
     if bytes[end - 1] == b'>' {
         end = turbofish_start(line, end)?;
     }
-    // Rust identifiers may be non-ASCII (`fn prëis`, `fn 日本`). Every byte of
-    // a multi-byte character is >= 0x80, so stepping over those bytes keeps
-    // the whole name and lands `start` on a character boundary; stopping at
-    // the first non-ASCII byte would name the call `is` for `prëis(`. Non-ASCII
-    // punctuation (`x→foo(`) also glues on; that name matches no owner, so the
-    // reading fails toward a missed call, never toward another owner's.
-    let mut start = end;
-    while start > 0 && is_call_name_byte(bytes[start - 1]) {
-        start -= 1;
-    }
+    // Rust identifiers may be non-ASCII (`fn prëis`, `fn 日本`), so the scan
+    // walks back by character, not byte: stopping at the first non-ASCII byte
+    // would name the call `is` for `prëis(`. Only identifier characters join
+    // the name. Non-ASCII whitespace that Rust accepts (U+0085, U+200E/F,
+    // U+2028/9) and punctuation (`→`) end it, so `return\u{85}price(` still
+    // reads `price` and `x→foo(` reads `foo`.
+    let start = line[..end]
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| is_call_name_char(*ch))
+        .last()
+        .map_or(end, |(at, _)| at);
     (start < end).then_some((start, end))
 }
 
