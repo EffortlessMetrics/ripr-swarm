@@ -171,7 +171,7 @@ function fmtShort(ms: number): StringValue {
   if (msAbs >= w) {
     return `${Math.round(ms / w)}w`;
   }
-  if (msAbs >= d) {
+  if (msAbs > d) {
     return `${Math.round(ms / d)}d`;
   }
   if (msAbs >= h) {
