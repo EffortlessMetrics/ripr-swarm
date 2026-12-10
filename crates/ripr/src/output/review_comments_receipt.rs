@@ -49,6 +49,28 @@ pub(crate) struct ReviewCommentsReceiptLimitation {
     pub(crate) repair_route: String,
 }
 
+/// Wall time spent in one named pass inside a phase. Step rows subdivide
+/// their phase row, so consumers must not add step and phase elapsed times.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewCommentsStepTiming {
+    pub(crate) step: String,
+    pub(crate) elapsed_ms: u64,
+    pub(crate) completed: bool,
+}
+
+/// Wall time spent in one review-comments phase (#1604). `completed: false`
+/// means the phase was still active when the run reached a terminal state,
+/// so `elapsed_ms` is the partial time spent there, not a completed duration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewCommentsPhaseTiming {
+    pub(crate) phase: String,
+    pub(crate) elapsed_ms: u64,
+    pub(crate) completed: bool,
+    pub(crate) steps: Vec<ReviewCommentsStepTiming>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
@@ -72,6 +94,21 @@ pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
     /// timeout landed in `canonical_analysis`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) canonical_analysis_evaluated_seams: Option<usize>,
+    /// Per-phase wall-time history in transition order (#1604). Unlike
+    /// `last_completed_phase`/`active_phase`, this survives terminalization,
+    /// so a timeout can show where the elapsed budget went.
+    ///
+    /// The receipt embedded in guidance JSON omits it (elapsed time is not
+    /// reproducible), so a reader accepts its absence.
+    #[serde(default)]
+    pub(crate) phase_timings: Vec<ReviewCommentsPhaseTiming>,
+    /// Unix time in milliseconds through which an `in_progress` checkpoint
+    /// measured `phase_timings` (#1604). Its last row is the phase still
+    /// running at that instant (`completed: false`). If the producer is
+    /// killed before it closes that phase, wall time after this instant is
+    /// unattributed. Absent from terminal receipts, whose rows are closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) phase_timings_measured_through_unix_ms: Option<u64>,
     pub(crate) completed_artifacts: Vec<String>,
     pub(crate) missing_artifacts: Vec<String>,
     pub(crate) reusable_cache_identity: String,
@@ -125,11 +162,16 @@ pub(crate) fn attach_to_json(
     let object = value
         .as_object_mut()
         .ok_or_else(|| "review-comments JSON must be an object; regenerate the input with the command that wrote it, then rerun".to_string())?;
-    object.insert(
-        "run_receipt".to_string(),
-        serde_json::to_value(receipt)
-            .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?,
-    );
+    let Value::Object(mut receipt_fields) = serde_json::to_value(receipt)
+        .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?
+    else {
+        return Err("serialized review-comments receipt must be an object".to_string());
+    };
+    // Elapsed time is observed, not reproducible; keep it in the separately
+    // written run-receipt.json and preserve the deterministic guidance bytes.
+    receipt_fields.remove("phase_timings");
+    receipt_fields.remove("phase_timings_measured_through_unix_ms");
+    object.insert("run_receipt".to_string(), Value::Object(receipt_fields));
     serde_json::to_string_pretty(&value)
         .map_err(|err| format!("render review-comments JSON with receipt failed: {err}; this is a ripr bug, report it with the command you ran"))
 }
