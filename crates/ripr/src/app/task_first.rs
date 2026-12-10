@@ -4261,8 +4261,9 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
         // route verifiable by gap id (#9103, RIPR-SPEC-0310). The route names
         // each rule `agent verify` enforces on it (#18825): both files inside
         // the root, the gap id as the saved file spells it (the check screen
-        // prints none for these findings), and a complete analysis.
-        "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` to a file inside this root before and after the edit (`agent verify` refuses a path outside the root), then run `ripr agent verify --before <before> --after <after> --gap-id <the finding's canonical_gap_id in the saved file> --json`, which reports the gap closed only when it reads exposed in the after snapshot. That verify refuses a saved file whose `analysis_outcome.analysis_complete` is not true; this route then ends at the hand-written test and the project's own test run"
+        // prints no `Gap ID` line for these findings; the id shows there only
+        // inside a printed gap-bound start), and a complete analysis.
+        "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` to a file inside this root before and after the edit (`agent verify` refuses a path outside the root), then run `ripr agent verify --before <before> --after <after> --gap-id <the finding's canonical_gap_id in the saved file> --json`, which reports the gap closed only when it reads exposed in the after snapshot. That verify refuses a saved file that records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true); this route then ends at the hand-written test and the project's own test run"
     } else {
         ""
     };

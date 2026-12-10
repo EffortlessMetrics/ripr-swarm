@@ -3118,12 +3118,13 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
             "to a file inside this root",
             "refuses a path outside the root",
             "--gap-id <the finding's canonical_gap_id in the saved file>",
-            "`analysis_outcome.analysis_complete` is not true",
+            "records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true)",
             "ends at the hand-written test and the project's own test run",
         ] {
             assert!(route.contains(rule), "route lost {rule:?}: {route}");
         }
-        // The check screen prints no gap id for these findings.
+        // The check screen prints no `Gap ID` line for these findings, so the
+        // route must not send the reader there for the id.
         assert!(!route.contains("printed by check"), "{route}");
     }
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
