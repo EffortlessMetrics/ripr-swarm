@@ -26,6 +26,66 @@ fn evidence(lines: &[&str]) -> Vec<String> {
     lines.iter().map(ToString::to_string).collect()
 }
 
+/// A Python finding carrying only the evidence lines under test. Built here,
+/// not borrowed from an output-layer fixture: analysis must not depend on
+/// output, even in tests (`check-architecture`).
+fn python_finding(evidence: Vec<String>) -> Finding {
+    use crate::domain::{
+        ActivationEvidence, Confidence, DeltaKind, ExposureClass, Probe, ProbeFamily, ProbeId,
+        RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
+    };
+    let stage = || StageEvidence::new(StageState::Unknown, Confidence::Low, "unknown");
+    Finding {
+        analysis_scope: crate::domain::AnalysisScope::Diff,
+        confidence_basis: Vec::new(),
+        id: "probe:svc_a_x.py:1:predicate".to_string(),
+        canonical_gap: None,
+        probe: Probe {
+            before_condition: None,
+            id: ProbeId("probe:svc_a_x.py:1:predicate".to_string()),
+            location: SourceLocation::new("svc/a/x.py", 1, 1),
+            owner: None,
+            family: ProbeFamily::Predicate,
+            delta: DeltaKind::Control,
+            before: None,
+            after: None,
+            expression: String::new(),
+            expected_sinks: Vec::new(),
+            required_oracles: Vec::new(),
+        },
+        class: ExposureClass::WeaklyExposed,
+        ripr: RiprEvidence {
+            reach: stage(),
+            infect: stage(),
+            propagate: stage(),
+            reveal: RevealEvidence {
+                observe: stage(),
+                discriminate: stage(),
+            },
+        },
+        confidence: 0.4,
+        evidence,
+        missing: Vec::new(),
+        flow_sinks: Vec::new(),
+        activation: ActivationEvidence::default(),
+        stop_reasons: Vec::new(),
+        related_tests_matched_total: None,
+        related_tests: Vec::new(),
+        recommended_next_step: None,
+        language: Some(LanguageId::Python),
+        language_status: None,
+        owner_kind: None,
+        static_limit_kind: None,
+        changed_sink: None,
+        observed_sink: None,
+        oracle_alignment: None,
+        alignment_reason: None,
+        superseded_alignment_reason: None,
+        source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
+    }
+}
+
 const ROUTE: [&str; 4] = [
     "suggested_verify_command: python -m pytest tests/test_a.py::test_total",
     "suggested_verify_command_confidence: high",
@@ -284,10 +344,7 @@ fn windows_keeps_a_nested_project_route_at_the_root_below_high() -> std::io::Res
         "suggested_verify_command_confidence: high",
     ];
     let run = |windows: bool, lines: &[&str]| {
-        let mut finding = crate::output::typescript_packet_projection::tests::complete_finding();
-        finding.language = Some(LanguageId::Python);
-        finding.evidence = evidence(lines);
-        let mut findings = vec![finding];
+        let mut findings = vec![python_finding(evidence(lines))];
         apply_at_on(dir.path(), &mut findings, windows);
         findings.remove(0).evidence
     };
