@@ -850,7 +850,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
         let languages = unanalyzed.into_iter().collect::<Vec<_>>().join(", ");
         return Some(format!(
             "ripr: diff changed source in languages ripr does not analyze ({languages}); \
-             no analyzable Rust, TypeScript, Python, or Perl files found. Those changes were \
+             no analyzable Rust, TypeScript/JavaScript or Python files found. Those changes were \
              not analyzed, so this empty result is not a clean pass."
         ));
     }
@@ -911,7 +911,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
     );
     Some(format!(
         "ripr: diff contained {non_source_count} non-source file(s) ({summary}); \
-         no analyzable Rust, TypeScript, Python, or Perl files found. {verdict}"
+         no analyzable Rust, TypeScript/JavaScript or Python files found. {verdict}"
     ))
 }
 
@@ -2349,6 +2349,23 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
 
     emit_submodule_disclosure(submodule_file_count, |message| disclose!("{message}"));
+    // #17816: ripr never examines a submodule's working tree (#15101), so an
+    // edit made inside one leaves a Git-backed run with nothing to analyze.
+    // Only that empty case pays for the index read that names them.
+    if findings.is_empty()
+        && options.diff_file.is_none()
+        && submodule_file_count == 0
+        && rust_changed_files == 0
+        && changed_files_by_language
+            .iter()
+            .all(|(_, count)| *count == 0)
+        && let Some(message) = crate::analysis::submodule_worktree_note::unread_submodule_note(
+            &options.root,
+            options.git_timeout,
+        )
+    {
+        disclose!("{message}");
+    }
     if let Some(message) = symlink_disclosure_message(symlink_file_count) {
         disclose!("{message}");
     }
