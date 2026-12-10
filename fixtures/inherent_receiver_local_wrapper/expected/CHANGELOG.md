@@ -269,3 +269,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — inherent_receiver_local_wrapper (23)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_local_wrapper --reason "..."`
+
+Updated:
+- `expected/human.txt`

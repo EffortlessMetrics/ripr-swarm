@@ -23,7 +23,7 @@ Start here:
   Missing check (1 of 2): Related test reaches `stringify` but the strongest extracted oracle is
     `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or
     a `toThrow` form with an exact payload (string, object, or class reference)
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step — JavaScript preview advisory: add or strengthen a focused assertion for the missing
     check `typeof options == "undefined"`; no actionable repair packet is emitted until verify,
     receipt, and edit-boundary fields are available

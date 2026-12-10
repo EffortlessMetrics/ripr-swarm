@@ -351,3 +351,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_local_owner_stand_ins (29)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless python_local_owner_stand_ins --reason "..."`
+
+Updated:
+- `expected/human.txt`

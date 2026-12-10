@@ -284,3 +284,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — type_header_bound_not_field (24)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless type_header_bound_not_field --reason "..."`
+
+Updated:
+- `expected/human.txt`

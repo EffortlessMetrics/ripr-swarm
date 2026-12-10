@@ -24,7 +24,7 @@ Start here:
   Missing check: Related test `test_truthiness` never runs (`later binding of the test name`), so no
     test can notice this change to `__bool__`; remove the control or add an active pytest or
     unittest test with an exact-value assertion
-  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (1 matched).
   Evidence: reach weak · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 heuristic Python test link(s) found for owner `__bool__`; relation is uncertain

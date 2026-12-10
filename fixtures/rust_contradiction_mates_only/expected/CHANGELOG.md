@@ -199,3 +199,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_contradiction_mates_only (18)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_contradiction_mates_only --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -385,3 +385,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_unused_trait_effect_oracle (31)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_unused_trait_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

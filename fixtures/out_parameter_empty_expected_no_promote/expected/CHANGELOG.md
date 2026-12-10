@@ -281,3 +281,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — out_parameter_empty_expected_no_promote (24)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless out_parameter_empty_expected_no_promote --reason "..."`
+
+Updated:
+- `expected/human.txt`

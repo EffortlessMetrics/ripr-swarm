@@ -24,7 +24,7 @@ Start here:
     assertion observes a `discountedTotal(...)` call at the changed predicate boundary `amount ==
     DISCOUNT_THRESHOLD`; inputs on one side of the boundary do not discriminate the changed
     comparison
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `amount == DISCOUNT_THRESHOLD`; no actionable repair packet is emitted until verify,
     receipt, and edit-boundary fields are available
