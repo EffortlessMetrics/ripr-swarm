@@ -1717,7 +1717,16 @@ mutant calibrates the rule; ripr reports only the static shape.
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
     `.pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`
-    `pytest.toml` and `.pytest.toml` on the test file's directory chain. The read is
+    `pytest.toml` and `.pytest.toml` on the test file's directory chain. A discovered
+    conftest can also filter the session's items, including siblings. In
+    an unadorned, uniquely named `pytest_collection_modifyitems`, the
+    adapter recognizes a single `items[:] = [i for i in items if ...]`
+    with `i.path.name != 'file.py'` or `'mark' not in i.keywords`. The
+    first form withholds only matching basenames. The second withholds
+    when inherited or plugin-added keyword membership is unresolved.
+    Reordering the list or notifying `pytest_deselected` alone leaves
+    credit intact. Other mutations and dynamic hook registration are
+    outside this read (#15635). The read is
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
