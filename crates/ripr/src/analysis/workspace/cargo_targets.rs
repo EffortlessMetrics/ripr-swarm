@@ -697,7 +697,7 @@ impl ManifestInventory {
         let anchored = key(&absolute);
         let package_dir = owning_package_manifest_dir(workspace_root, registration_target)?;
         let manifest_rel = package_dir.strip_prefix(workspace_root).ok()?;
-        let manifest_bytes = crate::analysis::committed_source::read_source_bytes(
+        let manifest_bytes = crate::analysis::committed_source::read_cargo_manifest(
             workspace_root,
             &manifest_rel.join("Cargo.toml"),
         )
@@ -725,8 +725,19 @@ impl ManifestInventory {
             };
             let file = package_dir.join(format!("tests/{name}.rs"));
             let directory = package_dir.join(format!("tests/{name}/main.rs"));
-            let file_present = committed_regular_file_present(workspace_root, &file)?;
-            let directory_present = committed_regular_file_present(workspace_root, &directory)?;
+            let Some(file_present) =
+                crate::analysis::committed_source::head_regular_file_present(workspace_root, &file)
+            else {
+                continue;
+            };
+            let Some(directory_present) =
+                crate::analysis::committed_source::head_regular_file_present(
+                    workspace_root,
+                    &directory,
+                )
+            else {
+                continue;
+            };
             if file_present && directory_present {
                 continue;
             }
@@ -902,7 +913,7 @@ fn owning_package_manifest_dir(
             return None;
         }
         let relative = current.strip_prefix(workspace_root).ok()?;
-        let has_manifest = crate::analysis::committed_source::read_source_bytes(
+        let has_manifest = crate::analysis::committed_source::read_cargo_manifest(
             workspace_root,
             &relative.join("Cargo.toml"),
         )
@@ -913,17 +924,6 @@ fn owning_package_manifest_dir(
             return Some(normalize(&current));
         }
         current = current.parent()?.to_path_buf();
-    }
-}
-
-/// Whether a regular file exists in the committed-source view; `None` when
-/// the path cannot be read.
-fn committed_regular_file_present(workspace_root: &Path, file: &Path) -> Option<bool> {
-    let relative = file.strip_prefix(workspace_root).ok()?;
-    match crate::analysis::committed_source::read_source_bytes(workspace_root, relative) {
-        Ok(Some(_)) => Some(true),
-        Ok(None) => Some(false),
-        Err(_) => None,
     }
 }
 
@@ -1382,13 +1382,13 @@ fn local_feature_enable(item: &str) -> Option<String> {
 /// set: its own defaults plus what other members request (#7266, #15079).
 /// A missing field is no requirement, and a member in doubt establishes no
 /// skip. A malformed field fails closed.
-fn required_features_satisfied_toml(entry: &toml::Value, features: &MemberFeatures) -> bool {
-    let names: Vec<&str> = match entry.get("required-features") {
+fn required_features_satisfied(target: &serde_json::Value, features: &MemberFeatures) -> bool {
+    let names: Vec<&str> = match target.get("required-features") {
         None => return true,
-        Some(toml::Value::Array(items)) => {
+        Some(serde_json::Value::Array(items)) => {
             let Some(names) = items
                 .iter()
-                .map(toml::Value::as_str)
+                .map(serde_json::Value::as_str)
                 .collect::<Option<Vec<_>>>()
             else {
                 return false;
@@ -1400,13 +1400,13 @@ fn required_features_satisfied_toml(entry: &toml::Value, features: &MemberFeatur
     features.doubt || names.iter().all(|name| features.enabled.contains(*name))
 }
 
-fn required_features_satisfied(target: &serde_json::Value, features: &MemberFeatures) -> bool {
-    let names: Vec<&str> = match target.get("required-features") {
+fn required_features_satisfied_toml(entry: &toml::Value, features: &MemberFeatures) -> bool {
+    let names: Vec<&str> = match entry.get("required-features") {
         None => return true,
-        Some(serde_json::Value::Array(items)) => {
+        Some(toml::Value::Array(items)) => {
             let Some(names) = items
                 .iter()
-                .map(serde_json::Value::as_str)
+                .map(toml::Value::as_str)
                 .collect::<Option<Vec<_>>>()
             else {
                 return false;
