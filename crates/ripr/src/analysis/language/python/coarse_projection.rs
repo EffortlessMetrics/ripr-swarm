@@ -112,7 +112,9 @@ impl EditShape {
             multiplicity_only,
             // Swapping one case folder for another (`.title()` to `.upper()`)
             // is a case edit too; identifier case is code, not a result.
-            case_only: fold_case(old) == fold_case(new),
+            case_only: fold_case(old) == fold_case(new)
+                && case_folds_the_value(old)
+                && case_folds_the_value(new),
             whitespace_only,
             leading_whitespace_only,
             trailing_whitespace_only,
@@ -170,6 +172,33 @@ fn segments(line: &str) -> Vec<Segment> {
         Segment::Code(code)
     });
     out
+}
+
+/// Whether every string literal on `line` is (part of) the returned or
+/// yielded text itself: no literal sits in a subscript (`d['Key']`), a call
+/// argument (`s.replace('A', 'x')`) or an f-string field, where changing its
+/// case changes what the code does rather than the case of the result.
+/// Case-folding method calls (`.title()`) are allowed.
+fn case_folds_the_value(line: &str) -> bool {
+    let Some(value) = ["return ", "yield "]
+        .iter()
+        .find_map(|keyword| line.strip_prefix(keyword))
+    else {
+        return false;
+    };
+    segments(value).into_iter().all(|segment| match segment {
+        Segment::Literal(_) => true,
+        Segment::Code(code) => {
+            let code = CASE_METHODS.iter().fold(code, |code, method| {
+                code.replace(&format!(".{method}()"), "")
+            });
+            let prefixed = code
+                .strip_suffix(['"', '\''])
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !prefixed && !code.contains(['[', ']', '(', ')', '{', '}'])
+        }
+    })
 }
 
 /// `line` with case folded inside string literals and the case-method names
@@ -281,6 +310,11 @@ fn whitespace_edit(old: &str, new: &str) -> (bool, bool, bool) {
     let Some(edge) = edge_literal(old, new) else {
         return (false, false, false);
     };
+    // `'\\n'` is a backslash and an `n`, not a newline escape, so the
+    // escape-aware trim below would misread it.
+    if edge.old_text.contains("\\\\") || edge.new_text.contains("\\\\") {
+        return (false, false, false);
+    }
     let same = |start: bool, end: bool| {
         trim_text(&edge.old_text, start, end) == trim_text(&edge.new_text, start, end)
     };
@@ -538,13 +572,15 @@ fn runs_no_code(element: &str) -> bool {
         return false;
     }
     !code.char_indices().any(|(at, c)| {
+        if c != '(' {
+            return false;
+        }
         let before = code[..at].trim_end();
         let word = before.rsplit(|ch: char| !is_word(ch)).next().unwrap_or("");
-        c == '('
-            && before
-                .chars()
-                .next_back()
-                .is_some_and(|p| is_word(p) || matches!(p, ')' | ']' | '}'))
+        before
+            .chars()
+            .next_back()
+            .is_some_and(|p| is_word(p) || matches!(p, ')' | ']' | '}'))
             && !matches!(
                 word,
                 "not" | "and" | "or" | "in" | "is" | "if" | "else" | "lambda"
@@ -575,13 +611,18 @@ const BOOL_METHODS: &[&str] = &[
 ];
 
 fn is_number_literal(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Constant(ast::ExprConstant {
-            value: ast::Constant::Int(_) | ast::Constant::Float(_),
-            ..
-        })
-    )
+    match expr {
+        Expr::Constant(ast::ExprConstant { value, .. }) => matches!(
+            value,
+            ast::Constant::Int(_) | ast::Constant::Float(_) | ast::Constant::Complex { .. }
+        ),
+        // `-1` parses as a unary minus over the literal.
+        Expr::UnaryOp(unary) => {
+            matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && is_number_literal(unary.operand.as_ref())
+        }
+        _ => false,
+    }
 }
 
 /// True when the assertion `text` calls one of `names` and every such call is
@@ -625,7 +666,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
                     if asserts_truth {
                         walk.operands(argument);
                     } else {
-                        walk.visit(argument, ignores_order);
+                        walk.visit(argument, ignores_order && walk.is_bare_owner_call(argument));
                     }
                 }
                 for keyword in &call.keywords {
@@ -667,6 +708,10 @@ impl Walk<'_> {
             }
             other => self.visit(other, false),
         }
+    }
+
+    fn is_bare_owner_call(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Call(call) if self.is_owner_call(call))
     }
 
     fn is_owner_call(&self, call: &ast::ExprCall) -> bool {
@@ -716,10 +761,17 @@ impl Walk<'_> {
                     // assertion cannot tell the old result from the new one.
                     // `sorted(.., key=..)` orders by something other than the
                     // elements, so it does not hide a reorder.
-                    (Some("sorted"), [_]) => {
+                    // These collapse only the whole owner result: through a
+                    // slice (`sorted(f(x)[:1])`) a reorder changes which
+                    // elements are kept.
+                    (Some("sorted"), [argument]) if self.is_bare_owner_call(argument) => {
                         coarse || (self.edit.reorder_only && call.keywords.is_empty())
                     }
-                    (Some("set" | "frozenset"), [_]) => coarse || self.edit.multiplicity_only,
+                    (Some("set" | "frozenset"), [argument])
+                        if self.is_bare_owner_call(argument) =>
+                    {
+                        coarse || self.edit.multiplicity_only
+                    }
                     // `min(f(x), 5)` clamps: whether the edit survives depends
                     // on values the static read cannot see, so it fails closed.
                     (Some("min" | "max"), args) => {
@@ -736,6 +788,7 @@ impl Walk<'_> {
                         (CASE_METHODS.contains(&method) && self.edit.case_only)
                             || (call.args.is_empty()
                                 && call.keywords.is_empty()
+                                && self.is_bare_owner_call(attribute.value.as_ref())
                                 && match method {
                                     "strip" => self.edit.whitespace_only,
                                     "lstrip" => self.edit.leading_whitespace_only,

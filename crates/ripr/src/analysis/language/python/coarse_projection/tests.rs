@@ -459,3 +459,69 @@ fn a_bare_tuple_return_is_a_display() {
         );
     }
 }
+
+#[test]
+fn case_edits_in_keys_arguments_and_fields_are_value_edits() {
+    for (old, new) in [
+        ("return d['Key']", "return d['key']"),
+        ("return s.replace('A', 'X')", "return s.replace('a', 'X')"),
+        ("return f'{Value}'", "return f'{value}'"),
+        ("return b'AB'", "return b'ab'"),
+    ] {
+        let shape = EditShape::of(Some(old), new);
+        assert!(!shape.case_only, "{old} -> {new}");
+        assert!(
+            !coarse_with("assert f('A').lower() == 'x'", shape),
+            "{old} -> {new}"
+        );
+    }
+    // Controls: the returned text and a swapped case folder stay case edits.
+    for (old, new) in [
+        ("return 'Ab'", "return 'aB'"),
+        ("return s + 'X'", "return s + 'x'"),
+        ("return s.title()", "return s.upper()"),
+    ] {
+        assert!(EditShape::of(Some(old), new).case_only, "{old} -> {new}");
+    }
+}
+
+#[test]
+fn an_escaped_backslash_is_not_whitespace() {
+    let shape = EditShape::of(Some(r"return 'a\\n'"), r"return 'a\\t'");
+    assert!(!shape.whitespace_only && !shape.trailing_whitespace_only);
+    assert!(!coarse_with(r"assert f().rstrip() == 'a\\n'", shape));
+    // Control: real newline and tab escapes are edge whitespace.
+    let real = EditShape::of(Some(r"return 'a\n'"), r"return 'a\t'");
+    assert!(real.trailing_whitespace_only);
+    assert!(coarse_with(r"assert f().rstrip() == 'a'", real));
+}
+
+#[test]
+fn collapsers_apply_only_to_the_whole_owner_result() {
+    let reorder = EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    let repeat = EditShape::of(Some("return [n, n]"), "return [n, n, n]");
+    let space = EditShape::of(Some("return ' ab'"), "return 'ab '");
+    assert!(!coarse_with("assert sorted(f(2)[:1]) == [2]", reorder));
+    assert!(!coarse_with("assert set(f(2)[:2]) == {2}", repeat));
+    assert!(!coarse_with(
+        "self.assertCountEqual(f(2)[:1], [2])",
+        reorder
+    ));
+    assert!(!coarse_with("assert f('ab')[:2].strip() == 'a'", space));
+    // Controls: the bare owner call still collapses.
+    assert!(coarse_with("assert sorted(f(2)) == [1, 2]", reorder));
+    assert!(coarse_with("self.assertCountEqual(f(2), [1, 2])", reorder));
+    assert!(coarse_with("assert f('ab').strip() == 'ab'", space));
+}
+
+#[test]
+fn signed_literal_clamps_fail_closed() {
+    for text in [
+        "assert max(f(2), -1) == -1",
+        "assert min(f(2), -5.0) == -5.0",
+        "assert min(+3, f(2)) == 3",
+    ] {
+        assert!(coarse(text, false), "{text}");
+    }
+    assert!(!coarse("assert max(f(2), -g(1)) == 1", false));
+}

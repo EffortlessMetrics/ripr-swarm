@@ -2030,6 +2030,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     (optionally under `sorted`, `list`, `tuple`, `set` or `frozenset`); a
     display inside a slice, call, method call or assignment (`[a, b][:1]`,
     `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of the value.
+    Each collapser applies only to the bare owner call (`sorted(f(x))`, not
+    `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
+    case edit counts only when every literal on the line is returned text,
+    not a key, call argument or f-string field (`d['Key']` to `d['key']`),
+    and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
