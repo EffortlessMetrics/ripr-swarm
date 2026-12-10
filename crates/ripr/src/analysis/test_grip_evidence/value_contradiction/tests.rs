@@ -1418,7 +1418,31 @@ fn comparison_arithmetic_is_held_to_its_operands_width() {
             Value::Bool(_) => i128::MIN,
         })
     };
-    let refused: [(&str, &[i128]); 6] = [
+    let refused: [(&str, &[i128]); 11] = [
+        // Below the operand type's low bound: `u8` underflow.
+        (
+            "fn owner(a: u8) -> i32 { if a - 10 > 5 { 1 } else { 0 } }",
+            &[3],
+        ),
+        // A signed narrow parameter.
+        (
+            "fn owner(a: i8) -> i32 { if a * 2 > 5 { 1 } else { 0 } }",
+            &[100],
+        ),
+        // No return width: the parameter alone bounds the operands.
+        (
+            "fn owner(a: u8) -> Count { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // A sibling of `&&` and a comparison nested in an operand.
+        (
+            "fn owner(a: u8) -> i32 { if a > 1 && a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250 > 5) == true { 1 } else { 0 } }",
+            &[10],
+        ),
         (
             "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
             &[10],
@@ -1450,7 +1474,19 @@ fn comparison_arithmetic_is_held_to_its_operands_width() {
     for (body, arguments) in refused {
         assert_eq!(int(body, arguments), None, "{body} at {arguments:?}");
     }
-    let folded: [(&str, &[i128], i128); 6] = [
+    let folded: [(&str, &[i128], i128); 8] = [
+        // Mixed widths with every operand's arithmetic inside the narrowest
+        // one, across `&&` siblings.
+        (
+            "fn owner(a: u8, b: i32) -> i32 { if b * 10 > 5 && a > 1 { 1 } else { 0 } }",
+            &[10, 10],
+            1,
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if a + 1 > 5 && a - 1 < 100 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
         // In range of the operands' own width, the fold still reads.
         (
             "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
@@ -1493,6 +1529,16 @@ fn comparison_arithmetic_is_held_to_its_operands_width() {
             "{body} at {arguments:?}"
         );
     }
+    // Conservative: a cast to a wider type before the comparison computes in
+    // that type, but the operand width is still bounded by the `u8`
+    // parameter, so the fold stays unevaluated rather than guessing.
+    assert_eq!(
+        int(
+            "fn owner(a: u8) -> u32 { if a as u32 + 250 > 5 { 1 } else { 0 } }",
+            &[10]
+        ),
+        None
+    );
     // The shared-type fold of the same comparison overflows its own width.
     assert_eq!(
         int(
