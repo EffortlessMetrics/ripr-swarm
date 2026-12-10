@@ -177,11 +177,14 @@ fn calls_caller_on_owner_class(test: &PythonTest, owner: &PythonOwner, caller: &
         return false;
     }
     let body = test.body_text.as_str();
-    let Some((_, statements)) = super::super::sink_alignment::parse_test_function_scope(body)
+    let Some((parameters, statements)) =
+        super::super::sink_alignment::parse_test_function_scope(body)
     else {
         return false;
     };
-    let mut bindings: Vec<(String, bool)> = Vec::new();
+    // A parameter (a fixture or a parametrized value) may hold another object.
+    let mut bindings: Vec<(String, bool)> =
+        parameters.into_iter().map(|name| (name, false)).collect();
     collect_name_bindings(&statements, &spellings, &mut bindings);
     let receivers: Vec<&str> = bindings
         .iter()
@@ -190,12 +193,13 @@ fn calls_caller_on_owner_class(test: &PythonTest, owner: &PythonOwner, caller: &
                 .iter()
                 .filter(|(other, _)| other == name)
                 .all(|(_, constructs)| *constructs)
+                && !rebound_in_expression(body, name)
         })
         .map(|(name, _)| name.as_str())
         .collect();
     let call = format!(".{method}(");
     body.match_indices(&call).any(|(at, _)| {
-        let before = &body[..at];
+        let before = body[..at].trim_end();
         // `Parser(...).parse(`: the receiver is a construction of the class.
         if let Some(open) = matching_open_paren(before) {
             let callee = trailing_dotted_name(&before[..open]);
@@ -233,7 +237,8 @@ fn class_spellings(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
 /// Every name the statements bind by `=`, `:` annotation with a value, or
 /// `with ... as name`, with whether that binding is a construction of one of
 /// `spellings`. Other binding forms (`for`, augmented assignment, tuple
-/// targets) record a non-construction.
+/// targets, `except ... as`, imports, nested `def`/`class`) record a
+/// non-construction.
 fn collect_name_bindings(statements: &[Stmt], spellings: &[String], out: &mut Vec<(String, bool)>) {
     let constructs = |value: &Expr| match value {
         Expr::Call(call) => {
@@ -291,6 +296,9 @@ fn collect_name_bindings(statements: &[Stmt], spellings: &[String], out: &mut Ve
                 collect_name_bindings(&stmt.body, spellings, out);
                 for handler in &stmt.handlers {
                     let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        out.push((name.to_string(), false));
+                    }
                     collect_name_bindings(&handler.body, spellings, out);
                 }
                 collect_name_bindings(&stmt.orelse, spellings, out);
@@ -300,6 +308,9 @@ fn collect_name_bindings(statements: &[Stmt], spellings: &[String], out: &mut Ve
                 collect_name_bindings(&stmt.body, spellings, out);
                 for handler in &stmt.handlers {
                     let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        out.push((name.to_string(), false));
+                    }
                     collect_name_bindings(&handler.body, spellings, out);
                 }
                 collect_name_bindings(&stmt.orelse, spellings, out);
@@ -310,6 +321,22 @@ fn collect_name_bindings(statements: &[Stmt], spellings: &[String], out: &mut Ve
                     collect_name_bindings(&case.body, spellings, out);
                 }
             }
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                    let top = bound.as_str().split('.').next().unwrap_or_default();
+                    out.push((top.to_string(), false));
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                    out.push((bound.to_string(), false));
+                }
+            }
+            Stmt::FunctionDef(function) => out.push((function.name.to_string(), false)),
+            Stmt::AsyncFunctionDef(function) => out.push((function.name.to_string(), false)),
+            Stmt::ClassDef(class) => out.push((class.name.to_string(), false)),
             _ => {}
         }
     }
@@ -352,7 +379,28 @@ fn trailing_dotted_name(text: &str) -> &str {
         .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == '.')
         .last()
         .map_or(text.len(), |(i, _)| i);
-    text[start..].trim_start_matches('.')
+    let name = &text[start..];
+    // `make().p.parse(` / `factory().Parser(`: the chain hangs off a call or
+    // subscript result, not a bare name.
+    if name.starts_with('.') {
+        return "";
+    }
+    name
+}
+
+/// Whether an expression-level form binds `name` too: a walrus
+/// (`name :=`), a comprehension or `for` target (`for name in`) or a lambda
+/// parameter. Read from the text, so any spelling of one withholds.
+fn rebound_in_expression(body: &str, name: &str) -> bool {
+    [
+        format!("{name} :="),
+        format!("{name}:="),
+        format!("for {name} in"),
+        format!("for {name},"),
+        format!("lambda {name}"),
+    ]
+    .iter()
+    .any(|form| contains_word(body, form))
 }
 
 /// When `text` ends with `)`, the byte offset of its matching `(`.

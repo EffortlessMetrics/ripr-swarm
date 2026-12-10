@@ -477,6 +477,7 @@ fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> 
         "from pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
         "from pkg.parser import Parser as P\n\n\ndef test_parse():\n    parser: P = P('a')\n    assert parser.parse('x, y') == ['x', 'y']\n",
         "from pkg import parser\n\n\ndef test_parse():\n    with parser.Parser('a') as p:\n        assert p.parse('x, y') == ['x', 'y']\n",
+        "from pkg.parser import Parser\n\n\ndef test_parse():\n    result = (\n        Parser('a')\n        .parse('x, y')\n    )\n    assert result == ['x', 'y']\n",
     ] {
         let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
         assert_related_through(&finding, "Parser.parse");
@@ -486,10 +487,22 @@ fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> 
 
 #[test]
 fn given_receiver_also_bound_to_something_else_then_no_same_class_reach() -> Result<(), String> {
-    let tests = "from pkg.parser import Parser\n\n\ndef test_parse(other):\n    parser = Parser('a')\n    parser = other\n    assert parser.parse('x, y') == ['x', 'y']\n";
-
-    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
-
+    // #18340 review: a parameter, a walrus, a comprehension target or a call
+    // result in front of the name may hold another object.
+    for body in [
+        "    parser = Parser('a')\n    parser = other\n    assert parser.parse('x, y') == ['x', 'y']\n",
+        "    parser = Parser('a')\n    if (parser := other):\n        assert parser.parse('x, y') == ['x', 'y']\n",
+        "    parser = Parser('a')\n    assert [parser.parse('x') for parser in other]\n",
+        "    Parser = other\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
+        "    assert make().Parser('a').parse('x, y') == ['x', 'y']\n",
+    ] {
+        let tests =
+            format!("from pkg.parser import Parser\n\n\ndef test_parse(other, make):\n{body}");
+        let finding = finding_at(PARSER_PY, &tests, "return self._strip(text.split(','))")?;
+        assert_no_same_class_reach(&finding);
+    }
+    let parameter = "from pkg.parser import Parser\n\n\ndef test_parse(parser):\n    if not parser:\n        parser = Parser('a')\n    assert parser.parse('x, y') == ['x', 'y']\n";
+    let finding = finding_at(PARSER_PY, parameter, "return self._strip(text.split(','))")?;
     assert_no_same_class_reach(&finding);
     Ok(())
 }

@@ -118,8 +118,13 @@ relates through that dunder (#13776, example 7):
    `Parser.parse(`, or `p.parse(` where every binding of `p` in the test body
    (`=`, an annotated value, `with ... as p`) is a construction of the class
    under its imported name, alias or `module.Class` spelling; or it constructs
-   the class for `__init__` (`constructor_call`). A class mention beside
-   `Other().parse(...)` does not count. The nearest
+   the class for `__init__` (`constructor_call`). Any other binding of `p` (a
+   test parameter, `for`, a tuple or augmented target, a walrus, a
+   comprehension or lambda target, `except ... as`, an import, a nested `def`
+   or `class`) withholds it, and so does a chain off a call result
+   (`make().p.parse(`). A class mention beside `Other().parse(...)` does not
+   count. A protocol-dunder caller other than `__init__` keeps its own
+   relation (#13776). The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 
@@ -137,8 +142,11 @@ relates through that dunder (#13776, example 7):
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read
 from the test body only, so a test that builds the instance in a pytest
-fixture or a unittest `setUp` relates nothing through this route, and a
-subclass defined at module level of the test file is not seen.
+fixture, a unittest `setUp` (`self.parser.parse(`) or takes it as an annotated
+parameter relates nothing through this route, and a subclass defined at module
+level of the test file is not seen. `with Parser() as p` counts as a
+construction although `__enter__` may return another object, and
+`Parser.parse(other)` counts although `other` may not be a `Parser`.
 
 The relation is `helper_owner_call`: reach only, never an oracle, so the finding
 reads at most `weakly_exposed` (or `static_unknown` where another limit holds),
