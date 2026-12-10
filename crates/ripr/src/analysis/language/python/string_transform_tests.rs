@@ -320,7 +320,7 @@ fn a_chain_past_the_evaluation_budget_is_left_unread() {
 }
 
 #[test]
-fn an_over_budget_chain_keeps_the_exposed_verdict() -> Result<(), String> {
+fn an_over_budget_chain_is_not_decided_by_the_string_rule() -> Result<(), String> {
     let grow = ".replace(\"a\", \"aaaaaaaaaa\")".repeat(20);
     let old_source = format!("def widen(name):\n    return name{grow}.replace(\"_\", \"-\")\n");
     let new_line = format!("    return name{grow}.replace(\"_\", \"+\")");
@@ -330,7 +330,12 @@ fn an_over_budget_chain_keeps_the_exposed_verdict() -> Result<(), String> {
         &new_line,
         "def test_it():\n    assert widen(\"a\") == \"x\"\n",
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed);
-    assert!(!names_a_differing_input(&finding));
+    // The verdict comes from the other rules (the generic returned-value
+    // reading); the string rule adds no named input.
+    assert!(
+        !names_a_differing_input(&finding),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
     Ok(())
 }
