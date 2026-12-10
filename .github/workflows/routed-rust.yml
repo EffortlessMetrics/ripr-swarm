@@ -825,19 +825,27 @@ jobs:
               [ "$page" -le 10 ] || { echo "::notice::run list too long; cancelling nothing"; exit 0; }
             done
           done
-          # One exact-ref read per judged run: its commit, `absent` only on a
-          # confirmed 404, and indeterminate (status 1) for anything else, so a
-          # failed, partial or malformed answer never reads as staleness.
+          # One exact-ref read per judged run, from the framed response itself:
+          # the commit SHA only when the body names exactly that ref and a commit
+          # object, `absent` only when the response's own status is 404, and
+          # indeterminate (status 1) for anything else, including diagnostics,
+          # transport failures and several frames.
           exact_ref() {
-            local out
-            if out=$(gh api "repos/$REPO/git/ref/heads/$1" --jq '.object.sha' 2>&1); then
-              [[ "$out" =~ ^[0-9a-f]{40}$ ]] || return 1
-              printf '%s\n' "$out"
-            elif [[ "$out" == *"(HTTP 404)"* ]]; then
-              printf 'absent\n'
-            else
-              return 1
-            fi
+            local out status body
+            out=$(gh api --include "repos/$REPO/git/ref/heads/$1" 2>/dev/null) || true
+            [ "$(printf '%s\n' "$out" | grep -c '^HTTP/')" -eq 1 ] || return 1
+            status=$(printf '%s\n' "$out" | head -n 1 | tr -d '\r')
+            [[ "$status" =~ ^HTTP/[0-9.]+\ ([0-9]{3})( |$) ]] || return 1
+            case "${BASH_REMATCH[1]}" in
+              404) printf 'absent\n' ;;
+              200)
+                body=$(printf '%s\n' "$out" | sed '1,/^\r\{0,1\}$/d')
+                printf '%s' "$body" | jq -er --arg ref "refs/heads/$1" '
+                  select(type == "object" and .ref == $ref and (.object | type) == "object"
+                    and .object.type == "commit" and (.object.sha | type) == "string"
+                    and (.object.sha | test("^[0-9a-f]{40}$"))) | .object.sha' ;;
+              *) return 1 ;;
+            esac
           }
           # This run's own live ref must read back exactly before any 404 is
           # believed for another run.

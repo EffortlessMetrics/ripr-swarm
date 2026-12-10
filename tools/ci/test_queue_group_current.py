@@ -515,10 +515,11 @@ class SupersededSweep(unittest.TestCase):
     OWN_REF = "refs/heads/gh-readonly-queue/main/pr-9-" + "b" * 40
     OWN_SHA = "9" * 40
 
-    def sweep(self, runs, refs, refs_fail=(), runs_fail=(), cancel_fail=(), own=True):
+    def sweep(self, runs, refs, refs_fail=(), runs_fail=(), cancel_fail=(), own=True,
+              diagnostic_404=(), two_frames=()):
         """Fixture gh: paged run lists and exact single-ref reads, as the step calls them.
 
-        refs rows are (ref, sha); a sha of None answers a row without `object.sha`.
+        refs rows are (ref, sha) or (ref, raw response object) for malformed answers.
         refs_fail names branches whose exact read fails with a non-404 error, and
         runs_fail names (status, page) pairs whose run-list read fails."""
         refs = [*refs, (self.OWN_REF, self.OWN_SHA)] if own else refs
@@ -531,6 +532,7 @@ class SupersededSweep(unittest.TestCase):
             {ref.removeprefix("refs/heads/"): sha for ref, sha in refs}))
         (root / "spec.json").write_text(json.dumps({
             "refs_fail": list(refs_fail), "runs_fail": [list(x) for x in runs_fail],
+            "diagnostic_404": list(diagnostic_404), "two_frames": list(two_frames),
             "cancel_fail": [str(x) for x in cancel_fail]}))
         (root / "gh.py").write_text(r"""
 import json, re, sys
@@ -552,15 +554,26 @@ if m:
     rows = json.loads((root / "runs.json").read_text()) if status == "in_progress" else []
     chunk = rows[(page - 1) * 100:page * 100]
     print(len(chunk)); print("\n".join(chunk)); sys.exit(0)
-m = re.fullmatch(r"repos/[^/]+/[^/]+/git/ref/heads/(.+)", path)
+m = re.fullmatch(r"repos/[^/]+/[^/]+/git/ref/heads/(.+)", args[2]) if path == "--include" else None
 if m:
     branch = m.group(1)
-    if branch in spec["refs_fail"]:
-        print("gh: Server Error (HTTP 502)", file=sys.stderr); sys.exit(1)
     refs = json.loads((root / "refs.json").read_text())
-    if branch not in refs:
+    def frame(status, body, code):
+        sys.stdout.write("HTTP/2.0 " + status + "\r\nContent-Type: application/json\r\n\r\n" + body)
+        sys.exit(code)
+    if branch in spec["refs_fail"]:
+        frame("502 Bad Gateway", '{"message":"Server Error"}', 1)
+    if branch in spec["diagnostic_404"]:
         print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
-    print("null" if refs[branch] is None else refs[branch]); sys.exit(0)
+    if branch in spec["two_frames"]:
+        sys.stdout.write("HTTP/2.0 404 Not Found\r\n\r\n{}\nHTTP/2.0 404 Not Found\r\n\r\n{}")
+        sys.exit(1)
+    if branch not in refs:
+        frame("404 Not Found", '{"message":"Not Found","status":"404"}', 1)
+    value = refs[branch]
+    if not isinstance(value, dict):
+        value = {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": value}}
+    frame("200 OK", json.dumps(value), 0)
 sys.exit(9)
 """)
         stub = root / "bin" / "gh"
@@ -615,25 +628,48 @@ sys.exit(9)
                 result, cancelled = self.sweep(runs, [], **kwargs)
                 self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
-    def test_a_collection_without_this_runs_own_ref_cancels_nothing(self):
-        runs = [(102, self.branch(2), "2" * 40)]
-        result, cancelled = self.sweep(runs, [], own=False)
-        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
-        moved = [(self.OWN_REF, "8" * 40)]
-        result, cancelled = self.sweep(runs, moved, own=False)
-        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
-
     def test_only_a_confirmed_404_or_moved_exact_ref_is_staleness(self):
-        live, gone, broken, malformed = (self.branch(n) for n in (1, 2, 3, 4))
-        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, broken, "3" * 40),
-                (104, malformed, "4" * 40)]
-        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + malformed, None)]
-        # A failed read and a row without object.sha are indeterminate, not absent.
-        result, cancelled = self.sweep(runs, refs, refs_fail=[broken])
-        self.assertEqual((0, [102]), (result.returncode, cancelled), result.stderr)
+        live, gone, moved = self.branch(1), self.branch(2), self.branch(3)
+        odd = {name: self.branch(n) for n, name in enumerate(
+            ("broken", "diagnostic", "frames", "no_sha", "bad_sha", "upper_sha", "tag",
+             "wrong_ref", "array", "no_object"), start=10)}
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, moved, "3" * 40),
+                *((200 + i, branch, "5" * 40) for i, branch in enumerate(odd.values()))]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + moved, "4" * 40)]
+        raw = {
+            "no_sha": {"ref": "refs/heads/" + odd["no_sha"], "object": {"type": "commit"}},
+            "bad_sha": {"ref": "refs/heads/" + odd["bad_sha"], "object": {"type": "commit", "sha": "6" * 39}},
+            "upper_sha": {"ref": "refs/heads/" + odd["upper_sha"], "object": {"type": "commit", "sha": "A" * 40}},
+            "tag": {"ref": "refs/heads/" + odd["tag"], "object": {"type": "tag", "sha": "6" * 40}},
+            "wrong_ref": {"ref": "refs/heads/" + live, "object": {"type": "commit", "sha": "6" * 40}},
+            "array": [{"ref": "refs/heads/" + odd["array"], "object": {"type": "commit", "sha": "6" * 40}}],
+            "no_object": {"ref": "refs/heads/" + odd["no_object"]},
+        }
+        refs += [("refs/heads/" + odd[name], value) for name, value in raw.items()]
+        # Only the confirmed 404 and the exact ref at another commit are stale;
+        # every failed, ambiguous or malformed answer leaves its run alone.
+        result, cancelled = self.sweep(runs, refs, refs_fail=[odd["broken"]],
+                                       diagnostic_404=[odd["diagnostic"]], two_frames=[odd["frames"]])
+        self.assertEqual((0, [102, 103]), (result.returncode, cancelled), result.stderr)
         script = sweep_script()
         self.assertNotIn("matching-refs", script)
-        self.assertIn('gh api "repos/$REPO/git/ref/heads/$1" --jq \'.object.sha\'', script)
+        self.assertIn('gh api --include "repos/$REPO/git/ref/heads/$1"', script)
+
+    def test_own_ref_must_read_back_exactly_before_any_cancel(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        own = self.OWN_REF.removeprefix("refs/heads/")
+        for name, kwargs in (
+            ("absent", {"own": False}),
+            ("failed", {"refs_fail": [own]}),
+            ("diagnostic", {"diagnostic_404": [own]}),
+            ("wrong ref", {"own": False, "refs": [(self.OWN_REF, {
+                "ref": "refs/heads/" + self.branch(7), "object": {"type": "commit", "sha": self.OWN_SHA}})]}),
+            ("moved", {"own": False, "refs": [(self.OWN_REF, "8" * 40)]}),
+        ):
+            with self.subTest(name):
+                refs = kwargs.pop("refs", [])
+                result, cancelled = self.sweep(runs, refs, **kwargs)
+                self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
     def test_every_page_of_the_run_lists_is_judged_or_none_is(self):
         live = [(1000 + n, self.branch(1000 + n), "1" * 40) for n in range(140)]
