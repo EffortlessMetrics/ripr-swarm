@@ -3731,8 +3731,8 @@ impl Machine {
 /// #8361: when the written inputs decide the owner's path to a constant, the
 /// `expected` fill-in names what the changed code returns (and, for a
 /// relational boundary, what the neighbor operator returns); the value
-/// itself stays a `todo!()`. Anything the evaluation cannot decide gets no
-/// hint.
+/// itself stays a `todo!()`. An undecided path gets no inferred value.
+/// Predicate guidance still asks for the current result.
 #[test]
 fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> {
     let module = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n";
@@ -3898,10 +3898,15 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             "{needle}: {}",
             stub.text
         );
+        assert_eq!(
+            expected.contains("after the predicate change (what the changed code returns now)"),
+            kind == SeamKind::PredicateBoundary,
+            "{needle}: {expected}"
+        );
         match hint {
             Some(hint) => assert!(expected.ends_with(hint), "{needle}: {expected}"),
             None => assert!(
-                !expected.contains("the changed code returns"),
+                !expected.contains("(the changed code returns "),
                 "{needle}: {expected}"
             ),
         }
