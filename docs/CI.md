@@ -1927,6 +1927,14 @@ layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
 
+A GitHub HTTP 5xx or 429, or a read timeout, is retried inside the same 120 s
+read budget, and the log names only the HTTP status. A fault that outlasts the
+retries stays unknown and fails the monitor. When main has moved past the
+scheduled commit (`main_moved`, unlike an unreadable ref), the subject is
+superseded: the judge posts a notice and passes, the verdict stays unknown, and
+the next run reads the new main. A failed tracker search warns and leaves the
+tracker alone; the judge step already carries a red verdict (#17171).
+
 Green records prior qualification, not fresh execution. Red records an
 authenticated qualification failure, possibly infrastructure rather than product.
 Failures are recorded once per M/run/attempt. Before completion and every issue
