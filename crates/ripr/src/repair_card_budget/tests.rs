@@ -707,3 +707,99 @@ fn detail_vocabulary_round_trips_snake_case() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17485: a reference states only what it knows. An unavailable family has
+/// no content, so its wire entry carries no route placeholder, no digest of
+/// nothing and no zero byte count, and a family with a route carries no
+/// reason placeholder. Reading the wire form back restores the same card.
+#[test]
+fn wire_reference_omits_fields_that_state_nothing_and_round_trips() -> Result<(), String> {
+    let mut card = minimal_card();
+    apply_repair_card_budget(
+        &mut card,
+        &all_family_sources(),
+        &RepairCardBudget::default(),
+    )?;
+    let keys = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_object()
+            .map(|object| object.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let wire = serde_json::to_value(&card).map_err(|error| error.to_string())?;
+    let references = wire["detail_references"]
+        .as_array()
+        .ok_or_else(|| "wire card lost its references".to_string())?;
+    let mut unavailable = 0usize;
+    for reference in references {
+        let mut found = keys(reference);
+        found.sort();
+        if reference["state"] == "unavailable" {
+            unavailable += 1;
+            if found
+                != [
+                    "family",
+                    "omission_class",
+                    "ordinal",
+                    "state",
+                    "unavailable_reason",
+                ]
+            {
+                return Err(format!("unavailable reference carries {found:?}"));
+            }
+        } else if reference["state"] == "missing" {
+            // A missing family keeps its route and has no content either.
+            if found != ["family", "omission_class", "ordinal", "route", "state"] {
+                return Err(format!("missing reference carries {found:?}"));
+            }
+        } else if found
+            != [
+                "detail_digest",
+                "family",
+                "omission_class",
+                "omitted_bytes",
+                "ordinal",
+                "route",
+                "state",
+            ]
+        {
+            return Err(format!("routed reference carries {found:?}"));
+        }
+    }
+    if unavailable != 1 {
+        return Err(format!("fixture has {unavailable} unavailable families"));
+    }
+    // The left-out digest is exactly the one the engine computes for a
+    // family with no content, so nothing but that value is ever restored.
+    let calibration = card
+        .detail_references
+        .iter()
+        .find(|reference| reference.state == RepairCardDetailState::Unavailable)
+        .ok_or_else(|| "unavailable reference missing".to_string())?;
+    if calibration.detail_digest != crate::domain::REPAIR_CARD_NO_CONTENT_DIGEST {
+        return Err(format!(
+            "engine digest of no content is {}",
+            calibration.detail_digest
+        ));
+    }
+    let read_back: RepairCardV1 =
+        serde_json::from_value(wire).map_err(|error| error.to_string())?;
+    if read_back != card {
+        return Err("wire card does not read back to the same card".to_string());
+    }
+    if crate::repair_card_digest::repair_card_semantic_digest(&read_back)?
+        != crate::repair_card_digest::repair_card_semantic_digest(&card)?
+    {
+        return Err("reading the wire card back changed its identity".to_string());
+    }
+    // Negative control: a digest that names real content is never left out.
+    let routed = card
+        .detail_references
+        .iter()
+        .find(|reference| reference.state == RepairCardDetailState::Current)
+        .ok_or_else(|| "routed reference missing".to_string())?;
+    if routed.detail_digest == crate::domain::REPAIR_CARD_NO_CONTENT_DIGEST {
+        return Err("a routed family hashed to the no-content digest".to_string());
+    }
+    Ok(())
+}
