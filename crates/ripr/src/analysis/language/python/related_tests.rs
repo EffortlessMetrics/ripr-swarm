@@ -480,6 +480,10 @@ pub(super) struct HelperOwnerCallCandidate<'a> {
     /// from another module that imports it (#12955). Such reach is never
     /// graded: the classifier reads it as `static_unknown`.
     pub(super) cross_module: bool,
+    /// The caller reaches the owner only by importing the owner's module,
+    /// whose module-level statements call it (#18964): the test is related
+    /// through the module import, not through a call the caller makes.
+    pub(super) import_time: bool,
 }
 
 /// Tests that call a caller of a changed top-level helper, for an owner no
@@ -578,12 +582,49 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else {
             (module_function_callers(owner, owners), true)
         };
+    let import_time_callers = if dunder_module_helper {
+        super::import_time_calls::import_time_callers(owner, owners, &callers)
+    } else {
+        Vec::new()
+    };
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
     if dunder_module_helper {
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);
+        let imported =
+            import_time_candidates(owner, import_time_callers, all_tests, owners, &found);
+        found.extend(imported);
         sort_candidates(&mut found);
+    }
+    found
+}
+
+/// The weak relation for the same-module owners whose tests import the
+/// module that calls `owner` at import time (#18964), for a test no caller
+/// already related. Reach-only like every helper relation; marked
+/// `import_time` so the evidence names the module import, not a call.
+fn import_time_candidates<'a>(
+    owner: &PythonOwner,
+    callers: Vec<(&PythonOwner, bool)>,
+    all_tests: &'a [PythonTest],
+    owners: &[PythonOwner],
+    related: &[HelperOwnerCallCandidate<'a>],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    if callers.is_empty() {
+        return Vec::new();
+    }
+    let mut scan = CallerScan::default();
+    scan.seen.extend(related.iter().map(|helper| {
+        (
+            helper.candidate.test.file.as_path(),
+            helper.candidate.test.qualified_name.as_str(),
+        )
+    }));
+    let mut found =
+        push_candidates_from_callers(owner, callers, all_tests, false, owners, scan).found;
+    for helper in &mut found {
+        helper.import_time = true;
     }
     found
 }
@@ -907,6 +948,7 @@ fn push_candidates_from_callers<'a>(
                         caller.qualified_name.clone()
                     },
                     cross_module: cross_module && !via_route,
+                    import_time: false,
                 });
             }
         }

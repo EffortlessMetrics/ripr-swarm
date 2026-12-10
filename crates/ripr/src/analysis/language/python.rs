@@ -319,6 +319,7 @@ mod guard_credit;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
+mod import_time_calls;
 mod imported_call_operator;
 mod known_equality_helpers;
 mod loop_walk;
@@ -2740,6 +2741,8 @@ mod cross_module_caller_tests;
 mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
+#[cfg(test)]
+mod import_time_caller_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;

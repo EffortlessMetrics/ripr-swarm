@@ -4777,8 +4777,18 @@ tests = [
   "crates/ripr/src/analysis/language/python/test_module_constant_tests.rs::a_constant_that_is_not_the_boundary_value_does_not_credit",
   "crates/ripr/src/analysis/language/python/test_module_constant_tests.rs::every_other_way_the_constant_can_differ_never_reads_exposed",
   "crates/ripr/src/analysis/language/python/test_module_constant_tests.rs::a_parameter_of_the_test_is_not_the_module_constant",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_module_level_calls_of_a_registration_helper_then_an_importing_test_is_weakly_related",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_an_assignment_of_the_helper_call_at_module_level_then_it_counts",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_the_call_only_under_a_main_guard_then_the_helper_stays_no_static_path",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_guarded_or_nested_or_early_calls_then_none_is_an_import_time_call",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_a_call_only_inside_an_uncalled_function_then_the_helper_stays_no_static_path",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_a_test_that_reaches_no_owner_of_the_module_then_the_helper_stays_no_static_path",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_a_test_that_calls_a_same_named_function_of_another_module_then_no_relation",
+  "crates/ripr/src/analysis/language/python/import_time_caller_tests.rs::given_a_helper_rebound_after_its_module_level_call_then_no_relation",
 ]
 fixtures = [
+  "fixtures/python_import_time_helper_reach",
+  "fixtures/python_import_time_helper_main_guard",
   "fixtures/python_bool_owner_patched_callee",
   "fixtures/python_bool_owner_unrelated_patching",
   "fixtures/python_bool_owner_escaped_patch_target",
@@ -4941,6 +4951,7 @@ code = [
   "crates/ripr/src/analysis/language/python/oracles.rs",
   "crates/ripr/src/analysis/language/python/helper_assertions.rs",
   "crates/ripr/src/analysis/language/python/owners_tests.rs",
+  "crates/ripr/src/analysis/language/python/import_time_calls.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md",

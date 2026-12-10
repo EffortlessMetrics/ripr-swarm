@@ -773,11 +773,14 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     );
     let module_objects = module_object_bindings(source, &module.body);
     let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    let import_time_called = super::import_time_calls::import_time_called_functions(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.import_time_called =
+            owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
