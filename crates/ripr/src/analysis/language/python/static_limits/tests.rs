@@ -544,8 +544,8 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
         (super::COLLECT_IGNORE, "`collect_ignore_glob`"),
         (super::UNEVALUATED_CONFTEST, "collection hook"),
     ] {
-        let missing = super::collection_control_missing("test_price", control)
-            .expect("a collection control has a diagnosis");
+        // An absent diagnosis reads as "" and fails the cause prefix below.
+        let missing = super::collection_control_missing("test_price", control).unwrap_or_default();
         assert!(missing.starts_with(cause), "{control}: {missing}");
         assert!(
             missing.contains("test_price") && missing.contains(detail),

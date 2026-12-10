@@ -46,15 +46,15 @@ Evidence
   - related test tests/test_money.py:4 test_truthiness uses no oracle
 
 Weakness
-  - Analysis limit (a decorator or framework wrapper in between): related test `test_truthiness` uses `pytest.collection(python_functions)`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition
+  - Static analysis could not establish that pytest collects the related test. The collection control `pytest.collection(python_functions)` applies to `test_truthiness`. Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
     Next: Add a test that calls the changed code and asserts an exact result.
 
 Static limitation
-  decorator_indirection — A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
-  Next: Test the undecorated function directly, and assert on the decorated result with an exact value so a wrong result fails.
+  decorator_indirection — Static analysis could not establish that pytest collects the related test.
+  Next: Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dunder_truthiness_pytest_config/input --diff <cwd>/fixtures/python_dunder_truthiness_pytest_config/diff.patch --mode fast probe:src_shapes_money.py:python_preview:aacb327b
