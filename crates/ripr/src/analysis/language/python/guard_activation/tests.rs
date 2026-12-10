@@ -302,7 +302,7 @@ fn rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding() -> Result<(), Stri
     let owner = quote_owner(later)?;
     assert!(name_may_be_rebound_in_owner(later, &owner, "kind"));
     // Inside a loop the scan covers the whole owner, so the later line counts.
-    let looped = "def quote(kind, x):\n    for y in x:\n        if kind == \"error\":\n            return y + 1\n        caf\u{e9} = y\n    return 0\n";
+    let looped = "def quote(kind, x):\n    for y in range(x):\n        if kind == \"error\":\n            return y + 1\n        caf\u{e9} = y\n    return 0\n";
     assert!(parameter_rebound_before(looped, 1, 2, "kind"));
     // Non-ASCII code in another function of the module is outside the range.
     let sibling = "def other(x):\n    caf\u{e9} = x\n    return caf\u{e9}\n\ndef quote(kind, x):\n    if kind == \"error\":\n        return x + 1\n    return x\n";
