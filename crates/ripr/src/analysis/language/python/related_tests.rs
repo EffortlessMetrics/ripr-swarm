@@ -2211,9 +2211,13 @@ fn dunder_method_relation(
     // an instance (an alternate constructor), and protocol syntax on that
     // instance runs the dunder. A name heuristic below would grade this as a
     // gap and advise a direct call the test cannot make more direct (#17859),
-    // so it takes the same uncertain relation as a direct construction.
+    // so it takes the same uncertain relation as a direct construction. A
+    // body without the dunder's syntax (`assert Parts.sep() == "."` for
+    // `__getitem__`) cannot run it and keeps the heuristic gap; a dunder whose
+    // syntax is not modelled (`__ior__`) is not settled by the body's text.
     if !CONSTRUCTOR_DUNDERS.contains(&owner.name.as_str())
         && test_calls_owner_class_method(test, owner, class)
+        && dunder_protocol::dunder_protocol_use(body, &owner.name) != Some(false)
     {
         return Some(PythonRelationKind::DunderProtocol);
     }

@@ -810,9 +810,13 @@ comments, strings, and docstrings:
   the class of a non-dunder method its body defines (`Parts.parse("1.2.3")[1]`,
   an alternate constructor; the class spelled as above) relates these other
   dunders as `dunder_protocol` too, so a file-name match does not grade the
-  edit as a gap that advises the direct call the test already makes; an
-  inherited method, a class attribute that is not a method and a class name
-  that is rebound or imported from another module keep the name heuristics
+  edit as a gap that advises the direct call the test already makes. The call
+  is not checked to return an instance (accepted: the relation only withdraws
+  a gap), so for a dunder whose syntax the reader models (the list below) the
+  test body must also use that syntax somewhere; `assert Parts.sep() == "."`
+  keeps the name heuristics for `__getitem__`. An inherited method and a class
+  attribute that is not a method keep the name heuristics as well, and a class
+  name that is rebound or imported from another module is no reference at all
   (#17859). A
   non-dunder helper that only a same-class dunder reaches through `self.` /
   `cls.` (at most five hops, keyed by file and class so name-mangled helpers

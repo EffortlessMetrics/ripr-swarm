@@ -155,19 +155,89 @@ fn given_no_call_of_a_method_the_class_defines_then_the_name_heuristic_is_kept()
 }
 
 #[test]
-fn given_a_class_name_that_is_not_the_owner_class_then_no_class_method_relation() -> Check {
+fn given_a_class_name_that_is_not_the_owner_class_then_the_test_does_not_relate() -> Check {
     for test_src in [
         // A same-named class imported from another module.
         "from other import Parts\n\n\ndef test_index():\n    assert Parts.parse(\"1.2.3\")[1] == 2\n",
         // The imported name is rebound in the test body.
         "from parts import Parts\n\n\ndef test_index():\n    Parts = make_fake()\n    assert Parts.parse(\"1.2.3\")[1] == 2\n",
     ] {
-        assert_ne!(
-            relation("__getitem__", test_src)?,
-            Some("dunder_protocol"),
-            "{test_src}"
+        assert_eq!(relation("__getitem__", test_src)?, None, "{test_src}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_the_class_is_named_but_the_called_method_is_on_another_class_then_the_heuristic_is_kept()
+-> Check {
+    for body in [
+        // `Parts` is referenced, but the subscripted value comes from `Other`.
+        "    value = Other.parse(\"1.2.3\")\n    assert isinstance(value, Parts)\n    assert value[1] == 2",
+        // A member of another object that happens to be named like the class.
+        "    assert other.Parts.parse(\"1.2.3\")[1] == 2\n    assert Parts is not None",
+        // A longer name that ends with the class name.
+        "    assert MyParts.parse(\"1.2.3\")[1] == 2\n    assert Parts is not None",
+    ] {
+        assert_eq!(
+            relation("__getitem__", &index_test(body))?,
+            Some("same_stem"),
+            "{body}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_method_call_without_the_dunder_syntax_then_the_heuristic_gap_is_kept() -> Check {
+    // No subscript anywhere: `__getitem__` cannot run, so the gap stands.
+    let test_src = index_test("    assert Parts.parse(\"1.2.3\").items == (1, 2, 3)");
+    assert_eq!(relation("__getitem__", &test_src)?, Some("same_stem"));
+    assert_eq!(
+        classify_getitem(&test_src)?.class,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_dunder_whose_syntax_is_not_modelled_then_the_class_method_call_alone_relates() -> Check {
+    let src = "class Bag:\n    def __init__(self, items):\n        self.items = items\n\n    def __ior__(self, other):\n        self.items = self.items + other.items\n        return self\n\n    @classmethod\n    def of(cls, *items):\n        return cls(list(items))\n";
+    let mut owners = extract_owners(Path::new("parts.py"), src);
+    apply_class_facts(&mut owners);
+    let tests = one_test(
+        "from parts import Bag\n\n\ndef test_merge():\n    bag = Bag.of(1)\n    bag |= Bag.of(2)\n    assert bag.items == [1, 2]\n",
+    )?;
+    let relation = related_test_candidates(owner(&owners, "__ior__")?, &tests)
+        .first()
+        .map(|candidate| candidate.relation.as_str());
+    assert_eq!(relation, Some("dunder_protocol"));
+    Ok(())
+}
+
+#[test]
+fn given_a_nested_owner_class_then_its_class_method_call_relates() -> Check {
+    let src = "class Outer:\n    class Inner:\n        def __init__(self, items):\n            self.items = items\n\n        def __getitem__(self, index):\n            return self.items[index]\n\n        @classmethod\n        def parse(cls, text):\n            return cls(text.split(\".\"))\n";
+    let mut owners = extract_owners(Path::new("parts.py"), src);
+    apply_class_facts(&mut owners);
+    let related = |body: &str| -> Result<Option<&'static str>, String> {
+        let tests = one_test(&format!(
+            "from parts import Outer\n\n\ndef test_index():\n{body}\n"
+        ))?;
+        Ok(
+            related_test_candidates(owner(&owners, "__getitem__")?, &tests)
+                .first()
+                .map(|candidate| candidate.relation.as_str()),
+        )
+    };
+    assert_eq!(
+        related("    assert Outer.Inner.parse(\"1.2\")[1] == \"2\"")?,
+        Some("dunder_protocol")
+    );
+    // The outer class has no `parse`; a call spelled on it is another method.
+    assert_eq!(
+        related("    assert Outer.parse(\"1.2\")[1] == \"2\"\n    assert Outer.Inner is not None")?,
+        Some("same_stem")
+    );
     Ok(())
 }
 
