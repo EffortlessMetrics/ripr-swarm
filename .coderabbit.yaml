@@ -9,7 +9,10 @@
 # whole configuration and every value it omits would fall back to the schema
 # default, dropping the review profile set in the CodeRabbit settings. With it,
 # omitted values come from the parent layers (repository settings, then
-# organization defaults); scalars here win and lists combine.
+# organization defaults, each only while it also allows inheritance); scalars
+# here win, and a list here is followed by the parent's entries. A parent that
+# adds a positive label to `labels` would turn this exclusion into an opt-in
+# filter, so keep the parents' `auto_review.labels` empty.
 inheritance: true
 reviews:
   auto_review:
