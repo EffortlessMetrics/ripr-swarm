@@ -4409,6 +4409,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_class_name_that_is_not_the_owner_class_then_the_test_does_not_relate",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_the_class_is_named_but_the_called_method_is_on_another_class_then_the_heuristic_is_kept",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_class_method_call_without_the_dunder_syntax_then_the_heuristic_gap_is_kept",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_the_dunder_syntax_only_in_a_string_or_comment_then_the_heuristic_gap_is_kept",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_dunder_whose_syntax_is_not_modelled_then_the_class_method_call_alone_relates",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_nested_owner_class_then_its_class_method_call_relates",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_constructor_dunder_then_a_class_method_call_does_not_change_its_relation",

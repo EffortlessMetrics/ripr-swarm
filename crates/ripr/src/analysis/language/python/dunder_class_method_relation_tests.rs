@@ -133,15 +133,17 @@ fn given_a_direct_construction_then_the_relation_is_unchanged() -> Check {
 
 #[test]
 fn given_no_call_of_a_method_the_class_defines_then_the_name_heuristic_is_kept() -> Check {
+    // Every row subscripts a value, so only the missing class-method call
+    // keeps the test off the `dunder_protocol` relation.
     for body in [
         // A class attribute that is not a method builds no instance.
-        "    assert Parts.SEP.join([\"1\", \"2\"]) == \"1.2\"",
+        "    assert Parts.SEP.join([\"1\", \"2\"])[0] == \"1\"",
         // A method the class body does not define.
         "    assert Parts.mro()[0] is Parts",
         // The method is named, not called.
-        "    assert Parts.parse is not None",
+        "    assert [Parts.parse][0] is not None\n    assert seen[0]",
         // The call is text in a string and in a comment.
-        "    assert \"Parts.parse(1)\" != \"\"  # Parts.parse(1)\n    assert Parts is not None",
+        "    assert \"Parts.parse(1)\"[0] == \"P\"  # Parts.parse(1)\n    assert seen[0] is not Parts",
         // A method of the same name on another receiver.
         "    assert other.parse(\"1.2.3\")[1] == 2\n    assert Parts is not None",
     ] {
@@ -151,6 +153,19 @@ fn given_no_call_of_a_method_the_class_defines_then_the_name_heuristic_is_kept()
             "{body}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn given_the_dunder_syntax_only_in_a_string_or_comment_then_the_heuristic_gap_is_kept() -> Check {
+    let test_src = index_test(
+        "    parts = Parts.parse(\"1.2.3\")  # parts[1]\n    assert parts.items != \"parts[1]\"",
+    );
+    assert_eq!(relation("__getitem__", &test_src)?, Some("same_stem"));
+    assert_eq!(
+        classify_getitem(&test_src)?.class,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
 
