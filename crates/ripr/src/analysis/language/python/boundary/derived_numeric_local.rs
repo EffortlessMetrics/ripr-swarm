@@ -115,7 +115,9 @@ pub(super) fn parameter(
             .iter()
             .any(|parameter| parameter.name == argument)
         && !name_rebound_in_owner(owner_source, owner, argument);
-    if !parameter_ok {
+    if !parameter_ok
+        || !binding_shape::confirms_single_binding(owner_source, owner, local, argument)
+    {
         return None;
     }
     // A parameter or any module binding of the builtin's name may shadow it.
@@ -227,6 +229,8 @@ fn float_holds_integer(digits: &str) -> bool {
         .parse::<u128>()
         .is_ok_and(|integer| integer == 0 || (integer >> integer.trailing_zeros()) < (1u128 << 53))
 }
+
+mod binding_shape;
 
 #[cfg(test)]
 mod tests;

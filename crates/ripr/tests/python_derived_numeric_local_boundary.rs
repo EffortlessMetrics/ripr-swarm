@@ -175,7 +175,7 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
 
 #[test]
 fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(), String> {
-    let cases: [(&str, &str, &[&str], &str); 18] = [
+    let cases: [(&str, &str, &[&str], &str); 24] = [
         (
             "the input is off the boundary",
             HEADER,
@@ -206,6 +206,51 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             "a one-line if rebinding",
             HEADER,
             &["n = abs(float(value))", "if gnu: n = 0"],
+            ON_BOUNDARY,
+        ),
+        // Fourth review on #18214: rebindings a line-by-line reader misses.
+        (
+            "a backslash-continued target list",
+            HEADER,
+            &["n = abs(float(value))", "n, \\", "    m = 0, 0"],
+            "assert size(1, gnu=True) == \"0B\"",
+        ),
+        (
+            "a for target split over two lines",
+            HEADER,
+            &[
+                "n = abs(float(value))",
+                "for (m,",
+                "     n) in [(0, 0)]: pass",
+            ],
+            "assert size(1, gnu=True) == \"0B\"",
+        ),
+        (
+            "a match capture pattern",
+            HEADER,
+            &["n = abs(float(value))", "match [0]:", "    case [n]: pass"],
+            "assert size(1, gnu=True) == \"0B\"",
+        ),
+        (
+            "a backslash-continued import",
+            HEADER,
+            &["n = value", "from math import e, \\", "    pi as n"],
+            "assert size(1, gnu=True) == \"3B\"",
+        ),
+        (
+            "a builtin replaced through the builtins module",
+            HEADER,
+            &[
+                "import builtins",
+                "builtins.abs = lambda x: 0",
+                "n = abs(value)",
+            ],
+            "assert size(1, gnu=True) == \"0B\"",
+        ),
+        (
+            "a match statement that binds another name",
+            HEADER,
+            &["n = abs(float(value))", "match [0]:", "    case [m]: pass"],
             ON_BOUNDARY,
         ),
         (
