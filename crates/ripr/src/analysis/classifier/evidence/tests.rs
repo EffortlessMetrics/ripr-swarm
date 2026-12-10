@@ -1677,11 +1677,17 @@ fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(
     // at each depth. It must name each calling function once, ascending,
     // and every owner's walk through the shared map must equal the plain
     // walk, including owners served after the map was cached.
+    // `twice` calls `base` on two lines, so it holds two `base` call facts.
     let source = "pub fn base(x: u32) -> u32 { x + 1 }\n\
-            pub fn twice(x: u32) -> u32 { base(x) + base(x) }\n\
+            pub fn twice(x: u32) -> u32 {\n\
+                let first = base(x);\n\
+                first + base(x)\n\
+            }\n\
             pub fn other(x: u32) -> u32 { x }\n\
             pub fn once(x: u32) -> u32 { base(x) }\n\
-            pub fn chain(x: u32) -> u32 { twice(x) + once(x) }\n\
+            pub struct A;\n\
+            impl A { pub fn once(x: u32) -> u32 { other(x) } }\n\
+            pub fn chain(x: u32) -> u32 { twice(x) + once(x) + A::once(x) }\n\
             pub fn top(x: u32) -> u32 { chain(x) }\n";
     let index = indexed_source(source)?;
     let position_of = |name: &str| {
@@ -1692,19 +1698,43 @@ fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(
             .ok_or_else(|| format!("{name} indexed"))
     };
     let by_call_name = super::callers_by_call_name(&index);
+    let twice = index
+        .functions()
+        .get(position_of("twice")?)
+        .ok_or("twice in the arena")?;
+    assert_eq!(
+        twice
+            .calls
+            .iter()
+            .filter(|call| call.name == "base")
+            .count(),
+        2,
+        "the fixture gives `twice` two `base` call facts"
+    );
     let mut expected = vec![position_of("twice")?, position_of("once")?];
     expected.sort_unstable();
     assert_eq!(
         by_call_name.get("base"),
         Some(&expected),
-        "two `base` calls in `twice` list it once; `other` is absent"
+        "two `base` calls in `twice` list it once, before `once`"
     );
     assert!(
-        !by_call_name.contains_key("other"),
+        !by_call_name.contains_key("top"),
         "a function nobody calls has no entry"
+    );
+    assert_eq!(
+        by_call_name.get("other").map(Vec::len),
+        Some(1),
+        "only `A::once` calls `other`"
     );
     let memo = super::OwnerCallerNames::default();
     for owner in index.functions() {
+        assert_eq!(
+            super::transitive_caller_names(owner, &index),
+            full_scan_caller_names(owner, &index),
+            "the reverse-index walk matches a scan of every function for {}",
+            owner.name
+        );
         assert_eq!(
             memo.callers_for(&index, owner),
             super::transitive_caller_names(owner, &index),
@@ -1719,4 +1749,41 @@ fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(
         "every owner walked once over the one cached reverse index"
     );
     Ok(())
+}
+
+/// The caller walk without the reverse index: every function is tried at
+/// every depth. An independent oracle for the indexed walk (#13754).
+fn full_scan_caller_names(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> std::collections::BTreeSet<(Option<String>, String)> {
+    let mut callers = std::collections::BTreeSet::new();
+    let mut visited = std::collections::HashSet::from([&owner.id]);
+    let mut frontier = vec![owner];
+    for _ in 0..super::MAX_CALLER_DEPTH {
+        let mut next = Vec::new();
+        for function in index.functions().iter() {
+            if visited.contains(&function.id) {
+                continue;
+            }
+            let reaches = function.calls.iter().any(|call| {
+                frontier
+                    .iter()
+                    .any(|callee| super::call_names_function(call, callee, function))
+            });
+            if reaches {
+                visited.insert(&function.id);
+                callers.insert((
+                    crate::analysis::classify::impl_self_type_name(&function.id.0),
+                    function.name.clone(),
+                ));
+                next.push(function);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    callers
 }
