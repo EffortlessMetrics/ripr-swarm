@@ -1,0 +1,203 @@
+//! A test module's `use super::Name;` that names the tuple struct its file
+//! root declares (#18914).
+//!
+//! The bare-head receiver readers (`Name(..).method()`, `let r = Name(..);`)
+//! refuse any enclosing-module `use` that binds the head, because the import
+//! may bring in a free function of that name instead of the tuple struct's
+//! constructor. One import provably cannot: `super::Name` from an inline
+//! module that is a direct item of the file root, when that root declares the
+//! tuple struct `Name`. The root's value namespace then holds the
+//! constructor, and Rust rejects a second value `Name` there (E0428), so the
+//! path names the constructor and nothing else.
+
+use crate::analysis::rust_index::{RustIndex, TestSummary};
+use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
+
+/// Whether `item` binds `name` only through `super::name`, written bare or as
+/// one entry of a `super::{..}` group, with no rename and no glob, inside an
+/// inline module that is a direct item of the file root, and that root
+/// declares a tuple struct `name`. Every other shape answers `false`, so the
+/// caller keeps its refusal.
+pub(super) fn imports_parent_tuple_struct(item: &ast::Use, name: &str) -> bool {
+    let Some(tree) = item.use_tree() else {
+        return false;
+    };
+    if item
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|tree| tree.star_token().is_some())
+    {
+        return false;
+    }
+    let Some(leaf) = sole_super_leaf(&tree, name) else {
+        return false;
+    };
+    if leaf.rename().is_some() || leaf.use_tree_list().is_some() {
+        return false;
+    }
+    parent_root_declares_tuple_struct(item, name)
+}
+
+/// The one leaf of `tree` that binds `name`, when its whole path is
+/// `super::name`. A leaf is the bound name a `use` introduces; any other leaf
+/// that mentions `name` (a rename to it, a deeper path) declines.
+fn sole_super_leaf(tree: &ast::UseTree, name: &str) -> Option<ast::UseTree> {
+    let bare = |text: &str| text.trim_start_matches("r#") == name;
+    let mut found = None;
+    for node in tree.syntax().descendants() {
+        let Some(candidate) = ast::UseTree::cast(node) else {
+            continue;
+        };
+        if candidate.use_tree_list().is_some() {
+            continue;
+        }
+        let renamed_to_name = candidate
+            .rename()
+            .and_then(|rename| rename.name())
+            .is_some_and(|bound| bare(bound.text()));
+        let last_segment_is_name = candidate
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|segment| bare(segment.text()));
+        if !renamed_to_name && !last_segment_is_name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(candidate);
+    }
+    let leaf = found?;
+    (full_path_text(&leaf)? == format!("super::{name}")).then_some(leaf)
+}
+
+/// The leaf's path with every enclosing group prefix prepended, whitespace
+/// and raw prefixes removed (`use super::{A, B}` gives `super::B` for the
+/// `B` leaf).
+fn full_path_text(leaf: &ast::UseTree) -> Option<String> {
+    let mut segments = vec![compact(&leaf.path()?.syntax().text().to_string())];
+    let mut node = leaf.syntax().parent();
+    while let Some(current) = node {
+        if let Some(group_owner) = ast::UseTreeList::cast(current.clone())
+            .and_then(|list| list.syntax().parent())
+            .and_then(ast::UseTree::cast)
+        {
+            segments.push(compact(&group_owner.path()?.syntax().text().to_string()));
+            node = group_owner.syntax().parent();
+            continue;
+        }
+        if ast::Use::can_cast(current.kind()) {
+            break;
+        }
+        node = current.parent();
+    }
+    segments.reverse();
+    Some(segments.join("::"))
+}
+
+/// `text` without whitespace, and without the raw-identifier prefix
+/// (`r#Wrap` names `Wrap`).
+fn compact(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<String>()
+        .replace("r#", "")
+}
+
+/// Whether the `use` sits directly in an inline module that is itself a
+/// direct item of the file root, and that root declares a tuple struct named
+/// `name`.
+fn parent_root_declares_tuple_struct(item: &ast::Use, name: &str) -> bool {
+    let Some(module) = item
+        .syntax()
+        .parent()
+        .and_then(ast::ItemList::cast)
+        .and_then(|list| list.syntax().parent())
+        .and_then(ast::Module::cast)
+    else {
+        return false;
+    };
+    let Some(root) = module.syntax().parent().and_then(ast::SourceFile::cast) else {
+        return false;
+    };
+    root.items().any(|root_item| {
+        let ast::Item::Struct(declared) = root_item else {
+            return false;
+        };
+        declared
+            .name()
+            .is_some_and(|declared_name| declared_name.text().trim_start_matches("r#") == name)
+            && matches!(
+                declared.field_list(),
+                Some(ast::FieldList::TupleFieldList(_))
+            )
+    })
+}
+
+/// Whether an enclosing module of the test imports `name` as the file root's
+/// tuple struct through `use super::name;` (#18914). Fails closed (`true`)
+/// when the test file's source or tree is missing.
+pub(super) fn test_module_imports_parent_tuple_struct(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
+    match test_function_node(index, test) {
+        Err(()) => true,
+        Ok(None) => false,
+        Ok(Some(function)) => function.syntax().ancestors().skip(1).any(|ancestor| {
+            ast::Module::cast(ancestor).is_some_and(|module| {
+                module.item_list().is_some_and(|list| {
+                    list.syntax()
+                        .children()
+                        .filter_map(ast::Use::cast)
+                        .any(|item| imports_parent_tuple_struct(&item, name))
+                })
+            })
+        }),
+    }
+}
+
+/// The test's own `fn` node in its indexed file: `Err` when the file's source
+/// or syntax tree is missing, `Ok(None)` when no single `fn` of the test's
+/// name starts on its start line.
+pub(super) fn test_function_node(
+    index: &RustIndex,
+    test: &TestSummary,
+) -> Result<Option<ast::Fn>, ()> {
+    let source = index
+        .files()
+        .get(&test.file)
+        .map(|facts| facts.data().source.clone())
+        .ok_or(())?;
+    let tree = index
+        .source_syntax
+        .get(index, &test.file)
+        .and_then(|s| s.tree())
+        .ok_or(())?;
+    let line_of = |offset: ra_ap_syntax::TextSize| {
+        source
+            .get(..usize::from(offset))
+            .map(|before| 1 + before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let mut candidates = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .name()
+                .is_some_and(|bound| bound.text() == test.name)
+                && function.fn_token().is_some_and(|token| {
+                    line_of(token.text_range().start()) == Some(test.start_line)
+                })
+        });
+    Ok(match (candidates.next(), candidates.next()) {
+        (Some(function), None) => Some(function),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests;
