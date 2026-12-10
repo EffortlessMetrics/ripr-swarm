@@ -629,6 +629,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_cfg_f
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_cfg_false_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_deferred_closure_binding
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_direct
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_display_field_unprinted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard_not_equality
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard_shadowed_err
@@ -1396,6 +1397,7 @@ golden fixtures/currentness_matrix_typescript_deleted_statement/expected human.t
 golden fixtures/currentness_matrix_whole_delete/expected human.txt
 golden fixtures/decimal_field_observer_non_member_access/expected human.txt
 golden fixtures/declared_target_glob_public_call/expected human.txt
+golden fixtures/display_field_unprinted_control/expected human-full.txt human.txt
 golden fixtures/editor_lsp_workflow/expected human.txt
 golden fixtures/effect_assertion_after_return/expected human-full.txt human.txt
 golden fixtures/effect_assertion_in_false_block/expected human-full.txt human.txt

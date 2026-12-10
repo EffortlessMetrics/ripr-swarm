@@ -664,6 +664,20 @@ impl ClosedChange {
         )
     }
 
+    /// #18826: whether both versions provably return different plain values
+    /// for `call` (the lowered `name(1, 2, 3)`), so a rendering of the changed
+    /// field that is injective in its value (an integer's `{}`) differs
+    /// between them. `false` is "no evidence", never "they agree".
+    pub(super) fn versions_differ(&self, name: &str, call: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        matches!(
+            (self.after.run(&arguments), self.before.run(&arguments)),
+            (Some(Outcome::Plain(after)), Some(Outcome::Plain(before))) if after != before
+        )
+    }
+
     /// The owner as it stands, standing in for both versions when there is no
     /// diff (the repo-wide audit, #12394 item 3): a literal the current owner
     /// provably does not return is unpinned.
@@ -857,7 +871,11 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
             found = Some(&rest[1..]);
         }
     }
-    let rest = found?;
+    // #18826: a shorthand initializer (`minor,`) is `minor: minor`.
+    let Some(rest) = found else {
+        let shorthand = line.trim().trim_end_matches(',').trim();
+        return (shorthand == field && is_identifier(field)).then(|| field.to_string());
+    };
     let mut depth = 0usize;
     // The initializer must end on this line. Reaching the end of the line
     // without a top-level `,` or closing bracket means the expression may

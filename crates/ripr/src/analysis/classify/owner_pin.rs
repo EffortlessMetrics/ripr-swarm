@@ -42,6 +42,7 @@
 //! names the method is not detected.
 
 mod call_term_fold;
+mod display_field;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -5484,6 +5485,10 @@ struct WholeValueField {
     /// diff, when both read as the closed integer subset. A pinned field value
     /// that neither computes for the call fails on both versions.
     closed: Option<Box<super::owner_value::ClosedChange>>,
+    /// #18826: the type's one `Display` impl prints this integer field
+    /// unconditionally (`display_field`), so an exact string rendering of the
+    /// built value observes it when the two versions give different values.
+    display: bool,
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -6330,6 +6335,13 @@ impl OwnerReturnPin {
                 )
                 .map(Box::new)
             });
+        // #18826: the wrapper-free value's `Display` prints the field; the
+        // closed reading of both versions is what proves the rendering differs.
+        let display = tail.wrapper.is_none()
+            && closed.is_some()
+            && field_ty.as_deref().is_some_and(|field_ty| {
+                display_field::display_prints_field(&type_name, field, field_ty, index)
+            });
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6349,6 +6361,7 @@ impl OwnerReturnPin {
                 constructor_names: declared_constructor_names(index),
                 string_from_may_be_rebound: wrapper_may_be_rebound("String", index),
                 closed,
+                display,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -6947,6 +6960,8 @@ impl OwnerReturnPin {
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
         let derived_call: Cell<Option<&str>> = Cell::new(None);
+        // #18826: the pin reads the call through its `Display` rendering.
+        let display_pin = Cell::new(false);
         // RIPR-SPEC-0265: the text of the owner call, when one operand is it,
         // so an adaptor gate can read the argument the call passes.
         let (call, expected, call_text): (_, _, Option<&str>) = if let Some(operands) = &substituted
@@ -7146,6 +7161,28 @@ impl OwnerReturnPin {
                                         Some(shape)
                                     })
                                     .map(|call| (call, operands[other], None))
+                            })
+                        })
+                        .flatten()
+                })
+                // #18826: `owner(..).to_string()` / `format!("{}", owner(..))`
+                // against a string literal, for a field `Display` prints.
+                .or_else(|| {
+                    (matches!(&self.path, ReturnPathGate::WholeValueField(gate) if gate.display)
+                        && !self.awaited)
+                        .then(|| {
+                            [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+                                let rendered = helper_arguments::display_rendered_call(
+                                    operands[at],
+                                    operands[other],
+                                )?;
+                                let call = bound_owner_initializer(test, rendered, &self.name)
+                                    .unwrap_or(rendered);
+                                let shape =
+                                    self.awaited_call_shape(poll_context, call, &self.name)?;
+                                derived_call.set(Some(call));
+                                display_pin.set(true);
+                                Some((shape, operands[other], None))
                             })
                         })
                         .flatten()
@@ -7666,7 +7703,23 @@ impl OwnerReturnPin {
                 CallShape::Bare | CallShape::Path(_) | CallShape::Associated(_),
             ) => return false,
             (path, _) => {
-                if !path.admits(expected) {
+                if display_pin.get() {
+                    // #18826: the expected value is the rendering, not a
+                    // record; the two versions must render the field
+                    // differently for this call's literal arguments.
+                    let ReturnPathGate::WholeValueField(gate) = path else {
+                        return false;
+                    };
+                    let (Some(closed), Some(call)) = (&gate.closed, derived_call.get()) else {
+                        return false;
+                    };
+                    if helper.is_some()
+                        || substituted.is_some()
+                        || !closed.versions_differ(&self.name, self.closed_call_text(call))
+                    {
+                        return false;
+                    }
+                } else if !path.admits(expected) {
                     return false;
                 }
                 // RIPR-SPEC-0265 rule 2: the pinned call must run the

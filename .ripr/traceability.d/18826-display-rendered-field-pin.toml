@@ -1,0 +1,13 @@
+# An exact Display rendering of the built value pins a changed integer field
+# the type's one Display impl prints (#18826, RIPR-SPEC-0225 decision 12).
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/tests/display_field_pin.rs::exact_display_string_of_the_built_value_is_exposed",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_formatters_that_do_not_print_the_field_by_value",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_weak_or_unrelated_test_shapes",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_second_display_impl_of_the_type",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",
+]

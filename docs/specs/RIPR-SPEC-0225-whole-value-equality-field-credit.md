@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #7858 (fields of a returned array element; decision 9)
+- #18826 (exact `Display` rendering of the built value; decision 12)
 
 Linked PRs:
 
@@ -491,6 +492,29 @@ rejected alternative. Any can be reversed later without touching the rest.
     earlier statement in the loop, or comparison with the owner's field
     keeps its existing credit.
 
+12. **An exact `Display` rendering of the built value (2026-12-10,
+    #18826).** `assert_eq!(T::new(1, 2, 3).to_string(), "1.2.3")` (or
+    `format!("{}", T::new(1, 2, 3))`, or the same through a once-used `let`)
+    pins a changed integer field when all of these hold, and otherwise the
+    gap stays: the owner is already admitted by this spec's whole-value
+    gates (so `T` has derived `PartialEq`, one unwrapped struct-literal
+    tail); the expected operand is a plain string literal; the field is a
+    primitive integer whose two versions the closed owner subset evaluates
+    to different values for the call's literal arguments (a shorthand
+    initializer `minor,` reads as `minor: minor`); `T` has exactly one
+    `Display` impl, the standard one, uncfg-gated, in a parsed file, whose
+    `fmt` is only `write!(f, "<template>", ..)` with plain `{}` placeholders
+    and an argument spelled exactly `self.<field>` (or `&self.<field>`); `T`
+    is declared once, has no competing `to_string`, and `write!` is not
+    rebound. A `Display` that does not print the field, reads it
+    conditionally, through an expression or by delegation, a flagged or
+    `{:?}` placeholder, `assert_ne!`, `contains`, `starts_with`, a
+    `{:?}`/derived-`Debug` rendering, a value not built by the changed
+    owner and a call whose arguments make the two versions agree stay
+    `weakly_exposed`. Derived `Debug` is not credited (its output is not
+    modelled). The repo-wide seam audit has no second version, so it
+    credits nothing here.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.
@@ -608,6 +632,11 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_field_construction_closure_operand_shadow` and
   `fixtures/rust_field_construction_match_operand_shadow`. The two closure
   controls pass an owner result directly or through a custom default.
+- Decision 12: `crates/ripr/tests/display_field_pin.rs` (the exact
+  `to_string`, reversed, `format!("{}")` and `let`-bound renderings read
+  `exposed`; formatters that skip, condition, delegate, flag or compute the
+  field, weak assertion shapes, a `{:?}` rendering, agreeing arguments, a
+  literal-built value, another type and a second `Display` keep the gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
@@ -628,6 +657,10 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `an_unwrapped_ok_tail_with_early_err_returns_pins_its_field`. Decision 7
   adds `expected_item_literal` in `expected_binding.rs`, covered by
   `an_expected_helper_or_default_base_reads_as_its_literal`.
+
+- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 12's
+  formatter reading (`display_prints_field`), consumed by
+  `establish_whole_value_field` and `admits_candidate` in `owner_pin.rs`.
 
 - `crates/ripr/src/analysis/classify/element_field_pin.rs`: decision 9
   (`observes_returned_element_field`), consumed in

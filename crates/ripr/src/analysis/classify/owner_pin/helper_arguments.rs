@@ -216,6 +216,26 @@ pub(super) fn rendered_template_call<'a>(operand: &'a str, expected: &str) -> Op
     (!middle.is_empty() && middle != "NaN").then_some(call)
 }
 
+/// #18826: the call inside `operand` when it renders the call's value through
+/// `Display` (`<call>.to_string()`, or `format!("{}", <call>)` with exactly
+/// that template) and `expected` is a plain string literal. Which `Display`
+/// impl the call's type has is the caller's question; this reads only the
+/// spelling. `{:?}` and every other template or flag refuse.
+pub(super) fn display_rendered_call<'a>(operand: &'a str, expected: &str) -> Option<&'a str> {
+    string_contents(expected)?;
+    let operand = operand.trim();
+    if let Some(call) = operand.strip_suffix(".to_string()") {
+        return Some(call.trim_end());
+    }
+    let inner = operand
+        .strip_prefix("format!")?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let (template, call) = template_and_call(inner)?;
+    (string_contents(template)? == "{}").then_some(call)
+}
+
 /// The template and the one argument of a `format!` argument list. The
 /// wrapped call must be the whole statement: text chained after the
 /// closing parenthesis (`format!(..).len().to_string()`) leaves `inner`
