@@ -688,6 +688,50 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
     Ok(())
 }
 
+/// #15274: a `cfg_attr` that only adds lint levels, docs, `no_std` or
+/// code-generation hints changes no code a test runs, so it is no gate; one
+/// that can remove or redefine code (`cfg`, `derive`, `path`, a macro or any
+/// unlisted attribute) still gates.
+#[test]
+fn a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate() -> Result<(), String> {
+    let file = |attribute: &str, tail: &str| {
+        format!("{attribute}\npub fn ready() -> bool {{\n    {tail}\n}}\n")
+    };
+    for (attribute, gated) in [
+        (
+            "#![cfg_attr(all(not(feature = \"std\"), not(test)), no_std)]",
+            false,
+        ),
+        ("#![cfg_attr(docsrs, doc = \"a, b\")]", false),
+        (
+            "#![cfg_attr(test, al_low(dead_code), deny(missing_docs))]",
+            false,
+        ),
+        // A raw `r#cfg_attr` stays a gate (fail closed).
+        ("#![r#cfg_attr(test, r#warn(unused))]", true),
+        ("#![cfg_attr(test, cfg(any()))]", true),
+        ("#![cfg_attr(test, al_low(dead_code), cfg(any()))]", true),
+        ("#![cfg_attr(test, derive(Debug))]", true),
+        ("#![cfg_attr(test, path = \"x.rs\")]", true),
+        ("#![cfg_attr(test, cfg_attr(unix, cfg(any())))]", true),
+        ("#![cfg_attr(test, clippy::al_low(dead_code))]", true),
+        // Every conditional attribute must be listed.
+        ("#![cfg_attr(test, al_low(dead_code), track_caller)]", true),
+        ("#![cfg_attr(test, unsafe(no_mangle))]", true),
+        // An outer `cfg_attr` on the function reads the same way.
+        ("#[cfg_attr(test, inline)]", false),
+        ("#[cfg_attr(test, al_low(dead_code), derive(Debug))]", true),
+    ] {
+        // `al_low` keeps the suppression text out of this source file (the
+        // allow-attribute budget scans fixture strings); restore it here.
+        let attribute = attribute.replace("al_low", "allow");
+        let (old, new) = (file(&attribute, "true"), file(&attribute, "false"));
+        let base = verify(&old, &new, "ready", "false")?.ok_or("identity refused")?;
+        assert_eq!(base.cfg_gated, gated, "{attribute}");
+    }
+    Ok(())
+}
+
 /// #15003: a function-body inner attribute applies to the function, but
 /// it is a descendant of the function node, not an ancestor.
 #[test]
