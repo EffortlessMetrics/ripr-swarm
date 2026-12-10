@@ -18714,7 +18714,7 @@ fn doctor_without_git_names_the_fix_and_recommends_the_diff_route() -> Result<()
         "a gitless doctor must not recommend --worktree:\n{stdout}"
     );
     assert!(
-        stdout.contains("each `!` line above names the check and its fix"),
+        stdout.contains("each problem above is on a `!` line with its fix"),
         "failed-doctor footer must remain:\n{stdout}"
     );
 
