@@ -68,7 +68,7 @@ fn called_local_binding_that_is_not_a_parameter_keeps_the_helper_closed()
 -> Result<(), Box<dyn Error>> {
     // A `let` bound and called in the helper is not a parameter: the test
     // never chose what it runs, so this route does not open.
-    let helper = "    fn run(value: F, want: bool) {\n        let check = Flags::contains;\n        assert_eq!(check(&value, F(1)), want);\n        assert_eq!(Flags::contains(&value, F(1)), want);\n    }\n";
+    let helper = "    fn run(value: &F, want: bool) {\n        let check = Flags::contains;\n        assert_eq!(check(value, F(1)), want);\n        assert_eq!(Flags::contains(value, F(1)), want);\n    }\n";
     let index = index_for(&flags_source("        run(F(3), true);\n", helper))?;
     let test = test_named(&index, "cases")?;
     assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
@@ -99,7 +99,7 @@ fn assertion_comparing_a_parameter_fed_binding_with_the_owner_is_not_lent()
 -> Result<(), Box<dyn Error>> {
     // Review of #18633: with `f` the owner, `got` is `owner(v)` and the
     // assertion compares the owner with itself.
-    let helper = "    fn run(value: F, input: F, f: impl Fn(&F, F) -> bool) {\n        let got = f(&value, input);\n        let seen = !got;\n        assert_eq!(!seen, Flags::contains(&value, input));\n    }\n";
+    let helper = "    fn run<T: Flags>(value: T, input: T, f: impl Fn(&T, T) -> bool) {\n        let got = f(&value, input);\n        let seen = !got;\n        assert_eq!(!seen, Flags::contains(&value, input));\n    }\n";
     let index = index_for(&flags_source(
         "        run(F(3), F(1), F::contains);\n",
         helper,
@@ -111,7 +111,7 @@ fn assertion_comparing_a_parameter_fed_binding_with_the_owner_is_not_lent()
 
 #[test]
 fn assertion_reading_a_mutably_borrowed_argument_is_not_lent() -> Result<(), Box<dyn Error>> {
-    let helper = "    fn run(value: F, input: F, f: impl Fn(&mut bool, &F, F)) {\n        let mut got = false;\n        f(&mut got, &value, input);\n        assert_eq!(got, Flags::contains(&value, input));\n    }\n";
+    let helper = "    fn run<T: Flags>(value: T, input: T, f: impl Fn(&mut bool, &T, T)) {\n        let mut got = false;\n        f(&mut got, &value, input);\n        assert_eq!(got, Flags::contains(&value, input));\n    }\n";
     let index = index_for(&flags_source("        run(F(3), F(1), fill);\n", helper))?;
     let test = test_named(&index, "cases")?;
     assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
@@ -143,6 +143,55 @@ fn lendable_names_admit_immutable_uncalled_parameters_and_for_bindings_over_them
         Some(Vec::new())
     );
     assert_eq!(readable("fn h(&self, v: u8) {}"), None);
+    // A path by value may name `&mut` (an alias, or a struct holding one); only
+    // primitives, `String` and the function's type parameters are read-only by
+    // value, and any path is behind a shared reference.
+    assert_eq!(
+        readable(
+            "fn h<T>(t: T, s: Slot<'_>, k: Hold<'_>, w: F, p: &Slot<'_>, q: &[(T, String)], r: &Vec<&mut u8>, f: fn()) {}"
+        ),
+        Some(vec!["p".to_string(), "q".to_string(), "t".to_string()])
+    );
+}
+
+#[test]
+fn a_parameter_written_through_its_type_is_never_read() -> Result<(), Box<dyn Error>> {
+    // Second review of #18633 (comment 7579055274): `Slot` hides `&mut bool`,
+    // so `*slot = f(..)` stores the function value's result through an
+    // immutable binding and the assertion compared the owner with itself.
+    let items = "    type Slot<'a> = &'a mut bool;\n\n    struct Hold<'a> {\n        r: &'a mut bool,\n    }\n\n";
+    let rows = [
+        (
+            "slot: Slot<'_>, value: T, input: T, f: impl Fn(&T, T) -> bool",
+            "*slot = f(&value, input);",
+            "assert_eq!(*slot, Flags::contains(&value, input));",
+        ),
+        (
+            "hold: Hold<'_>, value: T, input: T, f: impl Fn(&T, T) -> bool",
+            "*hold.r = f(&value, input);",
+            "assert_eq!(*hold.r, Flags::contains(&value, input));",
+        ),
+        (
+            "slot: Slot<'_>, value: T, input: T, f: fn(Slot<'_>, &T, T)",
+            "f(&mut *slot, &value, input);",
+            "assert_eq!(*slot, Flags::contains(&value, input));",
+        ),
+    ];
+    for (parameters, store, read) in rows {
+        // Control: the same helper still lends an assertion that reads only
+        // the read-only parameters, so the refusal below is the slot's.
+        let control = "assert!(Flags::contains(&value, input));";
+        let helper = format!(
+            "{items}    fn run<T: Flags>({parameters}) {{\n        {store}\n        {read}\n        {control}\n    }}\n"
+        );
+        let index = index_for(&flags_source(
+            "        let mut b = false;\n        run(&mut b, F(3), F(1), F::contains);\n",
+            &helper,
+        ))?;
+        let test = test_named(&index, "cases")?;
+        assert_eq!(assertion_texts(test), vec![control], "{parameters}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -164,7 +213,7 @@ fn a_value_stored_in_a_helper_local_is_never_lent() -> Result<(), Box<dyn Error>
     ];
     for body in cases {
         let helper = format!(
-            "    fn run(value: F, input: F, f: impl Fn(&F, F) -> bool) {{\n        {body}\n    }}\n"
+            "    fn run<T: Flags>(value: T, input: T, f: impl Fn(&T, T) -> bool) {{\n        {body}\n    }}\n"
         );
         let index = index_for(&flags_source(
             "        run(F(3), F(1), F::contains);\n",

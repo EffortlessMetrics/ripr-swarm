@@ -187,9 +187,10 @@ pub(crate) struct LendableNames {
     /// binding in its body.
     pub(crate) bound: BTreeSet<String>,
     /// The bound names an assertion may read: immutable plain parameters that
-    /// are not `called`, are bound once, and whose type holds no `&mut`, `impl`
-    /// or `dyn`; then, to a fixed point, the immutable single-binding names of
-    /// a `for` pattern whose iterable reads only such names or unbound paths.
+    /// are not `called`, are bound once, and whose type cannot be written
+    /// through (`read_only_type`); then, to a fixed point, the immutable
+    /// single-binding names of a `for` pattern whose iterable reads only such
+    /// names or unbound paths.
     pub(crate) readable: BTreeSet<String>,
 }
 
@@ -197,7 +198,7 @@ pub(crate) struct LendableNames {
 /// not a taint walk: a value an opaque parameter call produced can reach a
 /// local through any store (`s.push(f(v))`, `*slot = f(v)` through a `&mut`
 /// alias, a block inside a macro argument), and no forward walk names them
-/// all. An immutable parameter of a type without `&mut` cannot be rebound or
+/// all. An immutable parameter of a read-only type cannot be rebound or
 /// written through except by interior mutability behind a shared borrow,
 /// which is the documented residual. `None` for a method (`self`) or an
 /// unparsable text.
@@ -227,6 +228,14 @@ pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<L
             && pattern.ref_token().is_none()
             && pattern.at_token().is_none()
     };
+    let generics: BTreeSet<String> = function
+        .generic_param_list()
+        .map(|list| {
+            list.type_or_const_params()
+                .filter_map(|param| param.name().map(|name| name.text().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut readable = BTreeSet::new();
     for parameter in parameters.params() {
         let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
@@ -235,13 +244,10 @@ pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<L
         let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
             continue;
         };
-        let type_text = parameter
+        let read_only = parameter
             .ty()
-            .map(|ty| ty.syntax().text().to_string())
-            .unwrap_or_default();
-        let writable_type =
-            type_text.contains("mut") || type_text.contains("impl") || type_text.contains("dyn");
-        if immutable_plain(&pattern) && once(&name) && !called.contains(&name) && !writable_type {
+            .is_some_and(|ty| read_only_type(&ty, &generics, false));
+        if immutable_plain(&pattern) && once(&name) && !called.contains(&name) && read_only {
             readable.insert(name);
         }
     }
@@ -281,6 +287,53 @@ pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<L
         if readable.len() == before {
             return Some(LendableNames { bound, readable });
         }
+    }
+}
+
+/// Whether an immutable binding of type `ty` can never be written through.
+/// An allowlist, because a type's text cannot show what a path names: `type
+/// Slot<'a> = &'a mut bool` and a struct holding `&'a mut bool` both let
+/// `*slot = ..` or `*hold.r = ..` write through an immutable binding (second
+/// review of #9478). Readable by value: primitives, `String` and the
+/// function's own type parameters (no `*t = ..` or `&mut self` call typechecks
+/// on a bare `T`), and tuples, arrays and slices of those. Behind a shared
+/// reference any path is readable, since `&&mut T` cannot be written through,
+/// unless its text names `mut`, `impl` or `dyn`. Interior mutability behind a
+/// shared reference remains the documented residual (#18658).
+fn read_only_type(ty: &ast::Type, generics: &BTreeSet<String>, behind_shared: bool) -> bool {
+    const OWNED_READ_ONLY: [&str; 18] = [
+        "bool", "char", "str", "String", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16",
+        "i32", "i64", "i128", "isize", "f32", "f64",
+    ];
+    match ty {
+        ast::Type::RefType(reference) => {
+            reference.mut_token().is_none()
+                && reference
+                    .ty()
+                    .is_some_and(|inner| read_only_type(&inner, generics, true))
+        }
+        ast::Type::PathType(path) if behind_shared => !path
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| matches!(token.text(), "mut" | "impl" | "dyn")),
+        ast::Type::PathType(path) => {
+            let text = path.syntax().text().to_string();
+            OWNED_READ_ONLY.contains(&text.as_str()) || generics.contains(&text)
+        }
+        ast::Type::TupleType(tuple) => tuple
+            .fields()
+            .all(|field| read_only_type(&field, generics, behind_shared)),
+        ast::Type::SliceType(slice) => slice
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        ast::Type::ArrayType(array) => array
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        ast::Type::ParenType(paren) => paren
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        _ => false,
     }
 }
 

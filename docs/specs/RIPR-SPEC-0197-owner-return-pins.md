@@ -2860,8 +2860,8 @@ runs, it is credited to nothing), and the helper is otherwise plain. The
 parameter calls are opaque: they are not added to the test. An assertion is
 copied only when it calls a function the helper names and every name the
 helper binds that it reads is on an allowlist: an immutable plain parameter
-the helper does not call, bound once, whose type holds no `&mut`, `impl` or
-`dyn`, or, to a fixed point, an immutable `for` binding whose iterable reads
+the helper does not call, bound once, whose type cannot be written through,
+or, to a fixed point, an immutable `for` binding whose iterable reads
 only such names or unbound paths. Paths, functions, constants and macro names
 the helper does not bind are free to read. `assert_eq!(*expected,
 Flags::contains(&value, *input))` is copied. `assert_eq!(*expected,
@@ -2871,7 +2871,14 @@ reading a local a parameter call may have filled (`s.push(f(v))`,
 `m.insert(k, f(v))`, `Cell::set`, `extend`, a `&mut` alias, `iter_mut()`, a
 store inside a macro argument block) are not. A forward taint walk was
 reviewed and rejected: two rounds of review each found stores it missed, and
-the allowlist needs no list of stores. A write through interior mutability
+the allowlist needs no list of stores. The type test is an allowlist too,
+because type text cannot show what a path names: `type Slot<'a> = &'a mut
+bool` or a struct holding `&'a mut bool` lets `*slot = f(v)` write through an
+immutable binding. Read-only by value are primitives, `String`, the helper's
+own type parameters, and tuples, arrays and slices of those; behind a shared
+reference any path is read-only unless its text names `mut`, `impl` or `dyn`.
+A by-value parameter of a workspace type therefore reads as unlendable. A
+write through interior mutability
 behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
 documented residual. A local `let check = Flags::contains;` called in the helper is not a
 parameter and keeps the helper closed.
@@ -3790,7 +3797,8 @@ assertions. This repair shares the existing callback without that larger migrati
   `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
   (bitflags-shaped positive; call-making closure, assertion on a parameter
   result, parameter-fed self-comparison, mutably borrowed argument, ten
-  local-store shapes from review and called non-parameter binding
+  local-store shapes from review, writes through a `&mut` alias or a struct
+  holding one, and called non-parameter binding
   negatives; the parameter-name and lendable-name readers).
 
 - Forwarded closure callbacks (#9981 forwarding residual):
