@@ -357,13 +357,37 @@ impl AttemptFailure {
 /// Project the root fact already resolved at server startup. This is not a
 /// root discovery or a filesystem recheck: unavailable sessions need a
 /// restart, and refresh and snapshot reads must name the same recovery.
-pub(crate) fn available_root(root: Option<&Path>) -> Result<&Path, AttemptFailure> {
+///
+/// The failure names the startup cause the root owner recorded
+/// (`RootErrorCode`, the wording the stderr startup warning and the status
+/// text already use, #9895) in `detail` and `data.root_error_code`, so an
+/// agent that cannot see stderr learns why without a status round trip
+/// (#17445). The recovery stays the restart route.
+pub(crate) fn available_root<'a>(
+    root: Option<&'a Path>,
+    status: &crate::workspace_status::WorkspaceStatus,
+) -> Result<&'a Path, AttemptFailure> {
     root.ok_or_else(|| {
+        let (code, cause, next) = match status.root.error_code {
+            Some(code) => (
+                code.as_str(),
+                code.cause(status.root.source),
+                code.next_step(status.root.source),
+            ),
+            None => (
+                "unknown",
+                "the root could not be validated".to_string(),
+                "pass `--root <repository>`",
+            ),
+        };
         AttemptFailure::new(
             CODE_WORKSPACE_UNAVAILABLE,
-            "the workspace root is not usable, so no analysis can run",
+            format!(
+                "the workspace root is not usable, so no analysis can run: {cause} ({code}); {next}"
+            ),
             "restart the server with `ripr mcp --stdio --root <repository>`",
         )
+        .with_data(json!({ "root_error_code": code }))
     })
 }
 
@@ -1587,6 +1611,25 @@ impl WorkspaceSession {
         Ok((document, snapshot.gap_item_recovery.clone()))
     }
 
+    /// Refuse an evidence read whose item source changed on disk after the
+    /// snapshot captured it, with the same typed `stale_snapshot` the card
+    /// and prepare return. With no workspace root there is nothing to read
+    /// back, so the read is served as before.
+    pub(crate) fn require_item_sources_unchanged(
+        &self,
+        root: Option<&std::path::Path>,
+        canonical_id: &str,
+        requested: Option<&str>,
+        surface: &str,
+    ) -> Result<(), AttemptFailure> {
+        let Some(root) = root else {
+            return Ok(());
+        };
+        let snapshot = self.active_snapshot(requested)?;
+        let item = snapshot.require_item(canonical_id)?;
+        super::repair::verify_item_sources_unchanged(root, snapshot, item, surface)
+    }
+
     /// Whether the current completed snapshot holds an item with exactly this
     /// canonical id. Route disambiguation only; it reports no failure.
     pub(crate) fn has_current_item(&self, canonical_id: &str) -> bool {
@@ -2283,11 +2326,18 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     // else the caller's latest request (#13196).
     // Select the snapshot first and keep its `None`: a retained default-base
     // snapshot must not inherit a later failed request's base.
-    document["verify"] =
-        super::repair::verify_after_editing_tests(match session.last_good.as_ref() {
-            Some(snapshot) => snapshot.base.as_deref(),
-            None => session.desired_base.as_deref(),
-        });
+    // #17486: a failed attempt with no snapshot analyzed nothing, so there is
+    // nothing to re-check after editing tests, and the only base it could
+    // name is the request that just failed. The failure's own `recovery` is
+    // the next step; `verify` is omitted (it is optional in the schema).
+    let nothing_to_verify = session.last_good.is_none() && session.last_failure.is_some();
+    if !nothing_to_verify {
+        document["verify"] =
+            super::repair::verify_after_editing_tests(match session.last_good.as_ref() {
+                Some(snapshot) => snapshot.base.as_deref(),
+                None => session.desired_base.as_deref(),
+            });
+    }
     if let Some(base) = &session.desired_base {
         document["requested_base"] = json!(base);
     }

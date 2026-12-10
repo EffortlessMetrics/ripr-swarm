@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: `#[macro_use] extern crate std;` (or `core`), as a `no_std` crate's `std` feature gate writes it, no longer withholds credit from every `assert!` in the crate's tests. A macro that an integration test, bench or example file defines or expands (indexmap's `quickcheck_limit!`) no longer withholds the library's unit-test assertions either. On indexmap, a `PartialEq::eq` change that read `reachable_unrevealed` now reads `weakly_exposed` with its test credited ([#17106](https://github.com/EffortlessMetrics/ripr-swarm/issues/17106)).

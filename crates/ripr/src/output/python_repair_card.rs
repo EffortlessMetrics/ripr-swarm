@@ -224,6 +224,11 @@ pub(crate) fn rooted_pytest_action(finding: &Finding, root: &Path) -> Option<Str
     } else {
         std::env::current_dir().ok()?.join(root)
     };
+    // `--root .` joined onto the cwd spells `/repo/./packages/b` (#17535).
+    let root = root
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect::<std::path::PathBuf>();
     let root = if route.cwd == "." {
         root
     } else {

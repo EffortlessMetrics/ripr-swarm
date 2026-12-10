@@ -85,6 +85,26 @@ On 2026-11-13 the corpus was cut from 12 to nine crates: `glob`, `bitflags`, and
 42521117016 and wrote no `LEG_COMPLETE`. The remaining population comprises the
 eight legs that completed in that run plus `itoa`, which completed in diagnostic
 run 43375450639. This is a hosted-reliability cut, not an analyzer recall change.
+
+On 2026-12-09 `adler`, `either`, `heck` and `pathdiff` were added as held-out
+crates: no analyzer fix had been tuned on them. A local run of five crates (these
+four plus `rust-shlex`, which stays out of the manifest after the 2026-11-13
+cut) on main `6fb113c7` (cargo-mutants 27.1.0, 4 vCPU, about 10 minutes of
+mutation after the builds) gave no `exposed` verdict on any of the 266 scored
+diff-mode mutants. 27 of the 37 no-discriminator claims (`no_static_path`,
+`reachable_unrevealed`) were caught mutants. The run's findings went to #18064,
+#17944, #6485 and #17761. To repeat it on one machine, with each crate cloned
+under `../corpus/` at its manifest revision (`rust-shlex` at
+`653936e120cdd0a8d1b4f0837e2cce0f347da4c0`):
+
+```bash
+cargo build --release -p ripr --bin ripr
+cargo xtask mutation-spot-check --repo adler=../corpus/adler --repo either=../corpus/either \
+  --repo heck=../corpus/heck --repo pathdiff=../corpus/pathdiff \
+  --repo rust-shlex=../corpus/rust-shlex \
+  --run-mutants --rust-diff-mode --max-mutants 400 --jobs 3 --ripr target/release/ripr
+```
+
 A `repos` batch is for trying a crate, not for promotion: before promoting, check
 that the receipt's repository names and revisions exactly match `corpus.json`,
 and never promote a filtered receipt while the manifest still lists more crates.
