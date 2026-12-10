@@ -149,6 +149,8 @@ pub(in crate::analysis) use witness::{
 };
 
 mod guard_entry;
+
+mod constant_name;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
@@ -338,10 +340,14 @@ enum PatternHead {
     },
     /// A tuple/struct/unit variant. `irrefutable` is true when the payload
     /// (if any) is made only of `_`, `..` and plain bindings, so the
-    /// variant name alone decides selection.
+    /// variant name alone decides selection. `bare` is true for one name
+    /// with no path and no payload (`Zero`), the one variant shape a
+    /// constant pattern shares; `in_workspace` reads such a name as
+    /// unreadable when it may resolve to a constant (#18857).
     Variant {
         name: String,
         irrefutable: bool,
+        bare: bool,
     },
     /// `_`: matches every input.
     CatchAll,
@@ -738,11 +744,21 @@ impl ArmSelector {
         let resolves = |name: &str| {
             macro_may_declare || owner_source.is_none_or(|source| may_name_constant(source, name))
         };
+        // #18857: a bare CamelCase name (`Zero =>`) is a constant pattern,
+        // compared by value, when a constant of that name is in scope.
+        let bare_resolves = |name: &str| {
+            constant_name::bare_name_may_be_constant(owner_source, name, macro_may_declare)
+        };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                if let PatternHead::Binding(name) = head
-                    && resolves(name)
-                {
+                let constant = match head {
+                    PatternHead::Binding(name) => resolves(name),
+                    PatternHead::Variant {
+                        name, bare: true, ..
+                    } => bare_resolves(name),
+                    _ => false,
+                };
+                if constant {
                     *head = PatternHead::Opaque;
                 }
             }
@@ -816,7 +832,11 @@ impl ArmSelector {
                 .as_ref()
                 .is_some_and(|variants| variants.contains(&name))
         {
-            PatternHead::Variant { name, irrefutable }
+            PatternHead::Variant {
+                name,
+                irrefutable,
+                bare: false,
+            }
         } else {
             PatternHead::Opaque
         }
@@ -1469,7 +1489,9 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
             }
         }
         (
-            PatternHead::Variant { name, irrefutable },
+            PatternHead::Variant {
+                name, irrefutable, ..
+            },
             PatternHead::Variant {
                 name: input_name, ..
             },
@@ -1644,14 +1666,19 @@ fn pattern_head(alternative: &str) -> PatternHead {
             qualifier,
             name,
             payload,
-        }) => variant_head(qualifier, name, payload.is_none_or(payload_is_irrefutable)),
+        }) => variant_head(
+            qualifier,
+            name,
+            payload.is_none_or(payload_is_irrefutable),
+            qualifier.is_none() && payload.is_none(),
+        ),
         None => PatternHead::Opaque,
     }
 }
 
 /// A CamelCase name is a variant by its case alone; an uncased one waits
 /// for `ArmSelector::resolve_head`. "CamelCase" is `is_variant_name`.
-fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool) -> PatternHead {
+fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool, bare: bool) -> PatternHead {
     match qualifier {
         Some(qualifier) if !is_variant_name(name) => PatternHead::UncasedVariant {
             qualifier: qualifier.to_string(),
@@ -1661,6 +1688,7 @@ fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool) -> Patte
         _ => PatternHead::Variant {
             name: name.to_string(),
             irrefutable,
+            bare,
         },
     }
 }
@@ -1805,14 +1833,7 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
 /// bring in any name. A glob of an enum's variants (`use Rule::*`) does
 /// not count: Rust variants are CamelCase.
 pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
-    use ra_ap_syntax::AstNode;
-    let masked = mask_comments_and_strings(source);
-    let declared = whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
-        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
-        before.ends_with("const") || before.ends_with("static")
-    });
-    if declared {
+    if declares_constant(source, name) {
         return true;
     }
     let may_rebind = flattened_use_paths(source).iter().any(|import| {
@@ -1827,9 +1848,23 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
             None => last == name,
         }
     });
-    if may_rebind {
-        return true;
-    }
+    may_rebind || parent_glob_may_rebind(source)
+}
+
+/// Whether the file declares a `const`/`static` item named `name`.
+fn declares_constant(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, name).into_iter().any(|offset| {
+        let before = masked[..offset].trim_end();
+        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
+        before.ends_with("const") || before.ends_with("static")
+    })
+}
+
+/// Whether a file-root `use super::*` may bring another file's items into
+/// scope (an unparsable file counts).
+fn parent_glob_may_rebind(source: &str) -> bool {
+    use ra_ap_syntax::AstNode;
     if !flattened_use_paths(source)
         .iter()
         .any(|import| import.path == "super::*")
@@ -2452,8 +2487,15 @@ fn input_head(input: &str) -> PatternHead {
     }
     match variant_parts(input) {
         Some(VariantParts {
-            qualifier, name, ..
-        }) => variant_head(qualifier, name, true),
+            qualifier,
+            name,
+            payload,
+        }) => variant_head(
+            qualifier,
+            name,
+            true,
+            qualifier.is_none() && payload.is_none(),
+        ),
         None => PatternHead::Opaque,
     }
 }

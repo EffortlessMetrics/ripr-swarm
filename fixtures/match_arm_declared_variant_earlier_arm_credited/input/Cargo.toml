@@ -1,0 +1,4 @@
+[package]
+name = "match_arm_declared_variant_earlier_arm_credited"
+version = "0.1.0"
+edition = "2024"

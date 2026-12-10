@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 4265fe7..c3ce7ea 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,7 +9,7 @@ use Kind::*;
+ pub fn pick(a: Kind) -> u32 {
+     match a {
+         Zero => 1,
+-        One(_) => 2,
++        One(_) => 5,
+         _ => 3,
+     }
+ }
