@@ -638,6 +638,13 @@ as `T`, and `impl AsRef<str>` / `impl AsRef<[u8]>` as `&str` / `&[u8]` (#8361).
 Any other `impl Trait` parameter, including `impl AsRef<Path>` whose `Path`
 could be shadowed, still refuses as `parameter_unsupported`.
 
+A stub owner that takes a `&mut fmt::Formatter` parameter and is not the `fmt`
+method of a trait impl refuses as `formatter_parameter` (#18827): a test cannot
+build a `Formatter`, so the stub would hold a `todo!()` nobody can fill in. The
+reason names the way out, which is to call the owner from a small type's
+`Display::fmt` in the test and assert on the formatted string. A
+`Display`/`Debug` `fmt` method keeps its formatted-string stub (#15802).
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl

@@ -100,6 +100,10 @@ impl std::fmt::Display for Parser {
     }
 }
 
+pub fn write_size(n: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if n > 16 { write!(f, "big") } else { write!(f, "small") }
+}
+
 pub type Res<T> = std::result::Result<T, AppError>;
 
 #[derive(Debug)]
@@ -507,6 +511,9 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // A `Display::fmt` owner is observed by formatting the value
         // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
+        // A free helper writing through a `&mut Formatter` is refused by
+        // name: no test can fill in `let mut f: Formatter = todo!()` (#18827).
+        ("n > 16", Expect::Refused("formatter_parameter")),
         ("self != 71", Expect::Refused("parameter_unsupported")),
         ("self != 72", Expect::StopsAtRiprTodo),
         ("self != 73", Expect::StopsAtRiprTodo),
