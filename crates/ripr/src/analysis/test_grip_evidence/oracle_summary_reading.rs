@@ -40,6 +40,12 @@ pub(crate) fn plain_strongest_oracle_reading(
     let note = &after[..close];
     let contradictions = after[close + 1..].strip_prefix("; ").unwrap_or("").trim();
     let reading = match (note, strength) {
+        // A Yes stage means some related assertion discriminates the seam.
+        // The parenthetical describes the best-ranked oracle, which need not
+        // be that one, so a Yes reading never borrows its strength or note.
+        _ if *state == StageState::Yes => {
+            format!("a related test appears to check this {subject}")
+        }
         (_, "none") => format!("no related test has an assertion that checks this {subject}"),
         (_, "unknown") => {
             format!("ripr could not grade the related tests' assertions against this {subject}")
@@ -52,9 +58,6 @@ pub(crate) fn plain_strongest_oracle_reading(
         ),
         ("kind-match true", "weak" | "smoke") => {
             format!("the related assertions are only {strength} checks of this {subject}")
-        }
-        ("kind-match true", _) if *state == StageState::Yes => {
-            format!("a related test checks this {subject} with a {strength} assertion")
         }
         ("kind-match true", _) => format!(
             "related tests have {strength} assertions, but ripr found none that checks this {subject} itself"
@@ -103,7 +106,17 @@ mod tests {
                 StageState::Yes
             )
             .as_deref(),
-            Some("a related test checks this struct field with a medium assertion")
+            Some("a related test appears to check this struct field")
+        );
+        // The best-ranked oracle's kind can differ from the one that
+        // discriminates; a Yes stage still reads as checked.
+        assert_eq!(
+            read(
+                "Strongest oracle for seam kind `return_value` is `strong` (kind-match false)",
+                StageState::Yes
+            )
+            .as_deref(),
+            Some("a related test appears to check this struct field")
         );
     }
 
