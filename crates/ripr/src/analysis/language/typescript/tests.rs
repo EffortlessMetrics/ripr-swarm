@@ -23253,6 +23253,7 @@ mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_export_tests;
+mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
 mod commonjs_named_class_export_tests;
