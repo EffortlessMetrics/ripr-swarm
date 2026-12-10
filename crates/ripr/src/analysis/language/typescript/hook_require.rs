@@ -9,7 +9,11 @@ use oxc_ast_visit::Visit;
 /// The single literal `require()` source every write of `name` in the file
 /// assigns, when there is at least one such write and no other kind of write
 /// (`P = other`, `P += 1`, `P++`, `[P] = ...`, `({ P } = ...)` or a write
-/// through a type wrapper). Any other write gives `None`.
+/// through a type wrapper). Any other write gives `None`, and so does any
+/// second binding of `name` anywhere in the file (a parameter, an inner
+/// declaration, a catch or function name): a write could then land on that
+/// shadow and leave the top-level binding unset, so only a file whose one
+/// binding of `name` is the top-level declaration links.
 pub(super) fn hook_assigned_require_source(
     statements: &[Statement<'_>],
     name: &str,
@@ -19,6 +23,7 @@ pub(super) fn hook_assigned_require_source(
         source: Option<String>,
         refused: bool,
         wrapped: bool,
+        bindings: usize,
     }
     impl<'a> Visit<'a> for Writes<'_> {
         fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
@@ -63,6 +68,12 @@ pub(super) fn hook_assigned_require_source(
             oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
         }
 
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            if id.name == self.name {
+                self.bindings += 1;
+            }
+        }
+
         fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
             if self.wrapped && id.name == self.name {
                 self.refused = true;
@@ -84,9 +95,14 @@ pub(super) fn hook_assigned_require_source(
         source: None,
         refused: false,
         wrapped: false,
+        bindings: 0,
     };
     for statement in statements {
         writes.visit_statement(statement);
     }
-    if writes.refused { None } else { writes.source }
+    if writes.refused || writes.bindings != 1 {
+        None
+    } else {
+        writes.source
+    }
 }

@@ -103,3 +103,36 @@ fn a_binding_written_any_other_way_stays_unlinked() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_write_that_may_land_on_a_shadowing_binding_stays_unlinked() -> Result<(), String> {
+    // Review on #18187: `P = require(...)` inside `setup(P)` writes the
+    // parameter, so the top-level `P` the test reads stays undefined.
+    for (label, test) in [
+        (
+            "hook-param-shadow",
+            "let P;\nfunction setup(P) {\n  P = require('../index');\n}\nbeforeEach(() => setup());\ntest('rejects numbers', () => {\n  expect(P.check(1)).toBe('bad');\n});\n".to_string(),
+        ),
+        (
+            "hook-arrow-param-shadow",
+            "let P;\nbeforeEach((P) => {\n  P = require('../index');\n});\ntest('rejects numbers', () => {\n  expect(P.check(1)).toBe('bad');\n});\n".to_string(),
+        ),
+        (
+            "hook-inner-let",
+            hook_test("  let P;\n  P = require('../index');"),
+        ),
+        (
+            "hook-catch-param",
+            hook_test("  try { throw 0; } catch (P) { P = require('../index'); }"),
+        ),
+    ] {
+        let finding = run(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {:?}",
+            finding.related_tests
+        );
+    }
+    Ok(())
+}

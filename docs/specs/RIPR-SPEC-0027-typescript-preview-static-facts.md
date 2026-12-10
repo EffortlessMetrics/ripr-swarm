@@ -395,7 +395,10 @@ pattern), is a namespace binding of that module like
 `const P = require('../index')`, so `P.check(...)` relates to the module's
 `check` (#17781). Any other write of the name (another module, a stub object,
 a computed path, `||=`, an update, a destructuring target, or a write through
-a type wrapper) leaves it unbound. Fixtures:
+a type wrapper) leaves it unbound, and so does any second binding of the
+name anywhere in the file (a function or arrow parameter, an inner
+declaration, a catch parameter), because the write may land on that shadow
+and leave the top-level binding unset. Fixtures:
 `javascript_hook_require_binding_linked` and the control
 `javascript_hook_require_binding_restubbed`.
 
