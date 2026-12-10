@@ -48,6 +48,18 @@ fn rendered_error(args: &[&str]) -> Result<String, String> {
     ))
 }
 
+/// A fresh, empty scratch directory so a routing regression cannot run a
+/// command body against the checkout.
+fn scratch_dir(prefix: &str) -> Result<std::path::PathBuf, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("system time before epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| format!("create {prefix}: {error}"))?;
+    Ok(root)
+}
+
 fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -252,8 +264,7 @@ fn trailing_informational_flags_render_command_help() -> Result<(), String> {
 
 #[test]
 fn eval_sweep_metadata_and_operational_inputs_are_distinct() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("xtask-eval-sweep-help-{}", std::process::id()));
-    std::fs::create_dir(&root).map_err(|error| format!("create test directory: {error}"))?;
+    let root = scratch_dir("xtask-eval-sweep-help")?;
     let result = (|| {
         for suffix in [&[][..], &["check"], &["refresh"], &["report"]] {
             let mut path = vec!["eval-sweep"];
@@ -309,12 +320,9 @@ fn eval_sweep_metadata_and_operational_inputs_are_distinct() -> Result<(), Strin
 
 #[test]
 fn transaction_help_preserves_operational_arguments() -> Result<(), String> {
-    let tmp = std::env::temp_dir();
-    std::fs::create_dir_all(&tmp).map_err(|error| error.to_string())?;
-    let root = tmp.join(format!("xtask-transaction-help-{}", std::process::id()));
-    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let root = scratch_dir("xtask-transaction-help")?;
     let result = (|| {
-        for flag in ["--help", "-h"] {
+        for flag in ["--help", "-h", "--version", "-V"] {
             // A flag-shaped operand is a legal filename. Invalid JSON stops even
             // the observe commands before their transports can be reached.
             std::fs::write(root.join(flag), b"{").map_err(|error| error.to_string())?;
@@ -485,6 +493,7 @@ stdout:
 
 #[test]
 fn no_argument_commands_reject_unexpected_trailing_input() -> Result<(), String> {
+    let root = scratch_dir("xtask-no-argument")?;
     for args in [
         &["commands", "unexpected"][..],
         &["publish-dry-run", "unexpected"][..],
@@ -495,13 +504,33 @@ fn no_argument_commands_reject_unexpected_trailing_input() -> Result<(), String>
         &["publish-stage-verify", "unexpected", "--version"][..],
         &["commands", "-V", "unexpected"][..],
     ] {
-        let stderr = normalized(&rendered_error(args)?);
+        let output = run_xtask_in(&root, args)?;
+        let stderr = normalized(&String::from_utf8_lossy(&output.stderr));
         let expected = format!("usage: cargo xtask {}", args[0]);
-        if !stderr.contains(&expected) {
+        if output.status.success() || !stderr.contains(&expected) {
             return Err(format!(
                 "trailing-input refusal for {args:?} lost its cause\noutput:\n{stderr}"
             ));
         }
+    }
+    // `fixtures new --help` must render help, not scaffold a fixture named `--help`.
+    for flag in ["--help", "-h"] {
+        let output = run_xtask_in(&root, &["fixtures", "new", flag])?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() || !stdout.contains("Usage: cargo xtask fixtures") {
+            return Err(format!(
+                "fixtures new {flag} did not render help: {output:?}"
+            ));
+        }
+    }
+    let leftovers = std::fs::read_dir(&root)
+        .map_err(|error| error.to_string())?
+        .count();
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    if leftovers != 0 {
+        return Err(format!(
+            "refused or informational input left {leftovers} entries behind"
+        ));
     }
 
     let stderr = normalized(&rendered_error(&["version"])?);

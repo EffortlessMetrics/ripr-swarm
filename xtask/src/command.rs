@@ -648,7 +648,7 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
     {
         return None;
     }
-    if help_index.is_some() && COMMAND_OWNED_HELP_COMMANDS.contains(&command) {
+    if help_index.is_some() && command_owns_help(command, rest, help_index) {
         return None;
     }
     // No-argument commands treat only a lone flag as metadata; mixed input
@@ -656,9 +656,10 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
     if rest.len() > 1 && NO_ARGUMENT_COMMANDS.contains(&command) {
         return None;
     }
-    // Transaction commands accept help only as the lone argument; mixed input
-    // returns to the command parser so malformed requests stay refused.
-    if help_index.is_some() && rest.len() > 1 && TRANSACTION_HELP_COMMANDS.contains(&command) {
+    // Transaction commands accept only a lone flag as metadata; mixed input
+    // returns to the command parser so malformed requests stay refused, even
+    // when an operand is spelled like a help or version flag.
+    if rest.len() > 1 && TRANSACTION_HELP_COMMANDS.contains(&command) {
         return None;
     }
 
@@ -674,6 +675,20 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
         return None;
     }
     Some(query)
+}
+
+/// True when the command's own module renders the requested help. `fixtures`
+/// answers help only as its first argument (`fixtures new --help` would
+/// scaffold a fixture named `--help`), and under `specs` only the
+/// `maintenance`, `digest` and `close` subcommands print their own usage.
+fn command_owns_help(command: &str, rest: &[String], help_index: Option<usize>) -> bool {
+    match command {
+        "fixtures" => help_index == Some(0),
+        "specs" => rest
+            .first()
+            .is_some_and(|sub| matches!(sub.as_str(), "maintenance" | "digest" | "close")),
+        _ => COMMAND_OWNED_HELP_COMMANDS.contains(&command),
+    }
 }
 
 // Commands that take no arguments (`no_arg_command` in dispatch).
@@ -3726,6 +3741,35 @@ mod tests {
     }
 
     #[test]
+    fn help_ownership_follows_where_the_command_actually_renders_it() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(
+                parse_args(&["fixtures", flag]),
+                XtaskCommand::Fixtures(vec![flag.to_string()])
+            );
+            assert_eq!(
+                parse_args(&["fixtures", "new", flag]),
+                XtaskCommand::Help(vec!["fixtures".to_string(), "new".to_string()]),
+                "fixtures new {flag} must not scaffold a fixture named like the flag"
+            );
+            assert_eq!(
+                parse_args(&["specs", flag]),
+                XtaskCommand::Help(vec!["specs".to_string()])
+            );
+            assert_eq!(
+                parse_args(&["specs", "next", flag]),
+                XtaskCommand::Help(vec!["specs".to_string(), "next".to_string()])
+            );
+            for sub in ["maintenance", "digest", "close"] {
+                assert_eq!(
+                    parse_args(&["specs", sub, flag]),
+                    XtaskCommand::Specs(vec![sub.to_string(), flag.to_string()])
+                );
+            }
+        }
+    }
+
+    #[test]
     fn transaction_help_requires_a_lone_flag() {
         use XtaskCommand::*;
         let routes: &[(&str, fn(Vec<String>) -> XtaskCommand)] = &[
@@ -3772,6 +3816,19 @@ mod tests {
                     [root, "--", flag],
                     [root, "--request", flag],
                 ] {
+                    assert_eq!(
+                        parse_args(&args),
+                        route(args[1..].iter().map(|s| s.to_string()).collect()),
+                        "{args:?}"
+                    );
+                }
+            }
+            for flag in ["--version", "-V"] {
+                assert_eq!(
+                    parse_args(&[root, flag]),
+                    XtaskCommand::Help(vec![root.into()])
+                );
+                for args in [[root, "--invalid-option", flag], [root, "--request", flag]] {
                     assert_eq!(
                         parse_args(&args),
                         route(args[1..].iter().map(|s| s.to_string()).collect()),
