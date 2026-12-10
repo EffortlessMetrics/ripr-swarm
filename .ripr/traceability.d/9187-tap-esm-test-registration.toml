@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests_extract_tests.rs::tap_esm_test_members_require_an_intact_runner_and_callback",
+]

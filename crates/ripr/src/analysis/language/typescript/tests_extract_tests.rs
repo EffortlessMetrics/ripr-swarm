@@ -2082,6 +2082,48 @@ fn tap_named_test_binding_registers_callback_equal_assertions() {
 }
 
 #[test]
+fn tap_esm_test_members_require_an_intact_runner_and_callback() {
+    let body = "ctx.equal(value(), 1); ctx.end();";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        let check = |source: String| extract_tests(Path::new("test.mjs"), &source);
+        let register = format!("runner.test('works', ctx => {{ {body} }});");
+        let actual = check(format!("{header} {register}"));
+        assert_eq!(actual.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions[0].oracle_kind, OracleKind::ExactValue);
+        for change in [
+            format!("const other = runner; {register}"),
+            format!("runner.test = () => {{}}; {register}"),
+            format!("describe('suite', () => {{ const runner = {{test() {{}}}}; {register} }});"),
+            register.replace("runner.test(", "runner.test.only("),
+            register.replace("runner.test(", "runner("),
+            register.replace("'works',", "'works', {skip: true},"),
+        ] {
+            assert!(
+                check(format!("{header} {change}")).is_empty(),
+                "{header} {change}"
+            );
+        }
+        let unfinished = check(format!("{header} {}", register.replace("ctx.end();", "")));
+        assert_eq!(unfinished.len(), 1);
+        assert!(unfinished[0].assertions.is_empty());
+    }
+    for header in [
+        "import runner from 'other';",
+        "import { same as runner } from 'tap';",
+    ] {
+        let source = format!("{header} runner.test('x', ctx => {{ {body} }});");
+        assert!(
+            extract_tests(Path::new("test.mjs"), &source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn tap_registration_keeps_namespace_and_binding_refusals() {
     for prelude in [
         "const test = require('tap');",

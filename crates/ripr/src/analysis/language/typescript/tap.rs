@@ -7,6 +7,83 @@
 use super::*;
 use oxc_ast_visit::{Visit, walk};
 
+/// Only a direct call of the public `.test` method registers a test.
+pub(super) fn test_member_receiver<'a>(
+    call: &'a oxc_ast::ast::CallExpression<'_>,
+) -> Option<&'a str> {
+    let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+        return None;
+    };
+    let Expression::Identifier(id) = member.object.get_inner_expression() else {
+        return None;
+    };
+    (!call.optional && !member.optional && member.property.name == "test")
+        .then_some(id.name.as_str())
+}
+
+/// A default import exposes a mutable object. Withhold registration if either
+/// import of the shared runner escapes or is used to replace the method.
+pub(super) fn esm_test_receivers(
+    program: &oxc_ast::ast::Program<'_>,
+    esm_imports: &[TypeScriptImport],
+    imports: &[TypeScriptImport],
+) -> std::collections::BTreeSet<String> {
+    let mut names: std::collections::BTreeSet<_> = esm_imports
+        .iter()
+        .filter(|import| {
+            import.source == "tap"
+                && (import.namespace || import.imported.as_deref() == Some("default"))
+        })
+        .map(|import| import.local.clone())
+        .collect();
+    if names.is_empty() {
+        return names;
+    }
+    struct Uses<'n> {
+        names: &'n std::collections::BTreeSet<String>,
+        opaque: bool,
+    }
+    impl<'a> Visit<'a> for Uses<'_> {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if test_member_receiver(call).is_some_and(|name| self.names.contains(name)) {
+                // Only the receiver is accounted for. Arguments, including the
+                // callback, may still escape or overwrite the same object.
+                for argument in &call.arguments {
+                    self.visit_argument(argument);
+                }
+                return;
+            }
+            self.opaque |= matches!(call.callee.get_inner_expression(), Expression::Identifier(id)
+                if id.name == "require")
+                && matches!(call.arguments.first(), Some(Argument::StringLiteral(s)) if s.value == "tap");
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
+            self.opaque |= matches!(import.source.get_inner_expression(), Expression::StringLiteral(s) if s.value == "tap");
+            walk::walk_import_expression(self, import);
+        }
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.opaque |= id.name == "eval" || self.names.contains(id.name.as_str());
+        }
+        fn visit_with_statement(&mut self, _: &oxc_ast::ast::WithStatement<'a>) {
+            self.opaque = true;
+        }
+    }
+    let mut uses = Uses {
+        names: &names,
+        opaque: false,
+    };
+    uses.visit_program(program);
+    if uses.opaque
+        || super::tests_extract::extract_mocks_from_statements(&program.body, imports)
+            .iter()
+            .any(|mock| mock == "tap" || mock == UNRESOLVED_MOCK_SPECIFIER)
+    {
+        names.clear();
+    }
+    names
+}
+
 /// Tap interprets objects in any of its three argument slots as options.
 /// A computed title must therefore have an independently established string
 /// identity. Keep only top-level const literals with a unique binding in the
