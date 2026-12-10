@@ -6,19 +6,21 @@
 //! payload observes `parseStrict`, which throws its own error. That payload
 //! says nothing about a changed message in `parse`.
 
-/// Whether `observed` makes at least one call and none of its calls names
-/// one of `owner_names`, so the payload observes another function. A shape
+/// Whether `observed` makes at least one call and never names one of
+/// `owner_names`, as a callee or as a value, so the payload observes
+/// another function. A shape
 /// with no recognisable call (a bare function value, a promise local) is
 /// left to the existing reading.
 pub(super) fn observes_only_other_calls(observed: &str, owner_names: &[String]) -> bool {
-    let mut any_call = false;
-    for name in called_names(observed) {
-        if owner_names.iter().any(|owner| owner == name) {
-            return false;
-        }
-        any_call = true;
+    // The owner used as a value (`parse.bind(..)`, `parse.call(..)`,
+    // `xs.map(parse)`, `apply(parse, x)`) can still be what throws.
+    if identifiers(observed)
+        .into_iter()
+        .any(|name| owner_names.iter().any(|owner| owner == name))
+    {
+        return false;
     }
-    any_call
+    !called_names(observed).is_empty()
 }
 
 /// Whether `text` calls one of `owner_names`.
@@ -28,6 +30,11 @@ pub(super) fn calls_any(text: &str, owner_names: &[String]) -> bool {
         .any(|name| owner_names.iter().any(|owner| owner == name))
 }
 
+/// Every whole identifier in `text`, string and template literals skipped.
+fn identifiers(text: &str) -> Vec<&str> {
+    scan(text).into_iter().map(|(name, _)| name).collect()
+}
+
 /// The names called in `observed`: an identifier directly followed by `(`,
 /// bare or after a `.`. String and template literals are skipped, and so
 /// are keywords that take a parenthesised operand.
@@ -35,7 +42,17 @@ fn called_names(observed: &str) -> Vec<&str> {
     const NOT_CALLS: [&str; 10] = [
         "async", "await", "function", "if", "for", "while", "switch", "catch", "return", "typeof",
     ];
-    let bytes = observed.as_bytes();
+    scan(observed)
+        .into_iter()
+        .filter(|(name, called)| *called && !NOT_CALLS.contains(name))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Each identifier in `text` with whether `(` follows it, skipping string
+/// and template literals.
+fn scan(text: &str) -> Vec<(&str, bool)> {
+    let bytes = text.as_bytes();
     let mut names = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -47,9 +64,10 @@ fn called_names(observed: &str) -> Vec<&str> {
             {
                 i += 1;
             }
-            let name = &observed[start..i];
-            if observed[i..].trim_start().starts_with('(') && !NOT_CALLS.contains(&name) {
-                names.push(name);
+            names.push((&text[start..i], text[i..].trim_start().starts_with('(')));
+        } else if b.is_ascii_digit() {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
             }
         } else if b == b'"' || b == b'\'' || b == b'`' {
             i += 1;

@@ -41,6 +41,27 @@ fn a_test_body_calls_the_owner_only_by_a_call() {
 }
 
 #[test]
+fn the_owner_used_as_a_value_keeps_the_reading() {
+    // Review rows on #18996: each of these throws from `parse` itself.
+    let parse = owner(&["parse"]);
+    assert!(!observes_only_other_calls("parse.bind(null, 'x')", &parse));
+    assert!(!observes_only_other_calls(
+        "() => parse.call(null, 'x')",
+        &parse
+    ));
+    assert!(!observes_only_other_calls("() => ['x'].map(parse)", &parse));
+    assert!(!observes_only_other_calls(
+        "() => apply(parse, 'x')",
+        &parse
+    ));
+    // A name inside a string is not a use.
+    assert!(observes_only_other_calls(
+        "() => apply('parse', 'x')",
+        &parse
+    ));
+}
+
+#[test]
 fn a_shape_without_a_call_keeps_the_reading() {
     let parse = owner(&["parse"]);
     assert!(!observes_only_other_calls("parse", &parse));
