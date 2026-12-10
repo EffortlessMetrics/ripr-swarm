@@ -731,6 +731,10 @@ Relations, first match wins (rank, oracle-eligible):
   outside comments and strings and not a `def` or `class` header,
   `Qualified.name(`, or, for a method or class-method owner, `.name(` on
   any receiver;
+  A suggested repair on a method also requires evidence that the test calls
+  the changed owner's method on its class or a bound instance. A same-named
+  call can remain a related row without supplying a runnable repair target
+  (#11058).
 - R2: `import_alias_call` (4, eligible): `from M import name as alias`
   then `alias(`, a module import that reaches the owner module then
   `alias.name(`, or a submodule receiver by full dotted path;

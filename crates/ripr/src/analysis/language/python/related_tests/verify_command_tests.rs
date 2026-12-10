@@ -33,6 +33,7 @@ fn unittest_literal_path_dots_cannot_name_another_module() {
                     test,
                     relation: PythonRelationKind::SyntacticCall,
                 }],
+                None,
                 false,
             ),
             None,
@@ -163,8 +164,9 @@ fn repair_placement_uses_first_runnable_oracle_relation() -> Result<(), String> 
             relation: PythonRelationKind::SyntacticCall,
         },
     ];
-    let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false)
-        .ok_or("later runnable oracle relation must retain a repair route")?;
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, false)
+            .ok_or("later runnable oracle relation must retain a repair route")?;
     assert_eq!(placement.suggested_test_file, "tests/test_plain.py");
     assert_eq!(placement.suggested_test_name, "test_same");
     assert_eq!(placement.suggested_test_line, None);
@@ -173,7 +175,7 @@ fn repair_placement_uses_first_runnable_oracle_relation() -> Result<(), String> 
         "python -m unittest tests.test_plain.CheckoutTests.test_same"
     );
     assert_eq!(
-        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates[..2], false),
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates[..2], None, false),
         None,
         "an advisory relation cannot replace a refused oracle relation"
     );
@@ -193,8 +195,9 @@ fn repair_placement_quotes_the_verify_command_for_windows_hosts() -> Result<(), 
         test: &tests[0],
         relation: PythonRelationKind::SyntacticCall,
     }];
-    let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, true)
-        .ok_or("spaced pytest relation must retain a repair route")?;
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, true)
+            .ok_or("spaced pytest relation must retain a repair route")?;
     assert_eq!(placement.suggested_test_file, "tests/my file.py");
     assert_eq!(
         placement.suggested_test_node_id.as_deref(),
@@ -222,12 +225,13 @@ fn repair_placement_withholds_windows_expandable_paths() {
         relation: PythonRelationKind::SyntacticCall,
     }];
     assert_eq!(
-        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, true),
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, true),
         None,
         "an expandable path must not become a paste-ready command"
     );
     assert!(
-        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false).is_some(),
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, false)
+            .is_some(),
         "the POSIX grammar keeps the verify route"
     );
 }
@@ -246,8 +250,9 @@ fn repair_placement_distinguishes_same_file_method_names() -> Result<(), String>
             relation: PythonRelationKind::SyntacticCall,
         })
         .collect();
-    let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false)
-        .ok_or("pytest fallback must keep its source identity")?;
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, false)
+            .ok_or("pytest fallback must keep its source identity")?;
     assert_eq!(placement.suggested_test_file, "tests/test_mixed.v2.py");
     assert_eq!(placement.suggested_test_name, "test_same");
     assert_eq!(placement.suggested_test_line, Some(7));
@@ -278,4 +283,46 @@ fn pytest_keeps_literal_path_dots_in_its_file_selector() {
             Some(command)
         );
     }
+}
+
+#[test]
+fn method_placement_requires_a_call_on_the_changed_owner() -> Result<(), String> {
+    use super::super::owners_tests::extract_owners;
+    let owners = extract_owners(
+        Path::new("rules.py"),
+        "class Target:\n    def total(self, n):\n        return n + 1\n",
+    );
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    let tests = extract_tests(
+        Path::new("tests/test_rules.py"),
+        "from rival import Target as Other\nfrom rules import Target as Local\n\n\ndef test_other():\n    assert Other().total(8)\n\n\ndef test_bound():\n    subject = Local()\n    assert subject.total(8)\n",
+    );
+    let rows: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+        })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        python_repair_placement_on(
+            &ExposureClass::WeaklyExposed,
+            &rows[..1],
+            Some(owner),
+            false
+        )
+        .is_none()
+    );
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &rows, Some(owner), false)
+            .ok_or("the later bound test should retain the route")?;
+    assert_eq!(
+        placement.suggested_test_node_id.as_deref(),
+        Some("tests/test_rules.py::test_bound")
+    );
+    Ok(())
 }

@@ -21,7 +21,6 @@ use crate::core_error::CoreError;
 use crate::git::WorkTreeRootProbe;
 use crate::output;
 use crate::output::human::terminal_safe;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 fn repo_scope_diff_bound_warning(
@@ -1869,7 +1868,7 @@ fn check_inner(
     let progress = (!crate::cli::progress::progress_silenced(quiet, format.is_machine_readable()))
         .then(|| {
             std::sync::Arc::new(crate::cli::progress::CliProgressSink::for_stderr(
-                std::io::stderr().is_terminal(),
+                crate::cli::progress::stderr_interactive(),
                 crate::cli::progress::ProgressPolicy::STANDARD,
             ))
         });
