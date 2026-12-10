@@ -3074,16 +3074,43 @@ fn reuse_skips_an_attempt_that_spent_its_retry_budget() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0310: only TypeScript has a gap-bound verify route; Python
-/// keeps the plain manual route of #9102.
+/// RIPR-SPEC-0026: routing is adapter identity, while user-facing repair
+/// ownership keeps JavaScript's output label for the TypeScript family's JS
+/// suffixes. This is the owner the terminal no-seam route and gap-bound
+/// record dispatch both read.
 #[test]
-fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
+fn non_rust_language_preserves_javascript_output_label() {
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.js")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.mjs")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.ts")),
+        Some("TypeScript")
+    );
+    assert_eq!(non_rust_language(std::path::Path::new("src/lib.rs")), None);
+}
+
+/// RIPR-SPEC-0310: TypeScript-family languages have a gap-bound verify
+/// route; Python keeps the plain manual route of #9102.
+#[test]
+fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages() {
     let typescript = no_seam_inventory_reason("TypeScript", "src/pricing.ts");
     assert!(
         typescript.contains("--format check-findings-json"),
         "{typescript}"
     );
     assert!(typescript.contains("--gap-id"), "{typescript}");
+    let javascript = no_seam_inventory_reason("JavaScript", "src/pricing.js");
+    assert!(
+        javascript.contains("--format check-findings-json"),
+        "{javascript}"
+    );
+    assert!(javascript.contains("--gap-id"), "{javascript}");
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
     assert!(
@@ -3099,6 +3126,7 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
 fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
+        ("JavaScript", "src/pricing.js"),
         ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
@@ -3250,6 +3278,19 @@ fn disabled_python_scope_languages_requires_all_routed_python_and_disabled() {
             "{scope:?} under {enabled:?} must not read as disabled-Python"
         );
     }
+}
+
+/// TypeScript-family and Python items carry the conditional gap-bound start;
+/// unsupported non-Rust languages do not.
+#[test]
+fn gap_bound_start_pointer_includes_javascript_and_excludes_perl() {
+    for language in ["TypeScript", "JavaScript", "Python"] {
+        assert!(
+            gap_bound_start_pointer(language).contains("--gap-id"),
+            "{language}"
+        );
+    }
+    assert!(gap_bound_start_pointer("Perl").is_empty());
 }
 
 /// #13791: the route names `check --format agent` first (the remedy a

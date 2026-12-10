@@ -1,4 +1,5 @@
 use crate::domain::{Finding, OracleKind, OracleStrength, RelatedTest};
+use std::path::Path;
 
 use super::{array_field, escape, field, number_field};
 
@@ -239,7 +240,13 @@ struct PresentationTextDeclaration {
     inline_literal: Option<String>,
 }
 
-pub(super) fn report_for_findings(findings: &[Finding]) -> Option<FindingAlignmentReport> {
+/// `root` is the analysis root: every file this report prints or reads a
+/// sink token from is taken relative to it, so the checkout's location and
+/// the `--root` spelling never change an item (#14230).
+pub(super) fn report_for_findings(
+    root: &Path,
+    findings: &[Finding],
+) -> Option<FindingAlignmentReport> {
     let mut used = vec![false; findings.len()];
     let mut items = Vec::new();
 
@@ -280,10 +287,10 @@ pub(super) fn report_for_findings(findings: &[Finding]) -> Option<FindingAlignme
                 .map(|raw_index| &findings[*raw_index])
                 .collect::<Vec<_>>();
             let classification =
-                classify_config_policy_constant(&declaration.constant_name, &source_findings);
+                classify_config_policy_constant(root, &declaration.constant_name, &source_findings);
             let raw_findings = raw_indices
                 .iter()
-                .map(|raw_index| raw_finding_for(&findings[*raw_index]))
+                .map(|raw_index| raw_finding_for(root, &findings[*raw_index]))
                 .collect::<Vec<_>>();
             items.push(config_policy_item(
                 &declaration.constant_name,
@@ -316,10 +323,10 @@ pub(super) fn report_for_findings(findings: &[Finding]) -> Option<FindingAlignme
             .map(|raw_index| &findings[*raw_index])
             .collect::<Vec<_>>();
         let classification =
-            classify_presentation_text(&declaration.constant_name, &source_findings);
+            classify_presentation_text(root, &declaration.constant_name, &source_findings);
         let raw_findings = raw_indices
             .iter()
-            .map(|raw_index| raw_finding_for(&findings[*raw_index]))
+            .map(|raw_index| raw_finding_for(root, &findings[*raw_index]))
             .collect::<Vec<_>>();
         items.push(presentation_text_item(
             &declaration.constant_name,
@@ -890,12 +897,13 @@ fn finding_alignment_limitation_user_actionability_is_named(user_actionability: 
 }
 
 fn classify_presentation_text(
+    root: &Path,
     constant_name: &str,
     raw_findings: &[&Finding],
 ) -> PresentationTextClassification {
     let source_file = raw_findings
         .first()
-        .map(|finding| crate::output::path::display_path(&finding.probe.location.file))
+        .map(|finding| sink_token_file(root, finding))
         .unwrap_or_default();
 
     if is_internal_only_text(constant_name, &source_file) {
@@ -1048,12 +1056,13 @@ fn observed_classification(
 }
 
 fn classify_config_policy_constant(
+    root: &Path,
     constant_name: &str,
     raw_findings: &[&Finding],
 ) -> ConfigPolicyClassification {
     let source_file = raw_findings
         .first()
-        .map(|finding| crate::output::path::display_path(&finding.probe.location.file))
+        .map(|finding| sink_token_file(root, finding))
         .unwrap_or_default();
 
     if is_internal_only_config_policy(constant_name, &source_file) {
@@ -1573,9 +1582,18 @@ fn normalize_token_text(text: &str) -> String {
         .collect()
 }
 
-fn raw_finding_for(finding: &Finding) -> FindingAlignmentRawFinding {
+/// The finding's file below `root`, without a leading `./`: the text the
+/// sink and internal-only heuristics read tokens from. Reading the absolute
+/// path let a checkout directory named `internal-tools` or `cli` decide an
+/// item's class (#14230).
+fn sink_token_file(root: &Path, finding: &Finding) -> String {
+    crate::analysis::finding_location_text_bare(root, &finding.probe.location.file)
+}
+
+fn raw_finding_for(root: &Path, finding: &Finding) -> FindingAlignmentRawFinding {
     FindingAlignmentRawFinding {
-        file: crate::output::path::display_path(&finding.probe.location.file),
+        // The shared finding-location owner, as the finding's own `probe.file`.
+        file: crate::analysis::finding_location_text(root, &finding.probe.location.file),
         line: finding.probe.location.line,
         kind: finding.class.as_str().to_string(),
         expression: finding.probe.expression.clone(),
