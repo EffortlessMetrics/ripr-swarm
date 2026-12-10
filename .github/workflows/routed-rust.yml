@@ -672,6 +672,81 @@ jobs:
           git diff --quiet HEAD --
           printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.100.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
+  # #17438: the H request also runs the gates' repository policy preflight on
+  # the admitted PR preview. Policy failures are PR-local and deterministic, yet
+  # they reached the queue: from 2026-12-07 22:00Z to 2026-12-08 22:00Z, 17 of 66
+  # failed or cancelled merge-group runs stopped in `Repository policy preflight`,
+  # 12 of them one PR's file-policy finding that every deeper composition
+  # repeated while GitHub held the failed entry behind a running front. Refusing
+  # it here costs one ~11 minute hosted job per request instead. This is the
+  # same `xtask ci-policy` command; the queue run still repeats it on G, so it
+  # proves nothing about G and grants no merge authority.
+  admission-policy:
+    name: Repository policy preflight for the admitted head
+    needs: [admission]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'merge-ready' &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.status == 'admitted' &&
+      needs.admission.outputs.proof_phase == 'admission'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Bind the checkout to the PR preview whose second parent is the head
+      # admission just admitted; anything else is not this request's subject.
+      - name: Verify the admitted preview
+        env:
+          ADMITTED_HEAD: ${{ needs.admission.outputs.head }}
+        run: |
+          [[ "$ADMITTED_HEAD" =~ ^[0-9a-f]{40}$ ]] && [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] && [ "$(git rev-parse HEAD^2)" = "$ADMITTED_HEAD" ] \
+            || { echo "::error::checkout is not the admitted PR preview"; exit 1; }
+
+      - name: Isolate hosted Rust toolchain
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      # Read-only use of the gates' dependency cache; a miss builds cold.
+      - name: Restore hosted Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          save-if: false
+
+      - name: Prepare locked owner-return fixture dependencies
+        run: |
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+
+      - name: Repository policy preflight
+        run: cargo run --locked -p xtask -- ci-policy
+
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
     needs: [admission, detect-docs-only]
@@ -1076,7 +1151,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    needs: [admission, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
+    needs: [admission, admission-policy, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1347,6 +1422,7 @@ jobs:
           GITHUB_PR_EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
           GITHUB_RESULT: ${{ needs.rust-github.result }}
           GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}
+          ADMISSION_POLICY_RESULT: ${{ needs.admission-policy.result }}
           EVENT_NAME: ${{ github.event_name }}
           LABEL_NAME: ${{ github.event.label.name }}
           DOCS_DETECT_RESULT: ${{ needs.detect-docs-only.result }}
@@ -1382,9 +1458,12 @@ jobs:
           elif [ "$PROOF_PHASE" = admission ]; then
             if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
               status=fail; message="H admission must allocate no product jobs and carry no product evidence"
+            elif [ "$ADMISSION_POLICY_RESULT" != success ]; then
+              status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the policy finding before enqueue"
             else
-              message="current H admitted; product qualification remains required on the native merge group"
+              message="current H admitted and repository policy preflight passed; product qualification remains required on the native merge group"
             fi
+          elif [ "$ADMISSION_POLICY_RESULT" != skipped ]; then status=fail; message="the H-only repository policy preflight ran outside an H admission request"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
           elif [ "$DOCS_ONLY" = "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; }; then
             if [ "$DOCS_GATE_RESULT" = "success" ]; then
@@ -1435,7 +1514,7 @@ jobs:
           echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
           printf -- '- formatting receipt: `%s`\n' "${FORMATTING_RECEIPT:-not_applicable}" >> "$GITHUB_STEP_SUMMARY"
           echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
-          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
+          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT" "admission policy:$ADMISSION_POLICY_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]
