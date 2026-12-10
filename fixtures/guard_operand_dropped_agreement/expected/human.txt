@@ -11,7 +11,7 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:2
-  Static exposure: weak (severity: warning, confidence 0.92)
+  Static exposure: weak (severity: warning, confidence 0.84)
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:rust:src/lib.rs:is_pow2:return_value:return_value:n_n-1==0
   Changed behavior: n & (n - 1) == 0
@@ -20,10 +20,10 @@ Start here:
   Next step: The related tests already assert the exact boolean result of `is_pow2`, so rewriting
     them with exact equality would check the same values. Add a test with an input whose boolean
     result differs between the old and new code, and assert that result
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_pow2: powers_and_non_powers
-    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - infection weak: Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `is_pow2(4)`), so no…
     - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

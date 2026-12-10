@@ -1570,3 +1570,27 @@ fn comparison_operand_width_intersects_the_declared_widths() {
         OperandWidth::Unknown
     );
 }
+
+/// #17022: a refusal because a comparison operand overflowed its declared
+/// width is observed as an overflow (the owner really overflows there);
+/// a refusal for a shape the fold cannot read, an unknown operand width, or
+/// a successful fold is not.
+#[test]
+fn operand_overflow_is_observed_apart_from_other_refusals() {
+    let observe = |body: &str, argument: i128| {
+        observe_operand_overflow(|| fold_function_value(body, &[argument]))
+    };
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
+    assert_eq!((value, overflowed), (None, true));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 4);
+    assert_eq!((value, overflowed), (Some(Value::Bool(true)), false));
+    let (value, overflowed) = observe("fn f(n: Count) -> bool { n - 1 > 0 }", 0);
+    assert_eq!((value, overflowed), (None, false));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
+    assert_eq!((value, overflowed), (None, false));
+    // The observation does not leak into the next fold.
+    let (_, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
+    assert!(overflowed);
+    let (_, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
+    assert!(!overflowed);
+}

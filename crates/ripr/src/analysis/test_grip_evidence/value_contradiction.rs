@@ -1638,12 +1638,18 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
                 .zip(field_values.iter().copied())
                 .collect()
         });
-        if let (Some(changed), Some(unchanged)) = (
-            current.at(receiver.as_ref(), own_arguments),
-            baseline.at(receiver.as_ref(), own_arguments),
-        ) && changed != unchanged
-        {
-            return true;
+        let (changed, changed_overflows) =
+            observe_operand_overflow(|| current.at(receiver.as_ref(), own_arguments));
+        let (unchanged, unchanged_overflows) =
+            observe_operand_overflow(|| baseline.at(receiver.as_ref(), own_arguments));
+        match (changed, unchanged) {
+            (Some(changed), Some(unchanged)) if changed != unchanged => return true,
+            // #17022: one version's comparison operand overflows its own
+            // integer type at this input (a debug panic, a release wrap)
+            // while the other returns a value, so the versions differ here.
+            (Some(_), None) if unchanged_overflows => return true,
+            (None, Some(_)) if changed_overflows => return true,
+            _ => {}
         }
         // Advance the odometer.
         let mut position = 0;
@@ -2335,6 +2341,25 @@ pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 
 #[cfg(test)]
 mod fold_plan;
+
+thread_local! {
+    /// Set when a fold on this thread refuses a comparison because an
+    /// operand's arithmetic left its declared integer widths (#17022). Read
+    /// only through [`observe_operand_overflow`].
+    static OPERAND_OVERFLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `fold` and report whether it refused at a comparison whose operand
+/// arithmetic overflowed every integer type the operand can have. Such a
+/// refusal is a real overflow of the owner at that input, not a shape the
+/// fold cannot read.
+fn observe_operand_overflow<T>(fold: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
+    OPERAND_OVERFLOW.with(|flag| flag.set(false));
+    let value = fold();
+    let overflowed = value.is_none() && OPERAND_OVERFLOW.with(std::cell::Cell::get);
+    OPERAND_OVERFLOW.with(|flag| flag.set(false));
+    (value, overflowed)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -3305,6 +3330,9 @@ impl<'a> Parser<'a> {
         self.position += 1;
         let right = self.parse_bit_or()?;
         if !self.operands_fit_their_width() {
+            if matches!(self.operand_width, OperandWidth::Within(..)) {
+                OPERAND_OVERFLOW.with(|flag| flag.set(true));
+            }
             return None;
         }
         match (left, right) {
