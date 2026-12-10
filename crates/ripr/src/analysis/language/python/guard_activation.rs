@@ -1183,29 +1183,49 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
-/// Zero-based indexes of the lines of `source` that hold a non-ASCII
+/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
 /// character in code (outside comments and strings; a fullwidth low line
-/// folds to `_`, so letters and digits are not the whole set). Python folds identifiers
-/// by NFKC, so such a spelling may bind a parameter without containing its
-/// text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"` binds `kind`). The
-/// rebinding scans read each such line as a binding, which over-refuses in
-/// the same fail-open direction as their other shapes (#13769). A non-ASCII
-/// docstring, string or comment is not code and binds nothing.
-fn non_ascii_identifier_lines(source: &str) -> Vec<usize> {
-    if source.is_ascii() {
-        return Vec::new();
+/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// identifiers by NFKC, so such a spelling may bind a parameter without
+/// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
+/// binds `kind`). A reader that only refuses on a rebinding takes such a
+/// line as one (#13769); a reader that reports a gap on a rebinding must
+/// not, so this stays out of [`owner_binding_lines`]. A non-ASCII docstring,
+/// string or comment is not code and binds nothing. When the string reader
+/// cannot follow the text to its end (an f-string whose quote pairing it
+/// cannot prove), a non-ASCII character it took for string text counts as
+/// code: a missed rebinding here is a wrong gap.
+fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+    if source.is_ascii() || lines.is_empty() {
+        return false;
+    }
+    // Most non-ASCII text is a docstring or comment elsewhere in the module;
+    // only a range that holds some pays for the string reader.
+    if source
+        .lines()
+        .skip(lines.start)
+        .take(lines.len())
+        .all(str::is_ascii)
+    {
+        return false;
     }
     let mut hidden = super::related_tests::PythonHiddenCode::new(source);
-    let mut lines = Vec::new();
+    let mut hidden_in_range = false;
     let mut line = 0usize;
     for (idx, ch) in source.char_indices() {
         if ch == '\n' {
             line += 1;
-        } else if !ch.is_ascii() && lines.last() != Some(&line) && !hidden.hides(idx) {
-            lines.push(line);
+            if line >= lines.end {
+                break;
+            }
+        } else if !ch.is_ascii() && line >= lines.start {
+            if !hidden.hides(idx) {
+                return true;
+            }
+            hidden_in_range = true;
         }
     }
-    lines
+    hidden_in_range && hidden.hides_unproven_rest()
 }
 
 /// Leading-whitespace width of `raw`, so a guard nested inside a loop can be
@@ -1254,10 +1274,7 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
-    if non_ascii_identifier_lines(owner_source)
-        .iter()
-        .any(|line| (owner_start..scan_end).contains(line))
-    {
+    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
         return true;
     }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
@@ -1341,6 +1358,21 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
     (!earlier_definition && header_end > start_line && header_end < end_line).then_some(header_end)
 }
 
+/// True when the owner body may bind `name`: [`name_rebound_in_owner`], or
+/// a non-ASCII character in the body's code, which may spell `name` by NFKC
+/// (#13769). Only for a reader whose every use of a rebinding is a refusal.
+pub(super) fn name_may_be_rebound_in_owner(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> bool {
+    name_rebound_in_owner(owner_source, owner, name)
+        || non_ascii_code_in_lines(
+            owner_source,
+            owner_body_start(owner_source, owner)..owner.end_line,
+        )
+}
+
 /// Every owner-body line (zero-based index into `owner_source`, trimmed text)
 /// that binds `name`, by the same over-refusing reading as
 /// [`name_rebound_in_owner`].
@@ -1355,17 +1387,13 @@ pub(super) fn owner_binding_lines<'a>(
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
-    let non_ascii = non_ascii_identifier_lines(owner_source);
     owner_source
         .lines()
         .enumerate()
         .skip(body_start)
         .take(owner.end_line.saturating_sub(body_start))
         .map(|(index, line)| (index, line.trim()))
-        .filter(|(index, line)| {
-            if non_ascii.contains(index) {
-                return true;
-            }
+        .filter(|(_, line)| {
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
             // can bind inside one.

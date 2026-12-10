@@ -97,12 +97,23 @@ bind:
   rebinding, so the guard is not evaluated against the call-time argument;
   and the body of a preceding `if` is read without its string text, so a
   multi-line string whose closing line reads `return ..."""` is not an early
-  exit. A line with a non-ASCII character in code is a rebinding of every
-  name too: Python folds identifiers by NFKC, so a mathematical-script or
+  exit. The scan before the guard also reads a line with a non-ASCII
+  character in code as a rebinding of every name: Python treats identifiers
+  that are equal under NFKC as one name, so a mathematical-script or
   fullwidth spelling of `kind` binds `kind` without containing its text.
-  This over-refuses for an owner that legitimately names a non-ASCII
-  identifier (accepted: the gate only stays silent). Non-ASCII text in a
-  string, docstring or comment is not code and binds nothing (#13769).
+  The cost is stated plainly: one non-ASCII identifier between the owner's
+  header and the guard (anywhere in the owner when a loop encloses the
+  guard) makes this gate stay silent for every name in that owner. The
+  bare-parameter condition of a conditional expression refuses the same way
+  on non-ASCII code anywhere in the owner's body. Non-ASCII text in a
+  string, docstring or comment is not code and binds nothing; when the
+  string reader cannot follow an f-string to the end of the text, such text
+  counts as code (#13769).
+  Not covered: the readers that report a gap on a rebinding they do not
+  model (the membership rule, the boundary rule and the range rule) keep the
+  exact binding lines, so a non-ASCII local does not give a new gap there,
+  and an NFKC rebinding stays unread by them and by the lookup-table
+  subscript reading (`binds_name`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).

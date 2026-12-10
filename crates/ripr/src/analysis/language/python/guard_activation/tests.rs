@@ -251,23 +251,32 @@ fn compare_literal_values_refuses_an_inexact_integer_against_a_float() {
 }
 
 /// #13769: an NFKC spelling binds the parameter without containing its text,
-/// so a non-ASCII letter in code is read as a rebinding; the same letters in
-/// a string, docstring or comment are not code.
+/// so the refusing scans read a non-ASCII character in code as a rebinding;
+/// the same letters in a string, docstring or comment are not code.
 #[test]
 fn rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding() -> Result<(), String> {
     let nfkc = "def quote(kind, x):\n    \u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = \"error\"\n    if kind == \"error\":\n        return x + 1\n    return x\n";
     assert!(parameter_rebound_before(nfkc, 1, 2, "kind"));
     assert!(parameter_rebound_before(nfkc, 1, 2, "x"));
     let owner = quote_owner(nfkc)?;
-    assert!(name_rebound_in_owner(nfkc, &owner, "kind"));
-    assert_eq!(non_ascii_identifier_lines(nfkc), vec![1]);
+    assert!(name_may_be_rebound_in_owner(nfkc, &owner, "kind"));
+    // The gate's own reading: the row's `"ok"` no longer excludes the arm.
+    let row = test_row(&[("kind", "\"ok\"")]);
+    assert_eq!(
+        condition_holds("kind == \"error\"", 2, &row, &[], nfkc, 1),
+        None
+    );
+    let plain = "def quote(kind, x):\n    y = \"error\"\n    if kind == \"error\":\n        return x + 1\n    return x\n";
+    assert_eq!(
+        condition_holds("kind == \"error\"", 2, &row, &[], plain, 1),
+        Some(false)
+    );
 
     for hidden in [
         "def quote(kind, x):\n    \"\"\"R\u{e9}sum\u{e9} of the quote.\"\"\"\n    if kind == \"error\":\n        return x + 1\n    return x\n",
         "def quote(kind, x):\n    \"\"\"\n    \u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = 1\n    \"\"\"\n    if kind == \"error\":\n        return x + 1\n    return x\n",
         "def quote(kind, x):\n    label = \"caf\u{e9}\"  # \u{1d4f4} = 1\n    if kind == \"error\":\n        return x + 1\n    return x\n",
     ] {
-        assert!(non_ascii_identifier_lines(hidden).is_empty(), "{hidden}");
         let guard_line = hidden
             .lines()
             .position(|line| line.trim_start().starts_with("if "))
@@ -277,17 +286,59 @@ fn rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding() -> Result<(), Stri
             "{hidden}"
         );
         let owner = quote_owner(hidden)?;
-        assert!(!name_rebound_in_owner(hidden, &owner, "kind"), "{hidden}");
+        assert!(
+            !name_may_be_rebound_in_owner(hidden, &owner, "kind"),
+            "{hidden}"
+        );
     }
     // A fullwidth low line folds to `_`: `max\u{ff3f}age` binds `max_age`.
     let low_line = "def quote(max_age, x):\n    max\u{ff3f}age = 5\n    if max_age > 3:\n        return x + 1\n    return x\n";
     assert!(parameter_rebound_before(low_line, 1, 2, "max_age"));
     // A non-ASCII line after the guard is outside the linear scan, while an
-    // ASCII line before the guard is scanned and binds nothing.
+    // ASCII line before the guard is scanned and binds nothing. The whole-owner
+    // reading still sees it.
     let later = "def quote(kind, x):\n    y = x\n    if kind == \"error\":\n        return y + 1\n    caf\u{e9} = x\n    return caf\u{e9}\n";
-    assert_eq!(non_ascii_identifier_lines(later), vec![4, 5]);
     assert!(!parameter_rebound_before(later, 1, 2, "kind"));
+    let owner = quote_owner(later)?;
+    assert!(name_may_be_rebound_in_owner(later, &owner, "kind"));
+    // Inside a loop the scan covers the whole owner, so the later line counts.
+    let looped = "def quote(kind, x):\n    for y in x:\n        if kind == \"error\":\n            return y + 1\n        caf\u{e9} = y\n    return 0\n";
+    assert!(parameter_rebound_before(looped, 1, 2, "kind"));
+    // Non-ASCII code in another function of the module is outside the range.
+    let sibling = "def other(x):\n    caf\u{e9} = x\n    return caf\u{e9}\n\ndef quote(kind, x):\n    if kind == \"error\":\n        return x + 1\n    return x\n";
+    assert!(!parameter_rebound_before(sibling, 5, 5, "kind"));
+    let owner = quote_owner(sibling)?;
+    assert!(!name_may_be_rebound_in_owner(sibling, &owner, "kind"));
     Ok(())
+}
+
+/// #13769 review: the exact binding lines carry no invented binding. Their
+/// readers report a gap on a rebinding they do not model (the membership
+/// rule, the boundary rule's unread input), so an owner that only names a
+/// non-ASCII local must read as never rebinding its parameter there.
+#[test]
+fn exact_binding_lines_do_not_take_a_non_ascii_local_for_a_rebinding() -> Result<(), String> {
+    let source = "def quote(kind, x):\n    gr\u{f6}\u{df}e = x * 2\n    if kind in (\"error\", \"fatal\"):\n        return gr\u{f6}\u{df}e + 1\n    return x\n";
+    let owner = quote_owner(source)?;
+    assert!(owner_binding_lines(source, &owner, "kind").is_empty());
+    assert!(!name_rebound_in_owner(source, &owner, "kind"));
+    // The refusing scans still refuse on it.
+    assert!(parameter_rebound_before(source, 1, 2, "kind"));
+    assert!(name_may_be_rebound_in_owner(source, &owner, "kind"));
+    Ok(())
+}
+
+/// #13769 review: when the string reader cannot follow the text to its end,
+/// a non-ASCII character it took for string text counts as code. A missed
+/// rebinding here is the wrong gap the scan exists to refuse.
+#[test]
+fn rebound_scan_counts_non_ascii_text_the_string_reader_cannot_follow() {
+    // Same-quote nesting in an f-string field (valid from Python 3.12).
+    let nested = "def quote(kind, x):\n    label = f\"{x[\"a\"]}\"\n    \u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = \"error\"\n    if kind == \"error\":\n        return x[\"a\"] + 1\n    return 0\n";
+    assert!(parameter_rebound_before(nested, 1, 3, "kind"));
+    // A field of a triple-quoted f-string that holds an f-string of its own.
+    let triple = "def quote(kind, x):\n    label = f\"\"\"{f'{x}'}\"\"\"\n    \u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = \"error\"\n    if kind == \"error\":\n        return 1\n    return 0\n";
+    assert!(parameter_rebound_before(triple, 1, 3, "kind"));
 }
 
 #[test]
