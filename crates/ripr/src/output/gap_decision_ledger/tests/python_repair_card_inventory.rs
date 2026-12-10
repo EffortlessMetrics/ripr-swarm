@@ -192,10 +192,9 @@ fn parse_repair_card_declaration(text: &str) -> Result<Buckets, String> {
                     BUCKETS.join(", ")
                 )
             })?;
-        let count: usize = count
-            .trim()
-            .parse()
-            .map_err(|_| format!("line {line_number}: `{bucket}` count is not a whole number"))?;
+        let count: usize = count.trim().parse().map_err(|error| {
+            format!("line {line_number}: `{bucket}` count is not a whole number: {error}")
+        })?;
         if count == 0 {
             return Err(format!(
                 "line {line_number}: `{bucket}` is zero; omit the line"
