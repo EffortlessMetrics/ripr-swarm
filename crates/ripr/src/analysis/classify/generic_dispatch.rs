@@ -31,6 +31,13 @@
 //!   same type, and a bare call of a free function no other indexed function
 //!   shares, in the same package, is followed.
 //!
+//! The argument is read only where the test runs it: not in a nested item, a
+//! closure, an unpolled `async` block or an `if false` body. A free entry's
+//! call must be the bare name, not one the test file imports from a crate
+//! outside the workspace; a name a glob import may bring in stays unread (a
+//! named limitation). A method entry's receiver gate answers for the whole
+//! test, so the test must hold exactly one call of that name.
+//!
 //! The walk is bounded by [`MAX_DISPATCH_STEPS`]. Anything it cannot read
 //! stops that branch; nothing here refuses a relation another rule grants.
 //! The reach it records establishes reach only: the classifier abstains on
@@ -472,7 +479,34 @@ impl Model {
         };
         let root = parse.tree().syntax().clone();
         for entry in entries {
-            if test.nested_fn_names.iter().any(|name| *name == entry.name) {
+            if test.nested_fn_names.contains(&entry.name) {
+                continue;
+            }
+            // The test's call is bound to the entry by its name alone. A
+            // name the test file imports from a crate outside the workspace
+            // is that crate's function, which the index cannot see (#16041
+            // review). A glob import stays unread: a named limitation.
+            if entry.self_ty.is_none()
+                && super::related_tests::file_imports_name_from_external_crate(
+                    index,
+                    &test.file,
+                    &entry.name,
+                )
+            {
+                continue;
+            }
+            // The receiver gate below answers for the test as a whole, so
+            // the argument must come from the one call it can be about: one
+            // call of the name in the test's calls and one executed call in
+            // its body. A second call may be on a receiver it never typed.
+            if entry.self_ty.is_some()
+                && test
+                    .calls
+                    .iter()
+                    .filter(|call| call.name == entry.name)
+                    .nth(1)
+                    .is_some()
+            {
                 continue;
             }
             if let Some(self_ty) = &entry.self_ty
@@ -492,7 +526,11 @@ impl Model {
             {
                 continue;
             }
-            for argument in entry_call_arguments(&root, entry) {
+            let arguments = entry_call_arguments(&root, entry);
+            if entry.self_ty.is_some() && arguments.len() != 1 {
+                continue;
+            }
+            for argument in arguments {
                 let Some(ty) = written_type(&argument) else {
                     continue;
                 };
@@ -711,14 +749,26 @@ fn bare_type_param(ty: &ast::Type) -> Option<String> {
     }
 }
 
-/// The argument texts at `entry`'s parameter position of every call of it in
-/// the test.
+/// The argument texts at `entry`'s parameter position of every executed call
+/// of it in the test: not in a nested item, a closure, an unpolled `async`
+/// block or the body of an `if false`. A free entry's callee is the bare name;
+/// a qualified path (`dep::encode(..)`) may name another crate's function,
+/// which the index cannot count.
 fn entry_call_arguments(root: &SyntaxNode, entry: &Entry) -> Vec<String> {
+    let Some(function) = root.children().find_map(ast::Fn::cast) else {
+        return Vec::new();
+    };
+    let function = function.syntax().clone();
     let pick = |list: Option<ast::ArgList>| {
         list.and_then(|list| list.args().nth(entry.position))
             .map(|argument| argument.syntax().text().to_string())
     };
-    root.descendants()
+    function
+        .descendants()
+        .filter(|node| {
+            super::related_tests::node_executes_in(node, &function)
+                && !inside_if_false(node, &function)
+        })
         .filter_map(|node| {
             if entry.self_ty.is_some() {
                 let call = ast::MethodCallExpr::cast(node)?;
@@ -728,12 +778,31 @@ fn entry_call_arguments(root: &SyntaxNode, entry: &Entry) -> Vec<String> {
                 let ast::Expr::PathExpr(callee) = call.expr()? else {
                     return None;
                 };
-                let segment = callee.path()?.segment()?;
+                let path = callee.path()?;
+                if path.qualifier().is_some() {
+                    return None;
+                }
+                let segment = path.segment()?;
                 (segment.name_ref()?.text() == entry.name.as_str())
                     .then(|| pick(call.arg_list()))?
             }
         })
         .collect()
+}
+
+/// Whether `node` sits in the taken branch of an `if false` inside `function`.
+fn inside_if_false(node: &SyntaxNode, function: &SyntaxNode) -> bool {
+    node.ancestors()
+        .take_while(|scope| scope != function)
+        .filter_map(ast::IfExpr::cast)
+        .any(|branch| {
+            branch
+                .condition()
+                .is_some_and(|condition| condition.syntax().text() == "false")
+                && branch.then_branch().is_some_and(|then| {
+                    then.syntax().text_range().contains_range(node.text_range())
+                })
+        })
 }
 
 /// The type an argument's text writes down: a suffixed integer literal

@@ -8294,7 +8294,11 @@ fn owner_impl_is_root_item_of(index: &RustIndex, owner: &FunctionSummary, file: 
 /// last segment) is `name` and whose path is rooted at a crate that is neither
 /// `crate`/`self`/`super`, a workspace member, nor a module or type declared in
 /// `file` itself.
-fn file_imports_name_from_external_crate(index: &RustIndex, file: &Path, name: &str) -> bool {
+pub(in crate::analysis::classify) fn file_imports_name_from_external_crate(
+    index: &RustIndex,
+    file: &Path,
+    name: &str,
+) -> bool {
     let Some(tree) = index.source_syntax.get(index, file).and_then(|s| s.tree()) else {
         return false;
     };

@@ -10,7 +10,10 @@
 //!
 //! Controls: a `u64` argument does not reach the `u128` impl, an untyped
 //! literal reaches nothing, and a method name that a second bound trait also
-//! declares reaches nothing.
+//! declares reaches nothing. The argument is read only from the one call the
+//! entry's identity is about: a second same-named call on a receiver ripr does
+//! not type, a call in dead code (an `if false`, an uncalled closure, a nested
+//! `fn`), and a free call through another crate's path or import read nothing.
 
 #![cfg(feature = "lang-rust")]
 
@@ -150,6 +153,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn create(lib: &str, argument: &str) -> Result<Self, String> {
+        Self::with_test(lib, &test_file(argument))
+    }
+
+    fn with_test(lib: &str, test_source: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-generic-trait-dispatch-{}-{}",
@@ -161,7 +168,7 @@ impl Fixture {
         let fixture = Self(root);
         fixture.write("Cargo.toml", MANIFEST)?;
         fixture.write("src/lib.rs", lib)?;
-        fixture.write("tests/format.rs", &test_file(argument))?;
+        fixture.write("tests/format.rs", test_source)?;
         Ok(fixture)
     }
 
@@ -352,4 +359,103 @@ impl Journal for u128 {
         &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
         "a method name two bound traits declare must not be followed",
     )
+}
+
+/// The test body around one call, named `formats_zero`.
+fn test_body(body: &str) -> String {
+    format!("#[test]\nfn formats_zero() {{\n{body}\n}}\n")
+}
+
+/// The `u64` call types the receiver; the `u128` argument rides on a second
+/// `format` call whose receiver ripr does not type (it may be another
+/// crate's `format`), so it must not select the `u128` impl.
+#[test]
+fn second_same_named_call_on_an_untyped_receiver_reaches_nothing() -> Result<(), String> {
+    let lib = lib(SOURCE_IMPLS);
+    let fixture = Fixture::with_test(
+        &lib,
+        &test_body(
+            "    let mut buffer = itoa_shape::Buffer::new();\n    buffer.format(0u64);\n    let mut wrapper = other::Wrapper::default();\n    let offset = wrapper.format(0u128);\n    assert_eq!(offset, 39);",
+        ),
+    )?;
+    assert_no_dispatch_reach(
+        &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
+        "an argument on an untyped receiver's same-named call must not select an impl",
+    )
+}
+
+/// A call the test never executes selects nothing.
+#[test]
+fn call_in_dead_code_reaches_nothing() -> Result<(), String> {
+    let lib = lib(SOURCE_IMPLS);
+    for (shape, body) in [
+        (
+            "if false",
+            "    let mut buffer = itoa_shape::Buffer::new();\n    if false {\n        buffer.format(0u128);\n    }",
+        ),
+        (
+            "uncalled closure",
+            "    let mut buffer = itoa_shape::Buffer::new();\n    let _later = || buffer.format(0u128);",
+        ),
+        (
+            "nested fn",
+            "    fn never() {\n        let mut buffer = itoa_shape::Buffer::new();\n        buffer.format(0u128);\n    }",
+        ),
+    ] {
+        let fixture = Fixture::with_test(&lib, &test_body(body))?;
+        assert_no_dispatch_reach(
+            &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
+            &format!("a call in dead code ({shape}) must not select an impl"),
+        )?;
+    }
+    Ok(())
+}
+
+/// A free generic entry beside the method one.
+const FREE_ENTRY: &str = r#"
+pub fn encode<I: Integer>(i: I) -> usize {
+    let mut bytes = [0u8; 40];
+    i.write(&mut bytes)
+}
+"#;
+
+/// A bare call of the free entry, imported from the crate itself, is followed.
+#[test]
+fn free_entry_called_by_its_bare_name_reaches_the_impl() -> Result<(), String> {
+    let lib = format!("{}{FREE_ENTRY}", lib(SOURCE_IMPLS));
+    let fixture = Fixture::with_test(
+        &lib,
+        &format!(
+            "use itoa_shape::encode;\n\n{}",
+            test_body("    let offset = encode(0u128);\n    assert_eq!(offset, 39);")
+        ),
+    )?;
+    assert_dispatch_reach(&fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?)
+}
+
+/// `dep::encode` and an `encode` imported from `dep` are that crate's
+/// function, which the index cannot see; the workspace `encode` is not run.
+#[test]
+fn free_entry_name_from_another_crate_reaches_nothing() -> Result<(), String> {
+    let lib = format!("{}{FREE_ENTRY}", lib(SOURCE_IMPLS));
+    for (shape, source) in [
+        (
+            "qualified path",
+            test_body("    let offset = dep::encode(0u128);\n    assert_eq!(offset, 39);"),
+        ),
+        (
+            "external import",
+            format!(
+                "use dep::encode;\n\n{}",
+                test_body("    let offset = encode(0u128);\n    assert_eq!(offset, 39);")
+            ),
+        ),
+    ] {
+        let fixture = Fixture::with_test(&lib, &source)?;
+        assert_no_dispatch_reach(
+            &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
+            &format!("another crate's encode ({shape}) must not select an impl"),
+        )?;
+    }
+    Ok(())
 }
