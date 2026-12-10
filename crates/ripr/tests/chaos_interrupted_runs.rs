@@ -519,10 +519,20 @@ fn cache_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold() ->
 
     let marker = fixture.base.join("window.marker");
     terminate_tree_in_publish_window(fixture.command("ge12.diff", &[]), &marker)?;
-    let stranded = fixture.stranded_temp_files();
+    // Only the atomic writer's own temporaries count as proof the kill landed
+    // between temp creation and rename.
+    let stranded: Vec<PathBuf> = fixture
+        .stranded_temp_files()
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".ripr-atomic-") && name.ends_with(".tmp"))
+        })
+        .collect();
     assert!(
         !stranded.is_empty(),
-        "the kill signalled in the publish window but no stranded temporary file exists"
+        "the kill signalled in the publish window but no stranded `.ripr-atomic-*.tmp` exists"
     );
     same_result(
         "after a publish-window kill",
