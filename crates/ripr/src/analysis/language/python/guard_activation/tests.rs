@@ -639,7 +639,7 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
 fn multiline_binding_is_read_only_through_the_queried_cut() -> Result<(), String> {
     use super::super::guard_credit::{PREFIX_LEXES, safe_prefix};
 
-    let source = "def quote(x):\n    for (\n        x\n        .field\n    ) in items:\n        pass\n    if x:\n        value = 1\n";
+    let source = "def quote(x):\n    for (\n        x\n        .field\n    ) in items:\n        pass\n    if x == 2:\n        value = 1\n";
     let owner = quote_owner(source)?;
     let reads = || PREFIX_LEXES.with(std::cell::Cell::get);
     let initial = reads();
