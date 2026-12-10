@@ -867,6 +867,10 @@ fn snapshot_tree(root: &Path) -> Result<BTreeMap<String, String>, String> {
             let relative = path
                 .strip_prefix(root)
                 .map_err(|error| format!("relativize {}: {error}", path.display()))?;
+            // Git can remove its object maintenance lock after read_dir returns.
+            if relative == Path::new(".git/objects/maintenance.lock") {
+                continue;
+            }
             let key = relative.to_string_lossy().replace('\\', "/");
             let file_type = entry
                 .file_type()
@@ -916,6 +920,47 @@ fn require_tree_equal(
         "{context}: fixture tree drifted: {}",
         drift.join(", ")
     ))
+}
+
+#[test]
+fn snapshot_ignores_only_the_git_objects_maintenance_lock() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = install_fixture("snapshot-lock")?;
+    let root = &fixture.root;
+    let before = snapshot_tree(root)?;
+    let lock = root.join(".git/objects/maintenance.lock");
+    std::fs::write(&lock, b"held")?;
+    require_tree_equal(&before, &snapshot_tree(root)?, "maintenance lock present")?;
+    std::fs::remove_file(lock)?;
+    require_tree_equal(&before, &snapshot_tree(root)?, "maintenance lock gone")?;
+
+    for relative in [".git/index", "src/lib.rs"] {
+        let path = root.join(relative);
+        let original = std::fs::read(&path)?;
+        let mut changed = original.clone();
+        *changed
+            .first_mut()
+            .ok_or("expected nonempty fixture file")? ^= 1;
+        std::fs::write(&path, changed)?;
+        let drift = require_tree_equal(&before, &snapshot_tree(root)?, "same length");
+        assert!(
+            matches!(&drift, Err(message) if message.contains(&format!("modified {relative}"))),
+            "{drift:?}"
+        );
+        std::fs::write(path, original)?;
+    }
+    for relative in [".git/index.lock", "maintenance.lock"] {
+        let path = root.join(relative);
+        std::fs::write(&path, b"held")?;
+        let drift = require_tree_equal(&before, &snapshot_tree(root)?, "other lock");
+        assert!(
+            matches!(&drift, Err(message) if message.contains(&format!("added {relative}"))),
+            "{drift:?}"
+        );
+        std::fs::remove_file(path)?;
+    }
+    require_tree_equal(&before, &snapshot_tree(root)?, "restored fixture")?;
+    Ok(())
 }
 
 /// The status authority boundary: every capability stays `none`.
@@ -1277,7 +1322,11 @@ fn b2_mcp_happy_path_journey() -> Result<(), String> {
     // (2026-11-11), with the default text mode carrying each document twice.
     // The ceiling leaves about 4% for temp-path length; a failure means a
     // result document or the listing grew and needs an explicit decision.
-    const B2_JOURNEY_REPLY_BYTE_CEILING: usize = 88_000;
+    // #17116 decided one: the ready packet's `next` (the card's test goal,
+    // the worktree re-check and the gap close-out) adds about 1.2 KB to each
+    // of the three frames that carry the packet (prepare, its replay, and the
+    // attempt read), 85,065 -> 88,653 bytes measured on 2026-12-06.
+    const B2_JOURNEY_REPLY_BYTE_CEILING: usize = 92_000;
     if audit.total_frame_bytes > B2_JOURNEY_REPLY_BYTE_CEILING {
         return Err(format!(
             "b2: the journey's {} replies total {} bytes, over the {B2_JOURNEY_REPLY_BYTE_CEILING}-byte ceiling",

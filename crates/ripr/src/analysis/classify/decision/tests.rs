@@ -1245,6 +1245,7 @@ fn compile_time_assertions_are_recognised_by_written_shape_only() {
     for text in [
         "const _: () = assert!(N <= 16);",
         "const _: () = assert_eq!(N, 16);",
+        "const _: () = debug_assert!(N <= 16);",
         "const _ : () = assert!(N <= 16);",
         "const _: () = { assert!(N <= 16); };",
         "const_assert!(N <= 16);",
@@ -1257,6 +1258,7 @@ fn compile_time_assertions_are_recognised_by_written_shape_only() {
         "pub const N: usize = 12;",
         "const _: () = ();",
         "assert!(N <= 16);",
+        "debug_assert!(N <= 16);",
         "other::const_assert!(N <= 16);",
         "let const_assert = 1;",
         "const _: () = register(\"assertion_table\");",

@@ -38,6 +38,25 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The shared first-commit route (#16959) bound to the doctor's checked
+/// command root: the same physical-root rule as the recommendation lines, so
+/// a root that cannot be spelled exactly gets no runnable command, only the
+/// commit-first half.
+fn doctor_unborn_first_commit_route(root: &Path) -> String {
+    let bound = match root.canonicalize() {
+        Ok(resolved) => doctor_command_root_display(root, &resolved),
+        Err(_) => absolute_doctor_root_display(root),
+    };
+    match bound {
+        Ok(bound) => crate::domain::unborn_first_commit_route(
+            &crate::domain::unborn_first_commit_check_command(
+                &crate::agent::loop_commands::shell_arg(&bound),
+            ),
+        ),
+        Err(_) => "commit once first".to_string(),
+    }
+}
+
 /// The closing line of a failing `ripr doctor` run.
 ///
 /// It used to end `run `ripr doctor --help` for usage`. Help is not the
@@ -47,8 +66,24 @@ use std::time::{Duration, Instant};
 /// they had just been given. The CLI path prints the same line for the same
 /// state, so both read it from here rather than keeping two copies of the
 /// text.
+///
+/// #17835: the line is built in two parts so the run's timing sits beside
+/// "failed", where it reads as how long the checks took. Appended to the end
+/// of the sentence it read as "its fix in 48ms". The tail names the problems
+/// in words first and the `!` mark second, so it still makes sense when a
+/// screen reader does not speak the mark.
+const DOCTOR_FAILED_HEAD: &str = "! doctor checks failed";
+const DOCTOR_FAILED_TAIL: &str = "; each problem above is on a `!` line with its fix";
+
+/// The closing line of a failing run, with `timing` (empty, or
+/// ` in 48ms (slowest: ...)`) placed after "failed".
+pub(crate) fn doctor_failed_line(timing: &str) -> String {
+    format!("{DOCTOR_FAILED_HEAD}{timing}{DOCTOR_FAILED_TAIL}")
+}
+
+#[cfg(test)]
 pub(crate) const DOCTOR_FAILED_LINE: &str =
-    "! doctor checks failed; each `!` line above names the check and its fix\n";
+    "! doctor checks failed; each problem above is on a `!` line with its fix\n";
 
 /// Name of the check doctor adds only when `ripr check` would refuse the
 /// default output location (#14114). Absent on a usable root, so a healthy
@@ -99,6 +134,11 @@ fn record_output_location_refusal(report: &mut DoctorReport, refusal: &str) {
 /// work tree, so no `git init` and no whole-repository route is named.
 const BARE_REPOSITORY_EVIDENCE_MARK: &str = "is a bare Git repository with no work tree";
 
+/// Marks the skipped `cargo_toml` evidence of a root that holds only source
+/// ripr does not analyze, so the first-command selection reads the same fact
+/// the check line printed (#17269).
+const ONLY_UNANALYZED_SOURCE_MARK: &str = "it holds only source ripr does not analyze";
+
 fn bare_repository_evidence(root: &Path) -> String {
     format!(
         "{} {BARE_REPOSITORY_EVIDENCE_MARK}; ripr reads checked-out \
@@ -109,14 +149,25 @@ fn bare_repository_evidence(root: &Path) -> String {
 }
 
 /// Evidence for a root outside a Git work tree. It names the whole-repository
-/// pilot route only when the output location lets pilot run (#14114).
-fn outside_work_tree_evidence(root: &Path, output_location_refused: bool) -> String {
+/// pilot route only when the output location lets pilot run (#14114), and
+/// not for a root that holds only source ripr does not analyze, where pilot
+/// has nothing to read either (#17269).
+fn outside_work_tree_evidence(
+    root: &Path,
+    output_location_refused: bool,
+    only_unanalyzed_source: bool,
+) -> String {
     let state = format!(
         "not inside a Git work tree at {}; the diff-scoped commands read committed history \
          and cannot run here.",
         human_path(root)
     );
-    if output_location_refused {
+    if only_unanalyzed_source {
+        format!(
+            "{state} Whole-repository exploration with `ripr pilot` has nothing to read here \
+             either: the root holds only source ripr does not analyze"
+        )
+    } else if output_location_refused {
         format!(
             "{state} Whole-repository exploration with `ripr pilot` is refused here too until \
              the output location below is fixed"
@@ -173,6 +224,10 @@ pub(crate) enum DoctorFirstCommand {
     /// `ripr check` would hit the same prerequisite, so name the repairs
     /// above rather than a check command (#8168).
     FailedPrerequisites,
+    /// The root holds only source in languages ripr does not analyze (a Go
+    /// or Java repository, #17269). `ripr check` runs there but can only
+    /// report every change as not analyzed, so no command is recommended.
+    NoAnalyzableSource,
     SavedDiff,
     Worktree,
     DefaultCheck,
@@ -244,6 +299,20 @@ impl DoctorFirstCommand {
             // included, refuses this output location, so it outranks the
             // git-state routes that would recommend one of them.
             Self::FailedPrerequisites
+        } else if !failed_prerequisites
+            && report.checks.iter().any(|check| {
+                check.name == "cargo_toml"
+                    && check.status == DoctorCheckStatus::Skipped
+                    && check
+                        .evidence
+                        .as_deref()
+                        .is_some_and(|evidence| evidence.contains(ONLY_UNANALYZED_SOURCE_MARK))
+            })
+        {
+            // #17269: no command analyzes this root, so the git-state routes
+            // below would only recommend a command with nothing to read. The
+            // git checks still print their own state.
+            Self::NoAnalyzableSource
         } else if !git_tool_can_run(report) {
             // `--diff PATH` still loads the same crate and required
             // runtimes. A named cargo_toml / runtime failure outranks the
@@ -310,7 +379,8 @@ impl DoctorFirstCommand {
             | Self::UnbornHead
             | Self::DamagedRefs
             | Self::InvalidConfig
-            | Self::FailedPrerequisites => None,
+            | Self::FailedPrerequisites
+            | Self::NoAnalyzableSource => None,
         }
     }
 
@@ -361,6 +431,10 @@ impl DoctorFirstCommand {
             ],
             Self::FailedPrerequisites => vec![
                 "- Recommended first command: fix the `!` checks above, then rerun `ripr doctor`"
+                    .to_string(),
+            ],
+            Self::NoAnalyzableSource => vec![
+                "- Recommended first command: none for this root; ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews, so run it in a project in one of those languages (or pass `--root` to one)"
                     .to_string(),
             ],
             Self::DamagedRefs => vec![
@@ -419,26 +493,36 @@ impl DoctorFirstCommand {
                     Ok(resolved) => doctor_command_root_display(root, &resolved),
                     Err(_) => absolute_doctor_root_display(root),
                 };
+                let bound_arg = bound.clone().ok();
                 let bash = bound.and_then(|bound| {
                     let bash = crate::domain::whole_repo_pilot_command(&shell_arg(&bound));
                     require_single_line_command(&bash).map(|()| bash)
                 });
                 match bash {
                     Ok(bash) => {
+                        // #16959: the first-commit route is the one shared
+                        // with `ripr check` and `ripr pilot`.
+                        let check = crate::domain::unborn_first_commit_check_command(
+                            &shell_arg(bound_arg.as_deref().unwrap_or(".")),
+                        );
+                        let route = crate::domain::unborn_first_commit_route(&check);
                         let mut lines = vec![format!(
                             "- Recommended first command: this repository has no commits yet, \
-                             so `ripr check` has no base to diff; commit once first (then \
-                             `ripr check` analyzes your branch and uncommitted edits), \
-                             or explore the repository without Git history: `{bash}`"
+                             so `ripr check` has no base to diff; {route}; or, without Git \
+                             history, explore the repository: `{bash}`"
                         )];
                         if let crate::output::markdown::PowershellForm::Translated(powershell) =
                             crate::output::markdown::powershell_form(&bash)
                         {
+                            let ps_check = match crate::output::markdown::powershell_form(&check) {
+                                crate::output::markdown::PowershellForm::Translated(ps) => ps,
+                                _ => check.clone(),
+                            };
+                            let ps_route = crate::domain::unborn_first_commit_route(&ps_check);
                             lines.push(format!(
                                 "- Recommended first command (PowerShell): this repository has \
-                                 no commits yet, so `ripr check` has no base to diff; commit \
-                                 once first (then `ripr check` analyzes \
-                                 uncommitted edits), or explore the repository without Git history: `{powershell}`"
+                                 no commits yet, so `ripr check` has no base to diff; {ps_route}; or, without \
+                                 Git history, explore the repository: `{powershell}`"
                             ));
                         }
                         lines
@@ -1334,7 +1418,10 @@ impl DoctorReport {
         }
         match self.status {
             DoctorStatus::Pass => out.push_str("✓ doctor checks passed\n"),
-            DoctorStatus::Fail => out.push_str(DOCTOR_FAILED_LINE),
+            DoctorStatus::Fail => {
+                out.push_str(&doctor_failed_line(""));
+                out.push('\n');
+            }
         }
         out
     }
@@ -1384,6 +1471,10 @@ impl DoctorReport {
 pub(crate) struct DoctorCoreEvaluation {
     pub(crate) report: DoctorReport,
     pub(crate) config: Result<RiprConfig, String>,
+    /// The `cargo_toml` locator found the manifest below the selected root
+    /// (a `rust/` or `safetensors/` crate), where the shallow language scan
+    /// does not look (#17341).
+    pub(crate) nested_cargo_manifest: bool,
 }
 
 /// How `--root` addresses the filesystem for doctor core checks.
@@ -1553,7 +1644,8 @@ pub(crate) fn doctor_recovery_for_first_command(
         | DoctorFirstCommand::NoDefaultBase
         | DoctorFirstCommand::SavedDiff
         | DoctorFirstCommand::Worktree
-        | DoctorFirstCommand::DefaultCheck => return None,
+        | DoctorFirstCommand::DefaultCheck
+        | DoctorFirstCommand::NoAnalyzableSource => return None,
     };
     Some(NextActionDoctorRecovery {
         check_name,
@@ -1615,6 +1707,11 @@ pub(crate) fn canonical_next_action_for_doctor(
     };
     select_canonical_next_action(&input).map(Some)
 }
+
+/// The safe-next-action line for a root with no source ripr analyzes
+/// (#17269): there is no first command to run, so the run-first line would
+/// contradict the recommendation below it.
+pub(crate) const SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE: &str = "- Safe next action: none at this root; it holds no source ripr analyzes (see the recommendation below)";
 
 /// The `- Safe next action:` line when the first command is runnable.
 pub(crate) const SAFE_NEXT_ACTION_RUN_FIRST_LINE: &str = "- Safe next action: run the recommended first command below; it produces the evidence the packet is composed from";
@@ -1684,8 +1781,10 @@ pub(crate) enum RustToolchainScope {
 /// already includes Python auto-enablement from `config::load_for_root`. The
 /// rule stays fail-closed for Rust:
 ///
-/// - an unloadable config keeps the checks required (the config check
-///   already fails the report, and nothing proves Rust is out of scope);
+/// - an unloadable config falls back to detection (#16957): Rust stays
+///   required when Rust is detected, a manifest is found, or nothing is
+///   detected; a root detected only as another language puts Rust out of
+///   scope, so the config failure is the first problem reported;
 /// - Rust absent from the effective enabled set puts it out of scope;
 /// - detected Rust markers keep the checks required, so a Rust root without
 ///   `Cargo.toml` still fails;
@@ -1708,7 +1807,19 @@ pub(crate) fn rust_toolchain_scope(
     cargo_manifest_found: bool,
 ) -> RustToolchainScope {
     let Ok(config) = config else {
-        return RustToolchainScope::Required;
+        // #16957: the config could not be read, so enablement is unknown, but
+        // detection still speaks. Markers for another language with no Rust
+        // marker and no Cargo.toml mean the root is that language's project;
+        // demanding `cargo init` there would bury the config error. With
+        // nothing detected, or Rust detected, nothing proves Rust out of scope.
+        if cargo_manifest_found || detected.is_empty() || detected.contains(&LanguageId::Rust) {
+            return RustToolchainScope::Required;
+        }
+        let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
+        return RustToolchainScope::NotInScope(format!(
+            "ripr.toml could not be read, and Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
+            names.join(", ")
+        ));
     };
     let enabled = config.languages().enabled();
     if !enabled.contains(&LanguageId::Rust) {
@@ -1729,6 +1840,50 @@ pub(crate) fn rust_toolchain_scope(
     RustToolchainScope::NotInScope(format!(
         "Rust not detected at this root (no Cargo.toml or .rs files); in scope: {}",
         others.join(", ")
+    ))
+}
+
+/// A root with no `Cargo.toml`, no detected language and only source in
+/// languages ripr does not analyze (a Go or Java repository) is not a Rust
+/// project. Demanding `cargo init` there, and saying no check can run, is
+/// false: `ripr check` runs and reports that source as not analyzed (#17269).
+/// The walk runs only on that narrow path, so other roots pay nothing. A
+/// `ripr.toml` whose `[languages] enabled` names Rust is the user's stated
+/// intent, so the Cargo requirement stays.
+fn only_unanalyzed_source_scope(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+    detected: &[LanguageId],
+    cargo_manifest_found: bool,
+    scope: RustToolchainScope,
+) -> RustToolchainScope {
+    if scope != RustToolchainScope::Required || cargo_manifest_found || !detected.is_empty() {
+        return scope;
+    }
+    if config.as_ref().is_ok_and(|config| {
+        config.languages_enabled_explicit
+            && config.languages().enabled().contains(&LanguageId::Rust)
+    }) {
+        return scope;
+    }
+    // Language detection reads shallow markers; a Rust or preview-language
+    // file deeper in the tree is still analyzed, so it keeps the scope.
+    if crate::analysis::workspace_has_rust_source(root)
+        || !crate::analysis::workspace_preview_language_files(root).is_empty()
+    {
+        return scope;
+    }
+    let unanalyzed = crate::analysis::workspace_unanalyzed_source_languages(root);
+    if unanalyzed.is_empty() {
+        return scope;
+    }
+    let found = unanalyzed
+        .iter()
+        .map(|(language, count)| format!("{language} ({count} file(s))"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    RustToolchainScope::NotInScope(format!(
+        "Rust not detected at this root (no Cargo.toml or .rs files); {ONLY_UNANALYZED_SOURCE_MARK}: {found}"
     ))
 }
 
@@ -1868,8 +2023,54 @@ enum CargoTomlFound {
 fn manifest_declares_workspace(manifest: &Path) -> bool {
     crate::bounded_input::read_metadata_toml(manifest)
         .ok()
-        .and_then(|contents| toml::from_str::<toml::Value>(&contents).ok())
-        .is_some_and(|document| document.get("workspace").is_some_and(toml::Value::is_table))
+        .is_some_and(|text| text_declares_workspace(&text))
+}
+
+fn text_declares_workspace(text: &str) -> bool {
+    toml::from_str::<toml::Value>(text)
+        .is_ok_and(|document| document.get("workspace").is_some_and(toml::Value::is_table))
+}
+
+/// Whether a nested manifest builds no crate root that `ripr check` analyzes
+/// as changed production code (#17341). A cargo-fuzz harness is the case
+/// that motivated it: `cargo fuzz init` writes a standalone `[workspace]`
+/// into `fuzz/Cargo.toml`, so the nested walk ranked it as the shallowest
+/// workspace and credited it over the crate it fuzzes, while check treats
+/// its `fuzz/fuzz_targets` roots as test-like surface (#11293).
+///
+/// The judgment is check's own: the manifest's crate roots (the Cargo layout
+/// `src/lib.rs` and `src/main.rs`, plus every declared target `path`) that
+/// exist on disk, classified by the source-role authority the diff loop seeds
+/// probes from (`seeds_diff_probes`). A manifest with no such root on disk
+/// (a virtual workspace, an unreadable manifest) is not judged here and keeps
+/// its ordinary rank.
+fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) -> bool {
+    let Some(manifest_dir) = manifest.parent() else {
+        return false;
+    };
+    let Ok(relative_dir) = manifest_dir.strip_prefix(root) else {
+        return false;
+    };
+    let mut crate_roots: Vec<PathBuf> = ["src/lib.rs", "src/main.rs"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(crate::analysis::declared_crate_root_paths_from_manifest(
+            text,
+            manifest_dir,
+        ))
+        .filter(|crate_root| manifest_dir.join(crate_root).is_file())
+        .map(|crate_root| relative_dir.join(crate_root))
+        .collect();
+    crate_roots.sort();
+    crate_roots.dedup();
+    if crate_roots.is_empty() {
+        return false;
+    }
+    let context =
+        crate::analysis::context_for_files(root, crate_roots.iter().map(PathBuf::as_path));
+    !crate_roots
+        .iter()
+        .any(|crate_root| crate::analysis::seeds_diff_probes(crate_root, &context))
 }
 
 /// Locate the Cargo.toml the `cargo_toml` check should credit.
@@ -1928,7 +2129,8 @@ fn ancestor_cargo_toml(root: &Path) -> Option<CargoTomlFound> {
 fn nested_cargo_toml(root: &Path) -> Option<CargoTomlFound> {
     let mut workspaces = Vec::new();
     let mut packages = Vec::new();
-    collect_nested_cargo_tomls(root, &mut workspaces, &mut packages);
+    let mut non_subject = Vec::new();
+    collect_nested_cargo_tomls(root, &mut workspaces, &mut packages, &mut non_subject);
     pick_shallowest_manifest(root, workspaces)
         .map(|manifest| CargoTomlFound::Nested {
             manifest,
@@ -1938,6 +2140,18 @@ fn nested_cargo_toml(root: &Path) -> Option<CargoTomlFound> {
             pick_shallowest_manifest(root, packages).map(|manifest| CargoTomlFound::Nested {
                 manifest,
                 workspace: false,
+            })
+        })
+        // A tree whose only manifests build no check subject (a lone fuzz
+        // harness) still holds Rust a Cargo build reads; credit it last
+        // rather than report no Cargo.toml.
+        .or_else(|| {
+            pick_shallowest_manifest(root, non_subject).map(|manifest| {
+                let workspace = manifest_declares_workspace(&manifest);
+                CargoTomlFound::Nested {
+                    manifest,
+                    workspace,
+                }
             })
         })
 }
@@ -1962,6 +2176,7 @@ fn collect_nested_cargo_tomls(
     root: &Path,
     workspaces: &mut Vec<PathBuf>,
     packages: &mut Vec<PathBuf>,
+    non_subject: &mut Vec<PathBuf>,
 ) {
     let mut current = vec![root.to_path_buf()];
     let mut depth = 0;
@@ -2007,7 +2222,15 @@ fn collect_nested_cargo_tomls(
                 }
                 if file_type.is_file() && path.file_name().is_some_and(|name| name == "Cargo.toml")
                 {
-                    if manifest_declares_workspace(&path) {
+                    let text = crate::bounded_input::read_metadata_toml(&path).ok();
+                    if text
+                        .as_deref()
+                        .is_some_and(|text| manifest_builds_no_check_subject(root, &path, text))
+                    {
+                        // Such a manifest never stops the walk: the crate a
+                        // fuzz harness fuzzes may sit at this depth or deeper.
+                        non_subject.push(path);
+                    } else if text.as_deref().is_some_and(text_declares_workspace) {
                         workspaces.push(path);
                     } else {
                         packages.push(path);
@@ -2037,10 +2260,63 @@ fn path_under_root(root: &Path, path: &Path) -> PathBuf {
         .unwrap_or(path)
 }
 
-fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
+/// The located manifest's path, whichever way doctor found it.
+fn cargo_toml_manifest(found: &CargoTomlFound) -> &Path {
+    match found {
+        CargoTomlFound::AtSelectedRoot(manifest)
+        | CargoTomlFound::Ancestor { manifest, .. }
+        | CargoTomlFound::Nested { manifest, .. } => manifest,
+    }
+}
+
+/// Fail evidence for a located Cargo.toml that cannot be read or is not valid
+/// TOML (#17036), or `None` when it parses. Reads through the same bounded
+/// metadata reader as the workspace probe.
+fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<String> {
+    let manifest = cargo_toml_manifest(found);
+    // The same "found at ... via ... root" wording the passing check uses.
+    let found_at = cargo_toml_evidence(root, found);
+    let contents = match crate::bounded_input::read_metadata_toml(manifest) {
+        Ok(contents) => contents,
+        Err(error) => {
+            return Some(format!(
+                "{found_at} but it could not be read: {error}; make it a readable UTF-8 file (check permissions, encoding and size), then run `ripr doctor` again"
+            ));
+        }
+    };
+    let error = toml::from_str::<toml::Value>(&contents).err()?;
+    let cause = error.message().trim().replace('\n', " ");
+    let line = error.span().map(|span| {
+        contents
+            .bytes()
+            .take(span.start)
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1
+    });
+    // Bound to the located manifest: from the selected root, a bare
+    // `cargo metadata` does not look down into a nested manifest. The path is
+    // made absolute like every other printed command root, so it still names
+    // this manifest when pasted from another directory.
+    let metadata = format!(
+        "cargo metadata --no-deps --manifest-path {}",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &manifest.to_string_lossy()
+        ))
+    );
+    let (location, target) = match line {
+        Some(line) => (format!(" (line {line})"), "at that line"),
+        None => (String::new(), "in that file"),
+    };
+    Some(format!(
+        "{found_at} but it is not valid TOML{location}: {cause}; correct the TOML {target} (run `{metadata}` for Cargo's own error), then run `ripr doctor` again"
+    ))
+}
+
+fn cargo_toml_evidence(root: &Path, found: &CargoTomlFound) -> String {
     match found {
         CargoTomlFound::AtSelectedRoot(manifest) => {
-            format!("Cargo.toml found at {}", human_path(&manifest))
+            format!("Cargo.toml found at {}", human_path(manifest))
         }
         CargoTomlFound::Ancestor {
             manifest,
@@ -2050,11 +2326,11 @@ fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
             manifest,
             workspace,
         } => {
-            let kind = if workspace { "workspace" } else { "package" };
+            let kind = if *workspace { "workspace" } else { "package" };
             let project = manifest.parent().unwrap_or(root);
             format!(
                 "Cargo.toml found at {} via {kind} root {}",
-                human_path(&path_under_root(root, &manifest)),
+                human_path(&path_under_root(root, manifest)),
                 human_path(&path_under_root(root, project))
             )
         }
@@ -2077,11 +2353,14 @@ fn evaluate_doctor_core_with_probe_for_profile(
     let located_started = std::time::Instant::now();
     let located = locate_cargo_toml(root);
     let located_elapsed = located_started.elapsed();
+    let nested_cargo_manifest = matches!(located, Some(CargoTomlFound::Nested { .. }));
     let config_human: Result<RiprConfig, String> = match &config {
         Ok(loaded) => Ok(loaded.clone()),
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
     let rust_scope = rust_toolchain_scope(&config_human, detected, located.is_some());
+    let rust_scope =
+        only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
     let root_started = std::time::Instant::now();
     let root_path = DoctorRootPath::classify(root);
     let (root_status, root_evidence) = root_path.root_directory_evidence(root);
@@ -2099,11 +2378,17 @@ fn evaluate_doctor_core_with_probe_for_profile(
         // fail only `root_directory` and skip here like the tool checks.
         report.add_skipped_check("cargo_toml", format!("Cargo.toml check skipped: {reason}"));
     } else if let Some(found) = located {
-        report.add_check(
-            "cargo_toml",
-            DoctorStatus::Pass,
-            Some(cargo_toml_evidence(root, found)),
-        );
+        // #17036: finding the file is not enough. `check`, `pilot` and
+        // `repair` all stop on a manifest that does not parse, so doctor must
+        // not report it as a passing setup.
+        match cargo_toml_parse_failure(root, &found) {
+            Some(evidence) => report.add_check("cargo_toml", DoctorStatus::Fail, Some(evidence)),
+            None => report.add_check(
+                "cargo_toml",
+                DoctorStatus::Pass,
+                Some(cargo_toml_evidence(root, &found)),
+            ),
+        }
     } else {
         report.add_check(
             "cargo_toml",
@@ -2133,10 +2418,11 @@ fn evaluate_doctor_core_with_probe_for_profile(
                 match crate::analysis::probe_head_ref_state(root, Some(DOCTOR_TOOL_TIMEOUT)) {
                     crate::analysis::HeadRefState::Unborn => report.add_advisory_check(
                         "git_head",
-                        "this repository has no commits yet (unborn HEAD); `ripr check` has \
-                         no base to diff — commit once first, then analyze uncommitted edits \
-                         with `ripr check`"
-                            .to_string(),
+                        format!(
+                            "this repository has no commits yet (unborn HEAD); `ripr check` has \
+                             no base to diff — {}",
+                            doctor_unborn_first_commit_route(root)
+                        ),
                     ),
                     crate::analysis::HeadRefState::Unreadable(message) => {
                         report.add_check("git_head", DoctorStatus::Fail, Some(message));
@@ -2189,7 +2475,15 @@ fn evaluate_doctor_core_with_probe_for_profile(
             Some(WorkTreeProbe::Outside) => report.add_check(
                 "git_repository",
                 DoctorStatus::Fail,
-                Some(outside_work_tree_evidence(root, output_refusal.is_some())),
+                Some(outside_work_tree_evidence(
+                    root,
+                    output_refusal.is_some(),
+                    matches!(
+                        &rust_scope,
+                        RustToolchainScope::NotInScope(reason)
+                            if reason.contains(ONLY_UNANALYZED_SOURCE_MARK)
+                    ),
+                )),
             ),
             Some(WorkTreeProbe::Bare) => report.add_check(
                 "git_repository",
@@ -2212,6 +2506,9 @@ fn evaluate_doctor_core_with_probe_for_profile(
         record_output_location_refusal(&mut report, refusal);
     }
     match &config {
+        Ok(config) if !config.deprecation_warnings.is_empty() => {
+            report.add_advisory_check("config", config.deprecation_warnings.join("; "))
+        }
         Ok(config) => report.add_check(
             "config",
             DoctorStatus::Pass,
@@ -2284,6 +2581,7 @@ fn evaluate_doctor_core_with_probe_for_profile(
     DoctorCoreEvaluation {
         report,
         config: config_human,
+        nested_cargo_manifest,
     }
 }
 
@@ -2382,7 +2680,23 @@ pub(crate) fn doctor_python_pytest_check_isolated() -> (DoctorStatus, String) {
     let _removed = std::fs::remove_dir(&dir);
     match (status, evidence.is_empty()) {
         (DoctorStatus::Pass, true) => (status, "pytest importable by `python -m pytest`".into()),
+        (DoctorStatus::Fail, _) => (status, pytest_probe_failure_evidence(evidence)),
         _ => (status, evidence),
+    }
+}
+
+/// Plain evidence for a failed pytest probe. The probe imports pytest rather
+/// than running `--version`, so the shared "`--version` failed" wording
+/// misleads; a missing module is the common first-run case and is named as
+/// such. Other failures keep the producer evidence.
+fn pytest_probe_failure_evidence(evidence: String) -> String {
+    if evidence.contains("No module named 'pytest'") || evidence.contains("No module named pytest")
+    {
+        "pytest is not installed for PATH `python`, so the printed verify command \
+         (`python -m pytest ...`) cannot run (No module named 'pytest')"
+            .to_string()
+    } else {
+        evidence
     }
 }
 
@@ -2707,7 +3021,14 @@ fn doctor_exit_failure_evidence(tool: &str, output: &std::process::Output) -> St
         .map(str::trim)
         .filter(|line| !line.is_empty());
     let first = lines.clone().next();
-    match lines.find(|line| line.starts_with("error:")).or(first) {
+    // A Python traceback's first line says nothing; its last line names the
+    // exception (`ModuleNotFoundError: No module named 'pytest'`).
+    let cause = if first.is_some_and(|line| line.starts_with("Traceback (most recent call last)")) {
+        lines.clone().next_back()
+    } else {
+        lines.find(|line| line.starts_with("error:")).or(first)
+    };
+    match cause {
         Some(line) => format!("{tool} --version failed ({}): {line}", output.status),
         None => format!("{tool} --version failed ({})", output.status),
     }

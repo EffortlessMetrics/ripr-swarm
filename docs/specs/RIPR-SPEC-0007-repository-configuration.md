@@ -36,9 +36,13 @@ The configuration layer should:
   stays inside the repository still loads (#14310, Unix);
 - reject malformed config with actionable errors;
 - reject unknown keys so typos do not silently change policy;
-- derive misplaced or retired-key recovery hints from the complete parser
-  reason, so comments, values, syntax failures, and quoted key prefixes cannot
-  fabricate or redirect the hint;
+- derive misplaced-key hints from the complete parser reason, and recognize
+  retired keys by their exact parsed table and key;
+- accept an explicitly registered old spelling from the first deprecated minor
+  release up to the retirement release, validate it as its replacement, and
+  warn with both paths and the retirement release. Reject both spellings in
+  one table. After retirement the old spelling is an error with migration
+  advice (#7453);
 - keep explicit CLI options ahead of repository config;
 - keep explicit LSP initialization options ahead of repository config;
 - allow repository config to set the default analysis mode;
@@ -193,7 +197,11 @@ what `ripr init --mcp` can do: run it when the entry is missing (including a
 missing `mcpServers` key), add `--force` to replace a customized `ripr` entry,
 and fix or remove the file first when it is not a JSON object or `mcpServers`
 is not an object, which init refuses. A `.mcp.json` that is a symlink is not
-verified; one over 1 MiB is reported as unreadable.
+verified; one over 1 MiB is reported as unreadable. A matching entry also
+with no URL and an omitted or `stdio` transport gets a separate `mcp_stdio_executable` check using doctor's existing PATH
+lookup. An executable found on this shell's PATH passes this prerequisite.
+A missing executable yields an advisory with the PATH recovery step and
+leaves overall status unchanged. The check does not launch the server.
 
 ### Generated MCP registration (#13050)
 
@@ -727,7 +735,8 @@ keeps exit 0 when the other checks pass, and recommends
 `ripr check`. The probe runs only after `HEAD` resolved, so an unanswered Git
 never produces the advisory, and a failed prerequisite still outranks it.
 
-When the repository is mid-merge, mid-rebase or mid-cherry-pick (Git's
+When the repository is mid-merge, mid-rebase, mid-am, mid-cherry-pick or
+mid-revert (Git's
 operation marker exists), doctor records an advisory `git_operation` check
 naming the operation and its finish and abort commands, and keeps exit 0 when
 the other checks pass. While conflict markers remain, `ripr check` quarantines

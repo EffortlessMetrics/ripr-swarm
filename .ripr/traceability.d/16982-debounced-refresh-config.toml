@@ -1,0 +1,9 @@
+# Registers the post-debounce configuration read (#16982) under RIPR-SPEC-0136.
+[[extend]]
+id = "RIPR-SPEC-0136"
+tests = [
+  "crates/ripr/src/lsp/backend/interactive_debounce_fold_tests.rs::configuration_committed_during_the_debounce_reaches_the_scheduler_request",
+]
+code = [
+  "crates/ripr/src/lsp/backend.rs",
+]

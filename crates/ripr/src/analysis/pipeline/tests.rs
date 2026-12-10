@@ -3,17 +3,13 @@ use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus}
 use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::AnalysisMode;
 use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-pipeline-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -35,10 +31,7 @@ fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// turning the expected error into an empty `Ok` result. Using a real file
 /// as the root makes the failure mode identical across platforms.
 fn invalid_root_path() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let file_path = std::env::temp_dir().join(format!("ripr-pipeline-not-a-dir-{stamp}.txt"));
     // Create the file (not a directory). A subsequent directory walk of
     // this path fails with ENOTDIR / "not a directory" on both platforms.
@@ -1266,10 +1259,11 @@ fn genuinely_empty_diff_stays_complete_no_scope() -> Result<(), String> {
 }
 
 #[test]
-fn binary_or_mode_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
+fn binary_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
     for diff in [
         "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
-        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        // A binary section beside a mode-only one still carries unread bytes.
+        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
     ] {
         let root = temp_root("analysis-outcome-non-text-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1294,6 +1288,70 @@ fn binary_or_mode_only_diff_is_named_not_called_malformed_advice() -> Result<(),
         let _ = fs::remove_dir_all(root);
     }
     Ok(())
+}
+
+/// #17359: a diff of only file-mode changes changes no byte, so it is a
+/// complete empty scope, not unsupported input: the pre-commit hook must not
+/// refuse a `chmod +x src/lib.rs` commit.
+#[test]
+fn mode_only_diff_is_a_complete_empty_scope() -> Result<(), String> {
+    for diff in [
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\r\nold mode 100755\r\nnew mode 100644\r\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\ndiff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n",
+    ] {
+        let root = temp_root("analysis-outcome-mode-only-diff")?;
+        let result = run_pipeline_for_diff_text(
+            &draft_diff_options(root.clone()),
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+            &crate::config::RustLanguageConfig::default(),
+            diff,
+        )?;
+        let _ = fs::remove_dir_all(root);
+        let outcome = result
+            .analysis_outcome
+            .ok_or_else(|| "mode-only diff must carry an analysis outcome".to_string())?;
+        assert!(outcome.kind.is_complete(), "{diff}: {outcome:?}");
+        assert!(outcome.kind.is_empty_scope(), "{diff}: {outcome:?}");
+        assert!(outcome.limitations.is_empty(), "{diff}: {outcome:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn non_text_shape_separates_binary_bytes_from_mode_only() {
+    assert_eq!(
+        non_text_only_shape("diff --git a/x b/x\nold mode 100644\nnew mode 100755\n"),
+        Some(NonTextShape::ModeOnly)
+    );
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // A mode change carried with a complete binary patch changes bytes too.
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // Order does not matter: a later binary section marks the whole diff.
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    assert_eq!(non_text_only_shape("this is not a unified diff\n"), None);
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\n@@ -1 +1 @@\n-a\n+b\n"
+        ),
+        None
+    );
 }
 
 #[test]
@@ -1698,6 +1756,66 @@ fn adapter_limitation_details_are_bounded_without_aborting_projection() -> Resul
     assert!(detail.starts_with("typescript: "));
     assert!(
         detail.chars().count() <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_run_recovery_names_the_perl_exporter_only_for_a_perl_run() -> Result<(), String> {
+    // #17960: a TypeScript adapter that stopped on an internal error was told
+    // to fix "the failing Perl facts exporter".
+    let recovery_for = |language: &str, reason: String| -> Result<String, String> {
+        let limitations = limitations_from_language_runs(&[LanguageRun {
+            language: language.to_string(),
+            status: LanguageRunStatus::Failed,
+            reason: Some(reason),
+        }])?;
+        let limitation = limitations
+            .first()
+            .ok_or_else(|| "a failed run must produce a limitation".to_string())?;
+        assert_eq!(
+            limitation.kind,
+            crate::analysis_outcome::AnalysisLimitationKind::ProducerFailure
+        );
+        assert_eq!(
+            limitation.recovery.kind,
+            crate::analysis_outcome::AnalysisRecoveryKind::InspectFailure
+        );
+        Ok(limitation.recovery.detail.clone())
+    };
+    let panic_reason = |language: &str| {
+        format!(
+            "{}the {language} adapter stopped on an internal error",
+            super::ADAPTER_PANIC_REASON_PREFIX
+        )
+    };
+
+    for language in ["typescript", "python"] {
+        let panicked = recovery_for(language, panic_reason(language))?;
+        assert!(!panicked.contains("Perl"), "{language}: {panicked}");
+        assert!(
+            panicked.contains("internal ripr error"),
+            "{language}: {panicked}"
+        );
+        assert!(panicked.contains("stderr"), "{language}: {panicked}");
+
+        let other = recovery_for(language, "adapter reported a failure".to_string())?;
+        assert!(!other.contains("Perl"), "{language}: {other}");
+        assert!(
+            !other.contains("internal ripr error"),
+            "{language}: {other}"
+        );
+        assert!(other.contains("named in the detail"), "{language}: {other}");
+    }
+
+    let perl = recovery_for("perl", "exporter exited with status 2".to_string())?;
+    assert!(perl.contains("Perl facts exporter"), "{perl}");
+    // A panic inside the Perl adapter is still ripr's defect, not the exporter's.
+    let perl_panicked = recovery_for("perl", panic_reason("perl"))?;
+    assert!(!perl_panicked.contains("exporter"), "{perl_panicked}");
+    assert!(
+        perl_panicked.contains("internal ripr error"),
+        "{perl_panicked}"
     );
     Ok(())
 }
@@ -2677,6 +2795,148 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
     assert!(result.findings.is_empty());
     assert_eq!(result.summary.changed_rust_files, 0);
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #16977: runs one diff file through the diff pipeline in a fresh Cargo
+/// root and returns the run-local changed-line index, the outcome's changed
+/// file count and kind, and the stderr disclosures.
+fn deletion_index_run(
+    label: &str,
+    diff_text: &str,
+) -> Result<
+    (
+        crate::analysis_outcome::ChangedLineIndex,
+        AnalysisOutcomeKind,
+        u64,
+        Vec<String>,
+    ),
+    String,
+> {
+    let root = temp_root(label)?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"deletion-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    let diff_file = root.join("deletion.diff");
+    write(&diff_file, diff_text)?;
+
+    let (result, disclosures) = crate::analysis::capture_disclosures(|| {
+        run_diff_pipeline_with_oracle_policy(
+            &AnalysisOptions {
+                root: root.clone(),
+                base: None,
+                diff_file: Some(diff_file),
+                mode: AnalysisMode::Draft,
+                resolved_subject_identity: None,
+                open_rust_index_paths: Default::default(),
+                include_unchanged_tests: false,
+                resolve_tsconfig_paths: false,
+                perl_facts_path: None,
+                perl_producer_failure: None,
+                git_timeout: None,
+                git_candidate: None,
+                production_like_targets: Default::default(),
+                test_harnesses: Vec::new(),
+            },
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+        )
+    });
+    let result = result?;
+    let _ = std::fs::remove_dir_all(&root);
+
+    let outcome = result
+        .analysis_outcome
+        .as_ref()
+        .ok_or("a diff run must carry an outcome")?;
+    let index = result
+        .changed_lines
+        .clone()
+        .ok_or("a diff run must carry the changed-line index")?;
+    Ok((
+        index,
+        outcome.kind,
+        outcome.counts.changed_file_count,
+        disclosures,
+    ))
+}
+
+/// #16977: a deletion-only diff records the deleted files on the run-local
+/// changed-line index, beside the stderr disclosure, so a structured consumer
+/// (the MCP empty-scope hint) can name the cause instead of guessing a base.
+#[test]
+fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Result<(), String> {
+    let (index, kind, changed_file_count, disclosures) = deletion_index_run(
+        "deletion-only-index",
+        "diff --git a/src/gone.rs b/src/gone.rs\n\
+             deleted file mode 100644\n\
+             index 1111111..0000000\n\
+             --- a/src/gone.rs\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -pub fn gone() -> u32 { 1 }\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(
+        index.deleted_files().collect::<Vec<_>>(),
+        vec!["src/gone.rs"]
+    );
+    assert!(index.is_deletion_only());
+    // A deleted file is not a changed file.
+    assert_eq!(index.lines_of("src/gone.rs"), None);
+    assert!(
+        disclosures
+            .iter()
+            .any(|line| line.contains("diff deleted 1 file(s) (src/gone.rs)")),
+        "{disclosures:?}"
+    );
+    Ok(())
+}
+
+/// #16977 review: git renders an added empty file as a header-only section
+/// (`new file mode`, `index`, no `---`/`+++`), so it registers no changed
+/// file and the run is still `no_scope` with zero changed files. The diff is
+/// not deletion-only, and the index must say so. The diff text is the exact
+/// `git diff` output for a commit that deletes `gone.py` and adds an empty
+/// `empty.py`.
+#[test]
+fn deletion_beside_an_empty_added_file_is_not_deletion_only() -> Result<(), String> {
+    let (index, kind, changed_file_count, _) = deletion_index_run(
+        "deletion-beside-empty-add",
+        "diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n\
+             diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(index.deleted_files().collect::<Vec<_>>(), vec!["gone.py"]);
+    assert!(!index.is_deletion_only());
+
+    // The same deletion with the empty addition after it: section order
+    // must not matter.
+    let (index, _, _, _) = deletion_index_run(
+        "deletion-before-empty-add",
+        "diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n\
+             diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n",
+    )?;
+    assert!(!index.is_deletion_only());
     Ok(())
 }
 

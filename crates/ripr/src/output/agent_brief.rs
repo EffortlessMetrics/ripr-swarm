@@ -171,6 +171,18 @@ fn agent_brief_value(
         },
         "warnings": warnings,
     });
+    // #17072 (the #16534 rationale, applied to the brief): with no seam selected there is
+    // no packet to inspect and no focused test to measure, so the snapshot
+    // and verify pair would only measure an edit nobody was asked to make.
+    // The keys stay (null) so consumers read one shape; `warnings` carries
+    // the route, such as the diff-first check for preview-language code.
+    if selection.top_seams.is_empty()
+        && let Some(next) = value.get_mut("next").and_then(Value::as_object_mut)
+    {
+        for command in next.values_mut() {
+            *command = Value::Null;
+        }
+    }
     if !selection.top_seams.is_empty()
         && let Some(object) = value.as_object_mut()
     {

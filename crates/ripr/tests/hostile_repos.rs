@@ -883,18 +883,16 @@ fn unresolved_commit_id_and_tag_bases_name_a_fetch_that_can_supply_them() -> Res
     Ok(())
 }
 
-/// A changed package larger than the 1,200-file narrowing threshold runs at
-/// default settings: that threshold bounds time, and only the higher
-/// `RIPR_MAX_DIFF_INDEX_FILES` memory guard refuses. Before the split, the
-/// same 1,200 bounded both and this run was refused. The control lowers the
-/// hard limit back to 1,200 and must refuse, so the fixture really selects
-/// more files than the threshold.
+/// Crossing the narrowing threshold must still analyze the changed package.
+/// Use the real CLI overrides so the fixture needs only 25 unchanged modules.
+/// The control keeps the same files and narrowing threshold, then lowers the
+/// hard limit to require a named refusal for the complete 27-file index.
 #[test]
 fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<(), String> {
     let scratch = Scratch::new("narrow")?;
     let root = scratch.path.join("r");
     init_repo_with_test(&root, TEST)?;
-    for i in 0..1_250 {
+    for i in 0..25 {
         fs::write(
             root.join(format!("src/m{i}.rs")),
             format!("pub fn m{i}(a: u32) -> u32 {{ a + {i} }}\n"),
@@ -908,22 +906,93 @@ fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<
     // The unchanged modules are already in main. Stage only the changed file.
     git(&root, &["add", "--", "src/lib.rs"])?;
     git(&root, &["commit", "-q", "-m", "change"])?;
-    let ran = ripr(&root, &["check"], &[])?;
+    let narrowing = ("RIPR_DIFF_NARROW_INDEX_FILES", "20");
+    let ran = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "100")],
+    )
+    .map_err(|e| format!("above the narrowing threshold: {e}"))?;
     assert_found_change(&ran, "package over the narrowing threshold")?;
     if ran.stderr.contains("diff_scope_oversized") {
         return Err(format!("the narrowing threshold refused\n{}", ran.stderr));
     }
-    let refused = ripr(&root, &["check"], &[("RIPR_MAX_DIFF_INDEX_FILES", "1200")])?;
+    let refused = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "20")],
+    )
+    .map_err(|e| format!("above the memory guard: {e}"))?;
     assert_sane(&refused, "package over the memory guard")?;
     if refused.code != Some(2)
-        || !refused.stderr.contains("diff_scope_oversized")
-        || !refused
-            .stderr
-            .contains("RIPR_MAX_DIFF_INDEX_FILES limit (1200)")
+        || !refused.stderr.contains(
+            "diff_scope_oversized: 27 indexed Rust files exceed the RIPR_MAX_DIFF_INDEX_FILES limit (20)",
+        )
     {
         return Err(format!(
             "expected the memory guard to refuse\n{}",
             refused.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17728: a copied starter example is a plain directory, not a repository.
+/// Its patch-only check must say so: "inspect the current workspace and rerun
+/// `ripr check`" cannot be satisfied there. `GIT_CEILING_DIRECTORIES` keeps
+/// Git from finding the checkout this test runs in. The control runs the
+/// same copy without the ceiling, where the enclosing checkout is the
+/// repository and the patch-only reason applies instead.
+#[test]
+fn patch_check_outside_any_repository_names_the_missing_repository() -> Result<(), String> {
+    fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+        fs::create_dir_all(to).map_err(|e| format!("mkdir {}: {e}", to.display()))?;
+        for entry in fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let target = to.join(entry.file_name());
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    let scratch = Scratch::new("outside-git-example")?;
+    let example = scratch.path.join("example");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rust-discount-threshold"),
+        &example,
+    )?;
+    let args = ["check", "--root", "project", "--diff", "change.diff"];
+    let ceiling = scratch.path.to_string_lossy().into_owned();
+    let named = "no repair start offered: this root is not inside a Git repository";
+
+    let outside = ripr(&example, &args, &[("GIT_CEILING_DIRECTORIES", &ceiling)])?;
+    assert_found_change(&outside, "example outside any repository")?;
+    if !outside.stdout.contains(named)
+        || outside
+            .stdout
+            .contains("could not validate the prerequisites")
+        || outside.stdout.contains("rerun `ripr check`")
+    {
+        return Err(format!(
+            "expected the missing repository to be named\n{}\n{}",
+            outside.stdout, outside.stderr
+        ));
+    }
+
+    let inside = ripr(&example, &args, &[])?;
+    assert_found_change(&inside, "example inside a checkout")?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if checkout.is_some_and(|checkout| scratch.path.starts_with(checkout))
+        && inside.stdout.contains(named)
+    {
+        return Err(format!(
+            "a copy inside a checkout is inside a Git repository\n{}",
+            inside.stdout
         ));
     }
     Ok(())
@@ -989,14 +1058,41 @@ fn dirty_submodule_is_not_a_non_source_file_and_a_moved_one_is_a_skipped_pointer
     fs::write(&inner_lib, text).map_err(|e| e.to_string())?;
 
     let notice = "skipped 1 submodule pointer change(s); ripr does not analyze submodule contents.";
+    // #17816: the empty result names the checked-out submodule it did not
+    // look inside, and where to run the check instead.
+    let unread = "this repository has 1 checked-out submodule(s) (`vendor/dep`), and ripr does \
+                  not look inside a submodule";
+    for args in [&["check", "--worktree"][..], &["check", "--base", "main"]] {
+        let ran = ripr(&outer, args, &[])?;
+        assert_sane(&ran, "dirty submodule")?;
+        if ran.code != Some(0) || ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
+            return Err(format!(
+                "{args:?}: expected no pointer notice and no non-source claim; got {:?}\n{}\n{}",
+                ran.code, ran.stdout, ran.stderr
+            ));
+        }
+        if !ran.stderr.contains(unread) || !ran.stderr.contains("run `ripr check` from inside it") {
+            return Err(format!(
+                "{args:?}: expected the unread-submodule note; got\n{}\n{}",
+                ran.stdout, ran.stderr
+            ));
+        }
+    }
+
+    // A superproject change that ripr does analyze is not an empty result,
+    // so the note stays off even with the submodule still edited.
+    let outer_lib = outer.join("src/lib.rs");
+    let committed = fs::read_to_string(&outer_lib).map_err(|e| e.to_string())?;
+    fs::write(&outer_lib, "pub fn total(a: u32) -> u32 { a + 7 }\n").map_err(|e| e.to_string())?;
     let ran = ripr(&outer, &["check", "--worktree"], &[])?;
-    assert_sane(&ran, "dirty submodule")?;
-    if ran.code != Some(0) || ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
+    assert_found_change(&ran, "superproject change beside a dirty submodule")?;
+    if ran.stderr.contains("checked-out submodule(s)") {
         return Err(format!(
-            "expected no submodule notice and no non-source claim; got {:?}\n{}\n{}",
-            ran.code, ran.stdout, ran.stderr
+            "expected no unread-submodule note beside an analyzed change; got\n{}",
+            ran.stderr
         ));
     }
+    fs::write(&outer_lib, committed).map_err(|e| e.to_string())?;
 
     git(&outer.join("vendor/dep"), &["commit", "-q", "-am", "move"])?;
     let ran = ripr(&outer, &["check", "--worktree"], &[])?;
@@ -1004,6 +1100,34 @@ fn dirty_submodule_is_not_a_non_source_file_and_a_moved_one_is_a_skipped_pointer
     if ran.code != Some(0) || !ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
         return Err(format!(
             "expected the submodule notice and no non-source claim; got {:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    // The pointer notice already says submodule contents are not analyzed.
+    if ran.stderr.contains("checked-out submodule(s)") {
+        return Err(format!(
+            "expected one submodule line, not two; got\n{}",
+            ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17816 control: an empty result in a repository without a checked-out
+/// submodule carries no unread-submodule note.
+#[test]
+fn empty_result_without_a_submodule_has_no_unread_submodule_note() -> Result<(), String> {
+    let scratch = Scratch::new("no-submodule-note")?;
+    let repo = plain(&scratch, "repo")?;
+    git(&repo, &["branch", "-f", "main", "HEAD"])?;
+    let ran = ripr(&repo, &["check", "--worktree"], &[])?;
+    assert_sane(&ran, "clean repository")?;
+    if ran.code != Some(0)
+        || !ran.stdout.contains("0 changed behaviors checked")
+        || ran.stderr.contains("submodule")
+    {
+        return Err(format!(
+            "expected an empty result with no submodule line; got {:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
     }
@@ -1583,7 +1707,7 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
         ("core.pager", "/bin/false"),
         ("log.showSignature", "true"),
         // #5325: a dangling orderfile must not abort the run; the diff
-        // invocation pins `diff.orderFile=/dev/null`.
+        // runner pins diff.orderFile to the platform's null device.
         ("diff.orderFile", "/nonexistent-ripr-orderfile"),
     ];
     for (key, value) in settings {
@@ -1666,6 +1790,56 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
             plain_run.code, ordered_run.code, plain_run.stdout, ordered_run.stdout
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn shared_diff_uses_one_platform_orderfile_pin() -> Result<(), String> {
+    let scratch = Scratch::new("orderfile-argv")?;
+    let root = plain(&scratch, "r")?;
+    git(
+        &root,
+        &["config", "--local", "diff.orderFile", "missing-orderfile"],
+    )?;
+    let Err(raw) = fixture_git_output(&root, &["diff", "main...HEAD"]) else {
+        return Err("raw git diff accepted the dangling orderfile".into());
+    };
+    assert!(raw.contains("failed to read orderfile"), "{raw}");
+
+    let trace = scratch.path.join("git-trace.jsonl");
+    let trace_path = trace.to_str().ok_or("trace path is not UTF-8")?;
+    let ran = ripr(&root, &["check"], &[("GIT_TRACE2_EVENT", trace_path)])?;
+    assert_found_change(&ran, "check with dangling diff.orderFile")?;
+
+    let expected = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut saw_shared_diff = false;
+    let trace = fs::read_to_string(trace).map_err(|err| format!("read Git trace: {err}"))?;
+    for line in trace.lines() {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|err| format!("parse Git trace: {err}"))?;
+        let Some(argv) = event["argv"]
+            .as_array()
+            .filter(|_| event["event"] == "start")
+        else {
+            continue;
+        };
+        if !argv.iter().any(|arg| arg == "diff")
+            || !argv.iter().any(|arg| arg == "--inter-hunk-context=0")
+        {
+            continue;
+        }
+        saw_shared_diff = true;
+        let pins: Vec<_> = argv
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .filter_map(|pair| pair[1].as_str()?.strip_prefix("diff.orderFile="))
+            .collect();
+        assert_eq!(pins, [expected], "shared git diff argv: {argv:?}");
+    }
+    assert!(
+        saw_shared_diff,
+        "Git trace omitted the shared analysis diff"
+    );
     Ok(())
 }
 
@@ -3086,5 +3260,71 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
         "a staged alternate layout must not change the committed run\n{}",
         after.stdout
     );
+    Ok(())
+}
+
+/// #17494: a workspace member `Cargo.toml` that is a symlink to a file
+/// outside the repository is not read through the link. Before, `ripr rerun`
+/// JSON quoted that file's offending line in its package-graph detail (the
+/// TOML parse error's source excerpt), and a link to `/dev/zero` read without
+/// bound. The outside file's text must not reach any output, and an in-repo
+/// manifest that fails to parse is reported by line, not quoted.
+#[cfg(unix)]
+#[test]
+fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String> {
+    const SECRET: &str = "OUTSIDE_SECRET_TOKEN_17494";
+    let scratch = Scratch::new("manifest-link")?;
+    let outside = scratch.path.join("outside.txt");
+    fs::write(&outside, format!("{SECRET}=value not toml = = [\n"))
+        .map_err(|e| format!("write outside failed: {e}"))?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("member")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&outside, root.join("member/Cargo.toml"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        fs::create_dir_all(root.join("broken")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(
+            root.join("broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nIN_REPO_LINE = = [\n",
+        )
+        .map_err(|e| format!("write broken failed: {e}"))
+    })?;
+    // Fixture premise: the member manifest really is a link to the outside
+    // file, which really holds the secret.
+    let link = fs::symlink_metadata(root.join("member/Cargo.toml"))
+        .map_err(|e| format!("stat link failed: {e}"))?;
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&outside)
+            .map_err(|e| format!("read outside failed: {e}"))?
+            .contains(SECRET)
+    );
+
+    let rerun = ripr(
+        &root,
+        &["rerun", "--changed-test", "tests/t.rs", "--json"],
+        &[],
+    )?;
+    assert_sane(&rerun, "rerun with a linked member manifest")?;
+    let check = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+    assert_sane(&check, "check with a linked member manifest")?;
+    for (what, ran) in [("rerun", &rerun), ("check", &check)] {
+        assert!(
+            !ran.stdout.contains(SECRET) && !ran.stderr.contains(SECRET),
+            "{what} printed the outside file's text:\n{}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    // The in-repo parse failure is still disclosed, by line, without its text.
+    assert!(
+        rerun
+            .stdout
+            .contains("broken/Cargo.toml: TOML parse error at line 3"),
+        "{}",
+        rerun.stdout
+    );
+    assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }

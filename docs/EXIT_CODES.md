@@ -19,9 +19,11 @@ is set; an empty one runs the surface listing, not an action.
 `exposed` and `weakly_exposed` findings. A non-zero exit from `check` means the
 analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
-after writing its report. `ripr gate check --base REV` runs `review-comments`
+after writing its report. Bare `ripr gate` prints help and exits `0`. With
+evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
+the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?
@@ -63,6 +65,11 @@ object (RIPR-SPEC-0190). Orchestrators that discover commands from that
 document should branch on `exit`, not on free-text `stop_states`. External
 standalone interruption (130 or native signal termination) is separate from
 that completion metadata.
+
+Every catalogued command answers `--help` with exit `0` and an unknown flag
+with exit `2` and empty stdout (one `cli_refusal` document under its JSON
+spelling). `crates/ripr/tests/cli_exit_code_contract.rs` checks this for every
+`help --json` row and pins the set of commands that may exit `3`.
 
 Error and panic diagnostics on stderr are best effort. If a stderr reader
 closes after a JSON refusal has been written, the command retains that stdout
@@ -151,7 +158,10 @@ reached the caller.
   together (#14925), a malformed number caught by the CLI's shared numeric readers
   (#11979), a `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
-  receipt or `--ledger`, `cache status --root`: code `input_unusable`), and a
+  receipt or `--ledger`, `cache status --root`, and a missing or
+  non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
+  `swarm ingest|queue`, `feedback export|record`, `repair`, `continue`, `status`
+  and `pilot --format json` (#17754): code `input_unusable`), and a
   malformed `agent status --attempt` ID (`invalid_value`, #15260). The document carries
   `schema_version`, `tool`, `status: "refused"` and
   `error {code, message, token?, next}`. Exit code and stderr are
@@ -218,11 +228,16 @@ reached the caller.
   behind a redirect, `ripr --version > /dev/full`). ripr prints
   `ripr: write to stdout failed: <cause>` with a next step, no backtrace and
   no internal-error wording, and exits `2` because the output is incomplete
-  (#15369).
+  (#15369). On Unix, Rust's standard library runtime reopens a closed fd 1
+  (`>&-`) onto `/dev/null` before `main` runs, so a closed stdout descriptor
+  behaves like `> /dev/null` (exit `0`) rather than a write error; a closed
+  pipe reader (`| head`) or a failing destination (`> /dev/full`, or an
+  invalid Windows stdout handle) still exits `2` as above.
 
 ## When you see exit code 3
 
-- **Gate failure**: `ripr gate evaluate` or `ripr gate check` evaluated
+- **Gate failure**: `ripr gate` with evaluator flags, `ripr gate evaluate`,
+  or `ripr gate check` evaluated
   successfully and blocked the PR; the full report was still written to
   `--out`. `ripr reports ci-packet` passes that exit through when the gate
   blocked and no other required step failed.

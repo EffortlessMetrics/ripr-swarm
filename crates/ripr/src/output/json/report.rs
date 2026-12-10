@@ -432,7 +432,9 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"analysis_scope\": {\n");
         field(&mut out, 2, "scope", "diff", true);
         field(&mut out, 2, "run_status", &scope.run_status, true);
-        field(&mut out, 2, "basis", "rust_partial_diff_budget", true);
+        // #17796: the partial-selection budget is language-neutral, so the basis
+        // names no language (it once said `rust_` on Python and TypeScript runs).
+        field(&mut out, 2, "basis", "partial_diff_budget", true);
         out.push_str("    \"downstream_consumable\": false,\n");
         field(
             &mut out,
@@ -700,7 +702,7 @@ pub(crate) fn render_with_config(
     } else {
         &output.findings
     };
-    let finding_alignment = finding_alignment::report_for_findings(aligned_findings);
+    let finding_alignment = finding_alignment::report_for_findings(&output.root, aligned_findings);
     if let Some(report) = finding_alignment.as_ref() {
         out.push_str(",\n");
         out.push_str("  \"finding_alignment\": ");
@@ -952,12 +954,15 @@ fn finding_json_with_config_and_counts(
             true,
         );
         canonical_gap_json(out, gap, indent + 1, true);
-    } else if finding.language == Some(LanguageId::TypeScript)
-        && finding.id.starts_with("probe:")
+    } else if matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.id.starts_with("probe:")
         && finding.id.contains(":typescript_preview:")
         && typescript_preview_card(finding).is_some()
     {
-        // TypeScript preview findings carry no `FindingCanonicalGap`, but
+        // TypeScript-family preview findings (TypeScript and JavaScript,
+        // #17343) carry no `FindingCanonicalGap`, but
         // `ripr agent repair --gap-id` and the human output already name the
         // gap; state the same content-addressed id (the shared derivation
         // `ripr agent` consumers re-derive) so machine consumers need not
@@ -1162,7 +1167,7 @@ fn finding_json_with_config_and_counts(
     }
     let stop_reasons = stop_reason_values(finding);
     array_field(out, indent + 1, "stop_reasons", &stop_reasons, true);
-    let strongest = strongest_related_test(finding);
+    let strongest = finding.headline_related_test();
     field(
         out,
         indent + 1,
@@ -1232,6 +1237,15 @@ fn finding_json_with_config_and_counts(
     }
     if let Some(alignment_reason) = &finding.alignment_reason {
         field(out, indent + 1, "alignment_reason", alignment_reason, true);
+    }
+    if let Some(superseded_alignment_reason) = &finding.superseded_alignment_reason {
+        field(
+            out,
+            indent + 1,
+            "superseded_alignment_reason",
+            superseded_alignment_reason,
+            true,
+        );
     }
     // #15335: the old-file line of a finding on removed code. `probe.line`
     // stays the current-file position; this optional field is present only
@@ -1396,27 +1410,6 @@ fn evidence_path_values(finding: &Finding) -> Vec<String> {
     );
 
     values
-}
-
-fn strongest_related_test(finding: &Finding) -> Option<&RelatedTest> {
-    // #11228: TypeScript and JavaScript findings use the one shared selection
-    // rule (first of equal strength) so the oracle summary describes the row
-    // the headline, card and packet name. Other languages keep their existing
-    // last-of-equal-strength summary; moving them is a separate, golden-wide
-    // change.
-    if matches!(
-        finding.language,
-        Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
-    ) {
-        return crate::output::related_test_miss::typescript_script_preview_related_test(finding);
-    }
-    // #14483: the shared observation tier leads, so the summary never
-    // describes a row whose assertion cannot observe the change while a row
-    // that can is listed; strength then picks within the tier.
-    finding
-        .related_tests
-        .iter()
-        .max_by_key(|test| (test.observation_tier(), test.oracle_strength.rank()))
 }
 
 /// The observed values the check JSON renders for a finding: every value up

@@ -1,5 +1,66 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.248 for tuple-element return evaluation (#17430)
+
+A changed `let` binding returned as one element of the owner's tuple tail is
+now evaluated against exact tuple pins, which bumps the analyzer cache schema
+to 1.248 (1.244 to 1.247 are claimed in flight). The portable unchanged-attempt
+snapshots now carry generation 1.248. Their content commitments, verify
+bindings and receipt hashes were recomputed. The test evidence and unchanged
+movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
+
+A test whose one owner call the shared arm reading reads as selecting an
+enum-variant arm now starts a match-arm repair, which bumps the analyzer cache
+schema to 1.243 (1.242 is claimed in flight by #17103). The portable
+unchanged-attempt snapshots now carry generation 1.243. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.241 for seam-column arm reading (#16945)
+
+A seam now takes only the match arm its column sits in, and the emptiness arm
+reading skips `#[cfg(any())]` arms, which bumps the analyzer cache schema to
+1.241. The portable unchanged-attempt snapshots now carry generation 1.241.
+Their content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.240 for cast and record-field folds (#14840)
+
+The both-versions fold now reads integer casts and record-parameter fields,
+which bumps the analyzer cache schema to 1.240. The portable unchanged-attempt
+snapshots now carry generation 1.240. Their content commitments, verify
+bindings and receipt hashes were recomputed. The test evidence and unchanged
+movement are identical to the prior fixture.
+
+## Pending — check-helper match-arm activation (#16469)
+
+Refresh the portable unchanged-attempt snapshots and dependent commitments for
+cache generation 1.239. All three seams retain their prior grip and movement.
+
+## Pending — corpus cache generation 1.238 for ignored-test arm credit (#16942)
+
+An `#[ignore]`d test, or one a `cfg_attr` may ignore, no longer selects a
+match arm, which bumps the analyzer cache schema to 1.238. The portable
+unchanged-attempt snapshots now carry generation 1.238. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.237 for enclosing-arm activation (#15401)
+
+A seam inside a match arm that no related test input is read as selecting
+now reads activation unknown, which bumps the analyzer cache schema to 1.237.
+The portable unchanged-attempt snapshots now carry generation 1.237. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.236 for guarded closed comparisons (#15807)
+
+The portable unchanged-attempt snapshots now carry generation 1.236. Their
+content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.233 for type-qualified import-path affinity (#16523)
 
 Import-path affinity for an owner inside an impl now needs the test line that
@@ -2119,3 +2180,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — boundary_gap (42)
+
+Reason:
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (43)
+
+Reason:
+RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`

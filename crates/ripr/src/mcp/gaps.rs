@@ -34,7 +34,8 @@ pub(crate) struct RepairFixSite {
     pub(crate) oracle_kind: &'static str,
     /// Wire strength of the fix-site test's oracle: `strong` for an
     /// already-pinning test, a weaker grade for the weak test a named-missing
-    /// discriminator repair extends.
+    /// discriminator repair targets (the new test goes beside it; the edit
+    /// cage keeps it byte-identical).
     pub(crate) oracle_strength: &'static str,
     /// The governed inline `#[cfg(test)]` module the repair is confined to,
     /// when the fix site is the seam's own production file (#5516). `None`
@@ -106,7 +107,7 @@ impl RepairFixSite {
 ///    test, on a path the shared edit-cage test-surface predicate accepts;
 ///    for a weakly exposed finding that names its missing discriminator, the
 ///    high-confidence directly-related test of any graded (non-strong)
-///    oracle strength that the repair extends.
+///    oracle strength that the repair targets with a new test beside it.
 ///
 /// The first failing gate in this fixed order is the typed reason.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -414,7 +415,7 @@ impl RepairReadiness {
                 "the producer withheld this finding's canonical gap behind a typed static limitation on the finding itself; the limitation, not the language, explains why no normalized discriminator is established"
             }
             Some("fix_site_not_established") => {
-                "no strong, high-confidence directly-related test establishes an exact fix site (for a weakly exposed finding that names its missing discriminator, no high-confidence directly-related test with a graded oracle to extend)"
+                "no strong, high-confidence directly-related test establishes an exact fix site (for a weakly exposed finding that names its missing discriminator, no high-confidence directly-related test with a graded oracle to target)"
             }
             Some("fix_site_not_test_surface") => {
                 "the strongest established fix site is not a test-surface path, and the shared repair gate did not admit it as the seam's one governed inline `#[cfg(test)]` module; only test-surface paths or that admitted module can be the authored edit target"
@@ -442,7 +443,7 @@ impl RepairReadiness {
                 .as_ref()
                 .is_some_and(|site| site.oracle_strength != "strong") =>
             {
-                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair extends to pin the named missing discriminator"
+                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair targets by adding a new test beside it, leaving that test unchanged, to pin the named missing discriminator"
             }
             None if self
                 .fix_site
@@ -947,6 +948,49 @@ fn bounded_activation(
     Ok(value)
 }
 
+/// Most related-test rows one gap document carries, in producer order; the
+/// same per-finding cap as the check JSON (`MAX_RELATED_TESTS_PER_FINDING_JSON`).
+/// `related_tests_total` keeps the full count, so the omission stays disclosed.
+pub(crate) const MAX_RELATED_TESTS: usize = 8;
+
+/// The producer's `evidence` lines without the per-test lines of related tests
+/// this document does not retain, and how many lines were dropped. A Python
+/// finding writes several lines per candidate test, each ending in
+/// ` (<test name>)`; on a heavily tested owner (113 tests in python-slugify)
+/// that alone is ~53 KB and pushed one gap past the MCP response bound, so
+/// `ripr_get_gap` could not return it at all. A line is dropped only when its
+/// trailing parenthesized name is an omitted row's name that no retained row
+/// shares; every other line, and the order, is kept as produced. Display
+/// bounding only: no class, readiness or credit reads this projection.
+fn bounded_evidence(
+    evidence: &[String],
+    related_tests: &[crate::domain::RelatedTest],
+    retained: usize,
+) -> (Vec<String>, usize) {
+    let kept_rows = || related_tests.iter().take(retained);
+    let dropped: std::collections::BTreeSet<&str> = related_tests
+        .iter()
+        .skip(retained)
+        .map(|test| test.name.as_str())
+        .filter(|name| !kept_rows().any(|kept| kept.name == *name))
+        .collect();
+    if dropped.is_empty() {
+        return (evidence.to_vec(), 0);
+    }
+    let per_omitted_test = |line: &str| {
+        line.strip_suffix(')')
+            .and_then(|body| body.rsplit_once(" ("))
+            .is_some_and(|(_, name)| dropped.contains(name))
+    };
+    let kept: Vec<String> = evidence
+        .iter()
+        .filter(|line| !per_omitted_test(line))
+        .cloned()
+        .collect();
+    let omitted = evidence.len() - kept.len();
+    (kept, omitted)
+}
+
 /// Producer-owned evidence fields, projected once per finding. Fields the
 /// producer does not populate stay typed `null`/`absent` states in the
 /// serialized finding values rather than being back-filled here.
@@ -957,9 +1001,13 @@ fn gap_evidence_core(
     readiness: &RepairReadiness,
 ) -> Result<Value, String> {
     let activation = bounded_activation(&finding.activation, &finding.related_tests)?;
+    let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
+    let (evidence, evidence_omitted) =
+        bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
     let related_tests = finding
         .related_tests
         .iter()
+        .take(retained_tests)
         .map(|test| {
             json!({
                 "name": test.name,
@@ -1042,7 +1090,8 @@ fn gap_evidence_core(
         "discriminator_availability": activation,
         "related_tests_total": finding.related_tests_total(),
         "related_tests": related_tests,
-        "evidence": finding.evidence,
+        "evidence": evidence,
+        "evidence_omitted": evidence_omitted,
         "missing": finding.missing,
         "static_limitation": static_limitation,
         "source_currentness": source_currentness,
@@ -1356,6 +1405,7 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     })

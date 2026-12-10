@@ -647,11 +647,14 @@ pub struct AnalysisOutcome {
 /// counts come from, so a consumer never re-derives it from Git. A file the
 /// diff only removed lines from is present with no lines. It also names the
 /// changed files the operator's own configuration left out of analysis, with
-/// the setting that matched (#16250).
+/// the setting that matched (#16250), and the files the diff deleted, which
+/// seed no probe and are never changed files.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChangedLineIndex {
     files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
+    deleted_files: std::collections::BTreeSet<String>,
+    other_file_sections: bool,
 }
 
 impl ChangedLineIndex {
@@ -676,6 +679,32 @@ impl ChangedLineIndex {
     /// analysis, or `None` when no configured exclusion matched it.
     pub fn configured_exclusion_of(&self, path: &str) -> Option<&str> {
         self.configured_exclusions.get(path).map(String::as_str)
+    }
+
+    /// Record that the analyzed diff deleted the file at `path` (stable
+    /// root-relative path text). A deleted file has no new-side code, so it
+    /// seeds no probe and is not a changed file.
+    pub fn record_deleted(&mut self, path: String) {
+        self.deleted_files.insert(path);
+    }
+
+    /// The files the analyzed diff deleted, in path order.
+    pub fn deleted_files(&self) -> impl Iterator<Item = &str> {
+        self.deleted_files.iter().map(String::as_str)
+    }
+
+    /// Record that the analyzed diff also held a file section that was not a
+    /// deletion (an edit, an addition, including an empty file with no hunk,
+    /// a rename, mode, submodule or symlink section), whether or not ripr
+    /// reads that file.
+    pub fn record_other_file_sections(&mut self) {
+        self.other_file_sections = true;
+    }
+
+    /// Whether the analyzed diff deleted at least one file and held no other
+    /// file section of any kind.
+    pub fn is_deletion_only(&self) -> bool {
+        !self.deleted_files.is_empty() && !self.other_file_sections
     }
 }
 
@@ -804,7 +833,7 @@ impl AnalysisOutcome {
                 limitation.producer_stage.plain_label()
             ));
             if let Some(path) = &limitation.path {
-                sentence.push_str(&format!("; file: {path}"));
+                sentence.push_str(&format!("; file: {}", prose_path_text(path)));
             }
             if let Some(count) = limitation.affected_items {
                 sentence.push_str(&format!("; affected items: {count}"));
@@ -984,6 +1013,19 @@ fn validate_outcome(
         | AnalysisOutcomeKind::AnalysisFailed => {}
     }
     Ok(())
+}
+
+/// Spell a path for one line of human prose (#16494): a line break or tab in
+/// a tracked file name renders as `\r`, `\n` or `\t`, so the name's tail
+/// cannot print as its own line. Mirrors `ripr`'s `terminal_text::prose_path_text`,
+/// which this crate cannot import; machine formats keep the raw value.
+fn prose_path_text(path: &str) -> String {
+    if !path.contains(['\r', '\n', '\t']) {
+        return path.to_string();
+    }
+    path.replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 #[cfg(test)]
