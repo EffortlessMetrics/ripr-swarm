@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -1805,6 +1806,236 @@ fn other_behavior_assertion_passed_over_repair_card_is_not_delegated() -> Result
     Ok(())
 }
 
+/// Python repair-card alignment inventory, one row per fixture whose
+/// committed `expected/check.json` carries repair cards:
+/// `[direct, unknown, orthogonal, family_selection, direct_through_module]`.
+/// A fixture with no cards has no row. Add or edit only your fixture's row.
+const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, [usize; 5])] = &[
+    (
+        "python_adversarial_attribute_sink_other_receiver",
+        [0, 0, 1, 0, 0],
+    ),
+    (
+        "python_adversarial_attribute_sink_same_value_other_receiver",
+        [0, 0, 1, 0, 0],
+    ),
+    (
+        "python_adversarial_default_value_overridden",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_adversarial_dict_field_sibling_key", [0, 0, 1, 0, 0]),
+    (
+        "python_adversarial_error_path_untaken_branch",
+        [0, 0, 0, 1, 0],
+    ),
+    (
+        "python_adversarial_fstring_length_invariant_aggregate",
+        [0, 0, 1, 0, 0],
+    ),
+    (
+        "python_adversarial_list_element_sibling_index",
+        [0, 0, 1, 0, 0],
+    ),
+    (
+        "python_adversarial_method_owner_imported_unbound_receiver",
+        [0, 0, 1, 0, 0],
+    ),
+    ("python_adversarial_mock_call_not_value", [0, 1, 0, 0, 0]),
+    (
+        "python_adversarial_operator_delta_input_operand",
+        [0, 0, 1, 0, 0],
+    ),
+    (
+        "python_adversarial_replaced_block_non_delta_operand",
+        [0, 0, 1, 0, 0],
+    ),
+    (
+        "python_adversarial_same_method_other_class",
+        [0, 0, 1, 0, 0],
+    ),
+    ("python_api_json_field_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_api_route_decorator_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_argparse_output_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_environment_protocol", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_escaped_patch_target", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_fake_environment", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_mock_comprehension", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_mock_equality", [0, 1, 0, 0, 0]),
+    (
+        "python_bool_owner_mock_inspection_override",
+        [0, 1, 0, 0, 0],
+    ),
+    ("python_bool_owner_mock_result_escape", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_parameter_patch", [0, 1, 0, 0, 0]),
+    ("python_bool_owner_patched_callee", [0, 1, 0, 0, 0]),
+    ("python_boundary_float_coercion", [1, 0, 0, 0, 0]),
+    ("python_boundary_gap", [0, 1, 0, 0, 0]),
+    ("python_broad_boolean_assertion", [0, 1, 0, 0, 0]),
+    ("python_caplog_alias_in_literal", [0, 0, 0, 1, 0]),
+    ("python_class_attr_text_unobserved", [1, 0, 0, 0, 0]),
+    ("python_class_attr_text_unrelated_operand", [1, 0, 0, 0, 0]),
+    (
+        "python_class_attr_value_unread_weakly_exposed",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_class_method_owner", [0, 1, 0, 0, 0]),
+    ("python_cli_output_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_coarse_residue", [0, 0, 1, 0, 0]),
+    ("python_coarse_sign", [0, 0, 1, 0, 0]),
+    ("python_coarse_text_length", [0, 0, 1, 0, 0]),
+    ("python_connective_swap_no_exposed_credit", [1, 0, 0, 0, 0]),
+    (
+        "python_constant_arithmetic_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    (
+        "python_constant_arithmetic_qualified_import_no_exposed_credit",
+        [0, 0, 0, 0, 1],
+    ),
+    ("python_cross_test_import_alias", [0, 0, 1, 0, 0]),
+    ("python_dict_field_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_effect_order_guarded_before_call", [0, 0, 1, 0, 0]),
+    ("python_effect_order_module_before_call", [0, 0, 1, 0, 0]),
+    ("python_else_arm_no_exposed_credit", [1, 0, 0, 0, 0]),
+    (
+        "python_empty_sink_unrelated_short_function",
+        [0, 0, 1, 0, 0],
+    ),
+    ("python_exception_dotted_module_no_credit", [0, 1, 0, 0, 0]),
+    (
+        "python_exception_framework_shadow_no_credit",
+        [0, 1, 0, 0, 0],
+    ),
+    ("python_factor_reorder", [4, 0, 0, 0, 0]),
+    ("python_factor_reorder_rebound", [1, 0, 0, 0, 0]),
+    ("python_fallthrough_return_early_exit", [1, 0, 0, 0, 0]),
+    ("python_family_selection_passed_over_card", [0, 0, 0, 1, 0]),
+    (
+        "python_functools_memoization_not_indirection",
+        [0, 1, 0, 0, 0],
+    ),
+    ("python_get_fallback_no_exposed_credit", [1, 0, 0, 0, 0]),
+    ("python_guarded_field_value_untaken", [1, 0, 0, 0, 0]),
+    (
+        "python_guarded_statement_unreached_arm_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_guarded_write_alias_overwrite", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_call_overwrite", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_escape", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_escaped_literal", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_formfeed_else", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_fstring_escape", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_loop_overwrite", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_mixed_numeric", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_mixed_targets", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_owner_overwrite", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_parameter_rebound", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_receiver_rebound", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_same_line_mask", [0, 0, 1, 0, 0]),
+    ("python_guarded_write_unicode_rebound", [0, 0, 1, 0, 0]),
+    ("python_imported_builtin_alias_raise_match", [0, 0, 0, 1, 0]),
+    ("python_len_local_boundary_repair_gap", [1, 0, 0, 0, 0]),
+    ("python_literal_value_inside_longer_number", [0, 1, 0, 0, 0]),
+    ("python_local_callable_binding", [0, 1, 0, 0, 0]),
+    ("python_local_owner_stand_ins", [0, 0, 1, 0, 0]),
+    ("python_match_or_missing_alternative", [1, 0, 0, 0, 0]),
+    ("python_match_or_mixed_sequence", [1, 0, 0, 0, 0]),
+    ("python_membership_removed_member", [1, 0, 0, 0, 0]),
+    (
+        "python_message_pin_local_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_message_pin_no_exposed_credit", [1, 0, 0, 0, 0]),
+    ("python_method_owner", [0, 1, 0, 0, 0]),
+    ("python_mock_interaction_shape", [0, 1, 0, 0, 0]),
+    ("python_model_field_repair_gap", [0, 1, 0, 0, 0]),
+    (
+        "python_module_container_record_unread_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_multiline_literal_sibling_read", [0, 0, 1, 0, 0]),
+    ("python_named_constant_boundary_repair_gap", [1, 0, 0, 0, 0]),
+    ("python_nested_result_discarded", [1, 0, 0, 0, 0]),
+    ("python_no_config_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_parametrize_basic", [0, 1, 0, 0, 0]),
+    ("python_parametrize_tuple_unpack", [1, 0, 0, 0, 0]),
+    ("python_parametrized_boundary_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_parent_collected_test_shadow", [0, 0, 1, 0, 0]),
+    (
+        "python_positional_only_marker_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    (
+        "python_public_container_record_unread_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_pytest_raises", [0, 1, 0, 0, 0]),
+    (
+        "python_raises_bare_owner_outside_body_no_credit",
+        [0, 0, 1, 0, 0],
+    ),
+    ("python_ranking_noise_control", [0, 1, 0, 0, 0]),
+    ("python_recorded_container_assert_message", [1, 0, 0, 0, 0]),
+    (
+        "python_recorded_container_size_only_reader",
+        [1, 0, 0, 0, 0],
+    ),
+    (
+        "python_related_test_changed_parameter_keyword",
+        [1, 0, 0, 0, 0],
+    ),
+    ("python_return_comparison_boundary", [1, 0, 0, 0, 0]),
+    ("python_rewrite_shifted_bound", [1, 0, 0, 0, 0]),
+    ("python_round_digits_no_exposed_credit", [1, 0, 0, 0, 0]),
+    (
+        "python_route_response_adjacent_list_tokens",
+        [0, 0, 1, 0, 0],
+    ),
+    ("python_route_response_compact_loop", [0, 0, 1, 0, 0]),
+    ("python_route_response_docs_route", [0, 0, 1, 0, 0]),
+    ("python_route_response_duplicate_old_key", [0, 0, 1, 0, 0]),
+    ("python_route_response_equivalent_number", [0, 0, 1, 0, 0]),
+    (
+        "python_route_response_float_floor_division",
+        [0, 0, 1, 0, 0],
+    ),
+    ("python_route_response_json_patch", [0, 0, 1, 0, 0]),
+    ("python_route_response_list_subscript", [0, 0, 1, 0, 0]),
+    ("python_route_response_parenthesized_alias", [0, 0, 1, 0, 0]),
+    ("python_route_response_replaced_content", [0, 0, 1, 0, 0]),
+    ("python_route_response_shadowed_dict", [0, 0, 1, 0, 0]),
+    ("python_route_response_sibling", [0, 0, 1, 0, 0]),
+    ("python_route_response_tuple_dict", [0, 0, 1, 0, 0]),
+    ("python_route_response_unpacked_options", [0, 0, 1, 0, 0]),
+    ("python_same_line_duplicate_collapse", [0, 1, 0, 0, 0]),
+    (
+        "python_same_stem_sibling_owner_not_related",
+        [1, 0, 0, 0, 0],
+    ),
+    (
+        "python_self_container_record_unread_no_exposed_credit",
+        [1, 0, 0, 0, 0],
+    ),
+    (
+        "python_sibling_raise_message_pattern_no_credit",
+        [0, 0, 0, 1, 0],
+    ),
+    ("python_slice_comparison_no_witness", [1, 0, 0, 0, 0]),
+    ("python_sort_direction_no_exposed_credit", [1, 0, 0, 0, 0]),
+    ("python_src_layout_package_import", [1, 0, 0, 0, 0]),
+    ("python_src_layout_repair_gap", [0, 1, 0, 0, 0]),
+    ("python_strip_side_no_exposed_credit", [1, 0, 0, 0, 0]),
+    ("python_test_placement_verify", [0, 2, 0, 0, 0]),
+    ("python_truthiness_swap_no_exposed_credit", [1, 0, 0, 0, 0]),
+    ("python_unittest_basic", [0, 1, 0, 0, 0]),
+    ("python_unittest_oracle_shapes", [0, 1, 0, 0, 0]),
+    ("python_unreached_get_default", [1, 0, 0, 0, 0]),
+    ("python_unreached_match_arm", [1, 0, 0, 0, 0]),
+    ("python_while_counter_past_bound", [1, 0, 0, 0, 0]),
+    ("python_wrong_receiver_assertion", [0, 0, 1, 0, 0]),
+];
+
 #[test]
 fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1812,11 +2043,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
         .and_then(Path::parent)
         .ok_or_else(|| "workspace root missing".to_string())?
         .join("fixtures");
-    let mut direct = 0usize;
-    let mut no_strong = 0usize;
-    let mut orthogonal = 0usize;
-    let mut family_selection = 0usize;
-    let mut direct_through_module = 0usize;
+    let mut inventory: BTreeMap<String, [usize; 5]> = BTreeMap::new();
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1864,17 +2091,18 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     format!("repair card record missing from ledger: {name}/{canonical_gap_id}")
                 })?;
             let eligible = projection_eligible(record, "agent_packet");
+            let counts = inventory.entry(name.clone()).or_insert([0; 5]);
             match pair {
                 (Some("direct"), Some("strong_oracle_observes_owner_name"))
                 | (Some("direct"), Some("strong_oracle_observes_owner_method_on_bound_receiver")) =>
                 {
-                    direct += 1;
+                    counts[0] += 1;
                     if !eligible {
                         return Err(format!("direct fixture denied: {name}"));
                     }
                 }
                 (Some("unknown"), Some("no_strong_oracle")) => {
-                    no_strong += 1;
+                    counts[1] += 1;
                     if !eligible {
                         return Err(format!("no-strong fixture denied: {name}"));
                     }
@@ -1884,26 +2112,26 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 // delegatable route for that pair, so the card stays out of
                 // agent packets (fail-closed).
                 (Some("direct"), Some("strong_oracle_observes_owner_call_through_module")) => {
-                    direct_through_module += 1;
+                    counts[4] += 1;
                     if eligible {
                         return Err(format!("through-module fixture eligible: {name}"));
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
                 | (Some("unknown"), Some("other_behavior_assertion_passed_over")) => {
-                    family_selection += 1;
+                    counts[3] += 1;
                     if eligible {
                         return Err(format!("no-family-relevant fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("strong_oracle_observes_different_sink")) => {
-                    orthogonal += 1;
+                    counts[2] += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("other_behavior_assertion_passed_over")) => {
-                    orthogonal += 1;
+                    counts[2] += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
@@ -1916,6 +2144,14 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             }
         }
     }
+    // Each fixture's card counts are pinned on its own row of
+    // `PYTHON_REPAIR_CARD_INVENTORY`, so PRs that add different fixtures edit
+    // different rows instead of racing on one corpus-wide total that git
+    // merges cleanly but the merge queue then reads as drift. A dropped or
+    // gained card still fails here, naming its fixture, independently of the
+    // fixture's re-blessed golden.
+    //
+    // History of the former corpus-wide totals:
     // RIPR-SPEC-0028 boundary rule: downgrading the src-layout
     // `bulk_discount` finding from `exposed` to `weakly_exposed` gives it a
     // repair card it previously could not carry, raising the direct-aligned
@@ -2154,14 +2390,26 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
-    if direct_through_module != 1 {
+    let expected: BTreeMap<String, [usize; 5]> = PYTHON_REPAIR_CARD_INVENTORY
+        .iter()
+        .map(|(name, counts)| ((*name).to_string(), *counts))
+        .collect();
+    if inventory != expected {
+        let mut drift = Vec::new();
+        for name in expected
+            .keys()
+            .chain(inventory.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            let pinned = expected.get(name).copied().unwrap_or([0; 5]);
+            let produced = inventory.get(name).copied().unwrap_or([0; 5]);
+            if pinned != produced {
+                drift.push(format!("{name}: pinned {pinned:?}, produced {produced:?}"));
+            }
+        }
         return Err(format!(
-            "corpus inventory drift: direct_through_module={direct_through_module}"
-        ));
-    }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
-        return Err(format!(
-            "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
+            "repair-card inventory drift ([direct, unknown, orthogonal, family_selection, direct_through_module]):\n{}",
+            drift.join("\n")
         ));
     }
     Ok(())
