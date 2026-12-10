@@ -5083,16 +5083,31 @@ fn owner_pin_assertions_with_matches(
             BTreeMap::new()
         };
         let aliased_body = super::renamed_import::rewrite_alias_calls(&body_source, &aliases);
-        let aliased = (aliased_body != body_source).then(|| AliasedForm {
-            body: BodyFingerprint::of(&aliased_body),
-            keys: assertions
-                .keys()
-                .filter_map(|(line, text)| {
+        let aliased = (aliased_body != body_source)
+            .then(|| {
+                let mut keys = BTreeMap::new();
+                for (line, text) in assertions.keys() {
                     let written = super::renamed_import::rewrite_alias_calls(text, &aliases);
-                    (written != *text).then(|| ((*line, written), (*line, text.clone())))
+                    if written == *text {
+                        continue;
+                    }
+                    let written = (*line, written);
+                    // A written key that is also another assertion's own
+                    // spelling, or that two assertions share, would answer
+                    // for the wrong one: no aliased form, so the written
+                    // text is stale.
+                    if assertions.contains_key(&written)
+                        || keys.insert(written, (*line, text.clone())).is_some()
+                    {
+                        return None;
+                    }
+                }
+                Some(AliasedForm {
+                    body: BodyFingerprint::of(&aliased_body),
+                    keys,
                 })
-                .collect(),
-        });
+            })
+            .flatten();
         insert_function(
             &mut result.functions,
             key,

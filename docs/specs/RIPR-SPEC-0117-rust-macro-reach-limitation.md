@@ -309,8 +309,10 @@ it anywhere in the test, makes each bare `dt(..)` read as
 settles that spelled path on one function: the path names the module that
 declares a function of that name, from that function's own crate, through
 `crate::`, `self::`, `super::`, the package's own crate name, inline modules
-or file modules, and no same-named definition ripr could not place competes
-for it. The call then observes the same input and oracle as the spelled
+or file modules, no same-named definition ripr could not place competes
+for it, and every same-named free function of the package sits in that same
+crate target (a `main.rs` twin of a library function keeps the earlier
+reading). The call then observes the same input and oracle as the spelled
 path. A path that settles on nothing keeps the earlier reading, where a
 renaming import never becomes the owner: a re-export module (by glob or by
 name), a dependency's function, a module ripr does not index, and a flat bin

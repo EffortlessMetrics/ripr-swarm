@@ -328,6 +328,28 @@ fn alias_of_a_path_ripr_cannot_place_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// A library function with a same-named twin in the package's binary
+/// target: the twin has no rival identity that could refuse the written
+/// call, so the library test's alias is not written and the changed twin
+/// gains no direct call from it.
+#[test]
+fn alias_beside_a_same_named_fn_in_the_other_target_is_not_credited() -> Result<(), String> {
+    let lib = inline_lib(PRICING, "use crate::pricing::owner as dt;");
+    let main = format!("{PRICING}fn main() {{}}\n");
+    let diff = INLINE_DIFF.replace("src/lib.rs", "src/main.rs");
+    let finding = finding(
+        &[
+            ("Cargo.toml", LIB_MANIFEST),
+            ("src/lib.rs", &lib),
+            ("src/main.rs", &main),
+        ],
+        &diff,
+    )?;
+    assert_eq!(finding["probe"]["expression"], "x - 10", "{finding}");
+    assert_uncredited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
 /// A test is rewritten whole or not at all. With a second alias the test
 /// calls that does not settle, the settled alias keeps its earlier reading
 /// too; without that second call the same test is credited.

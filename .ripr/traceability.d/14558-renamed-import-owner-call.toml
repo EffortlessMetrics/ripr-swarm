@@ -11,6 +11,7 @@ tests = [
   "crates/ripr/tests/crate_alias_inline_owner.rs::alias_through_a_reexport_module_is_not_credited",
   "crates/ripr/tests/crate_alias_inline_owner.rs::doubly_imported_alias_is_not_credited",
   "crates/ripr/tests/crate_alias_inline_owner.rs::alias_of_a_path_ripr_cannot_place_is_not_credited",
+  "crates/ripr/tests/crate_alias_inline_owner.rs::alias_beside_a_same_named_fn_in_the_other_target_is_not_credited",
   "crates/ripr/tests/crate_alias_inline_owner.rs::an_unsettled_second_alias_keeps_the_whole_test_unwritten",
   "crates/ripr/tests/crate_alias_inline_owner.rs::an_unsettled_alias_does_not_cost_a_spelled_owner_call_its_pin",
   "crates/ripr/tests/crate_alias_inline_owner.rs::a_method_named_like_the_alias_is_not_the_owner_call",

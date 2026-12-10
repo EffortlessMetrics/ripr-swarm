@@ -29,6 +29,11 @@
 //! rewritten whole or not at all: when any alias it calls does not settle,
 //! every call in it keeps its spelling, so the assertion-context reader
 //! (`syntax/owner_pin.rs`) matches one of the two texts it fingerprints.
+//!
+//! A test already written is not judged again: when one run extends its
+//! index in place, a test written under the earlier file set stays written.
+//! Nothing written is stored in the on-disk fact cache, so each process
+//! judges from the source.
 
 use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;

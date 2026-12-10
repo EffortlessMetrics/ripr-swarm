@@ -815,8 +815,10 @@ fn shared_solo_owner_call_identity(
 /// #14558: decides whether a spelled function path settles on one indexed
 /// function, for the fact pass that writes a renaming import's calls as the
 /// path they stand for. One identity per free function of a name, built on
-/// first ask and owned by the caller: the pass asks while the index is still
-/// being built, so nothing built here is stored in the index's shared memos.
+/// first ask and owned by the caller. The pass asks while the index is still
+/// being built, and the identities fill the index's shared memos as they
+/// read (crate shapes, member re-exports), so the pass clears those memos
+/// when it is done.
 #[derive(Default)]
 pub(in crate::analysis) struct SpelledPathIdentities {
     by_name: BTreeMap<String, Vec<OwnerCallIdentity>>,
@@ -829,6 +831,12 @@ impl SpelledPathIdentities {
     /// could not place competes for it. A path that reaches no placed
     /// definition (a re-export module, a dependency, a module ripr does not
     /// index, a crate layout it cannot classify) does not settle.
+    ///
+    /// Only a function whose identity tells apart every same-named free
+    /// function of its package is offered: a same-named function in the
+    /// package's other crate target (a `main.rs` twin of a library
+    /// function) has no rival identity of its own to refuse the written
+    /// call, so it would take the call by name.
     pub(in crate::analysis) fn settles(
         &mut self,
         index: &RustIndex,
@@ -837,16 +845,33 @@ impl SpelledPathIdentities {
         name: &str,
     ) -> bool {
         let identities = self.by_name.entry(name.to_string()).or_insert_with(|| {
-            index
-                .functions()
+            let functions = index.functions();
+            let same_named: Vec<&FunctionSummary> = functions
+                .iter()
+                .filter(|function| function.name == name)
+                .collect();
+            same_named
                 .iter()
                 .filter(|function| {
-                    function.name == name
-                        && function.item.container == FunctionContainer::Free
-                        && function.item.has_body
+                    function.item.container == FunctionContainer::Free && function.item.has_body
                 })
                 .filter_map(|function| {
-                    OwnerCallIdentity::new_with(function, index.functions().iter(), index, true)
+                    let identity = OwnerCallIdentity::new_with(
+                        function,
+                        same_named.iter().copied(),
+                        index,
+                        true,
+                    )?;
+                    same_named
+                        .iter()
+                        .filter(|other| {
+                            other.item.container == FunctionContainer::Free
+                                && package_key_in(index, &other.file) == identity.owner_package
+                                && !(other.file == function.file
+                                    && other.start_line == function.start_line)
+                        })
+                        .all(|other| identity.settles(index, other))
+                        .then_some(identity)
                 })
                 .collect()
         });
