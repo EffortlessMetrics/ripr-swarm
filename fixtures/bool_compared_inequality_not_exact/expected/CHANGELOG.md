@@ -352,3 +352,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — bool_compared_inequality_not_exact (29)
+
+Reason:
+RIPR-SPEC-0197 (#17872): the asserted operand score(2) != 0 folds to true on both versions, so infection reads weak with the unchanged-outcome reason; class stays weakly_exposed
+
+Command:
+`cargo xtask goldens bless bool_compared_inequality_not_exact --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

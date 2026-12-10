@@ -623,6 +623,10 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
         {
             return None;
         }
+        // #17872: an operand that carries the owner call through other
+        // arithmetic was folded to one asserted value although the owner's
+        // own values may differ, so the reason must not claim equal values.
+        let transformed_operand_seen = std::cell::Cell::new(false);
         let all_fold_equal = resolved.iter().all(|operands| {
             let mut holding = operands
                 .iter()
@@ -656,7 +660,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
                 // (`owner(100).max(5)`, `owner(100) * 0`). The assertion
                 // compares that whole operand, so fold it at each version's
                 // owner value.
-                return !peeled_payload
+                let collapses = !peeled_payload
                     && transformed_operand_folds_equal(
                         actual,
                         &owner.name,
@@ -664,6 +668,10 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
                         &current_fold,
                         &baseline_fold,
                     );
+                if collapses {
+                    transformed_operand_seen.set(true);
+                }
+                return collapses;
             };
             // #14840: each version flattens a record literal argument into
             // the fields it reads.
@@ -688,6 +696,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
         if !all_fold_equal {
             return None;
         }
+        // The owner's value may differ at this input; only the asserted
+        // outcome is the same, which is the relational reason's statement.
+        relational_seen |= transformed_operand_seen.get();
     }
     Some(if relational_seen {
         InvisibilityReason::RelationalTruthUnchanged

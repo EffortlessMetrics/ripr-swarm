@@ -1512,3 +1512,39 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
     Ok(())
 }
+
+#[test]
+fn a_collapsed_operand_is_invisible_for_the_truth_value_reason() -> Result<(), String> {
+    // #17872: `owner(1, 100)` is 300 on the change and 200 on the baseline.
+    // `/ 1000` gives 0 for both, so the assertion passes on both versions,
+    // yet the owner's values differ: the reason must be the assertion's
+    // unchanged outcome, never "the same value at every asserted input".
+    let (before, after) = ("base * 2u64.pow(attempt)", "base * 3u64.pow(attempt)");
+    for assertion in [
+        "assert_eq!(owner(1, 100) / 1000, 0);",
+        "assert_eq!(owner(1, 100) * 0, 0);",
+        "assert_eq!(owner(1, 100).min(150), 150);",
+    ] {
+        let test = format!("#[test]\nfn a() {{\n    {assertion}\n}}");
+        assert_eq!(
+            invisible_reason(POWER, before, after, &test)?,
+            Some(InvisibilityReason::RelationalTruthUnchanged),
+            "{assertion}"
+        );
+    }
+    // An operand that keeps 300 and 200 apart, or that does not fold, is
+    // visible.
+    for assertion in [
+        "assert_eq!(owner(1, 100).max(250), 300);",
+        "assert_eq!(owner(1, 100) / 100, 3);",
+        "assert_eq!(owner(1, 100).count_ones(), 4);",
+    ] {
+        let test = format!("#[test]\nfn a() {{\n    {assertion}\n}}");
+        assert_eq!(
+            invisible_reason(POWER, before, after, &test)?,
+            None,
+            "{assertion}"
+        );
+    }
+    Ok(())
+}

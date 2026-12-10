@@ -91,3 +91,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — same_line_call_inputs_masked (9)
+
+Reason:
+RIPR-SPEC-0197 (#17872): assert_eq!(band(9) * 0, 0) collapses the owner value, so that oracle row reads weak; finding class unchanged
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`
+
+Updated:
+- `expected/check.json`
