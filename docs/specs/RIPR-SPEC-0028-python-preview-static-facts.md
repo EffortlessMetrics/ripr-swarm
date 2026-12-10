@@ -224,11 +224,14 @@ Test discovery:
   `ripr doctor` checks PATH `python -m pytest` instead when there is no
   project venv; with a venv, doctor reads the same static venv facts
   (RIPR-SPEC-0007). The
-  unittest route is unchanged. JSON (`evidence`, `repair_placement`,
+  unittest route keeps PATH `python`. JSON (`evidence`, `repair_placement`,
   `python_repair_card`), SARIF, GitHub, human, pilot and MCP gap evidence all
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
+  `StaticLiveServerTestCase` are collected as unittest case bases like
+  `TestCase` (#17441)
 - a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
   imports its own package only when something puts it on the import path
   (#15619). When nothing statically does, a pytest route run from that
@@ -290,6 +293,25 @@ Test discovery:
   the test path is taken relative to that project. A test file
   under `src/` is left alone: pytest's default import mode puts its package
   root on `sys.path`
+- a test module that imports `django` fails with `ImproperlyConfigured`
+  under the printed command unless something names the settings module for
+  the run (#17400). When nothing statically does, the pytest or unittest
+  route drops to `low` and gains
+  `suggested_verify_django_settings: unconfigured`. For `python -m unittest`,
+  established means the test module or a package `__init__.py` between the
+  project directory and the test whose code holds the string literal
+  `"DJANGO_SETTINGS_MODULE"` (an `os.environ` write or `setdefault`) or
+  calls `settings.configure(`. For `python -m pytest` the `conftest.py`
+  files pytest loads for the test count the same way, and so does a
+  pytest section (`[pytest]`, `[tool:pytest]`,
+  `[tool.pytest.ini_options]`) of `pytest.ini`, `pyproject.toml`,
+  `setup.cfg` or `tox.ini` that sets pytest-django's
+  `DJANGO_SETTINGS_MODULE` or passes `--ds`; a tox `setenv` or a comment
+  does not. Files are read with the Python lexer; nothing is imported or
+  run. A settings module exported in the user's shell, a project runner
+  such as `runtests.py`, and a test that reaches Django only through a
+  project helper module are not seen, so the route keeps its command and
+  the cap only lowers confidence
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -683,7 +705,7 @@ subcommand's `decorator_indirection` limit is lifted only while such a test
 exists; with none, the owner keeps the limit.
 An owner left `no_static_path` while a test that imports its module (or a
 package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
-class but replaces the generic "No Python test references" line with one
+class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
@@ -2679,6 +2701,25 @@ or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
 such as `sys.modules["math"]`) or a star import also refuses the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
-assigned to a local of the same name does not stand in for it. The finding carries an infection stop
+assigned to a local of the same name does not stand in for it. An assertion
+that the owner call on an empty literal list or tuple `is None` (or `== None`)
+may sit beside those pins in any of these tests: the empty input never enters
+the loop, so it cannot observe the changed comparison. A `None` pin on a
+non-empty input or an `is not None` check is outside the rule. The finding carries an infection stop
 reason and no repair suggestion. Other source and test shapes retain their
 existing behavior.
+
+## Unconfirmed No-Path Wording Amendment (2026-12-08, #2379)
+
+A `no_static_path` finding with no related Python test says what ripr could
+not find, not that no test exists. The Missing line reads "ripr found no
+Python test that references `owner(`; a test may still run it through a
+caller, class or fixture ripr does not trace. Check the existing tests before
+adding a pytest or unittest test that calls the changed owner." The triage
+safe action names the same state ("ripr found no Python test that reaches this
+code") and asks the user to check whether an existing test already runs the
+code before adding one. Class, routing and the fail-closed repair card are
+unchanged. Rationale: hosted mutation runs on real Python repositories killed
+132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
+having no discriminating test, so an instruction to add a test the user
+usually already has was the wrong default.

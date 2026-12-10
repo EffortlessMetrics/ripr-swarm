@@ -24,7 +24,7 @@ const END_LINE: &str = "<!-- ripr:agents:end -->";
 /// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
 /// text; a unit test keeps the two equal.
 pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.
@@ -62,7 +62,7 @@ Optional guided repair (Rust seams ripr can bind to one test file; it needs comm
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
 Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#;
 
 /// Languages the written instructions cover. A Rust-only (or undetected) root
@@ -187,7 +187,7 @@ impl AgentLanguages {
         }
         format!(
             r#"## ripr: static test-gap finder ({label}, preview). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests; "exposed" is static evidence only. It does not edit files. {label} support is a
 preview, so results are advisory.
 
@@ -229,7 +229,7 @@ STOP and report instead of looping when:
 `ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop.
 
 Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#,
             label = self.preview_label(),
             advice = self.assertion_advice(),
@@ -298,6 +298,10 @@ pub(super) fn instruction_file(agent: InitAgent) -> &'static str {
 
 pub(super) fn wants_cursor(agents: &[InitAgent]) -> bool {
     agents.contains(&InitAgent::Cursor)
+}
+
+pub(super) fn wants_codex(agents: &[InitAgent]) -> bool {
+    agents.contains(&InitAgent::Codex)
 }
 
 /// True for a path `--agents` may have written, used for the follow-up note.
