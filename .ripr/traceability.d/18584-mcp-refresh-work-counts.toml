@@ -1,0 +1,12 @@
+# One MCP refresh after one edit evaluates evidence for the change, not for
+# every seam in the repository, and the work-count receipt carries both the
+# count and the repository's own seam total (#18584).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/tests/mcp_refresh_work_counts.rs::an_mcp_refresh_after_one_edit_evaluates_evidence_for_the_change_not_the_repository",
+]
+code = [
+  "crates/ripr/src/mcp/mod.rs",
+  "crates/ripr/src/analysis/work_counts.rs",
+]

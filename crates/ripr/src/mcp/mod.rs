@@ -241,6 +241,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // Tokio stdin uses a non-cancellable blocking read. Once the SDK service
     // has terminated, that read must not hold process exit until stdin EOF.
     runtime.shutdown_background();
+    // #18584: the MCP route bypasses `cli::run_with_policy`, so it printed no
+    // work-count receipt at all. The server is a long-lived process whose
+    // work is spread over many refreshes, so its receipt is emitted once, at
+    // exit, and carries the process's cumulative counts.
+    crate::analysis::work_counts::emit_run_work_counts();
     result
 }
 
