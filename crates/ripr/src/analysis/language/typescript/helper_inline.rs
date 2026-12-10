@@ -151,7 +151,7 @@ fn finish(_source: &str, rewritten: String) -> String {
 
 /// The statements of a top-level `test(title, () => {...})` / `it(...)`
 /// callback with no parameters.
-fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s [Statement<'a>]> {
+pub(super) fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s [Statement<'a>]> {
     let Statement::ExpressionStatement(statement) = stmt else {
         return None;
     };

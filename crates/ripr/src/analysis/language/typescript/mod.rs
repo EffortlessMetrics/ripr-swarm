@@ -94,6 +94,7 @@ mod decorated_entries;
 mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
+mod destructured_result;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;

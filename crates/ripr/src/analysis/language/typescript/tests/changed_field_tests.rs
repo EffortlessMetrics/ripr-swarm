@@ -55,6 +55,72 @@ fn reading_only_an_unchanged_field_or_a_foreign_object_is_not() -> Result<(), St
     Ok(())
 }
 
+/// #18256 (1): the local bound by a const object pattern holds the returned
+/// property. The expected value must distinguish the two field literals.
+#[test]
+fn a_destructured_return_field_can_pin_one_changed_literal() -> Result<(), String> {
+    let old = r#"  return { id: 1, name: name, role: "user" };"#;
+    let new = old.replace("user", "member");
+    let owner = format!("export function mk(name: string) {{\n{new}\n}}\n");
+    for (label, body, exposed) in [
+        (
+            "direct",
+            "const { role } = mk('bo'); expect(role).toBe('user');",
+            true,
+        ),
+        (
+            "renamed",
+            "const { name, role: tier } = mk('bo'); expect(tier).toBe('member');",
+            true,
+        ),
+        (
+            "sibling",
+            "const { name } = mk('bo'); expect(name).toBe('bo');",
+            false,
+        ),
+        (
+            "wrong-expected",
+            "const { role } = mk('bo'); expect(role).toBe('admin');",
+            false,
+        ),
+        (
+            "wrapped",
+            "const { role } = other(mk('bo')); expect(role).toBe('user');",
+            false,
+        ),
+        (
+            "shadow",
+            "const { role } = mk('bo'); { const role = 'user'; expect(role).toBe('user'); }",
+            false,
+        ),
+        (
+            "default",
+            "const { role = 'user' } = mk('bo'); expect(role).toBe('user');",
+            false,
+        ),
+    ] {
+        let test = format!(
+            "import {{ test, expect }} from 'vitest';\nimport {{ mk }} from '../src/mk';\ntest('role', () => {{ {body} }});\n"
+        );
+        let finding = finding_for_edit(label, "mk", &owner, 2, old, &test)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{label}: {:?}",
+            finding.class
+        );
+    }
+    let test = "import { test, expect } from 'vitest';\nimport { mk } from '../src/mk';\ntest('role', () => { const { role } = mk('bo'); expect(role).toBe('user'); });";
+    let asynchronous = owner.replace("export function", "export async function");
+    let finding = finding_for_edit("promise", "mk", &asynchronous, 2, old, test)?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "destructuring a promise"
+    );
+    Ok(())
+}
+
 #[test]
 fn the_changed_field_needs_matching_keys_and_exactly_one_new_value() {
     let field = |old: &str, new: &str| ts_changed_object_field(Some(old), new);

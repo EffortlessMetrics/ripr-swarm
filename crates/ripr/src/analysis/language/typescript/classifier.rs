@@ -510,6 +510,24 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             ) {
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
             }
+            if let Some(field) = changed_field
+                && matches!(
+                    candidate.relation,
+                    TypeScriptRelationKind::DirectOwnerCall
+                        | TypeScriptRelationKind::ImportAliasOwnerCall
+                        | TypeScriptRelationKind::ImportedOwnerCall
+                )
+                && destructured_result::witnesses(
+                    candidate.test,
+                    assertion,
+                    field,
+                    owner,
+                    &owner_names,
+                    line_text,
+                )
+            {
+                return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
+            }
             // RIPR-SPEC-0243 rule 17: `<owner call or alias of one>.<key>`
             // reads the changed field of the returned literal.
             if let Some(field) = changed_field
