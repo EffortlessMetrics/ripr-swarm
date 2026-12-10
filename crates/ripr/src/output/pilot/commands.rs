@@ -1,6 +1,6 @@
 use crate::agent::loop_commands::{self, display_path};
 use crate::analysis::ClassifiedSeam;
-use crate::analysis::repair_route::repair_packet_eligibility;
+use crate::analysis::repair_route::{RepairPacketIneligibility, repair_packet_eligibility};
 use crate::domain::{
     CanonicalNextActionV1, NextActionCurrentness, NextActionDiffSource, NextActionInput,
     NextActionPilotDelegation, NextActionProducer, NextActionStop, current_command_platform,
@@ -146,9 +146,16 @@ pub(super) struct PilotRepairIneligibility {
 pub(super) fn repair_ineligibility(entry: &ClassifiedSeam) -> Option<PilotRepairIneligibility> {
     let eligibility = repair_packet_eligibility(entry);
     if let Some(reason) = eligibility.ineligibility {
+        // Only a route that is not ready names evidence a test could
+        // supply; the other gates park the seam whatever readiness lists.
+        let missing_evidence = if reason == RepairPacketIneligibility::RouteNotReady {
+            eligibility.readiness.missing_evidence
+        } else {
+            Vec::new()
+        };
         return Some(PilotRepairIneligibility {
             reason: reason.as_str(),
-            missing_evidence: eligibility.readiness.missing_evidence,
+            missing_evidence,
         });
     }
     (!recommended_test_is_repair_edit_target(entry)).then(|| PilotRepairIneligibility {

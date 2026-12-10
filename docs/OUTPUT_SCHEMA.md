@@ -20006,7 +20006,11 @@ Field contract:
   `false`: the start refuses it, and the work is a test written by hand. A
   row that reads `true` states the gap's own eligibility, not the working
   tree's: uncommitted files can still hold the start, which
-  `next.repair_start_premise` reports for the top row.
+  `next.repair_start_premise` reports for the top row. `true` is not a
+  promise that the start is admitted either: configuration that turns the
+  class or file off, an unresolved workspace identity or an unresolved
+  proposed test target can still make `ripr agent repair` refuse, and the
+  start's own refusal is the authority.
 - `python_first_use` — `null` when Python preview first-use projection was not
   collected for this pilot run. When present, it reports the Python preview
   status (`ready`, `no_python_findings`, `no_repair_cards`, or

@@ -2753,6 +2753,36 @@ fn pilot_json_rows_state_repair_eligibility_and_the_failing_gate() -> Result<(),
     Ok(())
 }
 
+/// #11977: the reason tokens are part of the JSON contract
+/// (`docs/OUTPUT_SCHEMA.md`), so a renamed token fails here.
+#[test]
+fn repair_ineligibility_reason_tokens_are_pinned() {
+    use crate::analysis::repair_route::RepairPacketIneligibility as Reason;
+
+    let tokens = [
+        Reason::ClassNotHeadlineEligible,
+        Reason::CrossLanguageOracleVisibilityUnresolved,
+        Reason::CrossLanguageTestTargetUnresolved,
+        Reason::RouteNotReady,
+        Reason::NamedStaticLimitation,
+    ]
+    .map(Reason::as_str);
+    assert_eq!(
+        tokens,
+        [
+            "class_not_headline_eligible",
+            "cross_language_oracle_visibility_unresolved",
+            "cross_language_test_target_unresolved",
+            "route_not_ready",
+            "named_static_limitation",
+        ]
+    );
+    assert_eq!(
+        super::commands::NO_EDITABLE_TEST_TARGET,
+        "no_editable_test_target"
+    );
+}
+
 /// #11977: a summary whose top row has no repair start offers no
 /// `next.repair_command`, and that row reads ineligible with the same gate.
 #[test]
