@@ -2137,6 +2137,45 @@ pub(super) fn withheld_preview_gap_findings(
         .collect()
 }
 
+/// The `*_unknown`-class findings the actionable profile withholds from
+/// every diagnostic and gap-listing surface (RIPR-SPEC-0069; the exclusion
+/// is locked by #4418 — missing static evidence is neither a diagnostic nor
+/// a gap). #5276: they are disclosed, never published, so an agent can tell
+/// "analysis complete, nothing to do" apart from "a finding exists but the
+/// profile withholds it".
+pub(super) fn finding_is_withheld_unknown(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::StaticUnknown
+            | ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+    ) && finding.is_candidate_actionable()
+}
+
+/// The non-preview `*_unknown` findings of unpublished canonical groups under
+/// the actionable profile (#17414). They feed only the passive per-file
+/// marker, never a finding diagnostic or a gap listing: without the marker a
+/// file whose only changed behavior ripr could not classify reads clean in
+/// the editor, although `ripr check` leads with that finding. Preview-language
+/// unknowns are already in `withheld_preview_gap_findings`.
+pub(super) fn withheld_unknown_marker_findings(
+    profile: LspDiagnosticProfile,
+    findings: &[Finding],
+) -> Vec<&Finding> {
+    if profile != LspDiagnosticProfile::Actionable {
+        return Vec::new();
+    }
+    canonical_group_members(findings)
+        .into_iter()
+        .filter(|(primary, _)| !finding_is_visible_in_profile(profile, primary))
+        .flat_map(|(_, members)| members)
+        .filter(|finding| {
+            finding_is_withheld_unknown(finding)
+                && finding.language_status != Some(LanguageStatus::Preview)
+        })
+        .collect()
+}
+
 /// Most withheld-gap markers one analysis snapshot publishes (files in
 /// path order). The budget exempts the marker, so the producer bounds it; the
 /// status `withheld_findings` counts still disclose every withheld finding.
@@ -2167,6 +2206,12 @@ fn append_withheld_preview_diagnostics(
         if finding_is_withheld_gap(finding) {
             continue;
         }
+        by_file
+            .entry(finding.probe.location.file.clone())
+            .or_default()
+            .push(finding);
+    }
+    for finding in withheld_unknown_marker_findings(config.diagnostic_profile, findings) {
         by_file
             .entry(finding.probe.location.file.clone())
             .or_default()
@@ -2398,6 +2443,29 @@ pub(super) fn withheld_static_gap_diagnostic(
     recovery: &str,
     path: &str,
 ) -> Diagnostic {
+    // #17414: the marker also discloses withheld `*_unknown` findings, which
+    // are neither a missing test path nor weak evidence; the wording and the
+    // typed kind say which share the file holds.
+    let is_unknown = |class: &&str| class.ends_with("_unknown");
+    let has_unknown = classes.iter().any(is_unknown);
+    let has_gap = classes.iter().any(|class| !is_unknown(class));
+    let (subject, kind, limitation) = match (has_gap, has_unknown) {
+        (false, true) => (
+            "where ripr could not tell from reading the code whether tests would notice the change",
+            "unknown_findings_withheld",
+            "actionable_profile_withheld_unknown",
+        ),
+        (true, true) => (
+            "with no static test path found, weak static evidence, or unclear static evidence",
+            "gap_findings_withheld",
+            "actionable_profile_withheld_gap",
+        ),
+        _ => (
+            "with no static test path found or weak static evidence",
+            "gap_findings_withheld",
+            "actionable_profile_withheld_gap",
+        ),
+    };
     Diagnostic {
         range,
         severity: Some(DiagnosticSeverity::HINT),
@@ -2406,14 +2474,14 @@ pub(super) fn withheld_static_gap_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: format!(
-            "ripr: {count} changed-behavior finding(s) with no static test path found or weak \
-             static evidence not shown under the actionable profile; {recovery}"
+            "ripr: {count} changed-behavior finding(s) {subject} not shown under the actionable \
+             profile; {recovery}"
         ),
         // Deliberately no `delivery_eligible`, `finding_id`, repair, witness
         // or `preview_actionability` data: this is a passive limitation.
         data: Some(serde_json::json!({
-            "kind": "gap_findings_withheld",
-            "limitation": "actionable_profile_withheld_gap",
+            "kind": kind,
+            "limitation": limitation,
             "classes": classes,
             "withheld_count": count,
             "recovery": recovery,
