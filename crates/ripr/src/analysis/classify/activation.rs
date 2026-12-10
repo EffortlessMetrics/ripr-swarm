@@ -8572,6 +8572,21 @@ impl<'a> ReceiverParameters<'a> {
     }
 }
 
+/// The most input rows one owner call may contribute from rstest `#[case]`
+/// rows crossed with a constant-row `for` table (RIPR-SPEC-0186, #18002).
+/// Both factors are literal rows written in the test, so the product is
+/// bounded by source size, but it is quadratic; this keeps one call's
+/// expansion small next to the other activation work.
+const CASE_TABLE_ROW_BUDGET: usize = 4096;
+
+/// Whether `case_rows` rstest cases times `table_rows` constant-table rows
+/// fit [`CASE_TABLE_ROW_BUDGET`]. An overflowing product is over budget.
+fn case_table_product_within_budget(case_rows: usize, table_rows: usize) -> bool {
+    case_rows
+        .checked_mul(table_rows)
+        .is_some_and(|rows| rows <= CASE_TABLE_ROW_BUDGET)
+}
+
 /// `owner_call_parameter_values` over only the calls `keep` admits.
 fn owner_call_parameter_values_where(
     related_tests: &[&TestSummary],
@@ -8599,9 +8614,9 @@ fn owner_call_parameter_values_where(
             // and cells of the same row belong together: the call runs once
             // per row, so it contributes one input row per table row. A
             // single value spreads to every row only when it holds for all
-            // of them (a literal or `let`); an rstest `#[case]` column drops
-            // the cases it cannot read, so its slots no longer line up with
-            // rows and it keeps contributing its first value alone.
+            // of them (a literal or `let`). An rstest `#[case]` column reads
+            // whole case rows (columns of one row stay together), crossed
+            // with the table when there is one (#7127, #18002).
             let cells = arguments
                 .iter()
                 .enumerate()
@@ -8682,6 +8697,12 @@ fn owner_call_parameter_values_where(
             if let Some(table_height) = table_height.filter(|_| !readable_case_rows.is_empty()) {
                 // Each rstest case runs the inner constant-row loop, so case
                 // rows and table rows are independent dimensions (#7127).
+                // Past the expansion budget the call's inputs stay
+                // unresolved (#18002): it contributes no rows, never a
+                // truncated or invented subset.
+                if !case_table_product_within_budget(readable_case_rows.len(), table_height) {
+                    continue;
+                }
                 for &case_index in &readable_case_rows {
                     for table_index in 0..table_height {
                         push_row(Some(case_index), Some(table_index));
