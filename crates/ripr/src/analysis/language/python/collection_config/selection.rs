@@ -442,10 +442,11 @@ pub(super) struct ModifyItems {
     selectors: Vec<String>,
 }
 
-/// Spellings in a hook body that remove, skip or re-mark an item. A hook
-/// with none of them only reorders.
+/// Spellings in a hook body that remove, skip or xfail an item. A hook with
+/// none of them only reorders or adds ordinary marks; an added mark matters
+/// only to a `-m` expression, which `conftest_added_marks` already reads.
 const ITEM_MUTATIONS: [&str; 8] = [
-    "add_marker",
+    "xfail",
     "deselect",
     "items[",
     ".remove(",
@@ -478,9 +479,13 @@ impl ModifyItems {
             _ => None,
         });
         let Some((body, range)) = hooks.next() else {
-            // Named but not a plain top-level def (an alias, a hookimpl
-            // `specname=`, a nested def): not read.
-            return Some(Self {
+            // Named outside comments but not a plain top-level def (an
+            // alias, a hookimpl `specname=`, a nested def): not read. A name
+            // only in a comment between statements is no hook.
+            let named_in_code = module.body.iter().any(|stmt| {
+                slice(source, stmt.range()).contains("pytest_collection_modifyitems")
+            });
+            return named_in_code.then(|| Self {
                 selectors: Vec::new(),
             });
         };

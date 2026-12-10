@@ -33,6 +33,11 @@ const SLOW_MODULE: &str = "import pytest\nfrom m import price\n\npytestmark = py
 const RUNSLOW_HOOK: &str = "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--runslow\", action=\"store_true\", default=False)\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--runslow\"):\n        return\n    skip_slow = pytest.mark.skip(reason=\"need --runslow option to run\")\n    for item in items:\n        if \"slow\" in item.keywords:\n            item.add_marker(skip_slow)\n";
 const SKIP_ALL_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const REORDER_HOOK: &str = "def pytest_collection_modifyitems(config, items):\n    items.sort(key=lambda item: item.name)\n";
+const AUTO_MARK_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker(pytest.mark.unit)\n";
+const DIRECTORY_MARK_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if \"integration\" in str(item.fspath):\n            item.add_marker(pytest.mark.integration)\n        else:\n            item.add_marker(pytest.mark.unit)\n";
+const XFAIL_ALL_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker(pytest.mark.xfail(reason=\"flaky\"))\n";
+const SLOW_MARK_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker(pytest.mark.slow)\n";
+const COMMENT_ONLY_HOOK: &str = "# pytest_collection_modifyitems is not used here; see docs.\nimport pytest\n\n\n@pytest.fixture\ndef unit():\n    return 1\n";
 
 /// One workspace: the `addopts` value, the test file, and a root conftest.
 struct Case {
@@ -40,6 +45,15 @@ struct Case {
     addopts: Option<&'static str>,
     test: &'static str,
     conftest: Option<&'static str>,
+}
+
+/// Removes the scratch workspace on every exit, a panic included.
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn classes_for(case: &Case) -> Result<Vec<String>, String> {
@@ -50,6 +64,7 @@ fn classes_for(case: &Case) -> Result<Vec<String>, String> {
         SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
     let _ = fs::remove_dir_all(&root);
+    let _scratch = ScratchDir(root.clone());
     fs::create_dir_all(root.join("src")).map_err(|error| format!("mkdir src: {error}"))?;
     fs::create_dir_all(root.join("tests")).map_err(|error| format!("mkdir tests: {error}"))?;
     let config = match case.addopts {
@@ -69,9 +84,7 @@ fn classes_for(case: &Case) -> Result<Vec<String>, String> {
     for (path, text) in files {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
-    let classes = finding_classes(&root);
-    let _ = fs::remove_dir_all(&root);
-    classes
+    finding_classes(&root)
 }
 
 /// The class of every finding, from the JSON report.
@@ -132,6 +145,15 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         case("keyword-other", Some("-k other"), PLAIN, None),
         case("runslow-hook", None, SLOW, Some(RUNSLOW_HOOK)),
         case("skip-all-hook", None, PLAIN, Some(SKIP_ALL_HOOK)),
+        // A non-strict xfail test that starts failing does not fail the run.
+        case("xfail-all-hook", None, PLAIN, Some(XFAIL_ALL_HOOK)),
+        // The hook adds the mark `-m` deselects.
+        case(
+            "hook-mark-deselected",
+            Some("-m 'not slow'"),
+            PLAIN,
+            Some(SLOW_MARK_HOOK),
+        ),
     ];
     for case in &cases {
         let classes = classes_for(case)?;
@@ -170,6 +192,12 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
         case("keyword-module-name", Some("-k test_m"), PLAIN, None),
         case("runslow-hook-unmarked", None, PLAIN, Some(RUNSLOW_HOOK)),
         case("reorder-hook", None, PLAIN, Some(REORDER_HOOK)),
+        // A hook that only adds an ordinary mark deselects nothing when no
+        // `-m` reads that mark.
+        case("auto-mark-hook", None, PLAIN, Some(AUTO_MARK_HOOK)),
+        case("directory-mark-hook", None, PLAIN, Some(DIRECTORY_MARK_HOOK)),
+        // A conftest that names the hook only in a comment has no hook.
+        case("comment-only-hook", None, PLAIN, Some(COMMENT_ONLY_HOOK)),
     ];
     for case in &cases {
         let classes = classes_for(case)?;

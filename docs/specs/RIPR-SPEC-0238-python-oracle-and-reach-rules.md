@@ -1728,11 +1728,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     `pytest.collection(-m)` or `pytest.collection(-k)`, and one whose
     answer depends on a computed `pytestmark`, a parametrize id, a
     directory name or a mark a conftest adds is unevaluated. A chain
-    conftest's `pytest_collection_modifyitems` hook that can skip, remove
-    or re-mark items controls the tests its compared string literals single
+    conftest's `pytest_collection_modifyitems` hook that can skip, xfail
+    or remove items controls the tests its compared string literals single
     out (a mark, or part of the test's name or path), or every test below
-    it when it names none; a hook that only reorders changes nothing
-    (#17966). A `norecursedirs` entry with
+    it when it names none; a hook that only reorders or adds ordinary marks
+    changes nothing unless a `-m` expression reads the added mark, and a
+    conftest that names the hook only in a comment has no hook (#17966). A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
     interior `/` (`tests/mypy_test_cases`: no glob metacharacter, no `\`,
