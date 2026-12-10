@@ -1330,17 +1330,26 @@ pub(super) fn owner_binding_lines<'a>(
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is the whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
     let spans = LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
         let entry = match last {
             Some(entry)
                 if entry.body_start == body_start
                     && entry.end_line == owner.end_line
-                    && entry.source == owner_source =>
+                    && entry.source == prefix =>
             {
                 entry
             }
             _ => last.insert(OwnerBindings {
-                source: owner_source.to_owned(),
+                source: prefix.to_owned(),
                 body_start,
                 end_line: owner.end_line,
                 by_name: std::collections::HashMap::new(),
@@ -1349,9 +1358,7 @@ pub(super) fn owner_binding_lines<'a>(
         entry
             .by_name
             .entry(name.to_owned())
-            .or_insert_with(|| {
-                scan_owner_binding_lines(owner_source, body_start, owner.end_line, name)
-            })
+            .or_insert_with(|| scan_owner_binding_lines(prefix, body_start, owner.end_line, name))
             .clone()
     });
     spans
@@ -1361,7 +1368,8 @@ pub(super) fn owner_binding_lines<'a>(
 }
 
 /// One owner's binding lines per name, as `(line index, byte start, byte
-/// end)` of the trimmed line in `source`.
+/// end)` of the trimmed line in `source`, the module text through the end of
+/// the owner's last line.
 struct OwnerBindings {
     source: String,
     body_start: usize,
@@ -1374,6 +1382,13 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
 }
 
 fn scan_owner_binding_lines(
