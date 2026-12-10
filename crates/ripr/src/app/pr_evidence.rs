@@ -134,7 +134,7 @@ fn write_workspace_delta(
     pilot: impl Fn(&Path, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
     use super::causal_projection::DEFAULT_CANONICAL_DELTA;
-    use super::pr_causal_delta::{compare_snapshots, parse_snapshot};
+    use super::pr_causal_delta::{compare_snapshots, parse_snapshot, record_resolved_commits};
 
     let root = command_root_path(repo, &options.root);
     let path = root.join(DEFAULT_CANONICAL_DELTA);
@@ -174,7 +174,13 @@ fn write_workspace_delta(
     };
     let base = snapshot(&options.base, "base")?;
     let head = snapshot(&options.head, "head")?;
-    let delta = compare_snapshots(&options.base, &options.head, &base, &head, &paths);
+    let mut delta = compare_snapshots(&options.base, &options.head, &base, &head, &paths);
+    // Both revisions were verified as commits above; consumers bind to them.
+    record_resolved_commits(
+        &mut delta,
+        Some(options.base.clone()),
+        Some(options.head.clone()),
+    );
     write_parented_file(&path, DEFAULT_CANONICAL_DELTA, format!("{delta:#}\n"))?;
     println!("Wrote {}", path.display());
     Ok(())

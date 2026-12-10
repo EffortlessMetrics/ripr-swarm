@@ -12,7 +12,9 @@ blob.
 From the affected workspace, run `ripr pr-evidence --canonical-delta` to write
 `target/ripr/pr/canonical-delta.json`. The comparison uses committed snapshots.
 Pass `--base <revision> --head <revision>` to select a specific comparison.
-The artifact records the resolved commit IDs, coverage and limitations. A failed
+The artifact records the resolved commit IDs (`base.commit`, `head.commit`),
+coverage and limitations. Consumers apply it only to a run with the same
+commits, so rerun the command after `HEAD` moves (#18061). A failed
 snapshot read or analysis leaves the previous artifact in place. The installed
 command uses the bounded Git tree reader, which refuses unsupported entries
 such as symlinks and submodules. To omit the optional projection, remove the file.

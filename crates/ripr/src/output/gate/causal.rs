@@ -1,4 +1,7 @@
-use crate::app::causal_projection::{DEFAULT_CANONICAL_DELTA, DELTA_ALTERNATIVES, DELTA_PRODUCER};
+use crate::app::causal_projection::{
+    CanonicalDeltaLoad, CausalDeltaSubject, DEFAULT_CANONICAL_DELTA, DELTA_ALTERNATIVES,
+    DELTA_PRODUCER, canonical_delta_subject_mismatch,
+};
 use crate::domain::DeltaAttribution;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,11 +22,19 @@ pub(super) struct CausalDeltaAuthority {
 }
 
 impl CausalDeltaAuthority {
-    pub(super) fn load(root: &Path) -> Result<Option<Self>, String> {
+    /// Load the artifact only when it describes `subject` (#18061). A stale
+    /// artifact is `NotApplicable`: attribution then falls back to what it is
+    /// with no artifact, so a leftover file can never relax a blocker.
+    pub(super) fn load(
+        root: &Path,
+        subject: Option<&CausalDeltaSubject>,
+    ) -> Result<CanonicalDeltaLoad<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CanonicalDeltaLoad::Absent);
+            }
             Err(error) => {
                 return Err(format!(
                     "read canonical delta failed: {error}. Check that the file is readable. {DELTA_ALTERNATIVES}"
@@ -43,6 +54,11 @@ impl CausalDeltaAuthority {
             return Err(format!(
                 "unsupported canonical delta schema_version `{schema_version}`. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}"
             ));
+        }
+        // A readable artifact of this schema applies only to the run it
+        // describes (#18061); a malformed one keeps its own repair message.
+        if let Some(reason) = canonical_delta_subject_mismatch(&value, subject) {
+            return Ok(CanonicalDeltaLoad::NotApplicable(reason));
         }
         let coverage = value.get("coverage").ok_or_else(|| {
             format!("canonical delta missing coverage. Run {DELTA_PRODUCER}. {DELTA_ALTERNATIVES}")
@@ -92,7 +108,7 @@ impl CausalDeltaAuthority {
             }
         }
         let complete = producer_claimed_complete && ambiguous_items == 0 && unknown_items == 0;
-        Ok(Some(Self {
+        Ok(CanonicalDeltaLoad::Loaded(Self {
             by_gap_id,
             complete,
             ambiguous_items,

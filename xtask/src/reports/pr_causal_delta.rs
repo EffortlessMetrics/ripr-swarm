@@ -12,7 +12,7 @@ use crate::run::{capture_output_with_timeout, run_output_owned};
 // Use the product comparison without exporting an implementation-only Rust API.
 #[path = "../../../crates/ripr/src/app/pr_causal_delta/mod.rs"]
 mod comparison;
-use comparison::{Snapshot, compare_snapshots, parse_snapshot};
+use comparison::{Snapshot, compare_snapshots, parse_snapshot, record_resolved_commits};
 use ripr::domain;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -32,7 +32,13 @@ pub(crate) fn write_canonical_delta(
     binary: Result<&str, &str>,
     child_env: &[(&str, &str)],
 ) -> Result<(), String> {
-    let artifact = build_canonical_delta(repo, base, head, changed_files, root, binary, child_env);
+    let mut artifact =
+        build_canonical_delta(repo, base, head, changed_files, root, binary, child_env);
+    record_resolved_commits(
+        &mut artifact,
+        resolve_commit(repo, base),
+        resolve_commit(repo, head),
+    );
     let rendered = serde_json::to_string_pretty(&artifact)
         .map_err(|err| format!("serialize canonical delta: {err}"))?;
     timed_phase("canonical_write", || {
@@ -44,6 +50,22 @@ pub(crate) fn write_canonical_delta(
     })?;
     println!("Wrote {CANONICAL_DELTA_JSON}");
     Ok(())
+}
+
+/// `<rev>^{commit}` resolved the way the consuming run receipt resolves it.
+fn resolve_commit(repo: &Path, revision: &str) -> Option<String> {
+    let args = vec![
+        "-C".to_string(),
+        repo.display().to_string(),
+        "rev-parse".to_string(),
+        "--verify".to_string(),
+        "--quiet".to_string(),
+        format!("{revision}^{{commit}}"),
+    ];
+    run_output_owned("git", &args)
+        .ok()
+        .map(|stdout| stdout.trim().to_string())
+        .filter(|commit| commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn build_canonical_delta(
@@ -214,6 +236,15 @@ fn snapshot_root(worktree: &Path, root: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_commit_refuses_a_revision_that_does_not_name_a_commit() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            resolve_commit(repo, "refs/heads/ripr-18061-no-such-branch"),
+            None
+        );
+    }
 
     #[test]
     fn snapshot_root_preserves_relative_and_absolute_scope() {

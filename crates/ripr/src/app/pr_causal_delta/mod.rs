@@ -436,5 +436,25 @@ fn normalize_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+/// Record the commits the comparison resolved next to the spelled revisions
+/// (#18061). Consumers apply the artifact only when these match the run
+/// reading it, so a delta left from another branch or an older head cannot
+/// serve as causal authority. An unresolved side records no commit, which
+/// every consumer treats as not applicable.
+pub(super) fn record_resolved_commits(
+    artifact: &mut Value,
+    base_commit: Option<String>,
+    head_commit: Option<String>,
+) {
+    for (side, commit) in [("base", base_commit), ("head", head_commit)] {
+        if let (Some(object), Some(commit)) = (
+            artifact.get_mut(side).and_then(Value::as_object_mut),
+            commit,
+        ) {
+            object.insert("commit".to_string(), Value::String(commit));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

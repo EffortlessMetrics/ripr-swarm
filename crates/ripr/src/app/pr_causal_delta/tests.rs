@@ -488,3 +488,25 @@ fn duplicates_across_conflicting_owners_are_withheld_in_either_order() -> Result
     }
     Ok(())
 }
+
+/// #18061: the artifact names the commits it compared, so a consumer can
+/// refuse a delta written for another head. An unresolved side records no
+/// commit rather than an invented one.
+#[test]
+fn records_resolved_commits_beside_the_spelled_revisions() {
+    let base = "1".repeat(40);
+    let head = "2".repeat(40);
+    let mut artifact = json!({
+        "base": {"revision": "main", "status": "ok", "available": true},
+        "head": {"revision": "HEAD", "status": "ok", "available": true},
+    });
+    record_resolved_commits(&mut artifact, Some(base.clone()), Some(head.clone()));
+    assert_eq!(artifact["base"]["commit"], json!(base));
+    assert_eq!(artifact["head"]["commit"], json!(head));
+    assert_eq!(artifact["base"]["revision"], json!("main"));
+
+    let mut unresolved = json!({"base": {"revision": "gone"}, "head": {"revision": "HEAD"}});
+    record_resolved_commits(&mut unresolved, None, Some(head));
+    assert!(unresolved["base"].get("commit").is_none());
+    assert!(unresolved["head"].get("commit").is_some());
+}

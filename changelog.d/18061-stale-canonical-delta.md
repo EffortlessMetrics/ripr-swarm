@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A `target/ripr/pr/canonical-delta.json` left from another branch or an older head no longer turns a blocking gate into an advisory pass. `cargo xtask ripr-pr` now records the base and head commits it compared, and the gate, review comments, baseline diff, editor and agent surfaces apply the file only to the run it describes; any other file is ignored with a warning that names both commits (#18061).
