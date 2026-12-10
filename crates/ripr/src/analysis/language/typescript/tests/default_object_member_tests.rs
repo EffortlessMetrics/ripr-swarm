@@ -767,6 +767,88 @@ fn class_with_barrel(
 }
 
 #[test]
+fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), String> {
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend() { require('./utils').default.merge = () => ({}); }\nexport default { merge, extend };",
+    );
+    let node = "import { createRequire as load } from 'node:module';";
+    let owner_load = "load(import.meta.url)('../src/utils').default.extend();";
+    for (name, factory, invoke, withheld) in [
+        ("node-alias", node, owner_load, true),
+        (
+            "module-alias",
+            "import { createRequire as load } from 'module';",
+            owner_load,
+            true,
+        ),
+        (
+            "sibling-hook",
+            node,
+            "beforeEach(() => load(import.meta.url)('../src/utils').default.extend());",
+            true,
+        ),
+        (
+            "different-path",
+            node,
+            "load(import.meta.url)('../src/other').default.extend();",
+            false,
+        ),
+        (
+            "different-base",
+            node,
+            "load('/some/other/file.js')('../src/utils').default.extend();",
+            false,
+        ),
+        (
+            "different-package",
+            "import { createRequire as load } from './loader';",
+            owner_load,
+            false,
+        ),
+        (
+            "type-only",
+            "import type { createRequire as load } from 'node:module';",
+            owner_load,
+            false,
+        ),
+        (
+            "parameter-shadow",
+            node,
+            "((load) => load(import.meta.url)('../src/utils'))(localFactory);",
+            false,
+        ),
+        (
+            "block-shadow",
+            node,
+            "{ const load = localFactory; load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "nonliteral",
+            node,
+            "const path = '../src/utils'; load(import.meta.url)(path);",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "{factory}\nimport utils from '../src/utils';\n{invoke}\nit('merges', () => {{\n{CALL}\n}});\n"
+        );
+        assert_eq!(
+            class_of(name, &unsafe_owner, &source)? == ExposureClass::Exposed,
+            !withheld,
+            "{name}"
+        );
+        assert_eq!(
+            class_of(name, OWNER, &source)?,
+            ExposureClass::Exposed,
+            "{name}: safe owner"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_second_binding_through_a_barrel_withholds_beside_a_credited_control() -> Result<(), String> {
     // #14083 A4: a second binding that names a barrel re-exporting the
     // owner's module reaches the unsafe sibling exactly as one that names the

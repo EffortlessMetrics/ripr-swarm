@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "tests_extract_inline_loader.rs"]
+mod inline_loader;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -367,7 +369,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
-        let loads = dynamic_load_specifiers(source);
+        let mut loads = dynamic_load_specifiers(source);
+        inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
             let loads: Shared<_> = loads.into();
             for test in &mut tests {
