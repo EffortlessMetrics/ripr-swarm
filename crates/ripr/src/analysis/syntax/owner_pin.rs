@@ -8131,7 +8131,7 @@ fn for_each_table(
         return None;
     };
     let adaptor_name = adaptor.name_ref()?;
-    if !matches!(&*adaptor_name.text(), "iter" | "into_iter")
+    if !matches!(adaptor_name.text(), "iter" | "into_iter")
         || adaptor.generic_arg_list().is_some()
         || adaptor.arg_list()?.args().next().is_some()
     {
