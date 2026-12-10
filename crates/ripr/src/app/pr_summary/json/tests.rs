@@ -1147,6 +1147,7 @@ fn receipt_status_receipts_present_requires_real_counter_evidence() {
         serde_json::json!({"receipt_unchanged_after_attempt_total": 1}),
         serde_json::json!({"receipt_improved_total": "2", "receipt_unchanged_after_attempt_total": 1}),
         serde_json::json!({"receipt_improved_total": 3, "receipt_unchanged_after_attempt_total": null}),
+        serde_json::json!({"receipt_improved_total": u64::MAX, "receipt_unchanged_after_attempt_total": 1}),
     ] {
         let ledger = serde_json::json!({"summary": summary});
         let s = build_pr_evidence_summary(None, Some(&ledger), None, None, None, None);

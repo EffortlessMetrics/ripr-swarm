@@ -366,8 +366,8 @@ fn derive_receipt_status(
     attempt_ledger_value: Option<&Value>,
 ) -> ReceiptStatusCounts {
     // receipts_present = receipt_improved_total + receipt_unchanged_after_attempt_total.
-    // Both are advisory counts; absent or malformed counter evidence is NotAvailable,
-    // not a fabricated zero.
+    // Both are advisory counts; absent, malformed or overflowing counter evidence
+    // is NotAvailable, not a fabricated zero or a saturated maximum.
     let receipts_present = if let Some(summary) = value_path(gap_ledger_value, &["summary"]) {
         let improved = summary
             .get("receipt_improved_total")
@@ -375,10 +375,12 @@ fn derive_receipt_status(
         let unchanged = summary
             .get("receipt_unchanged_after_attempt_total")
             .and_then(Value::as_u64);
+        // An unrepresentable sum is not an exact count either: overflow is
+        // NotAvailable, like a missing or malformed counter.
         match (improved, unchanged) {
-            (Some(improved), Some(unchanged)) => {
-                U64OrNotAvailable::Value(improved.saturating_add(unchanged))
-            }
+            (Some(improved), Some(unchanged)) => improved
+                .checked_add(unchanged)
+                .map_or(U64OrNotAvailable::NotAvailable, U64OrNotAvailable::Value),
             _ => U64OrNotAvailable::NotAvailable,
         }
     } else {
