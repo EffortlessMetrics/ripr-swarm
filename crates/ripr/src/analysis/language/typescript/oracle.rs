@@ -2544,6 +2544,13 @@ fn assert_call_assertion(
     if matches!(oracle_kind, OracleKind::Unknown) {
         return None;
     }
+    // #17786: `assert(actual === literal)` pins the value as `strictEqual` does.
+    if matches!(oracle_kind, OracleKind::SmokeOnly)
+        && let Some(assertion) =
+            strict_equality_truthiness_assertion(call, source, method, &callee_text)
+    {
+        return Some(assertion);
+    }
     // RIPR-SPEC-0243 rule 10: `node:assert` `throws` / `rejects` whose
     // second argument is an anchored regex or an all-literal object with a
     // string `message` pins the error. chai's `assert.throws` signature
@@ -2629,6 +2636,19 @@ fn assert_call_assertion(
     ) {
         (Some(literal), _) => (Some(js_double_quoted(&literal)), false),
         (None, Some(literal)) => (Some(literal.to_string()), false),
+        // #17780: an all-literal array or nested literal object is a fixed
+        // expected value for a deep comparison, as it is for `toEqual`. A
+        // reference comparison (`strictEqual`, loose `equal`) never holds
+        // against a fresh literal, so it keeps the dynamic reading.
+        (None, None)
+            if matches!(method, "deepEqual" | "deepStrictEqual")
+                && expected_arg.is_some_and(is_literal_container_argument) =>
+        {
+            (
+                expected_arg.and_then(|arg| source_text_for_argument(arg, source)),
+                false,
+            )
+        }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
     let oracle_confidence =

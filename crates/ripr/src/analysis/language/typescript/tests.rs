@@ -21823,6 +21823,41 @@ fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
     )
 }
 
+/// #17563: a module-scope loop that builds a lookup table belongs to no
+/// owner; its changed line is disclosed instead of a silent complete zero.
+#[test]
+fn owner_extraction_gap_discloses_module_scope_loop() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-module-loop",
+        "src/obs.js",
+        "'use strict'\nconst ALLOWED = new Uint8Array(256)\nfor (let i = 0x80; i < 0xff; i++) ALLOWED[i] = 1\n\nfunction isObsText (ch) {\n  return ALLOWED[ch.charCodeAt(0)] === 1\n}\nmodule.exports.isObsText = isObsText\n",
+        (3, "for (let i = 0x80; i < 0xff; i++) ALLOWED[i] = 1"),
+        "module-scope loop or branch",
+    )
+}
+
+/// #17563: a module-scope branch that holds a function is left to the owner
+/// extractor, so it gets no loop-or-branch disclosure.
+#[test]
+fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
+    let facts = |source: &str| {
+        let allocator = oxc_allocator::Allocator::default();
+        let ret =
+            oxc_parser::Parser::new(&allocator, source, source_type_for(Path::new("src/a.js")))
+                .parse();
+        let mut shapes = Vec::new();
+        super::owners::collect_gap_shapes_for_test(&ret.program.body, source, &mut shapes);
+        shapes.iter().map(|shape| shape.shape).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        facts("if (process.env.X) {\n  globalThis.y = 1\n}\nwhile (false) {}\n"),
+        ["module-scope loop or branch", "module-scope loop or branch"]
+    );
+    assert!(facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n").is_empty());
+    assert!(facts("try {\n  module.exports = () => 1\n} catch {}\n").is_empty());
+    assert!(facts("const a = 1\nmodule.exports = { a }\n").is_empty());
+}
+
 #[test]
 fn owner_extraction_gap_discloses_accessor_auto_accessor() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
@@ -22130,6 +22165,39 @@ fn new_expression_call_needle_boundary_guards() {
         "const w = new has space(100);",
         "has space"
     ));
+}
+
+#[test]
+fn new_expression_call_skips_type_only_argument_lists() {
+    // Positive: balanced, type-only argument lists relate like `new C(`.
+    assert!(contains_new_expression_call(
+        "const c = new C<number>(2);",
+        "C"
+    ));
+    assert!(contains_new_expression_call(
+        "new C<Map<string, T[]>>(2)",
+        "C"
+    ));
+    assert!(contains_new_expression_call("new C<A | B & D>()", "C"));
+    // Negative: operators, unbalanced lists and longer names stay closed.
+    assert!(!contains_new_expression_call("new C<a + b>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T(2)", "C"));
+    assert!(!contains_new_expression_call("new C<(a)>(2)", "C"));
+    assert!(!contains_new_expression_call("new CFactory<T>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T>", "C"));
+}
+
+#[test]
+fn skip_type_arguments_grammar() {
+    assert_eq!(skip_type_arguments("(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<number>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<Map<string, T[]>>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a.B | c[]>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a + b>(1)"), None);
+    assert_eq!(skip_type_arguments("<T(1)"), None);
+    assert_eq!(skip_type_arguments("<\"x\">(1)"), None);
+    assert_eq!(skip_type_arguments("<T = U>(1)"), None);
+    assert_eq!(skip_type_arguments("<T;>(1)"), None);
 }
 
 #[test]
@@ -23241,6 +23309,7 @@ mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
 mod boolean_pin_tests;
+mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
@@ -23251,12 +23320,14 @@ mod class_entry_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
 mod closure_entry_tests;
+mod collapsed_ternary_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_export_tests;
+mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
 mod commonjs_named_class_export_tests;
