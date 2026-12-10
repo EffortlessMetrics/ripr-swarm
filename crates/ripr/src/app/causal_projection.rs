@@ -44,8 +44,14 @@ impl CausalDeltaSubject {
     }
 
     /// The checkout's `HEAD` commit, with no base claim. `None` when `root`
-    /// is not in a Git checkout or `HEAD` has no commit.
+    /// is not in a Git checkout or `HEAD` has no commit, and when an
+    /// inherited repository selector (`GIT_DIR` and friends) would answer
+    /// for another repository than the one whose artifact is read: an
+    /// unknown subject leaves the artifact unapplied.
     pub(crate) fn checkout_head(root: &Path) -> Option<Self> {
+        if crate::git::inherited_repository_selector().is_some() {
+            return None;
+        }
         resolve_commit(root, "HEAD").map(|head| Self::new(head, None))
     }
 
@@ -123,13 +129,13 @@ pub(crate) fn canonical_delta_subject_mismatch(
         (Some(head), None) => format!("head {head} (no base commit)"),
         (None, _) => "no head commit".to_string(),
     };
-    // Identities lead: editor surfaces bound the message to 240 characters.
+    // The repair leads: editor surfaces cut the message at 240 characters,
+    // and two commit ids alone are 80 of them.
     let ignored = format!("canonical delta {DEFAULT_CANONICAL_DELTA} ignored");
-    let repair =
-        "regenerate it for this head with `ripr pr-evidence --canonical-delta`, or delete it";
+    let short_repair = "regenerate it with `ripr pr-evidence --canonical-delta` (add `--base <rev>` if no default base resolves) or delete it";
     let Some(subject) = subject else {
         return Some(format!(
-            "{ignored}: it records {recorded}; this run's own base/head commit could not be resolved; {repair}"
+            "{ignored} ({short_repair}): it records {recorded}; this run's own base/head commit could not be resolved"
         ));
     };
     let head_matches = recorded_head == Some(subject.head_commit.as_str());
@@ -141,17 +147,16 @@ pub(crate) fn canonical_delta_subject_mismatch(
         return None;
     }
     // A run with its own base needs a delta for that base: the bare command
-    // compares against the default base and would be ignored again. The
-    // editor binds head only, so its message keeps the short form.
+    // compares against the default base and would be ignored again.
     let repair = match &subject.base_commit {
         Some(base) => format!(
-            "regenerate it with `ripr pr-evidence --canonical-delta --base {base} --head {}`, or delete it",
+            "regenerate it with `ripr pr-evidence --canonical-delta --base {base} --head {}` or delete it",
             subject.head_commit
         ),
-        None => repair.to_string(),
+        None => short_repair.to_string(),
     };
     Some(format!(
-        "{ignored}: it records {recorded}; this run analyzes {}; {repair}",
+        "{ignored} ({repair}): it records {recorded}; this run analyzes {}",
         subject.describe()
     ))
 }

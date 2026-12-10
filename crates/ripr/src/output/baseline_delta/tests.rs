@@ -2476,6 +2476,15 @@ fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
         ))
     );
     let fallback = CausalDeltaSubject::checkout_head(root);
+    // Non-vacuous: the fallback must be a real head-only subject, so the
+    // equalities below cannot pass as `None == None`.
+    let expected_fallback = fallback
+        .clone()
+        .ok_or("the test checkout HEAD must resolve")?;
+    assert_eq!(
+        expected_fallback,
+        CausalDeltaSubject::new(expected_fallback.head_commit.clone(), None)
+    );
     let no_subject = serde_json::json!({"subject": {"inputs": {}}}).to_string();
     assert_eq!(
         super::baseline_causal_subject(root, Ok(&no_subject)),

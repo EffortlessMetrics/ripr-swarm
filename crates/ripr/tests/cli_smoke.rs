@@ -4484,6 +4484,16 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
         !repaired_stderr.contains("canonical-delta.json ignored"),
         "{repaired_stderr}"
     );
+    // The consumer applied the repaired file, not merely stayed quiet: the
+    // seam packets carry the comparison only when they received it.
+    let packets: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        root.join("target/pilot/agent-seam-packets.json"),
+    )?)?;
+    assert_eq!(packets["causal_comparison"]["available"], true, "{packets}");
+    assert_eq!(
+        packets["causal_comparison"]["coverage"]["head_items"],
+        artifact["coverage"]["head_items"]
+    );
     // Running from a nested workspace must compare its complete subtree just
     // like selecting it explicitly from the repository root.
     assert_success(&cli(&[

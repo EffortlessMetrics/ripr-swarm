@@ -217,17 +217,32 @@ fn artifact_for_another_head_is_not_applicable() -> Result<(), String> {
     // The repair names this run's base: the bare command compares against
     // the default base and its output would be ignored again.
     let repair = format!("`ripr pr-evidence --canonical-delta --base {BASE} --head {HEAD}`");
-    expect_not_applicable(load?, &[other_head, HEAD, "ignored:", &repair])?;
+    expect_not_applicable(load?, &[other_head, HEAD, "ignored (", &repair])?;
     match head_only? {
         CanonicalDeltaLoad::NotApplicable(reason)
-            if reason.contains("`ripr pr-evidence --canonical-delta`")
-                && !reason.contains("--base") =>
+            if reason.contains("`ripr pr-evidence --canonical-delta` (add `--base <rev>`")
+                && !reason.contains(&format!("--base {BASE}")) =>
         {
             Ok(())
         }
         other => Err(format!(
             "a head-only run keeps the short repair command: {other:?}"
         )),
+    }?;
+    // The editor cuts warnings at 240 characters; the repair must survive it.
+    let root = plant_identified_delta("stale-head-bound", Some(BASE), Some(other_head))?;
+    let head_only = CausalDeltaArtifact::load(&root, Some(&CausalDeltaSubject::new(HEAD, None)));
+    fs::remove_dir_all(&root).map_err(|error| format!("remove fixture: {error}"))?;
+    match head_only? {
+        CanonicalDeltaLoad::NotApplicable(reason) => {
+            let shown: String = reason.chars().take(239).collect();
+            if shown.contains("or delete it") {
+                Ok(())
+            } else {
+                Err(format!("repair lost in the editor cut: {shown}"))
+            }
+        }
+        other => Err(format!("stale head must not apply: {other:?}")),
     }
 }
 
