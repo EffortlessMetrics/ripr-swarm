@@ -199,7 +199,13 @@ pub(super) fn classify_sink_alignment(
     all_tests: &[PythonTest],
 ) -> SinkAlignment {
     classify_sink_alignment_with_old(
-        owner, line_text, None, related, all_tests, false, false, None,
+        owner,
+        line_text,
+        None,
+        related,
+        all_tests,
+        ChangedLineFacts::default(),
+        None,
     )
 }
 
@@ -768,6 +774,18 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 /// caller that aligns many rows separately does not rebuild it per row. The
 /// index covers every test, not one owner, so a run shares one across all of
 /// its owners and only the alias tokens are per owner.
+/// What the classifier read about the changed line from the owner's source,
+/// for every sink-alignment read of that line (finding, rows, row misses).
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::analysis::language::python) struct ChangedLineFacts {
+    /// Every strong related call provably enters the guards around the line
+    /// (#9833), so a guarded write is read as run.
+    pub(in crate::analysis::language::python) guard_entered: bool,
+    /// The owner's result cannot carry the changed effect (#17962,
+    /// [`super::effect_alignment::result_cannot_read_effect`]).
+    pub(in crate::analysis::language::python) result_unread_effect: bool,
+}
+
 pub(super) struct AlignmentPrep<'a> {
     lookup: Rc<TestLookup<'a>>,
     alias_tokens: Vec<String>,
@@ -851,8 +869,7 @@ pub(super) fn classify_sink_alignment_with_old(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     all_tests: &[PythonTest],
-    guard_entered: bool,
-    result_unread_effect: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> SinkAlignment {
     let prep = AlignmentPrep::new(owner, all_tests);
@@ -862,8 +879,7 @@ pub(super) fn classify_sink_alignment_with_old(
         old_line_text,
         related,
         &prep,
-        guard_entered,
-        result_unread_effect,
+        line_facts,
         literal_pair,
     )
 }
@@ -875,8 +891,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
-    result_unread_effect: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
@@ -885,8 +900,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         old_line_text,
         related,
         prep,
-        guard_entered,
-        result_unread_effect,
+        line_facts,
         literal_pair,
     )
     .1
@@ -1112,8 +1126,7 @@ pub(super) fn classify_sink_alignment_prepared(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
-    result_unread_effect: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
@@ -1122,8 +1135,7 @@ pub(super) fn classify_sink_alignment_prepared(
         old_line_text,
         related,
         prep,
-        guard_entered,
-        result_unread_effect,
+        line_facts,
         literal_pair,
     )
     .0
@@ -1135,10 +1147,13 @@ pub(super) fn sink_alignment_and_rows(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
-    result_unread_effect: bool,
+    line_facts: ChangedLineFacts,
     literal_pair: Option<&(String, String)>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+    let ChangedLineFacts {
+        guard_entered,
+        result_unread_effect,
+    } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
     // `changed_sink_token` from bare line operands when the token delta is empty
