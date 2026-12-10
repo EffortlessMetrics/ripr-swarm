@@ -1370,23 +1370,58 @@ fn opens_with_tokens(text: &str, wanted: &str) -> bool {
 
 /// `text` with each whitespace run dropped, except where it separates two
 /// identifier characters (`let x`, `a as u8`), where it stays one space so
-/// `a b` and `ab` differ.
+/// `a b` and `ab` differ. String, raw-string and character literals are
+/// copied byte for byte, so `x == "a  b"` and `x == "a b"` stay different
+/// (#17996).
 fn normalize_tokens(text: &str) -> String {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars = text.chars().collect::<Vec<_>>();
     let mut out = String::new();
     let mut pending_space = false;
-    for c in text.chars() {
+    let mut index = 0;
+    while let Some(&c) = chars.get(index) {
         if c.is_whitespace() {
             pending_space = true;
+            index += 1;
             continue;
         }
         if pending_space && is_word(c) && out.chars().next_back().is_some_and(is_word) {
             out.push(' ');
         }
         pending_space = false;
-        out.push(c);
+        let literal_end = raw_string_end(&chars, index)
+            .or_else(|| string_literal_end(&chars, index))
+            .or_else(|| char_literal_end(&chars, index));
+        match literal_end {
+            Some(end) => {
+                out.extend(chars.get(index..end).unwrap_or_default());
+                index = end;
+            }
+            None => {
+                out.push(c);
+                index += 1;
+            }
+        }
     }
     out
+}
+
+/// The exclusive end of an ordinary string literal (`"…"`, `b"…"`) whose
+/// opening `"` is at `at`, running to the end of the text when it never
+/// closes.
+fn string_literal_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at) != Some(&'"') {
+        return None;
+    }
+    let mut index = at + 1;
+    while let Some(&c) = chars.get(index) {
+        match c {
+            '\\' => index += 2,
+            '"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    Some(chars.len())
 }
 
 /// Byte offset of the start of a 1-based `line` in `source`.

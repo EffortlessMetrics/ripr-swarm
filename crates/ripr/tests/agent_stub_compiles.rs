@@ -963,6 +963,12 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
     // node of `a > 10 + b`, and `+ b` continues the expression.
     const PREFIX: &str =
         "pub fn prefix(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    a > 10 + b\n}\n";
+    // Whitespace inside a string literal is part of the value: the patch's
+    // `label == "a b"` is not the disk's `label == "a  b"` one line below,
+    // while the same literal one line below still routes (control below).
+    const LITERAL: &str =
+        "pub fn literal(label: &str) -> bool {\n    let _unused = 1;\n    label == \"a  b\"\n}\n";
+    const LITERAL_SAME: &str = "pub fn literal_same(label: &str) -> bool {\n    let _unused = 1;\n    label == \"a b\"\n}\n";
     let scratch = Scratch::new()?;
     let root = scratch.directory.clone();
     std::fs::write(
@@ -972,7 +978,7 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
     .map_err(|error| error.to_string())?;
     std::fs::write(
         root.join("src/lib.rs"),
-        "pub mod capacity;\npub mod chain;\npub mod distant;\npub mod prefix;\npub mod shifted;\n",
+        "pub mod capacity;\npub mod chain;\npub mod distant;\npub mod literal;\npub mod literal_same;\npub mod prefix;\npub mod shifted;\n",
     )
     .map_err(|error| error.to_string())?;
     for (file, text) in [
@@ -981,6 +987,8 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
         ("src/shifted.rs", SHIFTED),
         ("src/distant.rs", DISTANT),
         ("src/prefix.rs", PREFIX),
+        ("src/literal.rs", LITERAL),
+        ("src/literal_same.rs", LITERAL_SAME),
     ] {
         std::fs::write(root.join(file), text).map_err(|error| error.to_string())?;
     }
@@ -989,6 +997,11 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
         ("src/chain.rs", "    a >= 10", "    a > 10"),
         ("src/distant.rs", "    a >= 10", "    a > 10"),
         ("src/prefix.rs", "    a >= 10", "    a > 10"),
+        (
+            "src/literal.rs",
+            "    label == \"a\"",
+            "    label == \"a b\"",
+        ),
     ] {
         let diff = one_line_diff(&scratch, file, old, new)?;
         let stdout = check_human(&root, &diff)?;
@@ -1010,6 +1023,20 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
     assert!(
         args.iter().any(|arg| arg == "src/shifted.rs:3"),
         "the route names the seam's own line: {args:?}"
+    );
+    // Control for the literal case: the same literal bytes one line off route.
+    let diff = one_line_diff(
+        &scratch,
+        "src/literal_same.rs",
+        "    label == \"a\"",
+        "    label == \"a b\"",
+    )?;
+    let stdout = check_human(&root, &diff)?;
+    let args = printed_stub_args(&stdout)
+        .ok_or_else(|| format!("an equal literal one line off still routes: {stdout}"))?;
+    assert!(
+        args.iter().any(|arg| arg == "src/literal_same.rs:3"),
+        "the route names the literal seam's own line: {args:?}"
     );
     scratch.cleanup()
 }
