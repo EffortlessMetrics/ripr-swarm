@@ -1362,6 +1362,11 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
         _ if stub_refusal == TestStubRefusal::OwnerGeneric.reason() => {
             "call the function with concrete types for its type parameters and an input on each side of the changed behavior, and assert the exact result each time"
         }
+        // #18827: the function's text leaves only through the formatter, and
+        // its `fmt::Result` says nothing about that text.
+        _ if stub_refusal == TestStubRefusal::FormatterParameter.reason() => {
+            "write a small type in the test whose `Display::fmt` calls the function, format it with an input on each side of the changed behavior, and assert the exact text each time"
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {

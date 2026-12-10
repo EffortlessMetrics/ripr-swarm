@@ -1156,14 +1156,14 @@ fn stub_body(
         ));
     }
     let mut arguments = Vec::new();
+    // A free function or inherent method that takes a `&mut Formatter`
+    // has no value a test can write for it: `Formatter` has no public
+    // constructor, so `let mut f: Formatter = todo!()` could never be
+    // filled in (#18827). A trait's own `fmt` method is left to the
+    // format-trait rule above and its direct-call fallback.
+    let trait_fmt_method =
+        signature.name == "fmt" && matches!(signature.container, OwnerContainer::TraitImpl { .. });
     for (param, binding) in signature.params.iter().zip(bindings) {
-        // A free function or inherent method that takes a `&mut Formatter`
-        // has no value a test can write for it: `Formatter` has no public
-        // constructor, so `let mut f: Formatter = todo!()` could never be
-        // filled in (#18827). A trait's own `fmt` method is left to the
-        // format-trait rule above and its direct-call fallback.
-        let trait_fmt_method = signature.name == "fmt"
-            && matches!(signature.container, OwnerContainer::TraitImpl { .. });
         if !trait_fmt_method && is_formatter_parameter(&param.ty) {
             return Err(TestStubRefusal::FormatterParameter);
         }
@@ -2296,12 +2296,19 @@ fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
 
 /// A `&mut Formatter` parameter, by any of the spellings the owner file can
 /// use for `std::fmt::Formatter`. A reference lifetime and the formatter's
-/// own lifetime argument are ignored.
+/// own lifetime argument are ignored, and so is a leading `::`. The match is
+/// by spelling: a file's own type named `Formatter` is refused too, which
+/// withholds a stub and never offers a wrong one.
 fn is_formatter_parameter(ty: &str) -> bool {
     strip_mut_reference(ty).is_some_and(|inner| {
+        let path = strip_generic_arguments(inner.trim());
         matches!(
-            strip_generic_arguments(inner.trim()),
-            "Formatter" | "fmt::Formatter" | "std::fmt::Formatter" | "core::fmt::Formatter"
+            path.strip_prefix("::").unwrap_or(path),
+            "Formatter"
+                | "fmt::Formatter"
+                | "std::fmt::Formatter"
+                | "core::fmt::Formatter"
+                | "alloc::fmt::Formatter"
         )
     })
 }

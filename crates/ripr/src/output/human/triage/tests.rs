@@ -296,6 +296,14 @@ fn hand_written_step_respects_the_stub_refusal() {
 
     let plain = hand_written_test_step(&finding, TestStubRefusal::ObserverRequired.reason(), true);
     assert!(plain.contains("exact result each time"), "{plain}");
+    let formatter =
+        hand_written_test_step(&finding, TestStubRefusal::FormatterParameter.reason(), true);
+    assert!(
+        formatter.contains("`Display::fmt`")
+            && formatter.contains("exact text")
+            && !formatter.contains("exact result"),
+        "{formatter}"
+    );
     let async_step = hand_written_test_step(&finding, TestStubRefusal::OwnerAsync.reason(), true);
     assert!(async_step.contains("await it"), "{async_step}");
     let routed =

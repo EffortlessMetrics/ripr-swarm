@@ -505,6 +505,7 @@ fn formatter_parameter_outside_a_fmt_trait_method_is_refused() -> Result<(), Str
         "use core::fmt;\npub fn lower(s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
         "pub fn lower(s: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
         "use std::fmt::Formatter;\npub fn lower<'a>(s: &str, f: &'a mut Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "extern crate alloc;\npub fn lower(s: &str, f: &mut ::alloc::fmt::Formatter<'_>) -> core::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
         "use core::fmt;\npub struct W(pub u8);\nimpl W { pub fn put(&self, s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
     ];
     for source in refused {
