@@ -21,7 +21,9 @@
 //! ordinary namespace-import matching and oracle admission, so it is no
 //! stronger than the file-level spelling. It stays out of the way when:
 //!
-//! - the file binds its own `require` anywhere (it is not Node's loader);
+//! - the file binds its own `require` anywhere, or assigns to the existing
+//!   `require` binding (`require = () => fake`, `({ require } = o)`,
+//!   `require++`), so it may not be Node's loader;
 //! - the file uses `eval`, `with` or `\u` escapes, or starts with `#!`;
 //! - the call is at module level (the existing `const f = require(..).f`
 //!   reading owns those), has a non-literal or extra argument, is optional,
@@ -29,8 +31,9 @@
 
 use super::tests_extract::{byte_preserving_code_mask, file_is_opaque};
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BindingIdentifier, Expression, Function,
-    IdentifierReference, Program, StaticMemberExpression,
+    Argument, ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BindingIdentifier,
+    Expression, Function, IdentifierReference, Program, SimpleAssignmentTarget,
+    StaticMemberExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
@@ -157,6 +160,28 @@ impl<'a> Visit<'a> for Finder {
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         self.names.insert(id.name.to_string());
+    }
+
+    // A CommonJS module's `require` is an assignable binding: after
+    // `require = () => fake`, an inline `require('../utils')` returns the
+    // replacement (#17704 review).
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target
+            && id.name == "require"
+        {
+            self.binds_require = true;
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        if property.binding.name == "require" {
+            self.binds_require = true;
+        }
+        walk::walk_assignment_target_property_identifier(self, property);
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {

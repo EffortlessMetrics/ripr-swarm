@@ -121,6 +121,24 @@ fn a_file_that_binds_require_or_is_opaque_is_left_alone() {
         jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)")
     );
     assert_eq!(hoisted(&own_require), None);
+    // #17704 review: a write to the existing `require` binding replaces the
+    // loader the inline call uses, in any assignment form.
+    for write in [
+        "require = () => ({});",
+        "({ require } = { require: () => ({}) });",
+        "[require] = [() => ({})];",
+        "require ||= () => ({});",
+    ] {
+        let assigned = format!(
+            "{write}\n{}",
+            jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)")
+        );
+        assert_eq!(hoisted(&assigned), None, "{write}");
+    }
+    let assigned_in_test = jest_file(
+        "require = () => ({}); expect(require('../utils').hasLocalConfig(null)).toBe(false)",
+    );
+    assert_eq!(hoisted(&assigned_in_test), None);
     let with_eval =
         jest_file("eval('1'); expect(require('../utils').hasLocalConfig(null)).toBe(false)");
     assert_eq!(hoisted(&with_eval), None);
