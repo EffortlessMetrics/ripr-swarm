@@ -12,6 +12,7 @@ use super::{
 use crate::agent::command_specs::report_regeneration_command_spec_from_display;
 use crate::agent::loop_commands::shell_arg;
 use crate::app::agent_status::pilot_select_command;
+use crate::domain::EvidenceState;
 use crate::output::review_comments::{SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE, digest};
 use serde_json::Value;
 use std::path::Path;
@@ -327,7 +328,7 @@ pub(super) fn top_gap_from_review_card(
     card: &Value,
     options: &FirstPrOptions,
 ) -> Option<TopGapSelection> {
-    if string_path(card, &["gap_state"]).as_deref() != Some("actionable") {
+    if string_path(card, &["gap_state"]).as_deref() != Some(EvidenceState::Actionable.as_str()) {
         return None;
     }
     let repair_command = string_path(card, &["llm_guidance", "repair_command"])?;
@@ -402,8 +403,10 @@ fn card_is_unrepaired_changed_line_gap(card: &Value) -> bool {
         string_path(card, &["grip_class"]).as_deref(),
         Some("weakly_gripped" | "ungripped" | "reachable_unrevealed")
     ) && matches!(
-        string_path(card, &["gap_state"]).as_deref(),
-        Some("static_limitation" | "unknown")
+        string_path(card, &["gap_state"])
+            .as_deref()
+            .and_then(EvidenceState::parse),
+        Some(EvidenceState::StaticLimitation | EvidenceState::Unknown)
     )
 }
 

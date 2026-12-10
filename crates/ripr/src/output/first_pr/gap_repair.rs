@@ -8,6 +8,7 @@ use super::{
     u64_from_sources,
 };
 use crate::agent::loop_commands::shell_arg;
+use crate::domain::EvidenceState;
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
@@ -17,7 +18,8 @@ use std::path::Path;
 pub(super) fn is_first_run_repairable_gap(record: &&Value) -> bool {
     first_pr_language_is_supported(record)
         && string_path(record, &["scope"]).is_some_and(|value| value == "pr_local")
-        && string_path(record, &["gap_state"]).is_some_and(|value| value == "actionable")
+        && string_path(record, &["gap_state"])
+            .is_some_and(|value| value == EvidenceState::Actionable.as_str())
         && string_path(record, &["repairability"]).is_some_and(|value| value == "repairable")
         && string_path(record, &["policy_state"])
             .is_some_and(|value| value == "new" || value == "reintroduced")
@@ -193,7 +195,7 @@ pub(super) fn recommended_gap_repair_command(
     if !matches!(language.as_str(), "python" | "typescript" | "javascript") {
         return None;
     }
-    if string_path(record, &["gap_state"]).as_deref() != Some("actionable") {
+    if string_path(record, &["gap_state"]).as_deref() != Some(EvidenceState::Actionable.as_str()) {
         return None;
     }
     if options.base.trim().is_empty() {
