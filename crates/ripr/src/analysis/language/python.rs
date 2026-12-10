@@ -348,6 +348,7 @@ use classify::{
 mod call_variant;
 mod connective_swap;
 mod constant_arithmetic;
+mod constructor_raise;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
