@@ -848,32 +848,31 @@ impl<'t> Interpreter<'t> {
             }
             return self.owner_program(arguments);
         }
-        if let Expression::Identifier(identifier) = call.callee.get_inner_expression() {
-            if let Some(Value::Closure(closure)) =
+        if let Expression::Identifier(identifier) = call.callee.get_inner_expression()
+            && let Some(Value::Closure(closure)) =
                 environment.get(identifier.name.as_str()).cloned()
-            {
-                let arguments = call
-                    .arguments
-                    .iter()
-                    .map(|argument| {
-                        argument
-                            .as_expression()
-                            .map_or(Value::Unknown, |expression| {
-                                self.expression(expression, environment, source, line)
-                            })
-                    })
-                    .collect();
-                if self.failure.is_some() {
-                    return Value::Unknown;
-                }
-                return match self.invoke(&closure, arguments, false, false) {
-                    Completion::Value(value) => value,
-                    failure => {
-                        self.failure = Some(failure);
-                        Value::Unknown
-                    }
-                };
+        {
+            let arguments = call
+                .arguments
+                .iter()
+                .map(|argument| {
+                    argument
+                        .as_expression()
+                        .map_or(Value::Unknown, |expression| {
+                            self.expression(expression, environment, source, line)
+                        })
+                })
+                .collect();
+            if self.failure.is_some() {
+                return Value::Unknown;
             }
+            return match self.invoke(&closure, arguments, false, false) {
+                Completion::Value(value) => value,
+                failure => {
+                    self.failure = Some(failure);
+                    Value::Unknown
+                }
+            };
         }
         if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() {
             if self.summary.callable && self.is_owner_reference(&member.object, environment) {

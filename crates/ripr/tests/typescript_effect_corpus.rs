@@ -102,14 +102,20 @@ fn findings(root: &Path) -> Result<Vec<Value>, String> {
     run(root).map(|(findings, _)| findings)
 }
 
-fn run(root: &Path) -> Result<(Vec<Value>, usize), String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+fn check_command(root: &Path, format: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command
         .current_dir(root)
-        .args(["check", "--verbose", "--format", "json", "--root"])
+        .args(["check", "--verbose", "--format", format, "--root"])
         .arg(root)
         .arg("--diff")
         .arg(root.join("change.diff"))
-        .env("RIPR_CACHE_DIR", root.join("cache"))
+        .env("RIPR_CACHE_DIR", root.join("cache"));
+    command
+}
+
+fn run(root: &Path) -> Result<(Vec<Value>, usize), String> {
+    let output = check_command(root, "json")
         .output()
         .map_err(|error| format!("run ripr Effect corpus: {error}"))?;
     let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
@@ -231,6 +237,69 @@ fn effect_static_corpus_uses_the_cli_and_keeps_warm_facts_honest() -> Result<(),
                 case.id
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_effect_human_output_preserves_its_limit_without_competing_repair_advice()
+-> Result<(), String> {
+    let source = "import { Effect } from 'effect';\nexport function price() {\n  return Effect.succeed(41);\n}\n";
+    let case = Case {
+        id: "failed-layer-human-output".to_string(),
+        profiles: vec!["v3".to_string(), "v4".to_string()],
+        source_before: source.to_string(),
+        source_after: source.replace("41", "42"),
+        test_source: "import { it, expect } from '@effect/vitest';\nimport { Effect, Layer } from 'effect';\nimport { price } from '../src/price';\nit.layer(Layer.fail('setup'))('suite', (it) => {\n  it.effect('price', () => Effect.gen(function* () {\n    expect(yield* price()).toBe(41);\n  }));\n});\n".to_string(),
+        expected_class: "static_unknown".to_string(),
+        expected_execution: Some("unresolved".to_string()),
+        rationale: "An unproved layer setup supplies an analysis limit, not a missing assertion."
+            .to_string(),
+    };
+    let workspace = tempfile::Builder::new()
+        .prefix("ripr-effect-human-limit-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    for profile in &case.profiles {
+        let root = workspace.path().join(profile);
+        prepare(&root, &case, profile)?;
+        let observed = findings(&root)?;
+        assert_eq!(observed.len(), 1, "{profile}: {observed:?}");
+        let finding = observed.first().ok_or("missing failed-layer finding")?;
+        assert_case(&case, profile, finding);
+        assert!(finding["static_limit_kind"].is_null(), "{finding}");
+        assert_eq!(
+            finding["stop_reasons"],
+            serde_json::json!(["gap_evidence_unresolved"]),
+            "{finding}"
+        );
+        let output = check_command(&root, "human-full")
+            .output()
+            .map_err(|error| format!("run ripr Effect human output: {error}"))?;
+        assert!(
+            matches!(output.status.code(), Some(0 | 1)),
+            "{profile}: ripr {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let human = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+        for retained in [
+            "static_unknown (note",
+            "(gap_evidence_unresolved)",
+            "TypeScript preview card (advisory)",
+            "static limits: typescript_effect_execution_unresolved",
+            "Resolve the named static limitation before selecting an assertion shape.",
+            "Review this Effect path with its existing test and pinned package version; no test repair is inferred from unresolved execution evidence",
+        ] {
+            assert!(
+                human.contains(retained),
+                "{profile}: missing {retained}: {human}"
+            );
+        }
+        assert!(
+            !human.contains("assert_eq!"),
+            "{profile}: an Effect execution limit must not request a Rust assertion: {human}"
+        );
     }
     Ok(())
 }

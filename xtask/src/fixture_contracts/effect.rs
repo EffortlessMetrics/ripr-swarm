@@ -5,15 +5,33 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
+const REQUIRED_CORPUS_FILES: [&str; 10] = [
+    "SPEC.md",
+    "README.md",
+    "corpus.json",
+    "static/corpus.json",
+    "static/SPEC.md",
+    "runtime/replay.mjs",
+    "runtime/harness.test.mjs",
+    "runtime/static-contract.test.mjs",
+    "runtime/test-support.mjs",
+    "runtime/timeout-observer.ts",
+];
+
+const REQUIRED_PROFILE_FILES: [&str; 5] = [
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "vitest.config.ts",
+    "version.ts",
+];
+
 pub(super) fn validate(violations: &mut Vec<String>) -> Result<(), String> {
-    let root = Path::new("fixtures/effect-corpus");
-    for path in [
-        "SPEC.md",
-        "README.md",
-        "corpus.json",
-        "static/corpus.json",
-        "static/SPEC.md",
-    ] {
+    validate_in(Path::new("fixtures/effect-corpus"), violations)
+}
+
+fn validate_in(root: &Path, violations: &mut Vec<String>) -> Result<(), String> {
+    for path in REQUIRED_CORPUS_FILES {
         if !root.join(path).is_file() {
             violations.push(format!(
                 "Effect corpus is missing {}",
@@ -257,7 +275,7 @@ fn validate_runtime(
             violations.push("Effect runtime profile has an invalid directory".to_string());
             continue;
         };
-        for name in ["package.json", "package-lock.json"] {
+        for name in REQUIRED_PROFILE_FILES {
             if !root.join(directory).join(name).is_file() {
                 violations.push(format!("Effect profile {directory} is missing {name}"));
             }
@@ -350,6 +368,82 @@ fn validate_static(manifest: &Value, violations: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_runtime_or_profile_support_fails_native_validation() -> Result<(), String> {
+        use std::fs;
+
+        let retained_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/effect-corpus");
+        let root = crate::tests::temp_dir("effect-required-inputs");
+        let manifest: Value = serde_json::from_str(
+            &fs::read_to_string(retained_root.join("corpus.json"))
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut files: BTreeSet<String> = REQUIRED_CORPUS_FILES
+            .iter()
+            .map(|path| (*path).to_string())
+            .collect();
+        for case in manifest["cases"]
+            .as_array()
+            .ok_or("missing retained cases")?
+        {
+            for key in ["source", "test"] {
+                files.insert(
+                    case[key]
+                        .as_str()
+                        .ok_or("missing retained path")?
+                        .to_string(),
+                );
+            }
+        }
+        for profile in manifest["profiles"]
+            .as_array()
+            .ok_or("missing retained profiles")?
+        {
+            let directory = profile["directory"]
+                .as_str()
+                .ok_or("missing retained profile directory")?;
+            for file in REQUIRED_PROFILE_FILES {
+                files.insert(format!("{directory}/{file}"));
+            }
+        }
+        for file in files {
+            let destination = root.join(&file);
+            fs::create_dir_all(destination.parent().ok_or("missing destination parent")?)
+                .map_err(|error| error.to_string())?;
+            fs::copy(retained_root.join(file), destination).map_err(|error| error.to_string())?;
+        }
+        let mut violations = Vec::new();
+        validate_in(&root, &mut violations)?;
+        assert!(violations.is_empty(), "{violations:?}");
+
+        // Independent removal subjects: an inventory edit cannot silently
+        // drop the runtime entrypoint, observer, or either profile's setup.
+        for file in [
+            "runtime/replay.mjs",
+            "runtime/harness.test.mjs",
+            "runtime/static-contract.test.mjs",
+            "runtime/test-support.mjs",
+            "runtime/timeout-observer.ts",
+            "profiles/v3/tsconfig.json",
+            "profiles/v3/vitest.config.ts",
+            "profiles/v3/version.ts",
+            "profiles/v4/tsconfig.json",
+            "profiles/v4/vitest.config.ts",
+            "profiles/v4/version.ts",
+        ] {
+            fs::remove_file(root.join(file)).map_err(|error| error.to_string())?;
+            let mut violations = Vec::new();
+            validate_in(&root, &mut violations)?;
+            assert_eq!(violations.len(), 1, "{file}: {violations:?}");
+            assert!(violations[0].contains("missing"), "{file}: {violations:?}");
+            fs::copy(retained_root.join(file), root.join(file))
+                .map_err(|error| error.to_string())?;
+        }
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
 
     #[test]
     fn runtime_core_cannot_be_downgraded_or_lost_behind_runtime_only_success() {

@@ -1,0 +1,104 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_effect_failed_layer_negative/input
+config: <cwd>/fixtures/typescript_effect_failed_layer_negative/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+NOTE src/value.ts:3
+  id: probe:src_value.ts:typescript_preview:f6b3cfcf
+
+Changed
+  after:    return Effect.succeed(42);
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/value.ts::value
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/value.ts:3 (typescript_preview_probe) source=probe:src_value.ts:typescript_preview:f6b3cfcf owner=value
+
+Static exposure
+  static_unknown (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach unknown: The Effect path from `value` through test `suite value` is unresolved (effect_test_registration_unresolved) at test/value.test.ts:5; this is a limit of the static model, not an established test gap
+  - infection unknown: The Effect path from `value` through test `suite value` is unresolved (effect_test_registration_unresolved) at test/value.test.ts:5; this is a limit of the static model, not an established test gap
+  - propagation unknown: The Effect path from `value` through test `suite value` is unresolved (effect_test_registration_unresolved) at test/value.test.ts:5; this is a limit of the static model, not an established test gap
+  - observation unknown: The Effect path from `value` through test `suite value` is unresolved (effect_test_registration_unresolved) at test/value.test.ts:5; this is a limit of the static model, not an established test gap
+  - discriminator unknown: The Effect path from `value` through test `suite value` is unresolved (effect_test_registration_unresolved) at test/value.test.ts:5; this is a limit of the static model, not an established test gap
+  - local flow reaches returned value: return Effect.succeed(42); (line 3)
+  - related test test/value.test.ts:5 suite value uses no oracle
+
+Weakness
+  - The Effect path from `value` through test `suite value` is unresolved (effect_test_registration_unresolved) at test/value.test.ts:5; this is a limit of the static model, not an established test gap
+
+Stop reasons:
+  - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
+    Next: Make the related test's assertion a plain `assert_eq!` on the changed value in a test that always runs, so ripr can tie it to this change.
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: value
+  owner kind: function
+  changed behavior: return_value changed at src/value.ts:3: `return Effect.succeed(42);`
+  related test: test/value.test.ts:5 suite value
+  oracle: unknown (unknown)
+  suggested assertion shape: Resolve the named static limitation before selecting an assertion shape.
+  static limits: typescript_effect_execution_unresolved
+  verify: npx --no-install vitest run test/value.test.ts
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  Review this Effect path with its existing test and pinned package version; no test repair is inferred from unresolved execution evidence
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_effect_failed_layer_negative/input --diff <cwd>/fixtures/typescript_effect_failed_layer_negative/diff.patch --mode fast probe:src_value.ts:typescript_preview:f6b3cfcf
+  ripr context --root <cwd>/fixtures/typescript_effect_failed_layer_negative/input --diff <cwd>/fixtures/typescript_effect_failed_layer_negative/diff.patch --mode fast --at probe:src_value.ts:typescript_preview:f6b3cfcf
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 1 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

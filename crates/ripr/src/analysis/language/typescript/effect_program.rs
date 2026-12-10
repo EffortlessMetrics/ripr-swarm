@@ -345,7 +345,7 @@ fn member_parts(expression: &Expression<'_>) -> Option<Vec<String>> {
     }
 }
 
-fn text_for<'s>(source: &'s str, span: oxc_span::Span) -> Option<&'s str> {
+fn text_for(source: &str, span: oxc_span::Span) -> Option<&str> {
     source.get(span.start as usize..span.end as usize)
 }
 

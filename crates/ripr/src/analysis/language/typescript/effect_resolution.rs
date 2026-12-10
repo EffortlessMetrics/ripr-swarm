@@ -194,7 +194,7 @@ fn checked_directories(
 ) -> Result<(PathBuf, Vec<PathBuf>), EffectResolutionGap> {
     let relative = if file.is_absolute() {
         file.strip_prefix(root)
-            .map_err(|_| EffectResolutionGap::unknown(None))?
+            .map_err(|_strip_prefix_error| EffectResolutionGap::unknown(None))?
     } else {
         file
     };
@@ -204,7 +204,8 @@ fn checked_directories(
     {
         return Err(EffectResolutionGap::unknown(None));
     }
-    let root = std::fs::canonicalize(root).map_err(|_| EffectResolutionGap::unknown(None))?;
+    let root = std::fs::canonicalize(root)
+        .map_err(|_canonicalize_error| EffectResolutionGap::unknown(None))?;
     let absolute = root.join(relative);
     let mut directory = absolute
         .parent()
@@ -214,8 +215,9 @@ fn checked_directories(
         if !directory.starts_with(&root) || directories.len() >= MAX_ANCESTORS {
             return Err(EffectResolutionGap::unknown(None));
         }
-        let metadata = std::fs::symlink_metadata(directory)
-            .map_err(|_| EffectResolutionGap::unknown(Some(directory.to_path_buf())))?;
+        let metadata = std::fs::symlink_metadata(directory).map_err(|_metadata_error| {
+            EffectResolutionGap::unknown(Some(directory.to_path_buf()))
+        })?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(EffectResolutionGap::unknown(Some(directory.to_path_buf())));
         }
@@ -247,7 +249,7 @@ fn read_optional_config(
         return Err(EffectResolutionGap::unknown(Some(path.to_path_buf())));
     }
     let source = read_config_capped(path)
-        .map_err(|_| EffectResolutionGap::unknown(Some(path.to_path_buf())))?;
+        .map_err(|_read_error| EffectResolutionGap::unknown(Some(path.to_path_buf())))?;
     if source.len() as u64 > MAX_CONFIG_BYTES {
         return Err(EffectResolutionGap::unknown(Some(path.to_path_buf())));
     }

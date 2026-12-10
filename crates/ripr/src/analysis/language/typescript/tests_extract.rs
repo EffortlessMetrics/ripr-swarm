@@ -4365,7 +4365,7 @@ fn test_name_and_assertions_from_registration(
             source
                 .get(call.span.start as usize..call.span.end as usize)
                 .unwrap_or_default(),
-            &context,
+            context,
         )
     {
         return None;
