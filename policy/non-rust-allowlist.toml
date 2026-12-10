@@ -389,6 +389,15 @@ classification = "config"
 reason = "Hook manifest the pre-commit framework reads from this repository root so consumers can reference the advisory ripr check by id."
 covered_by = []
 
+[[allow]]
+glob = ".coderabbit.yaml"
+kind = "review_bot_config"
+owner = "release/ci"
+surface = "ci"
+classification = "config"
+reason = "CodeRabbit review timing read from this repository root: review Drafts and start no automatic review on a merge-ready pull request (#17438)."
+covered_by = []
+
 # ---------------------------------------------------------------------------
 # Repo metadata
 # ---------------------------------------------------------------------------
