@@ -432,7 +432,11 @@ receipt records them per repo (`mutation_tool.test_args`, `excluded_tests`,
 `reduced_suite`). A left-out test cannot kill a mutant, so a mutant only it
 would catch reads as missed: the language figure then lists those repos under
 `reduced_suite_repos` and the markdown says it is computed under a reduced
-suite. pytest is pinned in the corpus beside mutmut, and both jobs build xtask
+suite. A file or directory the run left out with `--ignore=<path>` is also
+removed from the scratch copy ripr checks, and listed under
+`mutation_tool.scratch_removed_tests`, so ripr is not scored against tests the
+mutation run never executed (#18926); a `--deselect` node id cannot be removed
+as a file and stays under the reduced-suite note. pytest is pinned in the corpus beside mutmut, and both jobs build xtask
 with the repository's pinned Rust toolchain.
 The recall figure the scoreboard reads is
 `recall_of_missed.by_language.python`: of the runtime-missed mutants with a
