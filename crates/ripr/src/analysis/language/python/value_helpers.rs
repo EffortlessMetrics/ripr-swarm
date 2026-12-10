@@ -95,6 +95,7 @@ pub(super) fn attach_value_helpers(
                     .filter(|helper| {
                         calls_self_method(&test.body_text, &helper.name)
                             && !text_binds_name(&test.body_text, "self")
+                            && !test_may_rebind_self(&test.body_text)
                     })
                     .cloned(),
             );
@@ -128,12 +129,17 @@ struct ClassValueHelpers {
 /// class body: undecorated, synchronous, not named `test*`, the only binding
 /// of its name in the class body, a straight-line body ending in
 /// `return <value>`, with `self` as its first parameter and never rebound.
+/// A helper that calls a method on `self` is not read (the direct-call rules
+/// would take `self.compute(` for a method owner named `compute`).
 /// The class is a module-level, undecorated class with no keyword (no
 /// `metaclass=`) whose name the module binds once. Because an instance or
 /// class attribute of the same name would shadow the method, the helper is
-/// refused when the file writes `.<name> =` anywhere or spells `<name>` at the
+/// refused when the file writes `.<name> =` anywhere, spells `<name>` at the
 /// end of a string (`setattr(self, "get_params", ...)`,
-/// `patch.object(TestCli, "get_params")`). Only tests defined in that same
+/// `patch.object(TestCli, "get_params")`) or passes it as a keyword
+/// (`patch.multiple(TestCli, get_params=...)`). A name assembled at run time,
+/// a write from another file and a `__getattribute__` hook are not seen. A
+/// class another class in the file lists as a base is refused. Only tests defined in that same
 /// class body relate: a test run under a subclass that overrides the helper
 /// is the subclass's test, not this one. Like every value helper the relation
 /// is reach-only.
@@ -153,6 +159,10 @@ fn collect_method_value_helpers(
             class.decorator_list.is_empty()
                 && class.keywords.is_empty()
                 && super::bool_oracle::count_bindings(module, class.name.as_str()) == 1
+                // A subclass may override the helper, and a test of a base
+                // that is only collected through its subclasses then runs
+                // the override.
+                && !super::owners_tests::class_is_listed_as_base(module, class.name.as_str())
         })
         .filter_map(|class| {
             let methods = || {
@@ -186,6 +196,7 @@ fn collect_method_value_helpers(
                         .count()
                         == 1;
                     (binds_self_once
+                        && !calls_a_method_on_self(&body_text)
                         && !body_text.contains("yield")
                         && !body_text.contains("lambda")
                         && !body_text.contains(":="))
@@ -229,9 +240,54 @@ fn attribute_may_be_replaced(source: &str, name: &str) -> bool {
             || [":=", "+=", ":", ","].iter().any(|op| rest.starts_with(op))
     });
     written
-        || source
-            .match_indices(name)
-            .any(|(idx, _)| source[idx + name.len()..].starts_with(['"', '\'']))
+        || source.match_indices(name).any(|(idx, _)| {
+            let rest = &source[idx + name.len()..];
+            let keyword = rest.trim_start_matches([' ', '\t']);
+            rest.starts_with(['"', '\''])
+                // A keyword that names it: `patch.multiple(Cls, name=...)`,
+                // `self.__dict__.update(name=...)`.
+                || (keyword.starts_with('=')
+                    && !keyword.starts_with("==")
+                    && super::static_limits::python_callee_start_has_boundary(source, idx))
+        })
+}
+
+/// Whether a helper body calls anything on `self` (`self.compute(...)`). The
+/// direct-call rules read a method owner by its attribute name on any
+/// receiver, and here the receiver is provably the test class, not the
+/// owner's class, so such a helper is not read at all.
+fn calls_a_method_on_self(body: &str) -> bool {
+    body.match_indices("self.").any(|(idx, needle)| {
+        let rest = &body[idx + needle.len()..];
+        let end = rest
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len());
+        end > 0 && rest[end..].trim_start_matches([' ', '\t']).starts_with('(')
+    })
+}
+
+/// Whether the test's text may bind `self` again after its receiver
+/// parameter: a later `self` token followed by `,`, `:`, `=` (not `==`) or
+/// ` in `, as a tuple target, a `lambda` parameter, a loop target or a walrus
+/// spells it. A second `def` anywhere refuses too. Text only, so it can only
+/// refuse.
+fn test_may_rebind_self(body: &str) -> bool {
+    if body.matches("def ").count() > 1 {
+        return true;
+    }
+    body.match_indices("self")
+        .filter(|(idx, needle)| {
+            super::static_limits::python_callee_start_has_boundary(body, *idx)
+                && !body[idx + needle.len()..]
+                    .starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+        })
+        .skip(1)
+        .any(|(idx, needle)| {
+            let rest = body[idx + needle.len()..].trim_start_matches([' ', '\t']);
+            rest.starts_with([',', ':'])
+                || (rest.starts_with('=') && !rest.starts_with("=="))
+                || rest.starts_with("in ")
+        })
 }
 
 /// Whether `body` calls `self.<name>(` at a call site that is code, with
