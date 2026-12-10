@@ -1,0 +1,13 @@
+# Every read of the retained snapshot carries the stale marker after a failed refresh (#18296).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/src/mcp/stale_marker_tests.rs::reads_after_a_failed_refresh_carry_the_stale_marker_until_a_good_one",
+  "crates/ripr/tests/mcp_stdio.rs::failed_refresh_marks_retained_snapshot_and_scope_stale",
+]
+code = [
+  "crates/ripr/src/mcp/workspace.rs",
+  "crates/ripr/src/mcp/repair.rs",
+  "crates/ripr/src/mcp/repair_card.rs",
+  "crates/ripr/src/mcp/protocol.rs",
+]

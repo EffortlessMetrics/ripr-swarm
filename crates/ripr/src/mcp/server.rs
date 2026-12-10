@@ -2146,3 +2146,7 @@ mod worktree_custody_tests;
 #[cfg(test)]
 #[path = "owner_opt_out_tests.rs"]
 mod owner_opt_out_tests;
+
+#[cfg(test)]
+#[path = "stale_marker_tests.rs"]
+mod stale_marker_tests;

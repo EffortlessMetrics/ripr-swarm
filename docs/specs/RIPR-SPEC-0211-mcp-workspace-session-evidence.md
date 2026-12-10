@@ -692,8 +692,10 @@ official SDK transport:
 - After a failed refresh the retained summaries and scope disclosure carry
   the additive stale marker (`stale`, `freshness_state`, `retained_from`,
   `failed_request_base`) described under freshness; a successful refresh
-  clears it (#17007). Gap, repair-card and snapshot-resource documents are
-  not yet marked (follow-up).
+  clears it (#17007). Every other document served from that retained
+  snapshot (gap list, gap, top limitation, snapshot resource, repair card and
+  prepare repair) carries the same marker at its document root, from the same
+  helper, so no read of the snapshot looks fresher than status (#18296).
 - The gap list and the snapshot resource carry the additive
   `owner_opt_outs: {"withheld": N, "reason": "owner_mutants_skip"}`; the
   refresh `snapshot` summary and the status `last_completed_snapshot` carry

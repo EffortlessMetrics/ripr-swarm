@@ -1519,6 +1519,22 @@ impl WorkspaceSession {
         root_identity: Option<&str>,
         durable: Option<DurableCheck>,
     ) -> Result<Value, AttemptFailure> {
+        let mut document =
+            self.prepare_repair_document(canonical_id, requested, root_identity, durable)?;
+        // #18296: every route (new, replayed, refused, durable) is served from
+        // the retained snapshot, so each carries the shared stale marker. Only
+        // the returned copy is marked; a stored transaction packet is unchanged.
+        super::workspace::mark_stale_after_failure(&mut document, self);
+        Ok(document)
+    }
+
+    fn prepare_repair_document(
+        &mut self,
+        canonical_id: &str,
+        requested: Option<&str>,
+        root_identity: Option<&str>,
+        durable: Option<DurableCheck>,
+    ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         let snapshot_id = snapshot.snapshot_id.clone();
         if let Some(check) = &durable

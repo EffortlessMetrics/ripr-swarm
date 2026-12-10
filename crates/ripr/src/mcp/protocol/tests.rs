@@ -1749,10 +1749,18 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
     // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
     // so only the opt-in full budget moves, from 43,200 to 43,400.
+    // #17007 + #18296 budget decision: after a failed refresh every document
+    // served from the retained last-good snapshot carries the optional
+    // `stale`/`freshness_state`/`retained_from`/`failed_request_base`
+    // marker, declared from one helper on the refresh and status scope and
+    // on the gap list, gap, limitation, repair card and prepare success
+    // branches (`const` without a redundant `type`). Measured over stdio:
+    // main 43,313; with #17007 43,727; with both 44,419 (slim 12,090,
+    // unchanged). Only the opt-in full budget moves, from 43,400 to 44,600.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_400)] {
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 44_600)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?

@@ -1014,8 +1014,11 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
 /// attempt failed (#17007), on the fields an agent reads first. Additive: the
 /// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
 /// and `failed_request_base` say it does not answer the latest request. A
-/// null value stays null.
-fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
+/// null value stays null. The one marker owner for every document served from
+/// the retained snapshot: refresh and status, and at the document root of the
+/// gap list, gap, limitation, snapshot resource, repair card and prepare
+/// reads (#18296), so no read of the same snapshot looks fresher than status.
+pub(crate) fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
     if session.last_failure.is_none() || session.last_good.is_none() {
         return;
     }
@@ -1588,6 +1591,8 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        // #18296: in the shell too, so the page budget measures the marker.
+        mark_stale_after_failure(&mut document, self);
         // Additive (#14327): with no `class` filter the list leaves out
         // `exposed` items refused as `seam_already_gripped`. Disclose the
         // count and the route; absent when zero or when `class` was named.
@@ -1610,6 +1615,7 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
         if let Some(attempt_id) =
@@ -1678,10 +1684,9 @@ impl WorkspaceSession {
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
-        bounded_document(
-            item.limitation_document(&snapshot.snapshot_id),
-            RECOVERY_LIMITATION_TOO_LARGE,
-        )
+        let mut document = item.limitation_document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
+        bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
 
     /// The `ripr://snapshot/{snapshot_id}` evidence resource: snapshot
@@ -1740,6 +1745,7 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 

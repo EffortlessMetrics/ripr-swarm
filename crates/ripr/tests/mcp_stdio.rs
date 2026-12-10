@@ -6111,6 +6111,9 @@ fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String
             ));
         }
     }
+    // #18296: the reads served from the same retained snapshot carry the
+    // same marker at their document root, so none looks fresher than status.
+    let item = marked_snapshot_reads(&mut session, timeout, Some("no-such-base-17007"))?;
     let status = session.call_tool("status", "ripr_workspace_status", json!({}), timeout)?;
     let status = structured_tool_success(&status, "ripr_workspace_status")?;
     if status.pointer("/session/last_completed_snapshot/stale") != Some(&json!(true))
@@ -6163,6 +6166,12 @@ fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String
             }
         }
     }
+    let recovered_item = marked_snapshot_reads(&mut session, timeout, None)?;
+    if recovered_item != item {
+        return Err(format!(
+            "the recovered snapshot must serve the same item: {item} vs {recovered_item}"
+        ));
+    }
     let status = session.call_tool("status-2", "ripr_workspace_status", json!({}), timeout)?;
     let status = structured_tool_success(&status, "recovered ripr_workspace_status")?;
     if status
@@ -6175,6 +6184,94 @@ fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String
         ));
     }
     Ok(())
+}
+
+/// #18296: reads the gap list, the first item's gap and repair card, and the
+/// snapshot resource. With `failed_base` each must carry the stale marker
+/// naming that base; without it none may carry any marker key. Returns the
+/// item read.
+#[cfg(feature = "lang-rust")]
+fn marked_snapshot_reads(
+    session: &mut SequentialStdio,
+    timeout: Duration,
+    failed_base: Option<&str>,
+) -> Result<String, String> {
+    let tag = failed_base.unwrap_or("recovered");
+    let list = session.call_tool(&format!("{tag}-list"), "ripr_list_gaps", json!({}), timeout)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let item = list
+        .pointer("/items/0/canonical_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the fixture must list an item: {list}"))?
+        .to_string();
+    let snapshot_id = list
+        .get("snapshot_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the gap list lost snapshot_id: {list}"))?
+        .to_string();
+    let gap = session.call_tool(
+        &format!("{tag}-gap"),
+        "ripr_get_gap",
+        json!({ "canonical_id": item }),
+        timeout,
+    )?;
+    let gap = structured_tool_success(&gap, "ripr_get_gap")?;
+    let card = session.call_tool(
+        &format!("{tag}-card"),
+        "ripr_get_repair_card",
+        json!({ "canonical_id": item }),
+        timeout,
+    )?;
+    let card = structured_tool_success(&card, "ripr_get_repair_card")?;
+    let resource = session.call(
+        &format!("{tag}-snapshot"),
+        "resources/read",
+        json!({ "uri": format!("ripr://snapshot/{snapshot_id}") }),
+        timeout,
+    )?;
+    let snapshot = resource
+        .pointer("/result/contents/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the snapshot resource returned no text: {resource}"))
+        .and_then(|text| {
+            serde_json::from_str::<Value>(text)
+                .map_err(|error| format!("snapshot resource text is not JSON: {error}"))
+        })?;
+    for (surface, document) in [
+        ("ripr_list_gaps", &list),
+        ("ripr_get_gap", &gap),
+        ("ripr_get_repair_card", &card),
+        ("ripr://snapshot", &snapshot),
+    ] {
+        match failed_base {
+            Some(base) => {
+                if document.get("stale") != Some(&json!(true))
+                    || document.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+                    || document.get("retained_from") != Some(&json!("last_good"))
+                    || document.get("failed_request_base") != Some(&json!(base))
+                {
+                    return Err(format!(
+                        "{surface} after a failed refresh must carry the stale marker: {document}"
+                    ));
+                }
+            }
+            None => {
+                for key in [
+                    "stale",
+                    "freshness_state",
+                    "retained_from",
+                    "failed_request_base",
+                ] {
+                    if document.get(key).is_some() {
+                        return Err(format!(
+                            "{surface} kept {key} after a good refresh: {document}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(item)
 }
 
 /// Cold-agent recovery journey for a repository whose default branch is
