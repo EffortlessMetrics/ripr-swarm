@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_nest_testing_module_get (2)
+
+Reason:
+RIPR-SPEC-0085: #17391 runs the Jest verify command with --coverage=false
+
+Command:
+`cargo xtask goldens bless typescript_nest_testing_module_get --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

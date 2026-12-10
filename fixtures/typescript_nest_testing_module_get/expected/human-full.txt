@@ -74,7 +74,7 @@ TypeScript preview card (advisory)
   oracle: exact_value (strong)
   suggested assertion shape: Resolve the named static limitation before selecting an assertion shape.
   static limits: decorator_indirection
-  verify: npx --no-install jest src/app.service.spec.ts
+  verify: npx --no-install jest --coverage=false src/app.service.spec.ts
   repair packet ready: false
   why not actionable: static limit `decorator_indirection` prevents bounded TypeScript repair guidance
   repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet
