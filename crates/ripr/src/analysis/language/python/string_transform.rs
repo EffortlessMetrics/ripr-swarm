@@ -14,7 +14,7 @@
 //! owner is a direct call. The expression is one parameter followed by
 //! `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
 //! argument, or `.replace(old, new)` with two plain string literals. Every
-//! string involved must be printable ASCII with no escape, where these
+//! string involved must decode to printable ASCII (call inputs: no escape), where these
 //! methods behave the same in Python and in the evaluator here; anything
 //! else leaves the verdict to the other rules.
 

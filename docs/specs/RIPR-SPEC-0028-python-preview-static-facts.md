@@ -2641,8 +2641,10 @@ literal rule (#16973) and uses the same gates.
   more of `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
   argument and `.replace(old, new)` with two plain string literals and a
   non-empty `old`.
-- Every string in the chain and every call input is printable ASCII with no
-  escape and no prefix. On that text the modeled methods have one meaning.
+- Every string in the chain is an unprefixed literal whose decoded value is
+  printable ASCII (an escape that decodes to printable ASCII, such as `"\x5f"`,
+  is read as the text it decodes to). Every call input is printable ASCII with
+  no escape and no prefix. On that text the modeled methods have one meaning.
 - The owner is a function or method that does not call itself, every strong
   related call binds the parameter to such a string literal, and every way a
   test reaches the owner is a direct call the row reader enumerates.
