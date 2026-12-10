@@ -1,0 +1,1 @@
+{ "name": "r5b", "type": "commonjs", "main": "index.js", "scripts": { "test": "node --test" } }
