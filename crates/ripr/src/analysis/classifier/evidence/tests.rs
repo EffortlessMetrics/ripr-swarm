@@ -1178,6 +1178,18 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
 
 // --- #5830 review (A1): the caller walk names the owner by syntax ---
 
+/// `source` indexed as `src/lib.rs`, with its functions in the arena.
+fn indexed_source(source: &str) -> Result<RustIndex, String> {
+    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+    let functions = facts.functions.clone();
+    let mut index = RustIndex::default();
+    index.insert_file_only(path, facts);
+    index.extend_functions(functions);
+    Ok(index)
+}
+
 fn caller_names_for(source: &str, owner: &str) -> Result<Vec<String>, String> {
     use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     let path = PathBuf::from("src/lib.rs");
@@ -1308,16 +1320,6 @@ fn caller_walk_names_a_free_owner_by_bare_or_module_path_only() -> Result<(), St
 
 #[test]
 fn owner_caller_memo_agrees_with_the_walk_and_never_crosses_indexes() -> Result<(), String> {
-    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    fn indexed_source(source: &str) -> Result<RustIndex, String> {
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
-        let functions = facts.functions.clone();
-        let mut index = RustIndex::default();
-        index.insert_file_only(path, facts);
-        index.extend_functions(functions);
-        Ok(index)
-    }
     // Borrowed from the arena, like `resolve_owner_function` in
     // production: a clone is not an arena element, so the memo's
     // pointer-based slot key would never resolve and the test would
@@ -1666,5 +1668,55 @@ fn other_holder_scan_pays_membership_only_for_functions_naming_the_owner() -> Re
     super::MEMBERSHIP_CHECKS.with(|checks| checks.set(0));
     assert!(super::other_function_holds_owner(&index, owner, &[]));
     assert_eq!(super::MEMBERSHIP_CHECKS.with(std::cell::Cell::get), naming);
+    Ok(())
+}
+
+#[test]
+fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(), String> {
+    // #13754: the run-wide reverse index replaces a scan of every function
+    // at each depth. It must name each calling function once, ascending,
+    // and every owner's walk through the shared map must equal the plain
+    // walk, including owners served after the map was cached.
+    let source = "pub fn base(x: u32) -> u32 { x + 1 }\n\
+            pub fn twice(x: u32) -> u32 { base(x) + base(x) }\n\
+            pub fn other(x: u32) -> u32 { x }\n\
+            pub fn once(x: u32) -> u32 { base(x) }\n\
+            pub fn chain(x: u32) -> u32 { twice(x) + once(x) }\n\
+            pub fn top(x: u32) -> u32 { chain(x) }\n";
+    let index = indexed_source(source)?;
+    let position_of = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .position(|function| function.name == name)
+            .ok_or_else(|| format!("{name} indexed"))
+    };
+    let by_call_name = super::callers_by_call_name(&index);
+    let mut expected = vec![position_of("twice")?, position_of("once")?];
+    expected.sort_unstable();
+    assert_eq!(
+        by_call_name.get("base"),
+        Some(&expected),
+        "two `base` calls in `twice` list it once; `other` is absent"
+    );
+    assert!(
+        !by_call_name.contains_key("other"),
+        "a function nobody calls has no entry"
+    );
+    let memo = super::OwnerCallerNames::default();
+    for owner in index.functions() {
+        assert_eq!(
+            memo.callers_for(&index, owner),
+            super::transitive_caller_names(owner, &index),
+            "the memo walk over the shared reverse index matches the plain \
+                 walk for {}",
+            owner.name
+        );
+    }
+    assert_eq!(
+        memo.walks_for_test(),
+        index.functions().len(),
+        "every owner walked once over the one cached reverse index"
+    );
     Ok(())
 }
