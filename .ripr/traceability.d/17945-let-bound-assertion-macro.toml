@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0120"
+code = ["crates/ripr/src/analysis/facts/test_helpers/assertion_macros/bound_assertions.rs"]
+tests = ["crates/ripr/tests/unread_assertion_macro_row.rs::bindings_before_a_standard_assertion_name_only_the_unread_wrapper"]
+fixtures = ["fixtures/rust_let_bound_assertion_macro"]
