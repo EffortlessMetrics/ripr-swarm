@@ -125,7 +125,8 @@ pub(crate) fn canonical_delta_subject_mismatch(
     };
     // Identities lead: editor surfaces bound the message to 240 characters.
     let ignored = format!("canonical delta {DEFAULT_CANONICAL_DELTA} ignored");
-    let repair = "regenerate it for this head with `ripr pr-evidence --canonical-delta`, or delete it";
+    let repair =
+        "regenerate it for this head with `ripr pr-evidence --canonical-delta`, or delete it";
     let Some(subject) = subject else {
         return Some(format!(
             "{ignored}: it records {recorded}; this run's own base/head commit could not be resolved; {repair}"
