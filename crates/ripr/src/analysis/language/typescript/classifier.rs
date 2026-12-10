@@ -12465,11 +12465,32 @@ fn ts_apply_post_ladder_rules(
     // the falsy operand, which a falsy input alone does not show.
     if let Some(old) = context.old_line_text
         && let Some(dropped) = ts_dropped_boolean_operand(old, context.line_text)
-        && !ts_dropped_operand_witnessed(context, old)
+        && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
+            literal_eval::return_expressions_agree(
+                &context.owner.file,
+                old_expression,
+                new_expression,
+                &context.owner.params,
+                arguments,
+            ) == Some(false)
+        })
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![dropped.limitation(&context.owner.name)];
+        return;
+    }
+    // #17759: a conditional collapsed to one arm needs a tested input that
+    // selects the removed arm.
+    if let Some(old) = context.old_line_text
+        && let Some(collapsed) = ts_collapsed_ternary(old, context.line_text)
+        && !ts_return_change_witnessed(context, old, |old_expression, _, arguments| {
+            ts_collapsed_arm_witnessed(&collapsed, old_expression, context.owner, arguments)
+        })
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![collapsed.limitation(&context.owner.name)];
         return;
     }
     let Some(term) = context
@@ -14277,14 +14298,18 @@ fn ts_changed_whole_return_expressions(
     Some((body(old_line_text)?, body(context.line_text)?))
 }
 
-/// #16969: `true` when an observed owner call shows the dropped `&&` / `||`
+/// #16969 / #17759: `true` when an observed owner call shows the dropped `&&` / `||`
 /// operand deciding the result: a strong value assertion of an oracle
 /// relation reads the whole result of an owner call whose literal arguments
 /// make the old and the new returned expression evaluate to different
 /// values. Anything the evaluator cannot decide (a call, a member, an
 /// `instanceof`, a non-literal argument) is no witness, so the rule fails
 /// closed toward `weakly_exposed`.
-fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text: &str) -> bool {
+fn ts_return_change_witnessed(
+    context: &TsPostLadderContext<'_>,
+    old_line_text: &str,
+    differs: impl Fn(&str, &str, &[String]) -> bool,
+) -> bool {
     let owner = context.owner;
     let Some((old_expression, new_expression)) =
         ts_changed_whole_return_expressions(context, old_line_text)
@@ -14366,17 +14391,45 @@ fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text
                         owner,
                         &receivers,
                     )
-                    .is_some_and(|arguments| {
-                        literal_eval::return_expressions_agree(
-                            &owner.file,
-                            &old_expression,
-                            &new_expression,
-                            &owner.params,
-                            &arguments,
-                        ) == Some(false)
-                    })
+                    .is_some_and(|arguments| differs(&old_expression, &new_expression, &arguments))
             })
         })
+}
+
+/// #17759: `true` when the collapsed conditional is the whole returned
+/// expression and the literal `arguments` make its condition select the
+/// removed arm, where the removed and the kept arm evaluate differently.
+fn ts_collapsed_arm_witnessed(
+    collapsed: &CollapsedTernary,
+    old_expression: &str,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+) -> bool {
+    let squash = ts_squash_code_whitespace;
+    let (consequent, alternate) = if collapsed.kept_consequent {
+        (&collapsed.kept_arm, &collapsed.removed_arm)
+    } else {
+        (&collapsed.removed_arm, &collapsed.kept_arm)
+    };
+    if squash(old_expression)
+        != squash(&format!(
+            "{} ? {consequent} : {alternate}",
+            collapsed.condition
+        ))
+    {
+        return false;
+    }
+    literal_eval::collapsed_arm_differs(
+        &owner.file,
+        (
+            &collapsed.condition,
+            &collapsed.removed_arm,
+            &collapsed.kept_arm,
+        ),
+        !collapsed.kept_consequent,
+        &owner.params,
+        arguments,
+    ) == Some(true)
 }
 
 /// RIPR-SPEC-0258 rule 3: `true` only when the snapshot's asserted subject is
