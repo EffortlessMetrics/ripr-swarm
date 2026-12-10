@@ -731,10 +731,6 @@ Relations, first match wins (rank, oracle-eligible):
   outside comments and strings and not a `def` or `class` header,
   `Qualified.name(`, or, for a method or class-method owner, `.name(` on
   any receiver;
-  A suggested repair on a method also requires evidence that the test calls
-  the changed owner's method on its class or a bound instance. A same-named
-  call can remain a related row without supplying a runnable repair target
-  (#11058).
 - R2: `import_alias_call` (4, eligible): `from M import name as alias`
   then `alias(`, a module import that reaches the owner module then
   `alias.name(`, or a submodule receiver by full dotted path;
@@ -866,6 +862,12 @@ Relations, first match wins (rank, oracle-eligible):
   the test is unrelated;
 - R7: `same_stem` (3, heuristic), `test_name_similarity` (2, heuristic),
   `fixture_name` (1, heuristic).
+
+For a method or class-method owner, an R1 or R2 relation supplies a suggested
+repair target only when the test calls the changed owner's method on its class
+or on an instance bound to it. A class name that the test module binds again
+(`Stats = Other` after the import) is not such a binding. A same-named call can
+remain a related row without a runnable repair target (#11058).
 
 This order is the existing behavior and is normative. A callable passed
 by name, as in `self.assertRaisesRegex(E, r, f, '')` or

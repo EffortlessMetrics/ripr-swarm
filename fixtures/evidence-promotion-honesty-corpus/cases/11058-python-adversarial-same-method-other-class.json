@@ -1,0 +1,30 @@
+{
+  "id": "python_adversarial_same_method_other_class_names_no_repair_target",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_adversarial_same_method_other_class",
+  "vector": "same_named_method_on_another_class_is_not_an_owner_receiver",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_emit_repair_packet"
+    },
+    {
+      "type": "must_not_have_verify_command"
+    }
+  ]
+}
