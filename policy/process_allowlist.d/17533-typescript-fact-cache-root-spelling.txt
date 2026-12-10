@@ -1,0 +1,2 @@
+crates/ripr/tests/typescript_fact_cache_root_spelling.rs|Command::new|1|cli-tests|#17533: runs the built ripr binary (ripr check --verbose --diff) twice over an isolated temp TypeScript package with one RIPR_CACHE_DIR to read per-file fact reuse across root spellings. No shell, network, or user-repository mutation.
+crates/ripr/tests/typescript_fact_cache_root_spelling.rs|use std::process::Command|1|cli-tests|#17533: imports Command to run the built ripr binary in the root-spelling cache test.

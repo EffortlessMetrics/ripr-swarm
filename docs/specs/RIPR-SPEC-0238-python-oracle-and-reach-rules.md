@@ -1155,7 +1155,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
-   `v = Cls(...)` then `v.m(`; an exact-value operand may also name a
+   `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
+   construction of the class in the test, such as `expected = Cls(...)`,
+   leaves that binding intact, #17495; an exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
