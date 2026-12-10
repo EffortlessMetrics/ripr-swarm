@@ -1,0 +1,51 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/enum_cast_clamp_separating_variant_exposed/input
+
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+INFO ./src/lib.rs:35
+  id: probe:src_lib.rs:return_value:275074d2
+
+Changed
+  before: Level::from_usize(*self as usize)
+  after:  Level::from_usize((*self as usize).min(4))
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::impl LevelFilter::to_level
+  gap id (for scripts): gap:rust:src/lib.rs:impl LevelFilter::to_level:return_value:return_value:level_from_usize*self_as_usize_.min_4
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach to_level: filters_map_to_their_levels
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: Level::from_usize((*self as usize).min(4))
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: Level::from_usize((*self as usize).min(4)) (line 35)
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Error), LevelFilter::Error.to_level());
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(None, LevelFilter::Off.to_level());
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Debug), LevelFilter::Trace.to_level());
+  - source enum variant value Level::Error at line 5
+  - source enum variant value LevelFilter::Error at line 5
+  - source enum variant value LevelFilter::Off at line 6
+  - source enum variant value Level::Debug at line 7
+  - source enum variant value LevelFilter::Trace at line 7
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/enum_cast_clamp_separating_variant_exposed/input --diff <cwd>/fixtures/enum_cast_clamp_separating_variant_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:275074d2
+  ripr context --root <cwd>/fixtures/enum_cast_clamp_separating_variant_exposed/input --diff <cwd>/fixtures/enum_cast_clamp_separating_variant_exposed/diff.patch --mode fast --at probe:src_lib.rs:return_value:275074d2
