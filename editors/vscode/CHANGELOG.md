@@ -21,13 +21,15 @@ shows through its diagnostics and commands, are in the
   ([#4647](https://github.com/EffortlessMetrics/ripr-swarm/issues/4647),
   advances [#2928](https://github.com/EffortlessMetrics/ripr-swarm/issues/2928)).
 
-- A Get Started walkthrough: trust the workspace, open a Rust file, check
+- A Get Started walkthrough: trust the workspace, open a supported source
+  file (Rust, Python, TypeScript or JavaScript; [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161)), check
   that the server started (runs `ripr: Diagnose Setup` and lists the fixes
   for a missing server), read ripr diagnostics and try a ripr code action
   ([#2066](https://github.com/EffortlessMetrics/ripr-swarm/issues/2066), [#13638](https://github.com/EffortlessMetrics/ripr-swarm/issues/13638)).
 - `ripr: Copy Repair Packet at Cursor` copies the repair packet for the
   diagnostic under the cursor ([#2603](https://github.com/EffortlessMetrics/ripr-swarm/issues/2603)).
-- Right-click menu entries for the main ripr actions, and default key
+- A ripr right-click submenu (Copy Repair Packet at Cursor, Show Status,
+  Show Main Analysis Limit; [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161)), and default key
   bindings in a focused editor: `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) shows
   status, `Ctrl+Alt+P` copies the top repair packet and `Ctrl+Alt+Shift+P`
   copies the packet at the cursor ([#2199](https://github.com/EffortlessMetrics/ripr-swarm/issues/2199), [#2603](https://github.com/EffortlessMetrics/ripr-swarm/issues/2603)).
@@ -60,6 +62,11 @@ shows through its diagnostics and commands, are in the
   setup problem still leads. `ripr: Show Main Analysis Limit` opens with a
   plain sentence and what to do, and keeps the raw server fields under
   Details ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- The Command Palette shows nine primary commands (such as Show Status,
+  Diagnose Setup, Start or Continue Repair and Copy Repair Packet at Cursor).
+  About 20 copy and specialised commands, including the First PR, Copy Top
+  and repair-attempt commands, are hidden from it but stay registered, so
+  their key bindings, code actions and menus still work [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161).
 
 ### Fixed
 

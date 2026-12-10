@@ -94,3 +94,43 @@ fn relation_reason_maps_proximity_to_context_only() {
         );
     }
 }
+
+#[test]
+fn every_relation_has_its_own_stable_wire_word() {
+    let expected = [
+        (CandidateRelation::DirectOwnerCall, "direct_owner_call"),
+        (
+            CandidateRelation::EstablishedOneHopHelperChain,
+            "established_one_hop_helper_chain",
+        ),
+        (
+            CandidateRelation::EstablishedEntrypointRelation,
+            "established_entrypoint_relation",
+        ),
+        (
+            CandidateRelation::EstablishedFixtureOrGoldenOwner,
+            "established_fixture_or_golden_owner",
+        ),
+        (
+            CandidateRelation::ExistingRequirementEvidenceEdge,
+            "existing_requirement_evidence_edge",
+        ),
+        (
+            CandidateRelation::ConfiguredStaticCheckerRule,
+            "configured_static_checker_rule",
+        ),
+        (CandidateRelation::FileProximityOnly, "file_proximity_only"),
+        (
+            CandidateRelation::TokenCoincidenceOnly,
+            "token_coincidence_only",
+        ),
+        (
+            CandidateRelation::OpaqueHelperOrMacro,
+            "opaque_helper_or_macro",
+        ),
+        (CandidateRelation::Unknown, "unknown"),
+    ];
+    for (relation, word) in expected {
+        assert_eq!(relation.as_str(), word, "{relation:?}");
+    }
+}
