@@ -647,8 +647,9 @@ hand-written test step of `ripr check` says the same. The parameter is matched
 by spelling (`Formatter`, `fmt::Formatter`, or the path through `std`, `core`
 or `alloc`), so a file's own type of that name is refused too and an aliased
 import is not. A trait impl's `fmt` method is left as it was: a `std::fmt`
-trait keeps its formatted-string stub (#15802) and another trait's `fmt` keeps
-its direct-call stub, which is a remaining limit.
+trait's `fmt` that the formatted-string rule recognises keeps that stub
+(#15802), and any other trait impl method named `fmt` keeps its direct-call
+stub, which is a remaining limit.
 
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
