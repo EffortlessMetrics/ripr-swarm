@@ -31,7 +31,7 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
         ),
         (
             "[severity.findings]\nexposed = \"WARNING\"\n",
-            "severity.findings.exposed `WARNING` is not supported; expected info, warning, or note (did you mean `warning`?)",
+            "severity.findings.exposed `WARNING` is not supported; expected info, warning, note, or off (did you mean `warning`?)",
         ),
         (
             "[lsp]\ndiagnostic_profile = \"Full\"\n",

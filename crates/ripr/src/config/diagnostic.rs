@@ -155,7 +155,7 @@ impl ConfigDiagnostic {
             {
                 vec!["strong", "medium", "weak", "smoke", "none", "unknown"]
             }
-            "severity.findings.exposed" => vec!["off", "info", "warning", "note"],
+            // Top-level and `overrides[N].` paths: only `exposed` admits `off` (#17602).
             path if path.ends_with("severity.findings.exposed") => {
                 vec!["off", "info", "warning", "note"]
             }
