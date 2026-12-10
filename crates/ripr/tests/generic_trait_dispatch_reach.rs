@@ -588,14 +588,18 @@ fn cfg_gated_impl_macro_call_is_not_followed() -> Result<(), String> {
         .map(|(_, rest)| rest)
         .ok_or("setup: the u128 Unsigned impl is unterminated")?;
     let live_base = format!("{ENTRY}{SOURCE_IMPLS}{before_wide}{after_wide}");
-    let macro_def = r#"
+    // `__PRE__`/`__POST__` wrap the transcribed impl: a guard can sit inside
+    // the transcriber as well as on the call.
+    let macro_template = r#"
 macro_rules! impl_unsigned {
     ($t:ident) => {
+        __PRE__
         impl Unsigned for $t {
             fn fmt(self, buf: &mut [u8; 40]) -> usize {
                 dead_helper(buf)
             }
         }
+        __POST__
     };
 }
 
@@ -605,25 +609,50 @@ fn dead_helper(buf: &mut [u8; 40]) -> usize {
 }
 "#;
     let mut failures = Vec::new();
-    for (shape, call, reached) in [
+    const CALL: &str = "impl_unsigned!(u128);\n";
+    for (shape, (pre, post), call, reached) in [
         (
             "cfg injected by cfg_attr",
+            ("", ""),
             "#[cfg_attr(all(), cfg(any()))]\nimpl_unsigned!(u128);\n",
             false,
         ),
         (
             "cfg on the call",
+            ("", ""),
             "#[cfg(any())]\nimpl_unsigned!(u128);\n",
             false,
         ),
         (
+            "cfg with a comment before its parenthesis",
+            ("", ""),
+            "#[cfg /* gate */ (any())]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
+        (
             "cfg on a module holding the call",
+            ("", ""),
             "#[cfg(any())]\nmod gated {\n    use super::*;\n    impl_unsigned!(u128);\n}\n",
             false,
         ),
-        ("unguarded call", "impl_unsigned!(u128);\n", true),
+        (
+            "cfg_attr on the transcribed impl",
+            ("#[cfg_attr(all(), cfg(any()))]", ""),
+            CALL,
+            false,
+        ),
+        (
+            "transcribed impl in a cfg module",
+            ("#[cfg(any())] mod generated { use super::*;", "}"),
+            CALL,
+            false,
+        ),
+        ("unguarded call", ("", ""), CALL, true),
     ] {
         let base = if reached { &live_base } else { &gated_base };
+        let macro_def = macro_template
+            .replace("__PRE__", pre)
+            .replace("__POST__", post);
         let lib = format!("{base}{macro_def}{call}");
         let fixture = Fixture::create(&lib, "0u128")?;
         let finding = fixture.finding(&lib, OLD_DEAD_LINE, NEW_DEAD_LINE)?;

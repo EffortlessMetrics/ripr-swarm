@@ -356,13 +356,9 @@ impl Model {
         else {
             return;
         };
-        let usable = !gated
-            && !has_cfg(
-                item.attrs()
-                    .map(|attr| attr.syntax().text().to_string())
-                    .collect::<Vec<_>>()
-                    .iter(),
-            );
+        // The transcribed impl, a module it sits in and each method carry
+        // their own gates: read them the same way as the call's.
+        let usable = !gated && !item_is_cfg_gated(item.syntax());
         for function in items.assoc_items().filter_map(|assoc| match assoc {
             ast::AssocItem::Fn(function) => Some(function),
             _ => None,
@@ -377,14 +373,7 @@ impl Model {
                 text: function.syntax().text().to_string(),
                 indexed: None,
                 file: path.to_path_buf(),
-                usable: usable
-                    && !has_cfg(
-                        function
-                            .attrs()
-                            .map(|attr| attr.syntax().text().to_string())
-                            .collect::<Vec<_>>()
-                            .iter(),
-                    ),
+                usable: usable && !item_is_cfg_gated(function.syntax()),
             });
         }
     }
@@ -1035,8 +1024,16 @@ fn item_is_cfg_gated(node: &SyntaxNode) -> bool {
     node.ancestors()
         .filter_map(ast::AnyHasAttrs::cast)
         .flat_map(|item| item.attrs().collect::<Vec<_>>())
-        .map(|attr| attr.syntax().text().to_string())
-        .map(|attr| attr.split_whitespace().collect::<String>())
+        // Tokens without trivia: a comment between `cfg` and `(` changes
+        // nothing.
+        .map(|attr| {
+            attr.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect::<String>()
+        })
         .any(|attr| {
             has_cfg(std::iter::once(&attr))
                 || ["#[cfg_attr(", "#![cfg_attr("].iter().any(|prefix| {
