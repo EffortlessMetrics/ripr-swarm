@@ -809,17 +809,40 @@ jobs:
         run: |
           (
           set -u
-          runs=$(for status in queued in_progress; do
-            gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100" \
-              --jq '.workflow_runs[] | [.id, .head_branch, .head_sha, .created_at] | @tsv' || exit 1
-          done) || { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
-          refs=$(gh api --paginate "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/?per_page=100" \
-            --jq 'if type == "array" then .[] | [.ref, .object.sha] | @tsv else error("not a ref collection") end') ||
-            { echo "::notice::queue refs unavailable; cancelling nothing"; exit 0; }
-          # The collection must show this run's own live ref; an empty, stale or
-          # partial read must never make every other composition look gone.
-          own=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="$OWN_REF" -v sha="$OWN_SHA" '$1 == ref && $2 == sha' | wc -l)
-          [ "$own" -eq 1 ] || { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
+          # Every page of both run lists; a failed or unparseable page cancels nothing.
+          runs=""
+          for status in queued in_progress; do
+            page=1
+            while :; do
+              batch=$(gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100&page=$page" \
+                --jq '(.workflow_runs | length), (.workflow_runs[] | [.id, .head_branch, .head_sha, .created_at] | @tsv)') ||
+                { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
+              count=$(printf '%s\n' "$batch" | head -n 1)
+              [[ "$count" =~ ^[0-9]+$ ]] || { echo "::notice::run list unreadable; cancelling nothing"; exit 0; }
+              runs+=$(printf '%s\n' "$batch" | tail -n +2)$'\n'
+              [ "$count" -eq 100 ] || break
+              page=$((page + 1))
+              [ "$page" -le 10 ] || { echo "::notice::run list too long; cancelling nothing"; exit 0; }
+            done
+          done
+          # One exact-ref read per judged run: its commit, `absent` only on a
+          # confirmed 404, and indeterminate (status 1) for anything else, so a
+          # failed, partial or malformed answer never reads as staleness.
+          exact_ref() {
+            local out
+            if out=$(gh api "repos/$REPO/git/ref/heads/$1" --jq '.object.sha' 2>&1); then
+              [[ "$out" =~ ^[0-9a-f]{40}$ ]] || return 1
+              printf '%s\n' "$out"
+            elif [[ "$out" == *"(HTTP 404)"* ]]; then
+              printf 'absent\n'
+            else
+              return 1
+            fi
+          }
+          # This run's own live ref must read back exactly before any 404 is
+          # believed for another run.
+          own=$(exact_ref "${OWN_REF#refs/heads/}") && [ "$own" = "$OWN_SHA" ] ||
+            { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
           cancelled=0
           now=$(date -u +%s)
           while IFS=$'\t' read -r id branch sha created; do
@@ -830,10 +853,8 @@ jobs:
             [ $((now - started)) -ge 120 ] || continue
             [[ "$branch" =~ ^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]] || continue
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
-            matches=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="refs/heads/$branch" '$1 == ref' | wc -l)
-            current=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="refs/heads/$branch" -v sha="$sha" '$1 == ref && $2 == sha' | wc -l)
-            [ "$matches" -le 1 ] || continue
-            [ "$current" -eq 0 ] || continue
+            state=$(exact_ref "$branch") || continue
+            [ "$state" != "$sha" ] || continue
             if gh run cancel "$id" --repo "$REPO" >/dev/null 2>&1; then
               cancelled=$((cancelled + 1))
               echo "cancelled superseded queue run $id ($branch at $sha)"

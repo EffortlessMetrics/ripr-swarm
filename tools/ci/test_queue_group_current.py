@@ -515,31 +515,61 @@ class SupersededSweep(unittest.TestCase):
     OWN_REF = "refs/heads/gh-readonly-queue/main/pr-9-" + "b" * 40
     OWN_SHA = "9" * 40
 
-    def sweep(self, runs, refs, refs_fail=False, runs_fail=False, cancel_fail=(), own=True):
+    def sweep(self, runs, refs, refs_fail=(), runs_fail=(), cancel_fail=(), own=True):
+        """Fixture gh: paged run lists and exact single-ref reads, as the step calls them.
+
+        refs rows are (ref, sha); a sha of None answers a row without `object.sha`.
+        refs_fail names branches whose exact read fails with a non-404 error, and
+        runs_fail names (status, page) pairs whose run-list read fails."""
         refs = [*refs, (self.OWN_REF, self.OWN_SHA)] if own else refs
         root = Path(tempfile.mkdtemp(prefix="sweep-", dir=SUITE))
         (root / "bin").mkdir()
         old = "2026-12-08T10:00:00Z"
-        (root / "runs.tsv").write_text("".join(
-            "\t".join(map(str, row if len(row) == 4 else (*row, old))) + "\n" for row in runs))
-        (root / "refs.tsv").write_text("".join("\t".join(row) + "\n" for row in refs))
+        rows = ["\t".join(map(str, row if len(row) == 4 else (*row, old))) for row in runs]
+        (root / "runs.json").write_text(json.dumps(rows))
+        (root / "refs.json").write_text(json.dumps(
+            {ref.removeprefix("refs/heads/"): sha for ref, sha in refs}))
+        (root / "spec.json").write_text(json.dumps({
+            "refs_fail": list(refs_fail), "runs_fail": [list(x) for x in runs_fail],
+            "cancel_fail": [str(x) for x in cancel_fail]}))
+        (root / "gh.py").write_text(r"""
+import json, re, sys
+from pathlib import Path
+root = Path(sys.argv[1]); args = sys.argv[2:]
+spec = json.loads((root / "spec.json").read_text())
+if args[:2] == ["run", "cancel"]:
+    if args[2] in spec["cancel_fail"]:
+        sys.exit(1)
+    with open(root / "cancelled", "a") as out:
+        out.write(args[2] + "\n")
+    sys.exit(0)
+path = args[1]
+m = re.search(r"/runs\?.*status=(queued|in_progress).*&page=([0-9]+)$", path)
+if m:
+    status, page = m.group(1), int(m.group(2))
+    if [status, page] in spec["runs_fail"]:
+        print("gh: Server Error (HTTP 502)", file=sys.stderr); sys.exit(1)
+    rows = json.loads((root / "runs.json").read_text()) if status == "in_progress" else []
+    chunk = rows[(page - 1) * 100:page * 100]
+    print(len(chunk)); print("\n".join(chunk)); sys.exit(0)
+m = re.fullmatch(r"repos/[^/]+/[^/]+/git/ref/heads/(.+)", path)
+if m:
+    branch = m.group(1)
+    if branch in spec["refs_fail"]:
+        print("gh: Server Error (HTTP 502)", file=sys.stderr); sys.exit(1)
+    refs = json.loads((root / "refs.json").read_text())
+    if branch not in refs:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+    print("null" if refs[branch] is None else refs[branch]); sys.exit(0)
+sys.exit(9)
+""")
         stub = root / "bin" / "gh"
-        stub.write_text(
-            "#!/usr/bin/env bash\n"
-            f"root={root}\n"
-            'if [ "$1" = run ] && [ "$2" = cancel ]; then\n'
-            f'  case " {' '.join(map(str, cancel_fail))} " in *" $3 "*) exit 1;; esac\n'
-            '  echo "$3" >> "$root/cancelled"; exit 0\nfi\n'
-            'case "$*" in\n'
-            f'  *"/runs?"*status=queued*) {"exit 1" if runs_fail else "exit 0"};;\n'
-            '  *"/runs?"*status=in_progress*) cat "$root/runs.tsv";;\n'
-            f'  *matching-refs*) {'head -30 "$root/refs.tsv"; exit 1' if refs_fail else 'case "$*" in *--paginate*) cat "$root/refs.tsv";; *) head -30 "$root/refs.tsv";; esac'};;\n'
-            "  *) exit 9;;\nesac\n")
+        stub.write_text(f'#!/usr/bin/env bash\nexec python3 -I "{root}/gh.py" "{root}" "$@"\n')
         stub.chmod(0o755)
         env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
                    RUN_ID=str(self.OWN), REPO=REPOSITORY, OWN_REF=self.OWN_REF, OWN_SHA=self.OWN_SHA)
         result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
         return result, sorted(map(int, cancelled))
 
@@ -576,9 +606,11 @@ class SupersededSweep(unittest.TestCase):
         result, cancelled = self.sweep([(101, short, "1" * 40)], refs)
         self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
-    def test_unreadable_refs_or_runs_cancel_nothing_and_succeed(self):
+    def test_unreadable_runs_or_refs_cancel_nothing_and_succeed(self):
         runs = [(102, self.branch(2), "2" * 40)]
-        for kwargs in ({"refs_fail": True}, {"runs_fail": True}):
+        for kwargs in ({"runs_fail": [("queued", 1)]}, {"runs_fail": [("in_progress", 1)]},
+                       {"refs_fail": [self.branch(2)]},
+                       {"refs_fail": [self.OWN_REF.removeprefix("refs/heads/")]}):
             with self.subTest(**kwargs):
                 result, cancelled = self.sweep(runs, [], **kwargs)
                 self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
@@ -591,22 +623,28 @@ class SupersededSweep(unittest.TestCase):
         result, cancelled = self.sweep(runs, moved, own=False)
         self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
-    def test_refs_are_read_completely_or_not_at_all(self):
-        refs = [(f"refs/heads/gh-readonly-queue/main/pr-{n}-" + "c" * 40, "1" * 40) for n in range(10, 45)]
-        runs = [(101, "gh-readonly-queue/main/pr-44-" + "c" * 40, "1" * 40), (102, self.branch(2), "2" * 40)]
-        # The live peer sits past any default page; only the absent run goes.
-        result, cancelled = self.sweep(runs, refs)
+    def test_only_a_confirmed_404_or_moved_exact_ref_is_staleness(self):
+        live, gone, broken, malformed = (self.branch(n) for n in (1, 2, 3, 4))
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, broken, "3" * 40),
+                (104, malformed, "4" * 40)]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + malformed, None)]
+        # A failed read and a row without object.sha are indeterminate, not absent.
+        result, cancelled = self.sweep(runs, refs, refs_fail=[broken])
         self.assertEqual((0, [102]), (result.returncode, cancelled), result.stderr)
-        # A read that fails after emitting part of the collection cancels nothing.
-        result, cancelled = self.sweep(runs, refs, refs_fail=True)
-        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
         script = sweep_script()
-        self.assertIn('gh api --paginate "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/?per_page=100"', script)
+        self.assertNotIn("matching-refs", script)
+        self.assertIn('gh api "repos/$REPO/git/ref/heads/$1" --jq \'.object.sha\'', script)
 
-    def test_ambiguous_duplicate_ref_cancels_nothing(self):
-        gone = self.branch(2)
-        refs = [("refs/heads/" + gone, "5" * 40), ("refs/heads/" + gone, "6" * 40)]
-        result, cancelled = self.sweep([(102, gone, "2" * 40)], refs)
+    def test_every_page_of_the_run_lists_is_judged_or_none_is(self):
+        live = [(1000 + n, self.branch(1000 + n), "1" * 40) for n in range(140)]
+        refs = [("refs/heads/" + branch, sha) for _, branch, sha in live]
+        runs = [*live, (2000, self.branch(2000), "2" * 40)]
+        # The stale run sits on the second page of in-progress runs.
+        result, cancelled = self.sweep(runs, refs)
+        self.assertEqual((0, [2000]), (result.returncode, cancelled), result.stderr)
+        # A failed second page cancels nothing, even what the first page showed stale.
+        stale_first = [(2001, self.branch(2001), "2" * 40), *runs]
+        result, cancelled = self.sweep(stale_first, refs, runs_fail=[("in_progress", 2)])
         self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
     def test_non_queue_or_malformed_rows_are_ignored(self):

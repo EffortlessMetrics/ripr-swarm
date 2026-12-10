@@ -143,14 +143,15 @@ proof. Work already running and diagnostic artifact retention are unchanged.
 
 Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
 checks out nothing and feeds no Result. It lists the other queued and
-in-progress `merge_group` runs of this workflow and cancels each one whose exact
-native queue ref is now absent or names a different commit, the same
-`superseded` fact the guard proves. It never cancels its own run or a run
-younger than two minutes, whose ref may still be propagating, and an
-unreadable run list or ref collection, a duplicated exact ref or a refused
-cancel cancels nothing and still succeeds, and so does a ref collection that
-does not show the run's own live ref. The ref collection is read with every
-page (`--paginate`); a read that fails partway cancels nothing. A queue edit rebuilds every later
+in-progress `merge_group` runs of this workflow, every page of both lists, and
+cancels each one whose exact native queue ref now reads back absent (a confirmed
+404 on that single ref) or names a different commit, the same `superseded` fact
+the guard proves. It never cancels its own run or a run younger than two
+minutes, whose ref may still be propagating. Staleness needs positive evidence:
+a failed or unparseable run-list page cancels nothing, an exact-ref read that
+fails any other way or answers without a commit leaves that run alone, a refused
+cancel is skipped, and nothing is cancelled unless the run's own live ref first
+reads back exactly. Each case still succeeds. A queue edit rebuilds every later
 composition under new refs, so this stops the old compositions' three hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
