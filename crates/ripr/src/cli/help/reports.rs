@@ -12,7 +12,11 @@ Usage:
   ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Index options:
-  --root PATH           Workspace root label. Defaults to current directory.
+  --root PATH           Workspace root: names the workspace whose artifacts are indexed and the
+                        base of the default artifact directories and of the default and relative
+                        --out / --out-md paths. Defaults to the current directory, then walks up to
+                        the enclosing workspace or package, or the git top level; `--root .` pins
+                        this directory. A typed *-dir flag is read as typed from the current directory.
   --reports-dir PATH    Directory containing report artifacts. Defaults to target/ripr/reports.
   --review-dir PATH     Directory containing PR guidance artifacts. Defaults to target/ripr/review.
   --receipts-dir PATH   Directory containing receipt artifacts. Defaults to target/ripr/receipts.
@@ -40,7 +44,10 @@ Gap ledger options:
   --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
   --repo-exposure PATH  Derive repo-scoped Rust GapRecords from seams[].evidence_record.
   --check-output PATH   Derive PR-local presentation/output and Python repair gaps from check JSON.
-  --root PATH           Workspace root label. Defaults to current directory.
+  --root PATH           Workspace root: the base of the default and relative --out / --out-md
+                        paths. Defaults to the current directory, then walks up to the enclosing
+                        workspace or package, or the git top level; `--root .` pins this directory.
+                        The source path is read as typed from the current directory.
   --out PATH            JSON output path. Defaults to target/ripr/reports/gap-decision-ledger.json.
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
 
@@ -163,7 +170,11 @@ Usage:
   ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH] [--out-md PATH]
 
 Proof options:
-  --root PATH                 Workspace root label. Defaults to current directory.
+  --root PATH                 Workspace root: shown in the report and the base of the default and
+                              relative --out / --out-md paths. Defaults to the current directory, then
+                              walks up to the enclosing workspace or package, or the git top level;
+                              `--root .` pins this directory. Artifact inputs are read as typed from
+                              the current directory.
   --pr-guidance PATH          Optional PR guidance JSON from `ripr review-comments`.
   --agent-packet PATH         Optional editor/agent handoff JSON from `ripr agent brief`.
   --before PATH               Optional before repo-exposure JSON snapshot.

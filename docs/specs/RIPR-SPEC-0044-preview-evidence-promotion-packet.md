@@ -428,6 +428,13 @@ Preview boundary protection:
 
 ## Test Mapping
 
+`ripr policy preview-promote` resolve the workspace root the way `ripr check` does when `--root` is
+omitted, and write the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_report_commands_anchor_outputs_to_the_resolved_root` (#18181)
+
 Implementation includes:
 
 - Output builder tests for default blocked TypeScript and Python packets.

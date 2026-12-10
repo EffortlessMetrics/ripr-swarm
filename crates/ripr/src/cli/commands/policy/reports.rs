@@ -11,7 +11,12 @@ use super::parse::{
     parse_policy_history_options, parse_policy_operations_options,
     parse_policy_preview_promotion_options, parse_policy_promotion_options,
     parse_policy_readiness_options, parse_policy_suppression_health_options,
-    parse_policy_waiver_aging_options, refuse_policy_readiness_output_naming_input,
+    parse_policy_waiver_aging_options, refuse_policy_history_output_naming_input,
+    refuse_policy_operations_output_naming_input,
+    refuse_policy_preview_promotion_output_naming_input,
+    refuse_policy_promotion_output_naming_input, refuse_policy_readiness_output_naming_input,
+    refuse_policy_suppression_health_output_naming_input,
+    refuse_policy_waiver_aging_output_naming_input,
 };
 
 fn write_policy_report_files(
@@ -25,6 +30,14 @@ fn write_policy_report_files(
     println!("Wrote {}", output::path::human_path(out));
     println!("Wrote {}", output::path::human_path(out_md));
     Ok(())
+}
+
+/// Resolve the workspace root the way `ripr check` does (a typed `--root` is
+/// kept) for a policy report command (#18181).
+fn resolve_policy_root(root: &str, root_explicit: bool) -> Result<PathBuf, String> {
+    let mut resolved_root = PathBuf::from(root);
+    crate::cli::commands::resolve_implicit_command_root(&mut resolved_root, root_explicit)?;
+    Ok(resolved_root)
 }
 
 pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
@@ -142,7 +155,14 @@ pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn policy_operations(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_operations_options(args)?;
+    let mut options = parse_policy_operations_options(args)?;
+    // #18181: `--root` anchors the default and relative report paths; supplied
+    // input paths are read as typed from the current directory.
+    let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_policy_operations_output_naming_input(&options)?;
     ensure_command_root(Path::new(&options.root), "policy operations")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_operations::PolicyOperationsInput {
@@ -232,7 +252,18 @@ pub(crate) fn policy_operations(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_history_options(args)?;
+    let mut options = parse_policy_history_options(args)?;
+    // #18181: the appended JSONL is a file ripr writes, so it is anchored with
+    // the reports; `--current` and `--history` are read as typed.
+    let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    options.out_jsonl = options
+        .out_jsonl
+        .as_ref()
+        .map(|path| output::path::anchor_under_root(&resolved_root, path));
+    refuse_policy_history_output_naming_input(&options)?;
     ensure_command_root(Path::new(&options.root), "policy history")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_history::PolicyHistoryInput {
@@ -280,7 +311,13 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn policy_promotion(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_promotion_options(args)?;
+    let mut options = parse_policy_promotion_options(args)?;
+    // #18181: anchor the default and relative report paths to the root.
+    let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_policy_promotion_output_naming_input(&options)?;
     ensure_command_root(Path::new(&options.root), "policy promote")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_promotion::PolicyPromotionInput {
@@ -319,7 +356,13 @@ pub(crate) fn policy_promotion(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn policy_preview_promotion(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_preview_promotion_options(args)?;
+    let mut options = parse_policy_preview_promotion_options(args)?;
+    // #18181: anchor the default and relative report paths to the root.
+    let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_policy_preview_promotion_output_naming_input(&options)?;
     ensure_command_root(Path::new(&options.root), "policy preview-promote")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_preview_promotion::PreviewPromotionInput {
@@ -353,7 +396,13 @@ pub(crate) fn policy_preview_promotion(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn policy_waiver_aging(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_waiver_aging_options(args)?;
+    let mut options = parse_policy_waiver_aging_options(args)?;
+    // #18181: anchor the default and relative report paths to the root.
+    let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_policy_waiver_aging_output_naming_input(&options)?;
     ensure_command_root(Path::new(&options.root), "policy waiver-aging")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::waiver_aging::WaiverAgingInput {
@@ -389,7 +438,13 @@ pub(crate) fn policy_waiver_aging(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn policy_suppression_health(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_suppression_health_options(args)?;
+    let mut options = parse_policy_suppression_health_options(args)?;
+    // #18181: the manifest is already read under the root; the default and
+    // relative report paths now land there too.
+    crate::cli::commands::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    refuse_policy_suppression_health_output_naming_input(&options)?;
     // A root that does not exist has no manifest to read, which would otherwise
     // report `no_suppressions` (clean) and write reports into the cwd.
     match std::fs::metadata(&options.root) {

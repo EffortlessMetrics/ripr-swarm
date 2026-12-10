@@ -301,25 +301,9 @@ pub(crate) fn parse_policy_operations_options(
     let policy_readiness = policy_readiness
         .ok_or_else(|| crate::cli::usage_refusal::missing_required("--policy-readiness", "policy operations requires --policy-readiness <path>; add `--policy-readiness <path>` to the command"))?;
 
-    super::super::refuse_output_naming_input(
-        "policy operations",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--policy-readiness", Some(&policy_readiness)),
-            ("--waiver-aging", waiver_aging.as_deref()),
-            ("--suppression-health", suppression_health.as_deref()),
-            ("--baseline-delta", baseline_delta.as_deref()),
-            ("--gate-decision", gate_decision.as_deref()),
-            (
-                "--recommendation-calibration",
-                recommendation_calibration.as_deref(),
-            ),
-            ("--mutation-calibration", mutation_calibration.as_deref()),
-            ("--preview-boundary", preview_boundary.as_deref()),
-        ],
-    )?;
     Ok(PolicyOperationsOptions {
         root,
+        root_explicit,
         policy_readiness: Some(policy_readiness),
         waiver_aging,
         suppression_health,
@@ -331,6 +315,37 @@ pub(crate) fn parse_policy_operations_options(
         out,
         out_md,
     })
+}
+
+/// Refuse a `policy operations` report destination that would replace a
+/// supplied input (#18181). Runs after `--out` / `--out-md` are anchored to the
+/// resolved root, so it compares the paths the command will open and write.
+pub(crate) fn refuse_policy_operations_output_naming_input(
+    options: &PolicyOperationsOptions,
+) -> Result<(), String> {
+    super::super::refuse_output_naming_input(
+        "policy operations",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--policy-readiness", options.policy_readiness.as_deref()),
+            ("--waiver-aging", options.waiver_aging.as_deref()),
+            (
+                "--suppression-health",
+                options.suppression_health.as_deref(),
+            ),
+            ("--baseline-delta", options.baseline_delta.as_deref()),
+            ("--gate-decision", options.gate_decision.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+            (
+                "--mutation-calibration",
+                options.mutation_calibration.as_deref(),
+            ),
+            ("--preview-boundary", options.preview_boundary.as_deref()),
+        ],
+    )
 }
 
 pub(crate) fn parse_policy_history_options(
@@ -408,28 +423,9 @@ pub(crate) fn parse_policy_history_options(
             "policy history requires --current <path>; add `--current <path>` to the command",
         )
     })?;
-    if let Some(jsonl) = out_jsonl.as_ref()
-        && [&out, &out_md, &current].into_iter().any(|path| {
-            crate::output::path::same_output_leaf(jsonl, path)
-                || crate::output::path::output_replaces_input(jsonl, path)
-        })
-    {
-        return Err(
-            "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
-                .to_string(),
-        );
-    }
-
-    super::super::refuse_output_naming_input(
-        "policy history",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--current", Some(&current)),
-            ("--history", history.as_deref()),
-        ],
-    )?;
     Ok(PolicyHistoryOptions {
         root,
+        root_explicit,
         current,
         history,
         commit,
@@ -438,6 +434,35 @@ pub(crate) fn parse_policy_history_options(
         out_md,
         out_jsonl,
     })
+}
+
+/// Refuse a `policy history` destination that would replace a supplied input
+/// or collide with the appended JSONL (#18181). Runs after the outputs are
+/// anchored to the resolved root.
+pub(crate) fn refuse_policy_history_output_naming_input(
+    options: &PolicyHistoryOptions,
+) -> Result<(), String> {
+    if let Some(jsonl) = options.out_jsonl.as_ref()
+        && [&options.out, &options.out_md, &options.current]
+            .into_iter()
+            .any(|path| {
+                crate::output::path::same_output_leaf(jsonl, path)
+                    || crate::output::path::output_replaces_input(jsonl, path)
+            })
+    {
+        return Err(
+            "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
+                .to_string(),
+        );
+    }
+    super::super::refuse_output_naming_input(
+        "policy history",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--current", Some(&options.current)),
+            ("--history", options.history.as_deref()),
+        ],
+    )
 }
 
 pub(crate) fn parse_policy_promotion_options(
@@ -531,22 +556,30 @@ pub(crate) fn parse_policy_promotion_options(
         ))
     });
 
-    super::super::refuse_output_naming_input(
-        "policy promote",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--operations", Some(&operations)),
-            ("--history", history.as_deref()),
-        ],
-    )?;
     Ok(PolicyPromotionOptions {
         root,
+        root_explicit,
         target_mode,
         operations,
         history,
         out,
         out_md,
     })
+}
+
+/// Refuse a `policy promote` destination that would replace a supplied input
+/// (#18181), after the outputs are anchored to the resolved root.
+pub(crate) fn refuse_policy_promotion_output_naming_input(
+    options: &PolicyPromotionOptions,
+) -> Result<(), String> {
+    super::super::refuse_output_naming_input(
+        "policy promote",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--operations", Some(&options.operations)),
+            ("--history", options.history.as_deref()),
+        ],
+    )
 }
 
 pub(crate) fn parse_policy_preview_promotion_options(
@@ -664,19 +697,27 @@ pub(crate) fn parse_policy_preview_promotion_options(
         )
     });
 
-    super::super::refuse_output_naming_input(
-        "policy preview-promote",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[("--evidence", evidence.as_deref())],
-    )?;
     Ok(PolicyPreviewPromotionOptions {
         root,
+        root_explicit,
         language,
         candidate_class,
         evidence,
         out,
         out_md,
     })
+}
+
+/// Refuse a `policy preview-promote` destination that would replace the
+/// supplied evidence (#18181), after the outputs are anchored to the root.
+pub(crate) fn refuse_policy_preview_promotion_output_naming_input(
+    options: &PolicyPreviewPromotionOptions,
+) -> Result<(), String> {
+    super::super::refuse_output_naming_input(
+        "policy preview-promote",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[("--evidence", options.evidence.as_deref())],
+    )
 }
 
 pub(crate) fn parse_policy_waiver_aging_options(
@@ -735,21 +776,29 @@ pub(crate) fn parse_policy_waiver_aging_options(
         i += 1;
     }
 
-    super::super::refuse_output_naming_input(
-        "policy waiver-aging",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--ledger", ledger.as_deref()),
-            ("--history", history.as_deref()),
-        ],
-    )?;
     Ok(PolicyWaiverAgingOptions {
         root,
+        root_explicit,
         ledger,
         history,
         out,
         out_md,
     })
+}
+
+/// Refuse a `policy waiver-aging` destination that would replace a supplied
+/// input (#18181), after the outputs are anchored to the resolved root.
+pub(crate) fn refuse_policy_waiver_aging_output_naming_input(
+    options: &PolicyWaiverAgingOptions,
+) -> Result<(), String> {
+    super::super::refuse_output_naming_input(
+        "policy waiver-aging",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--ledger", options.ledger.as_deref()),
+            ("--history", options.history.as_deref()),
+        ],
+    )
 }
 
 pub(crate) fn parse_policy_suppression_health_options(
@@ -793,22 +842,31 @@ pub(crate) fn parse_policy_suppression_health_options(
         i += 1;
     }
 
-    // The manifest is read relative to `--root`, so compare where it is read.
-    let manifest_read = if manifest.is_absolute() {
-        manifest.clone()
-    } else {
-        root.join(&manifest)
-    };
-    super::super::refuse_output_naming_input(
-        "policy suppression-health",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[("--manifest", Some(&manifest_read))],
-    )?;
     Ok(PolicySuppressionHealthOptions {
         root,
+        root_explicit,
         manifest,
         manifest_explicit,
         out,
         out_md,
     })
+}
+
+/// Refuse a `policy suppression-health` destination that would replace the
+/// manifest it reads (#18181). Runs after the root is resolved and the outputs
+/// are anchored to it.
+pub(crate) fn refuse_policy_suppression_health_output_naming_input(
+    options: &PolicySuppressionHealthOptions,
+) -> Result<(), String> {
+    // The manifest is read relative to `--root`, so compare where it is read.
+    let manifest_read = if options.manifest.is_absolute() {
+        options.manifest.clone()
+    } else {
+        options.root.join(&options.manifest)
+    };
+    super::super::refuse_output_naming_input(
+        "policy suppression-health",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[("--manifest", Some(&manifest_read))],
+    )
 }

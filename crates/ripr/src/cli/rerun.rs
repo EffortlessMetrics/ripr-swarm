@@ -562,16 +562,20 @@ fn parse_options(args: &[String]) -> Result<RerunOptions, String> {
             gap_ledger,
         },
         (None, Some(_), None) => {
-            let root = crate::agent::loop_commands::shell_arg(
-                &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
-            );
+            let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+            let root = crate::agent::loop_commands::shell_arg(&bound);
+            // #18181: the producer writes a relative `--out` under its `--root`,
+            // while `--gap-ledger` is read as typed from the current directory,
+            // so the retry names the ledger by its root-anchored path.
+            let ledger =
+                crate::agent::loop_commands::shell_arg(&format!("{bound}/gap-ledger.json"));
             return Err(crate::cli::usage_refusal::missing_required(
                 "--gap-ledger",
                 &format!(
                     "rerun --gap requires --gap-ledger <path>.\n\
                  Rust: run `ripr check --root {root} --format repo-exposure-json` and save stdout as repo-exposure.json, then run `ripr reports gap-ledger --root {root} --repo-exposure repo-exposure.json --out gap-ledger.json`.\n\
                  TypeScript: repeat the check that produced the gap with --json, save stdout as check.json, then run `ripr reports gap-ledger --root {root} --check-output check.json --out gap-ledger.json`.\n\
-                 Command forms: Bash. Keep the same root and source scope; the ledger must contain the selected canonical gap ID. Producing a ledger does not translate IDs absent from it; retry with `--gap-ledger gap-ledger.json`."
+                 Command forms: Bash. Keep the same root and source scope; the ledger must contain the selected canonical gap ID. A relative `--out` is written under `--root`. Producing a ledger does not translate IDs absent from it; retry with `--gap-ledger {ledger}`."
                 ),
             ));
         }

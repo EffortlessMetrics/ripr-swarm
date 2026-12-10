@@ -150,6 +150,7 @@ pub(crate) struct PolicyReadinessOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyOperationsOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) policy_readiness: Option<PathBuf>,
     pub(crate) waiver_aging: Option<PathBuf>,
     pub(crate) suppression_health: Option<PathBuf>,
@@ -164,6 +165,7 @@ pub(crate) struct PolicyOperationsOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyHistoryOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) current: PathBuf,
     pub(crate) history: Option<PathBuf>,
     pub(crate) commit: Option<String>,
@@ -175,6 +177,7 @@ pub(crate) struct PolicyHistoryOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyPromotionOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) target_mode: String,
     pub(crate) operations: PathBuf,
     pub(crate) history: Option<PathBuf>,
@@ -184,6 +187,7 @@ pub(crate) struct PolicyPromotionOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyPreviewPromotionOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) language: String,
     pub(crate) candidate_class: String,
     pub(crate) evidence: Option<PathBuf>,
@@ -193,6 +197,7 @@ pub(crate) struct PolicyPreviewPromotionOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyWaiverAgingOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) ledger: Option<PathBuf>,
     pub(crate) history: Option<PathBuf>,
     pub(crate) out: PathBuf,
@@ -201,6 +206,7 @@ pub(crate) struct PolicyWaiverAgingOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicySuppressionHealthOptions {
     pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) manifest: PathBuf,
     pub(crate) manifest_explicit: bool,
     pub(crate) out: PathBuf,
@@ -228,6 +234,7 @@ pub(crate) struct PrEvidenceLedgerOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PrCommentsPlanOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) pr_guidance: Option<PathBuf>,
     pub(crate) existing_comments: Option<PathBuf>,
     pub(crate) mode: output::pr_inline_comment_publish_plan::CommentMode,
@@ -262,19 +269,21 @@ pub(crate) struct PrReviewFrontPanelOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ReportPacketIndexOptions {
     pub(crate) root: String,
-    pub(crate) reports_dir: PathBuf,
-    pub(crate) review_dir: PathBuf,
-    pub(crate) receipts_dir: PathBuf,
-    pub(crate) workflow_dir: PathBuf,
-    pub(crate) agent_dir: PathBuf,
-    pub(crate) pilot_dir: PathBuf,
-    pub(crate) ci_dir: PathBuf,
+    pub(crate) root_explicit: bool,
+    pub(crate) reports_dir: Option<PathBuf>,
+    pub(crate) review_dir: Option<PathBuf>,
+    pub(crate) receipts_dir: Option<PathBuf>,
+    pub(crate) workflow_dir: Option<PathBuf>,
+    pub(crate) agent_dir: Option<PathBuf>,
+    pub(crate) pilot_dir: Option<PathBuf>,
+    pub(crate) ci_dir: Option<PathBuf>,
     pub(crate) out: PathBuf,
     pub(crate) out_md: PathBuf,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct GapDecisionLedgerOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) source: GapDecisionLedgerSource,
     pub(crate) out: PathBuf,
     pub(crate) out_md: PathBuf,
@@ -336,6 +345,7 @@ pub(crate) struct CoverageGripFrontierOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AssistantLoopProofOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) pr_guidance: Option<PathBuf>,
     pub(crate) agent_packet: Option<PathBuf>,
     pub(crate) before: Option<PathBuf>,

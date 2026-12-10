@@ -546,3 +546,300 @@ fn report_root_label_matches_what_check_reports() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// Assert the report at `relative` under the root names the root.
+fn assert_root_field(fixture: &Fixture, relative: &str, root: &str) -> Result<(), String> {
+    let path = fixture.root.join(relative);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let expected = format!("\"root\": {}", serde_json_string(root));
+    if text.contains(&expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{relative} does not carry {expected}: {}",
+            text.lines().take(12).collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
+fn serde_json_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[test]
+fn policy_report_commands_anchor_outputs_to_the_resolved_root() -> Result<(), String> {
+    let fixture = Fixture::new("root-policy-family")?;
+    let root = fixture.root_text()?;
+    let reports = |name: &str| format!("target/ripr/reports/{name}");
+    let reports_abs = |name: &str| format!("{root}/target/ripr/reports/{name}");
+
+    fixture.run_ok(&fixture.foreign, &["policy", "readiness", "--root", root])?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "policy",
+            "operations",
+            "--root",
+            root,
+            "--policy-readiness",
+            &reports_abs("policy-readiness.json"),
+        ],
+    )?;
+    fixture.assert_file(&reports("policy-operations.json"))?;
+    fixture.assert_file(&reports("policy-operations.md"))?;
+    assert_root_field(&fixture, &reports("policy-operations.json"), root)?;
+    fixture.assert_untouched(&fixture.foreign, "policy operations --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "policy",
+            "history",
+            "--root",
+            root,
+            "--current",
+            &reports_abs("policy-operations.json"),
+            "--out-jsonl",
+            "history/policy.jsonl",
+        ],
+    )?;
+    fixture.assert_file(&reports("policy-history.json"))?;
+    fixture.assert_file(&reports("policy-history.md"))?;
+    fixture.assert_file("history/policy.jsonl")?;
+    assert_root_field(&fixture, &reports("policy-history.json"), root)?;
+    fixture.assert_untouched(&fixture.foreign, "policy history --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "policy",
+            "promote",
+            "--root",
+            root,
+            "--to",
+            "visible-only",
+            "--operations",
+            &reports_abs("policy-operations.json"),
+        ],
+    )?;
+    fixture.assert_file(&reports("policy-promotion-visible-only.json"))?;
+    assert_root_field(
+        &fixture,
+        &reports("policy-promotion-visible-only.json"),
+        root,
+    )?;
+    fixture.assert_untouched(&fixture.foreign, "policy promote --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "policy",
+            "preview-promote",
+            "--root",
+            root,
+            "--language",
+            "typescript",
+            "--class",
+            "boundary_gap",
+        ],
+    )?;
+    fixture.assert_file(&reports("preview-promotion-typescript-boundary-gap.json"))?;
+    assert_root_field(
+        &fixture,
+        &reports("preview-promotion-typescript-boundary-gap.json"),
+        root,
+    )?;
+    fixture.assert_untouched(&fixture.foreign, "policy preview-promote --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &["policy", "waiver-aging", "--root", root],
+    )?;
+    fixture.assert_file(&reports("waiver-aging.json"))?;
+    assert_root_field(&fixture, &reports("waiver-aging.json"), root)?;
+    fixture.assert_untouched(&fixture.foreign, "policy waiver-aging --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            root,
+            "--out-md",
+            "md/health.md",
+        ],
+    )?;
+    fixture.assert_file(&reports("suppression-health.json"))?;
+    fixture.assert_file("md/health.md")?;
+    fixture.assert_untouched(&fixture.foreign, "policy suppression-health --root")?;
+
+    // Without `--root`, the walk-up root from a subdirectory is used.
+    std::fs::remove_dir_all(fixture.root.join("target"))
+        .map_err(|error| format!("clear target: {error}"))?;
+    fixture.run_ok(&fixture.subdir, &["policy", "waiver-aging"])?;
+    fixture.assert_file(&reports("waiver-aging.json"))?;
+    fixture.assert_untouched(&fixture.subdir, "policy waiver-aging from a subdirectory")?;
+    Ok(())
+}
+
+#[test]
+fn reports_commands_anchor_outputs_and_default_artifacts_to_the_resolved_root() -> Result<(), String>
+{
+    let fixture = Fixture::new("root-reports-family")?;
+    let root = fixture.root_text()?;
+
+    // An artifact only the root holds: the index must read the root's
+    // default artifact directory, not the invocation directory's.
+    write(
+        &fixture.root.join("target/ripr/reports/start-here.md"),
+        "# Start here\n",
+    )?;
+    fixture.run_ok(&fixture.foreign, &["reports", "index", "--root", root])?;
+    fixture.assert_file("target/ripr/reports/index.json")?;
+    fixture.assert_file("target/ripr/reports/index.md")?;
+    assert_root_field(&fixture, "target/ripr/reports/index.json", root)?;
+    fixture.assert_untouched(&fixture.foreign, "reports index --root")?;
+    let index = std::fs::read_to_string(fixture.root.join("target/ripr/reports/index.json"))
+        .map_err(|error| format!("read index: {error}"))?;
+    assert!(
+        index.contains("\"entries\": 1,") && index.contains("start-here.md"),
+        "the index reads the root's artifacts, not the cwd's: {index}"
+    );
+
+    // A typed directory flag stays as typed (read from the cwd).
+    let elsewhere = fixture.base.join("typed-reports");
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "reports",
+            "index",
+            "--root",
+            root,
+            "--reports-dir",
+            elsewhere
+                .to_str()
+                .ok_or_else(|| "typed dir is not UTF-8".to_string())?,
+            "--out",
+            "idx/typed.json",
+            "--out-md",
+            "idx/typed.md",
+        ],
+    )?;
+    fixture.assert_file("idx/typed.json")?;
+    fixture.assert_untouched(&fixture.foreign, "reports index typed dir and --out")?;
+
+    // gap-ledger: the check JSON is an input read as typed; the ledger lands
+    // under the root.
+    let check_json = fixture.base.join("check.json");
+    let check = fixture.run_ok(&fixture.root, &["check", "--mode", "instant", "--json"])?;
+    write(&check_json, &check)?;
+    let check_path = check_json
+        .to_str()
+        .ok_or_else(|| "check path is not UTF-8".to_string())?;
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "reports",
+            "gap-ledger",
+            "--root",
+            root,
+            "--check-output",
+            check_path,
+        ],
+    )?;
+    fixture.assert_file("target/ripr/reports/gap-decision-ledger.json")?;
+    fixture.assert_file("target/ripr/reports/gap-decision-ledger.md")?;
+    fixture.assert_untouched(&fixture.foreign, "reports gap-ledger --root")?;
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "reports",
+            "gap-ledger",
+            "--root",
+            root,
+            "--check-output",
+            check_path,
+            "--out",
+            "ledger/g.json",
+            "--out-md",
+            "ledger/g.md",
+        ],
+    )?;
+    fixture.assert_file("ledger/g.json")?;
+    fixture.assert_untouched(&fixture.foreign, "reports gap-ledger relative --out")?;
+    Ok(())
+}
+
+#[test]
+fn pr_comments_plan_and_assistant_loop_proof_anchor_outputs_to_the_resolved_root()
+-> Result<(), String> {
+    let fixture = Fixture::new("root-pr-assistant")?;
+    let root = fixture.root_text()?;
+    let guidance = fixture.base.join("guidance.json");
+    write(&guidance, "{}\n")?;
+    let guidance = guidance
+        .to_str()
+        .ok_or_else(|| "guidance path is not UTF-8".to_string())?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "pr-comments",
+            "plan",
+            "--root",
+            root,
+            "--pr-guidance",
+            guidance,
+        ],
+    )?;
+    fixture.assert_file("target/ripr/review/comment-publish-plan.json")?;
+    fixture.assert_file("target/ripr/review/comment-publish-plan.md")?;
+    assert_root_field(
+        &fixture,
+        "target/ripr/review/comment-publish-plan.json",
+        root,
+    )?;
+    fixture.assert_untouched(&fixture.foreign, "pr-comments plan --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "assistant-loop",
+            "proof",
+            "--root",
+            root,
+            "--pr-guidance",
+            guidance,
+        ],
+    )?;
+    fixture.assert_file("target/ripr/reports/test-oracle-assistant-proof.json")?;
+    fixture.assert_file("target/ripr/reports/test-oracle-assistant-proof.md")?;
+    assert_root_field(
+        &fixture,
+        "target/ripr/reports/test-oracle-assistant-proof.json",
+        root,
+    )?;
+    fixture.assert_untouched(&fixture.foreign, "assistant-loop proof --root")?;
+
+    fixture.run_ok(
+        &fixture.foreign,
+        &[
+            "pr-comments",
+            "plan",
+            "--root",
+            root,
+            "--pr-guidance",
+            guidance,
+            "--out",
+            "plans/p.json",
+            "--out-md",
+            "plans/p.md",
+        ],
+    )?;
+    fixture.assert_file("plans/p.json")?;
+    fixture.assert_untouched(&fixture.foreign, "pr-comments plan relative --out")?;
+    Ok(())
+}

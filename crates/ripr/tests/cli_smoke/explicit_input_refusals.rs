@@ -92,10 +92,17 @@ fn suppression_health_refuses_named_missing_manifest_but_not_the_default() -> Re
     let root = fixture("suppression-manifest-refusal")?;
     assert_refusal(
         &root,
-        &["policy", "suppression-health", "--manifest", "nope.toml"],
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            ".",
+            "--manifest",
+            "nope.toml",
+        ],
         &["--manifest nope.toml", "does not exist", "pass --manifest"],
     )?;
-    let output = run(&root, &["policy", "suppression-health"])?;
+    let output = run(&root, &["policy", "suppression-health", "--root", "."])?;
     if output.status.code() != Some(0) {
         return Err(format!(
             "an absent default manifest stays a quiet skip: {:?}\n{}",
@@ -107,7 +114,14 @@ fn suppression_health_refuses_named_missing_manifest_but_not_the_default() -> Re
         .map_err(|error| error.to_string())?;
     assert_refusal(
         &root,
-        &["policy", "suppression-health", "--manifest", "bad.toml"],
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            ".",
+            "--manifest",
+            "bad.toml",
+        ],
         &["could not use --manifest bad.toml", "config_error"],
     )?;
     let absolute = root.join("absent.toml");

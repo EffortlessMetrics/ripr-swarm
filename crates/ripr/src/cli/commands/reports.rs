@@ -65,18 +65,31 @@ pub(in crate::cli) fn reports(args: &[String]) -> Result<(), String> {
 }
 
 fn report_packet_index(args: &[String]) -> Result<(), String> {
-    let options = parse_report_packet_index_options(args)?;
+    let mut options = parse_report_packet_index_options(args)?;
+    // #18181: `--root` names the workspace whose artifacts are indexed and
+    // where the index is written. A typed `--root` is kept; otherwise resolve
+    // it the way `ripr check` does. The default artifact directories are
+    // ripr's own locations under that root; a typed directory flag is read as
+    // typed from the current directory.
+    let mut resolved_root = PathBuf::from(&options.root);
+    super::resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    let artifact_dir = |typed: Option<PathBuf>, default: &str| {
+        typed.unwrap_or_else(|| output::path::anchor_under_root(&resolved_root, Path::new(default)))
+    };
     ensure_command_root(Path::new(&options.root), "reports index")?;
     let input = output::report_packet_index::ReportPacketIndexInput {
         root: options.root,
         generated_at: report_packet_index_generated_at()?,
-        reports_dir: options.reports_dir,
-        review_dir: options.review_dir,
-        receipts_dir: options.receipts_dir,
-        workflow_dir: options.workflow_dir,
-        agent_dir: options.agent_dir,
-        pilot_dir: options.pilot_dir,
-        ci_dir: options.ci_dir,
+        reports_dir: artifact_dir(options.reports_dir, "target/ripr/reports"),
+        review_dir: artifact_dir(options.review_dir, "target/ripr/review"),
+        receipts_dir: artifact_dir(options.receipts_dir, "target/ripr/receipts"),
+        workflow_dir: artifact_dir(options.workflow_dir, "target/ripr/workflow"),
+        agent_dir: artifact_dir(options.agent_dir, "target/ripr/agent"),
+        pilot_dir: artifact_dir(options.pilot_dir, "target/ripr/pilot"),
+        ci_dir: artifact_dir(options.ci_dir, "target/ci"),
     };
     let report = output::report_packet_index::build_report_packet_index_report(input);
     let rendered_json = output::report_packet_index::render_report_packet_index_json(&report)?;
@@ -89,7 +102,16 @@ fn report_packet_index(args: &[String]) -> Result<(), String> {
 }
 
 fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
-    let options = parse_gap_decision_ledger_options(args)?;
+    let mut options = parse_gap_decision_ledger_options(args)?;
+    // #18181: `--root` anchors the default and relative ledger paths; the
+    // source (`--records`, `--repo-exposure`, `--check-output`) is read as
+    // typed from the current directory.
+    let mut resolved_root = PathBuf::from(&options.root);
+    super::resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_gap_ledger_output_naming_input(&options)?;
     // A root that is not a directory cannot be analyzed, whether or not the
     // source reads: refuse (exit 2 per docs/EXIT_CODES.md) before writing a
     // ledger and exiting 0 as if the run succeeded.
@@ -341,13 +363,13 @@ fn typescript_false_actionable(args: &[String]) -> Result<(), String> {
 fn parse_report_packet_index_options(args: &[String]) -> Result<ReportPacketIndexOptions, String> {
     let mut root = ".".to_string();
     let mut root_explicit = false;
-    let mut reports_dir = PathBuf::from("target/ripr/reports");
-    let mut review_dir = PathBuf::from("target/ripr/review");
-    let mut receipts_dir = PathBuf::from("target/ripr/receipts");
-    let mut workflow_dir = PathBuf::from("target/ripr/workflow");
-    let mut agent_dir = PathBuf::from("target/ripr/agent");
-    let mut pilot_dir = PathBuf::from("target/ripr/pilot");
-    let mut ci_dir = PathBuf::from("target/ci");
+    let mut reports_dir = None;
+    let mut review_dir = None;
+    let mut receipts_dir = None;
+    let mut workflow_dir = None;
+    let mut agent_dir = None;
+    let mut pilot_dir = None;
+    let mut ci_dir = None;
     let mut out = PathBuf::from(output::report_packet_index::DEFAULT_REPORT_PACKET_INDEX_OUT);
     let mut out_md = PathBuf::from(output::report_packet_index::DEFAULT_REPORT_PACKET_INDEX_MD_OUT);
 
@@ -368,31 +390,51 @@ fn parse_report_packet_index_options(args: &[String]) -> Result<ReportPacketInde
             }
             "--reports-dir" => {
                 i += 1;
-                reports_dir = non_empty_path_arg(args, i, "--reports-dir", "reports index")?;
+                reports_dir = Some(non_empty_path_arg(
+                    args,
+                    i,
+                    "--reports-dir",
+                    "reports index",
+                )?);
             }
             "--review-dir" => {
                 i += 1;
-                review_dir = non_empty_path_arg(args, i, "--review-dir", "reports index")?;
+                review_dir = Some(non_empty_path_arg(
+                    args,
+                    i,
+                    "--review-dir",
+                    "reports index",
+                )?);
             }
             "--receipts-dir" => {
                 i += 1;
-                receipts_dir = non_empty_path_arg(args, i, "--receipts-dir", "reports index")?;
+                receipts_dir = Some(non_empty_path_arg(
+                    args,
+                    i,
+                    "--receipts-dir",
+                    "reports index",
+                )?);
             }
             "--workflow-dir" => {
                 i += 1;
-                workflow_dir = non_empty_path_arg(args, i, "--workflow-dir", "reports index")?;
+                workflow_dir = Some(non_empty_path_arg(
+                    args,
+                    i,
+                    "--workflow-dir",
+                    "reports index",
+                )?);
             }
             "--agent-dir" => {
                 i += 1;
-                agent_dir = non_empty_path_arg(args, i, "--agent-dir", "reports index")?;
+                agent_dir = Some(non_empty_path_arg(args, i, "--agent-dir", "reports index")?);
             }
             "--pilot-dir" => {
                 i += 1;
-                pilot_dir = non_empty_path_arg(args, i, "--pilot-dir", "reports index")?;
+                pilot_dir = Some(non_empty_path_arg(args, i, "--pilot-dir", "reports index")?);
             }
             "--ci-dir" => {
                 i += 1;
-                ci_dir = non_empty_path_arg(args, i, "--ci-dir", "reports index")?;
+                ci_dir = Some(non_empty_path_arg(args, i, "--ci-dir", "reports index")?);
             }
             "--out" => {
                 i += 1;
@@ -409,6 +451,7 @@ fn parse_report_packet_index_options(args: &[String]) -> Result<ReportPacketInde
 
     Ok(ReportPacketIndexOptions {
         root,
+        root_explicit,
         reports_dir,
         review_dir,
         receipts_dir,
@@ -506,22 +549,23 @@ fn parse_gap_decision_ledger_options(args: &[String]) -> Result<GapDecisionLedge
         return Err(GAP_LEDGER_REQUIRES_SOURCE.to_string());
     };
 
-    let source_flag = match &source {
-        GapDecisionLedgerSource::Records(_) => "--records",
-        GapDecisionLedgerSource::RepoExposure(_) => "--repo-exposure",
-        GapDecisionLedgerSource::CheckOutput(_) => "--check-output",
-    };
-    super::refuse_output_naming_input(
-        "reports gap-ledger",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[(source_flag, Some(source.path()))],
-    )?;
     Ok(GapDecisionLedgerOptions {
         root,
+        root_explicit,
         source,
         out,
         out_md,
     })
+}
+
+/// Refuse a `reports gap-ledger` destination that would replace the source it
+/// reads (#18181), after the outputs are anchored to the resolved root.
+fn refuse_gap_ledger_output_naming_input(options: &GapDecisionLedgerOptions) -> Result<(), String> {
+    super::refuse_output_naming_input(
+        "reports gap-ledger",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[(source_flag(&options.source), Some(options.source.path()))],
+    )
 }
 
 fn parse_typescript_limitations_options(

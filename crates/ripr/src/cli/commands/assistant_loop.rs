@@ -32,7 +32,34 @@ pub(in crate::cli) fn assistant_loop(args: &[String]) -> Result<(), String> {
 }
 
 fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
-    let options = parse_assistant_loop_proof_options(args)?;
+    let mut options = parse_assistant_loop_proof_options(args)?;
+    // #18181: `--root` anchors the default and relative proof paths; every
+    // artifact input is read as typed from the current directory.
+    let mut resolved_root = PathBuf::from(&options.root);
+    super::resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    super::refuse_output_naming_input(
+        "assistant-loop proof",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--agent-packet", options.agent_packet.as_deref()),
+            ("--before", options.before.as_deref()),
+            ("--after", options.after.as_deref()),
+            ("--receipt", options.receipt.as_deref()),
+            ("--ledger", options.ledger.as_deref()),
+            ("--coverage-frontier", options.coverage_frontier.as_deref()),
+            ("--gate-decision", options.gate_decision.as_deref()),
+        ],
+    )?;
+    // A mistyped root must not be created as a new directory tree by the
+    // anchored writes below.
+    crate::cli::commands_context::ensure_command_root(
+        std::path::Path::new(&options.root),
+        "assistant-loop proof",
+    )?;
     let pr_guidance_path = options
         .pr_guidance
         .as_ref()
@@ -307,22 +334,9 @@ fn parse_assistant_loop_proof_options(
         );
     }
 
-    super::refuse_output_naming_input(
-        "assistant-loop proof",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--pr-guidance", pr_guidance.as_deref()),
-            ("--agent-packet", agent_packet.as_deref()),
-            ("--before", before.as_deref()),
-            ("--after", after.as_deref()),
-            ("--receipt", receipt.as_deref()),
-            ("--ledger", ledger.as_deref()),
-            ("--coverage-frontier", coverage_frontier.as_deref()),
-            ("--gate-decision", gate_decision.as_deref()),
-        ],
-    )?;
     Ok(AssistantLoopProofOptions {
         root,
+        root_explicit,
         pr_guidance,
         agent_packet,
         before,
