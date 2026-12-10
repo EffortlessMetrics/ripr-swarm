@@ -1,4 +1,4 @@
-use super::distinct_calls;
+use super::{SliceLimit, observed_calls};
 use rustpython_parser::{Parse, ast::Suite};
 
 #[test]
@@ -25,9 +25,67 @@ fn separates_only_disjoint_fresh_receivers() -> Result<(), String> {
         let body = Suite::parse(&format!("{setup}{tail}\n"), "<test>")
             .map_err(|error| error.to_string())?;
         assert_eq!(
-            distinct_calls(&body, &["mod.Clock".into()], "tick", "latest"),
+            observed_calls(&body, &["mod.Clock".into()], "tick", "latest", true)
+                == Some(SliceLimit::SeparateInstance),
             disjoint,
             "{tail}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn checks_what_the_slice_assertion_compares() -> Result<(), String> {
+    let setup = "a = mod.Clock(1)\nb = mod.Clock(1)\nassert a.tick(2) == 3\n";
+    for (body, builtin_len, limit) in [
+        (
+            "assert a.latest()",
+            true,
+            Some(SliceLimit::NoElementComparison),
+        ),
+        (
+            "assert a.latest() is not None",
+            true,
+            Some(SliceLimit::NoElementComparison),
+        ),
+        (
+            "assert None is not a.latest()",
+            true,
+            Some(SliceLimit::NoElementComparison),
+        ),
+        (
+            "assert a.latest() == a.latest()",
+            true,
+            Some(SliceLimit::NoElementComparison),
+        ),
+        (
+            "assert len(a.latest()) == 1",
+            true,
+            Some(SliceLimit::NoElementComparison),
+        ),
+        (
+            "assert 1 != len(a.latest())",
+            true,
+            Some(SliceLimit::NoElementComparison),
+        ),
+        ("assert len(a.latest()) == 3", false, None),
+        ("assert a.latest() == b.latest()", true, None),
+        ("assert a.latest() and a.latest()[0] == 3", true, None),
+        ("assert a.latest()\nassert a.latest() != [2]", true, None),
+        ("assert other.latest() is not None", true, None),
+    ] {
+        let statements =
+            Suite::parse(&format!("{setup}{body}\n"), "<test>").map_err(|e| e.to_string())?;
+        assert_eq!(
+            observed_calls(
+                &statements,
+                &["mod.Clock".into()],
+                "tick",
+                "latest",
+                builtin_len
+            ),
+            limit,
+            "{body}"
         );
     }
     Ok(())
@@ -86,7 +144,8 @@ fn requires_a_recognized_constructor_with_fresh_allocation() -> Result<(), Strin
             return Err("missing test".into());
         };
         assert_eq!(
-            super::only_on_other_instances(candidate, owner, "latest", &source),
+            super::slice_limit(candidate, owner, "latest", &source)
+                == Some(SliceLimit::SeparateInstance),
             disjoint,
             "{source}\n{test}"
         );

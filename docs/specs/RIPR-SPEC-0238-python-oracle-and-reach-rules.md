@@ -466,9 +466,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    containing one integer. The analysis cannot establish that an appended
    value reaches the already occupied first position.
    For a private list initialized from a list literal, a test that calls its
-   slice reader only on a separately constructed instance does not establish an observation of the instance
-   modified by the owner. The bounded straight-line instance check returns
-   `static_unknown` when those receiver sets are disjoint. For a fixed-width
+   slice reader only on a separately constructed instance does not establish
+   an observation of the instance modified by the owner. The bounded
+   straight-line check returns `static_unknown` when the receiver sets are
+   disjoint. A direct assertion of
+   a slice's truthiness, identity against None, integer comparison on its
+   builtin length, or equality with the same slice reader on the same local
+   also leaves its changed contents unestablished. A compound or separate
+   content comparison can still establish a value read. For a fixed-width
    list appended on both sides of an edit, a simple reader may select
    one element of the latest row. Reading an element with the same expression
    on both sides, or an index that cannot be resolved to a changed element,

@@ -493,7 +493,7 @@ pub(super) fn python_self_container_reader_gap(
     let mut discarded = false;
     let mut prefix_pin = false;
     let mut unestablished_slot = None;
-    let mut other_instance_reader = None;
+    let mut slice_limit = None;
     let mut size_only_mentioned: Vec<&str> = Vec::new();
     let mut eligible = related_candidates
         .iter()
@@ -531,9 +531,9 @@ pub(super) fn python_self_container_reader_gap(
             } else if literal_instance_list
                 && matches!(recorded, Recorded::SelfAttr(_))
                 && projections.contains(reader)
-                && receiver::only_on_other_instances(test, owner, reader, owner_source)
+                && let Some(limit) = receiver::slice_limit(test, owner, reader, owner_source)
             {
-                other_instance_reader = Some(reader);
+                slice_limit = Some((reader, limit));
             } else if size_only_is_sound && size_only.contains(reader) {
                 size_only_mentioned.push(reader);
             } else {
@@ -541,16 +541,26 @@ pub(super) fn python_self_container_reader_gap(
             }
         }
     }
-    if let Some(reader) = other_instance_reader {
+    if let Some((reader, limit)) = slice_limit {
+        let (evidence, missing) = match limit {
+            receiver::SliceLimit::SeparateInstance => (
+                "static_limit unsupported_syntax: recorded container read on a different instance",
+                format!(
+                    "The related test calls `{reader}` on a separately constructed instance. Static evidence cannot establish that this read observes what `{}` records on its receiver.",
+                    owner.name
+                ),
+            ),
+            receiver::SliceLimit::NoElementComparison => (
+                "static_limit unsupported_syntax: list slice assertion lacks an independent value comparison",
+                format!(
+                    "The related test checks the list returned by `{reader}` without comparing its recorded elements to an independent expectation. Static analysis cannot establish that the assertion distinguishes the edited value."
+                ),
+            ),
+        };
         return Some(ContainerObservation::Limited(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
-            evidence:
-                "static_limit unsupported_syntax: recorded container read on a different instance"
-                    .into(),
-            missing: format!(
-                "The related test calls `{reader}` on a separately constructed instance. Static evidence cannot establish that this read observes what `{}` records on its receiver.",
-                owner.name
-            ),
+            evidence: evidence.into(),
+            missing,
         }));
     }
     if let Some((reader, slot)) = unestablished_slot {

@@ -1134,3 +1134,58 @@ fn appended_row_reader_distinguishes_only_a_changed_slot() -> Result<(), String>
     );
     Ok(())
 }
+
+#[test]
+fn private_slice_assertion_must_observe_a_value() -> Result<(), String> {
+    let source = format!("{CLOCK_PY}\n    def latest(self):\n        return self._seen[-1:]\n");
+    for (label, assertion, class) in [
+        ("truthy", "assert c.latest()", ExposureClass::StaticUnknown),
+        (
+            "present",
+            "assert c.latest() is not None",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "size",
+            "assert len(c.latest()) == 1",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "same-read",
+            "assert c.latest() == c.latest()",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "contents",
+            "assert c.latest() == [3]",
+            ExposureClass::Exposed,
+        ),
+        (
+            "element",
+            "assert c.latest()[0] == 3",
+            ExposureClass::Exposed,
+        ),
+        (
+            "combined",
+            "assert c.latest() and c.latest()[0] == 3",
+            ExposureClass::Exposed,
+        ),
+        (
+            "two-assertions",
+            "assert c.latest()\n    assert c.latest() != [2]",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = tests_then(&format!("    {assertion}\n"));
+        assert_eq!(analyze(label, &source, &test)?.class, class, "{label}");
+    }
+    let test = tests_then("    assert len(c.latest()) == 3\n").replace(
+        "def test_tick",
+        "def len(values):\n    return values[0]\n\n\ndef test_tick",
+    );
+    assert_eq!(
+        analyze("shadowed-len", &source, &test)?.class,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
