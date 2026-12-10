@@ -1009,10 +1009,17 @@ Run `ripr help assistant-loop` for every assistant-loop subcommand.
 Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline create (--from PATH | --from-check PATH) [--root PATH] [--out PATH] [--dry-run] [--force]
+  ripr baseline diff --baseline PATH --current PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--root PATH] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--root PATH] [--out PATH]
+
+Shared option:
+  --root PATH    Workspace root. Defaults to the current
+                 directory, then walks up to the enclosing workspace or package, or the
+                 Git top level, and names the resolved root on stderr; `--root .` pins
+                 this directory. Default and relative output paths resolve against it;
+                 other input paths are read as typed from the current directory.
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate`.
@@ -1040,7 +1047,9 @@ Update options:
                                 unambiguously joined current canonical gap id. One of
                                 --remove-resolved or --migrate-legacy-identities is
                                 required; adopting new debt is never supported.
-  --out PATH                    Updated baseline path. Defaults to --baseline.
+  --out PATH                    Updated baseline path. Defaults to --baseline. A
+                                relative --baseline resolves against the root,
+                                like --out, because this command rewrites it.
 
 The baseline create command writes a stable reviewed historical-debt ledger
 from existing gate-decision evidence. It includes advisory, acknowledged, and
@@ -1088,7 +1097,7 @@ Examples:
 Create the gate baseline artifact the next runs compare against.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
+  ripr baseline create (--from PATH | --from-check PATH) [--root PATH] [--out PATH] [--dry-run] [--force]
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate`.
@@ -1128,7 +1137,7 @@ Run `ripr help baseline` for every baseline subcommand.
 Compare a gate decision against the stored baseline.
 
 Usage:
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
+  ripr baseline diff --baseline PATH --current PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example .ripr/gate-baseline.json.
@@ -1162,8 +1171,8 @@ Run `ripr help baseline` for every baseline subcommand.
 Fold resolved gate debt back into the stored baseline.
 
 Usage:
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--root PATH] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--root PATH] [--out PATH]
 
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
@@ -1173,7 +1182,9 @@ Update options:
                                 unambiguously joined current canonical gap id. One of
                                 --remove-resolved or --migrate-legacy-identities is
                                 required; adopting new debt is never supported.
-  --out PATH                    Updated baseline path. Defaults to --baseline.
+  --out PATH                    Updated baseline path. Defaults to --baseline. A
+                                relative --baseline resolves against the root,
+                                like --out, because this command rewrites it.
 
 The baseline update command refreshes a reviewed baseline ledger.
 `--remove-resolved` enables shrink-only removal of reviewed identities that
@@ -3039,18 +3050,22 @@ Examples:
 ```text
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--root <path>] [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
   --gap-ledger <path>             Compose the receipt from a gap decision ledger (ledger-only composition; no repo scan).
   --check                         Require established zero; incomplete evidence exits 2.
+  --root <path>                   Workspace root the receipt is written under. Defaults to the
+                                  current directory, then walks up to the enclosing workspace or
+                                  package, or the Git top level, and names it on stderr; `--root .`
+                                  pins this directory. Artifact paths are read as typed.
 
 Exit status: 0 when the receipt was composed; 2 when the named artifact
 cannot be read or composed, or --check cannot establish zero (an
 `indeterminate` receipt is still written).
 
-Outputs:
+Outputs (under the root):
   target/ripr/reports/ripr-plus.json
   target/ripr/reports/ripr-plus.md
   target/ripr/reports/ripr-plus.last-good.json  (only after a read or compose failure)
@@ -3697,7 +3712,7 @@ Shared help for `ripr pr-ledger`, `ripr pr-ledger record`.
 ```text
 Record a read-only PR evidence ledger entry over existing reports.
 
-Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV [--label LABEL]... (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV [--label LABEL]... (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--root PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
 
 At least one artifact input is required: `--gate`, `--baseline-delta`,
 `--zero-status`, `--pr-guidance`, or `--gap-ledger`. Each one below is
@@ -3719,6 +3734,13 @@ Record options:
   --agent-receipt PATH                 Optional agent receipt JSON.
   --coverage PATH                      Optional coverage summary JSON.
   --history PATH                       Optional previous PR evidence ledger JSONL history.
+                                       A relative path resolves against the root, like
+                                       --out-jsonl, so a rolling run reads the file it appends.
+  --root PATH                          Workspace root. Defaults to the current
+                                       directory, then walks up to the enclosing workspace or package, or the
+                                       Git top level, and names the resolved root on stderr; `--root .` pins
+                                       this directory. Default and relative output paths resolve against it;
+                                       other input paths are read as typed from the current directory.
   --out PATH                           JSON output path. Defaults to target/ripr/reports/pr-evidence-ledger.json.
   --out-md PATH                        Markdown output path. Defaults to target/ripr/reports/pr-evidence-ledger.md.
   --out-jsonl PATH                     Optional append-only JSONL producer. Writes one compact record per run. Generated CI does not pass this flag.
@@ -4668,9 +4690,14 @@ Shared help for `ripr zero`, `ripr zero status`.
 ```text
 Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
-Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--root PATH] [--out PATH] [--out-md PATH]
 
 Status options:
+  --root PATH                           Workspace root. Defaults to the current
+                                        directory, then walks up to the enclosing workspace or package, or the
+                                        Git top level, and names the resolved root on stderr; `--root .` pins
+                                        this directory. Default and relative output paths resolve against it;
+                                        other input paths are read as typed from the current directory.
   --baseline PATH                       Optional reviewed gate baseline ledger.
   --delta PATH                          Required baseline-debt-delta JSON from `ripr baseline diff`.
   --gap-ledger PATH                     Optional gap decision ledger JSON whose ripr_zero_count targets define the visible target count.
