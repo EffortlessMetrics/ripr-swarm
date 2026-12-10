@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub(crate) mod digest;
 mod placement;
 mod publish_plan;
 mod render;
@@ -45,6 +46,10 @@ use render::{
 
 #[cfg(test)]
 use publish_plan::suggested_test_intent;
+pub(crate) const UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT: &str = "unavailable_typescript_package_root";
+pub(crate) const PACKAGE_ROOT_RECOVERY: &str =
+    "Restore the package directory under the selected root and regenerate the gap ledger.";
+
 pub(crate) const REVIEW_COMMENTS_SCHEMA_VERSION: &str = "0.1";
 pub(crate) const DEFAULT_REVIEW_MAX_INLINE_COMMENTS: usize = 3;
 pub(crate) const DEFAULT_REVIEW_MAX_SUMMARY_ITEMS: usize = 10;
@@ -463,6 +468,7 @@ pub(crate) fn render_review_comments_markdown(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn render_review_comments_markdown_with_scope(
     context: &ReviewCommentsRenderContext<'_>,
     working_set: &AgentBriefResolvedWorkingSet,
@@ -479,7 +485,15 @@ pub(crate) fn render_review_comments_markdown_with_scope(
     ) else {
         return "# RIPR PR Guidance\n\nUnable to render PR guidance.\n".to_string();
     };
-    let Ok(value) = serde_json::from_str::<Value>(&rendered) else {
+    render_review_comments_markdown_from_json(context, &rendered, false)
+}
+
+pub(crate) fn render_review_comments_markdown_from_json(
+    context: &ReviewCommentsRenderContext<'_>,
+    rendered: &str,
+    python_changed: bool,
+) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(rendered) else {
         return "# RIPR PR Guidance\n\nUnable to parse rendered PR guidance.\n".to_string();
     };
 
@@ -489,6 +503,7 @@ pub(crate) fn render_review_comments_markdown_with_scope(
         context.head,
         context.mode,
         &value,
+        python_changed,
     )
 }
 
@@ -509,7 +524,7 @@ pub(crate) fn render_gap_record_review_comments_markdown(
         return "# RIPR PR Guidance\n\nUnable to parse rendered gap-ledger PR guidance.\n"
             .to_string();
     };
-    render_review_comments_markdown_value(root, base, head, mode, &value)
+    render_review_comments_markdown_value(root, base, head, mode, &value, false)
 }
 
 pub(crate) fn gap_ledger_analysis_scope_json(

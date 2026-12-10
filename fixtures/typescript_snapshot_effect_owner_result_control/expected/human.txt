@@ -25,6 +25,17 @@ Start here:
   Related test: tests/lib.test.ts:3 enqueue
   Next step — TypeScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related test(s) found for owner `enqueue`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/input --diff <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/diff.patch --mode fast probe:src_lib.ts:typescript_preview:1066bfb8
+  ripr context --root <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/input --diff <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/diff.patch --mode fast --at probe:src_lib.ts:typescript_preview:1066bfb8
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -36,15 +47,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related test(s) found for owner `enqueue`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/input --diff <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/diff.patch --mode fast probe:src_lib.ts:typescript_preview:1066bfb8
-  ripr context --root <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/input --diff <cwd>/fixtures/typescript_snapshot_effect_owner_result_control/diff.patch --mode fast --at probe:src_lib.ts:typescript_preview:1066bfb8
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:
   Full evidence: rerun with --format human-full

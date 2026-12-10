@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/proximity_oracle_credit.rs::grid_file_neighbors_have_a_reach_miss_beside_the_eviction_caller",
+  "crates/ripr/tests/proximity_oracle_credit.rs::grid_caller_asserting_the_other_field_keeps_its_exact_assertion_miss",
+  "crates/ripr/tests/proximity_oracle_credit.rs::calling_the_grid_smoke_as_a_helper_preserves_uncertain_reach",
+  "crates/ripr/tests/proximity_oracle_credit.rs::grid_owner_field_assertion_keeps_its_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs",
+  "crates/ripr/src/analysis/classify/transitive_reach/isolated_calls.rs",
+]

@@ -13,6 +13,7 @@ use super::*;
 mod digest_delta;
 mod partial_analysis;
 mod pre_label;
+pub(crate) use pre_label::{check_preflight_composition, preflight_base};
 #[cfg(test)]
 mod python_coarse_tests;
 mod repo_seam_reports;
@@ -3374,6 +3375,26 @@ fn evidence_promotion_missing_human_oracle_projection_paths(
     expected_kind: &str,
     expected_strength: &str,
 ) -> Vec<String> {
+    // A name-only test may have an exact assertion on a different owner.
+    // The full report keeps that row's grade in Evidence and names the
+    // finding's absent oracle separately in Weakness.
+    if expected_kind == "unknown"
+        && expected_strength == "none"
+        && human_text.split("\n\n").any(|section| {
+            let mut lines = section.lines();
+            lines.next() == Some("Weakness")
+                && lines.any(|line| {
+                    line == "  - No relevant oracle was detected"
+                        || line
+                            .strip_prefix("  - Only heuristic TypeScript test links were found for `")
+                            .and_then(|rest| rest.strip_suffix("`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion"))
+                            .is_some_and(|owner| !owner.is_empty() && !owner.contains('`'))
+                })
+        })
+    {
+        return Vec::new();
+    }
+
     if human_text.lines().any(|line| {
         evidence_promotion_human_oracle_line_matches(line, expected_kind, expected_strength)
     }) {
@@ -3407,18 +3428,21 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
             format!("{expected_strength} {kind_label} oracle:")
         };
         for (separator, _) in related_test.match_indices(" uses ") {
-            let Some((location, test_name)) = related_test[..separator].rsplit_once(' ') else {
-                continue;
-            };
-            let Some((path, line)) = location.rsplit_once(':') else {
-                continue;
-            };
-            if path.is_empty()
-                || line.is_empty()
-                || !line.bytes().all(|byte| byte.is_ascii_digit())
-                || test_name.is_empty()
-                || test_name.chars().any(char::is_whitespace)
-            {
+            // JavaScript and TypeScript test names can hold spaces
+            // (`escaped receiver`), and paths can too, so the location is the
+            // first prefix that ends in `<path>:<line>` and the name is the rest.
+            let head = &related_test[..separator];
+            let parsed = head.match_indices(' ').find_map(|(space, _)| {
+                let (location, test_name) = (&head[..space], &head[space + 1..]);
+                let (path, line) = location.rsplit_once(':')?;
+                (!path.is_empty()
+                    && !line.is_empty()
+                    && line.bytes().all(|byte| byte.is_ascii_digit())
+                    && !test_name.trim().is_empty()
+                    && test_name.trim() == test_name)
+                    .then_some(())
+            });
+            if parsed.is_none() {
                 continue;
             }
             let phrase = &related_test[separator + " uses ".len()..];

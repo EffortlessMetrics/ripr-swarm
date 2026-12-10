@@ -163,8 +163,6 @@ pub(crate) use ripr_contract::domain::enablement_tip_languages;
 pub(crate) use ripr_contract::domain::exact_assertion_fact;
 #[cfg(test)]
 pub(crate) use ripr_contract::domain::example_preregistered_study;
-#[cfg(feature = "lang-python")]
-pub(crate) use ripr_contract::domain::first_observing_related_test;
 pub(crate) use ripr_contract::domain::format_languages_enabled_toml;
 pub(crate) use ripr_contract::domain::guard_refusal_digest_classification_hint;
 pub(crate) use ripr_contract::domain::guard_refusal_kind;
@@ -195,8 +193,7 @@ pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapsho
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,
-    SourceUnitFactV1, TestEnvironmentFactV1, python_headline_related_test,
-    typescript_script_preview_related_test,
+    SourceUnitFactV1, TestEnvironmentFactV1, typescript_script_preview_related_test,
 };
 
 /// The marker a proximity-only reach summary carries: every related test shares
@@ -239,7 +236,8 @@ pub use next_action::{
 pub(crate) use next_action::{
     NO_SCOPE_BASE_COMMAND, NextActionAttemptView, NextActionDoctorRecovery, NextActionInput,
     NextActionPilotDelegation, WHOLE_REPO_PILOT_COMMAND, current_command_platform,
-    select_canonical_next_action, whole_repo_pilot_command,
+    select_canonical_next_action, unborn_first_commit_check_command, unborn_first_commit_route,
+    whole_repo_pilot_command,
 };
 #[cfg(feature = "lang-python")]
 pub(crate) use python_owner_result_field::python_owner_result_field_unread_line;
@@ -262,6 +260,17 @@ pub use verification_result::{
     VerificationExecutionResultV1, VerificationExecutionResultValidationError,
     VerificationProcessDispositionV1, command_spec_sha256,
 };
+
+/// Cause and next step for Python call and collection evidence. The reader
+/// records the same diagnosis that the human limitation section displays.
+pub(crate) const PYTHON_CALL_ARGUMENT_LIMIT: (&str, &str) = (
+    "The test does not establish that its arguments can be evaluated before entering the owner.",
+    "Bind the argument values in the test and rerun its exact assertion.",
+);
+pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
+    "Python evaluates the pytest.param case ID while importing the test module.",
+    "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
+);
 
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";

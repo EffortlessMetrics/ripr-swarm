@@ -11,7 +11,6 @@ use crate::config::OraclePolicy;
 use crate::domain::{ExposureClass, Finding, StageState, StopReason};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIB: &str = "pub mod other;\npub fn a(x: i64) -> bool {\n    x >= 1\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn a_boundary() {\n        assert_eq!(a(1), true);\n        assert_eq!(a(0), false);\n    }\n}\n";
 const OTHER: &str = "pub fn b(x: i64) -> bool {\n    x >= 2\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn b_boundary() {\n        assert_eq!(b(2), true);\n        assert_eq!(b(1), false);\n    }\n}\n";
@@ -21,10 +20,7 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(label: &str) -> Result<Self, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
+        let stamp = crate::testing::unique_temp_suffix();
         let root = std::env::temp_dir().join(format!("ripr-classify-panic-{label}-{stamp}"));
         fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
         fs::write(

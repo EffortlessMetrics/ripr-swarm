@@ -109,6 +109,7 @@ fn quarantine_ledger_owns_digests_and_disclosure_once() -> Result<(), String> {
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: false,
+        episode: Arc::new(()),
     });
     ledger
         .documents
@@ -360,6 +361,7 @@ fn note_refresh_analyzed_records_identities_and_edges() -> Result<(), String> {
     lifted.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     store.documents.insert(clean_uri.clone(), clean);
     store.documents.insert(dirty_uri.clone(), dirty);
@@ -1392,6 +1394,7 @@ fn invalid_incremental_state_requires_full_replacement_to_recover() -> Result<()
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     store.documents.insert(uri.clone(), state);
 
@@ -1503,6 +1506,7 @@ fn save_without_client_text_during_unknown_buffer_authority_refuses_identity() -
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     state.buffer_authority_unknown = true;
     store.documents.insert(uri.clone(), state);
@@ -1554,6 +1558,7 @@ fn refresh_commit_cannot_lift_unknown_buffer_authority_quarantine() -> Result<()
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     state.buffer_authority_unknown = true;
     store.documents.insert(uri.clone(), state);
@@ -2919,5 +2924,77 @@ fn incremental_line_past_end_clamps_to_document_end() -> Result<(), String> {
         mid_surrogate.is_err(),
         "mid-surrogate start applied: {mid_surrogate:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn batch_document_lookup_preserves_exact_alias_and_overflow_authority() -> Result<(), String> {
+    let parse = |text: &str| text.parse::<Uri>().map_err(|e| e.to_string());
+    let mut store = DocumentStore::default();
+    let mut queries = Vec::new();
+    for i in 0..192 {
+        let uri = parse(&format!("file:///src/open-{i}.rs"))?;
+        store
+            .documents
+            .insert(uri.clone(), clean_document_state(&uri, ""));
+        queries.push(uri);
+        queries.push(parse(&format!("file://localhost/src/open-{i}.rs"))?);
+    }
+    for i in 0..512 {
+        queries.push(parse(&format!("file:///src/closed-{i}.rs"))?);
+    }
+    // Exact spelling beats the first alias; a third spelling uses the same
+    // ordered winner as a single lookup. Unsupported authorities stay separate.
+    let alias = parse("file://localhost/src/open-0.rs")?;
+    let mut differently_versioned = clean_document_state(&alias, "");
+    differently_versioned.version = Some(42);
+    store.documents.insert(alias.clone(), differently_versioned);
+    queries.extend([
+        parse("file:///src/%6Fpen-0.rs")?,
+        parse("file://server/src/open-0.rs")?,
+    ]);
+    #[cfg(unix)]
+    {
+        let bytes = parse("file:///src/%FF.rs")?;
+        store
+            .documents
+            .insert(bytes.clone(), clean_document_state(&bytes, ""));
+        queries.extend([
+            parse("file://localhost/src/%ff.rs")?,
+            parse("file:///src/%FE.rs")?,
+        ]);
+    }
+    for overflow in [false, true] {
+        store.untracked_overflow = overflow;
+        let project = |state: std::borrow::Cow<'_, DocumentState>| {
+            (
+                state.uri.clone(),
+                state.version,
+                state.quarantine.as_ref().map(|q| q.reason),
+            )
+        };
+        let start = std::time::Instant::now();
+        let expected: Vec<_> = queries
+            .iter()
+            .map(|uri| store.state_or_untracked(uri).map(project))
+            .collect();
+        let single_elapsed = start.elapsed();
+        let start = std::time::Instant::now();
+        let mut lookup = store.batch_state_lookup();
+        let indexed: Vec<_> = queries.iter().map(|uri| lookup(uri).map(project)).collect();
+        eprintln!(
+            "{} queries, {} stored, overflow={overflow}: per-URI scan {single_elapsed:?}, batch index {:?}",
+            queries.len(),
+            store.documents.len(),
+            start.elapsed()
+        );
+        assert_eq!(indexed, expected);
+        assert_eq!(lookup(&alias).and_then(|state| state.version), Some(42));
+        let absent = parse("file:///src/absent.rs")?;
+        assert_eq!(
+            lookup(&absent).and_then(|state| state.quarantine.as_ref().map(|q| q.reason)),
+            overflow.then_some(DocumentStalenessReason::DocumentStoreLimitReached)
+        );
+    }
     Ok(())
 }

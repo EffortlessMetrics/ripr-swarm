@@ -83,6 +83,40 @@ impl process_wrap::std::CommandWrapper for NoConsoleWindow {
     }
 }
 
+/// Bound on the wrapper-stack walk; ripr registers at most two wrappers.
+#[cfg(windows)]
+const MAX_WRAPPER_DEPTH: usize = 8;
+
+/// `try_wait` on the native `std::process::Child` under `top`'s wrappers.
+///
+/// Each layer's `inner_mut` returns the next one down and the native child
+/// returns itself, so the walk stops at the first layer that is a `Child`.
+/// Reaping the native child is consistent with the `JobObject` layer: its
+/// later `start_kill` terminates the job and its waits go through the same
+/// cached `Child` status. A stack that ends in a non-native child (never
+/// built here) answers with that terminal layer's own `try_wait`.
+#[cfg(windows)]
+fn native_primary_try_wait(top: &mut dyn ChildWrapper) -> std::io::Result<Option<ExitStatus>> {
+    let mut layer: &mut dyn ChildWrapper = top;
+    for _ in 0..MAX_WRAPPER_DEPTH {
+        let is_native = {
+            let any: &dyn std::any::Any = &*layer;
+            any.is::<std::process::Child>()
+        };
+        if is_native {
+            let any: &mut dyn std::any::Any = layer;
+            return match any.downcast_mut::<std::process::Child>() {
+                Some(child) => child.try_wait(),
+                None => Err(std::io::Error::other(
+                    "owned process wrapper stack changed type during observation",
+                )),
+            };
+        }
+        layer = layer.inner_mut();
+    }
+    layer.try_wait()
+}
+
 /// Bind the calling process's lifetime to its descendants (#9564, #9323 F2).
 ///
 /// Windows: puts the current process in one Job Object created with
@@ -479,7 +513,30 @@ impl OwnedProcess {
                 }
             }
         }
-        self.child.try_wait()
+        self.primary_try_wait()
+    }
+
+    /// Non-blocking observation of the primary's own exit.
+    ///
+    /// Windows: process-wrap 10.0.2's `JobObject` child reports an exit only
+    /// once every process in the job has exited (its 10.0.2 job-object
+    /// bugfix), so a primary that exits while a descendant keeps running
+    /// (a `git` fsmonitor daemon, an MSVC `mspdbsrv`, the descendant in the
+    /// early-exit containment controls) would read as still running until
+    /// the caller's deadline. The owner's contract is the primary's exit;
+    /// descendants are ended by [`OwnedProcess::terminate_tree`] or `Drop`,
+    /// which terminate the job. So the exit is read from the native child at
+    /// the bottom of the wrapper stack. Elsewhere this is the child's own
+    /// `try_wait`.
+    fn primary_try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        #[cfg(windows)]
+        {
+            native_primary_try_wait(self.child.as_mut())
+        }
+        #[cfg(not(windows))]
+        {
+            self.child.try_wait()
+        }
     }
 
     /// Reap the direct child, preserving the same prereap settlement ordering
@@ -663,8 +720,7 @@ impl OwnedProcess {
             };
         }
         if let Some(status) = self
-            .child
-            .try_wait()
+            .primary_try_wait()
             .map_err(|err| format!("failed to probe owned process: {err}"))?
         {
             let _ = status;
@@ -736,7 +792,7 @@ impl OwnedProcess {
         let deadline = Instant::now() + budget;
         let mut backoff = PollBackoff::new();
         loop {
-            match self.child.try_wait() {
+            match self.primary_try_wait() {
                 Ok(Some(_)) => return true,
                 Ok(None) => {
                     if Instant::now() >= deadline {
@@ -1003,7 +1059,7 @@ impl Drop for OwnedProcess {
         // termination path uses. An already-reaped child is left alone on
         // platforms without tree containment, and a failed kill is not
         // followed by an unbounded wait on a process that refused to die.
-        if self.child.try_wait().is_ok_and(|status| status.is_some()) {
+        if self.primary_try_wait().is_ok_and(|status| status.is_some()) {
             // Even though the primary exited, the containment boundary does
             // not kill on close: descendants it spawned may still hold the
             // job, so ownership release still issues the termination

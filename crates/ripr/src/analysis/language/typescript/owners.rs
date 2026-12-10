@@ -2097,7 +2097,7 @@ pub(crate) fn contains_jsx_like_return(slice: &str) -> bool {
 pub(crate) fn extract_imports_from_statements(
     statements: &[Statement<'_>],
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, true, true)
+    extract_imports_from_statements_inner(statements, true, true).0
 }
 
 /// Imports for a TEST file (#7507): `export { x } from './y'` re-exports are
@@ -2109,6 +2109,12 @@ pub(crate) fn extract_imports_from_statements(
 pub(crate) fn extract_imports_for_test_file(
     statements: &oxc_allocator::Vec<'_, Statement<'_>>,
 ) -> Vec<TypeScriptImport> {
+    imports_and_plain_require_local(statements).0
+}
+
+pub(super) fn imports_and_plain_require_local(
+    statements: &[Statement<'_>],
+) -> (Vec<TypeScriptImport>, Option<String>) {
     extract_imports_from_statements_inner(statements, false, true)
 }
 
@@ -2116,7 +2122,8 @@ fn extract_imports_from_statements_inner(
     statements: &[Statement<'_>],
     include_reexports: bool,
     resolve_require_scope: bool,
-) -> Vec<TypeScriptImport> {
+) -> (Vec<TypeScriptImport>, Option<String>) {
+    let mut plain_require_local = None;
     let mut out: Vec<TypeScriptImport> = Vec::new();
     // A file that binds its own `require` (`const require = ...`,
     // `function require()`) is not calling Node's loader, so a `require()`
@@ -2144,6 +2151,7 @@ fn extract_imports_from_statements_inner(
                         false,
                         false,
                     )
+                    .0
                 })
                 .collect();
             super::admission::program_require_is_known(statements, &es_imports, false)
@@ -2161,7 +2169,7 @@ fn extract_imports_from_statements_inner(
     // Names whose members the file may replace (computed on the first
     // namespace binding).
     let mut mutated_names: Option<std::collections::HashSet<String>> = None;
-    for stmt in statements {
+    for (position, stmt) in statements.iter().enumerate() {
         // ES module import declarations: `import { x } from './y'`
         if let Statement::ImportDeclaration(import) = stmt {
             if import.import_kind == ImportOrExportKind::Type {
@@ -2395,6 +2403,27 @@ fn extract_imports_from_statements_inner(
                         if written(&local_name) {
                             continue;
                         }
+                        // A prior declaration, sibling default or hoisted dependency
+                        // can change the module before the property is read.
+                        if position == 0
+                            && var_decl.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                            && var_decl.declarations.len() == 1
+                            && obj.properties.len() == 1
+                            && obj.rest.is_none()
+                            && direct_source.is_some()
+                            && matches!(init, Expression::CallExpression(call) if call.arguments.len() == 1)
+                            && matches!(prop.value, BindingPattern::BindingIdentifier(_))
+                            && !statements.iter().any(|statement| {
+                                matches!(
+                                    statement,
+                                    Statement::ImportDeclaration(_)
+                                        | Statement::ExportAllDeclaration(_)
+                                        | Statement::ExportNamedDeclaration(_)
+                                )
+                            })
+                        {
+                            plain_require_local = Some(local_name.clone());
+                        }
                         push_unique_import(
                             &mut out,
                             TypeScriptImport {
@@ -2409,7 +2438,7 @@ fn extract_imports_from_statements_inner(
             }
         }
     }
-    out
+    (out, plain_require_local)
 }
 
 /// The names declared at file level more often than program-level
@@ -2763,7 +2792,7 @@ pub(crate) struct GapShape {
 /// Closed label table mirrored from the extractor sites in this file.
 /// Unknown labels are a cache-integrity failure, not a new shape:
 /// deserializing them must error so the entry is discarded.
-const GAP_SHAPE_LABELS: [&str; 8] = [
+const GAP_SHAPE_LABELS: [&str; 9] = [
     "enum declaration",
     "module/namespace declaration",
     "member-assigned function",
@@ -2772,6 +2801,7 @@ const GAP_SHAPE_LABELS: [&str; 8] = [
     "class static block",
     "accessor auto-accessor",
     "class method with unsupported key",
+    "module-scope loop or branch",
 ];
 
 impl serde::Serialize for GapShape {
@@ -3301,6 +3331,16 @@ fn collect_probe_shapes(
         .collect()
 }
 
+/// Test seam for [`collect_gap_shapes`] over a raw source.
+#[cfg(test)]
+pub(crate) fn collect_gap_shapes_for_test(
+    statements: &oxc_allocator::Vec<'_, Statement<'_>>,
+    source: &str,
+    out: &mut Vec<GapShape>,
+) {
+    collect_gap_shapes(statements, &SourceText::new(source), out);
+}
+
 /// Walk top-level statements for unsupported owner shapes, collecting every
 /// shape span in source order.
 fn collect_gap_shapes(
@@ -3349,9 +3389,57 @@ fn collect_gap_shapes(
             Statement::ExpressionStatement(statement) => {
                 collect_expression_statement_function_shapes(&statement.expression, &mut push);
             }
+            // #17563: a loop or branch that runs once at module load (`for
+            // (let i = 0x80; i <= 0xff; i++) ALLOWED[i] = 1`) belongs to no
+            // owner, so its changed lines produce no finding even when the
+            // table it builds decides a tested function's result.
+            Statement::ForStatement(_)
+            | Statement::ForInStatement(_)
+            | Statement::ForOfStatement(_)
+            | Statement::WhileStatement(_)
+            | Statement::DoWhileStatement(_)
+            | Statement::IfStatement(_)
+            | Statement::SwitchStatement(_)
+            | Statement::TryStatement(_)
+            | Statement::LabeledStatement(_)
+            | Statement::BlockStatement(_) => {
+                // A statement holding a function or class may hold an owner
+                // the extractor does index; leave its lines to that owner.
+                if !holds_function_or_class(stmt) {
+                    push("module-scope loop or branch", oxc_span::GetSpan::span(stmt));
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// `true` when `stmt` contains any function, arrow function or class.
+fn holds_function_or_class(stmt: &Statement<'_>) -> bool {
+    use oxc_ast_visit::Visit;
+    #[derive(Default)]
+    struct Finder(bool);
+    impl<'a> Visit<'a> for Finder {
+        fn visit_function(
+            &mut self,
+            _: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+            self.0 = true;
+        }
+        fn visit_arrow_function_expression(
+            &mut self,
+            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+            self.0 = true;
+        }
+        fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {
+            self.0 = true;
+        }
+    }
+    let mut finder = Finder::default();
+    finder.visit_statement(stmt);
+    finder.0
 }
 
 /// A function value carried by a top-level expression statement that the
@@ -3373,6 +3461,21 @@ fn collect_expression_statement_function_shapes(
 ) {
     match expression.without_parentheses() {
         Expression::AssignmentExpression(assign) => {
+            // `res.set = res.header = function header() {...}` (express,
+            // #17148): the owner extractors read only the statement's own
+            // right side, so a function at the end of a chain is owned by
+            // no link, CommonJS export targets included. Disclose it when
+            // any link writes a member.
+            if matches!(
+                assign.right.without_parentheses(),
+                Expression::AssignmentExpression(_)
+            ) {
+                let (value, writes_member) = assignment_chain_value(assign);
+                if writes_member && is_function_value(value) {
+                    push("member-assigned function", value.span());
+                }
+                return;
+            }
             let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(target) = &assign.left
             else {
                 return;
@@ -3413,6 +3516,25 @@ fn collect_expression_statement_function_shapes(
             }
         }
         _ => {}
+    }
+}
+
+/// The value at the end of an assignment chain (`a.x = b.y = value`), and
+/// whether any link of the chain writes a static member.
+fn assignment_chain_value<'a>(
+    assign: &'a oxc_ast::ast::AssignmentExpression<'a>,
+) -> (&'a Expression<'a>, bool) {
+    let mut writes_member = false;
+    let mut link = assign;
+    loop {
+        writes_member |= matches!(
+            link.left,
+            oxc_ast::ast::AssignmentTarget::StaticMemberExpression(_)
+        );
+        match link.right.without_parentheses() {
+            Expression::AssignmentExpression(next) => link = next,
+            value => return (value, writes_member),
+        }
     }
 }
 

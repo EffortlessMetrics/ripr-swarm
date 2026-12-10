@@ -3560,3 +3560,40 @@ fn attribute_macro_on_a_generated_test_takes_no_invocation_scopes()
     );
     Ok(())
 }
+
+/// #16078: only a path that opens with `::` yields an extern-prelude first
+/// segment; a relative path, a qualified-type head and a raw segment do not.
+#[test]
+fn extern_path_first_segment_reads_only_a_leading_separator() {
+    assert_eq!(
+        extern_path_first_segment("assert!(::pricing::"),
+        Some("pricing")
+    );
+    assert_eq!(
+        extern_path_first_segment("let x = :: std :: cmp ::"),
+        Some("std")
+    );
+    assert_eq!(extern_path_first_segment("::pricing::"), Some("pricing"));
+    for head in [
+        "assert!(pricing::",
+        "assert!(",
+        "assert!(::",
+        "<T as ::pricing::Price>::",
+        "Vec::<u8>::",
+        "::r#pricing::",
+        "x.",
+    ] {
+        assert_eq!(extern_path_first_segment(head), None, "{head}");
+    }
+}
+
+/// #16078: a `use` item that opens with `::` reports its first segment as
+/// an extern-prelude one; a plain `use` does not.
+#[test]
+fn use_item_first_segment_marks_a_leading_separator() {
+    let body = "use ::pricing::discount;\nuse pricing::tax;\n";
+    let at = body.find("discount").unwrap_or_default();
+    assert_eq!(use_item_first_segment(body, at), Some(("pricing", true)));
+    let at = body.find("tax").unwrap_or_default();
+    assert_eq!(use_item_first_segment(body, at), Some(("pricing", false)));
+}

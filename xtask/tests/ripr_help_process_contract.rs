@@ -378,7 +378,15 @@ fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<
         .collect();
         if supplied.is_some() {
             expected.push("--target-dir".into());
-            expected.push(scratch.0.join("target/guide-candidate").into_os_string());
+            // The guide spells its target directory the way this host spells a
+            // path; a mixed-separator expectation stopped Windows (#17055).
+            expected.push(
+                scratch
+                    .0
+                    .join("target")
+                    .join("guide-candidate")
+                    .into_os_string(),
+            );
         }
         // Re-enter without the process-local OnceLock, as independent nextest
         // consumers do. Neither a valid path nor a prior call can skip Cargo.

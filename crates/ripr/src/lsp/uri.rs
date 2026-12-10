@@ -478,29 +478,31 @@ pub(super) fn file_uris_match(left: &Uri, right: &Uri) -> bool {
 /// paths always fold case (the drive spelling is host-independent); other
 /// paths fold only on a case-insensitive host.
 pub(super) fn file_uris_match_on(left: &Uri, right: &Uri, case_insensitive_host: bool) -> bool {
-    let (Some(left_path), Some(right_path)) = (
-        normalized_file_uri_path(left),
-        normalized_file_uri_path(right),
-    ) else {
-        // Non-UTF-8 byte paths (Unix) compare byte-exactly and only to each other.
-        return match (
-            non_utf8_path_from_file_uri(left),
-            non_utf8_path_from_file_uri(right),
-        ) {
-            (Some(left_bytes), Some(right_bytes)) => left_bytes == right_bytes,
-            _ => false,
-        };
-    };
-    // Equal wire strings need no special case: once both sides are admitted they
-    // decode to the same path, so the comparisons below already report them
-    // equal. An earlier revision short-circuited on `left == right` *before*
-    // admission, which made a URI this decoder refuses match itself. Identity is
-    // therefore a statement about admitted local paths, never about wire strings.
-    let fold = case_insensitive_host
-        || (windows_paths::is_windows_drive_path(&left_path)
-            && windows_paths::is_windows_drive_path(&right_path));
-    path_identity_key_on(Path::new(&left_path), false, fold)
-        == path_identity_key_on(Path::new(&right_path), false, fold)
+    file_uri_lookup_key_on(left, case_insensitive_host)
+        .is_some_and(|key| Some(key) == file_uri_lookup_key_on(right, case_insensitive_host))
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum FileUriLookupKey {
+    Text(String),
+    NonUtf8(PathBuf),
+}
+
+pub(super) fn file_uri_lookup_key(uri: &Uri) -> Option<FileUriLookupKey> {
+    file_uri_lookup_key_on(uri, crate::output::path::host_paths_case_insensitive())
+}
+
+fn file_uri_lookup_key_on(uri: &Uri, case_insensitive_host: bool) -> Option<FileUriLookupKey> {
+    if let Some(path) = normalized_file_uri_path(uri) {
+        let fold = case_insensitive_host || windows_paths::is_windows_drive_path(&path);
+        Some(FileUriLookupKey::Text(path_identity_key_on(
+            Path::new(&path),
+            false,
+            fold,
+        )))
+    } else {
+        non_utf8_path_from_file_uri(uri).map(FileUriLookupKey::NonUtf8)
+    }
 }
 
 /// Resolve the supported local forms of a file URI (RFC 8089 sections 2-3).

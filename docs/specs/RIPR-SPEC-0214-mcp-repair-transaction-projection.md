@@ -108,9 +108,11 @@ read-only and without execution authority (ADR 0022):
   high-confidence directly-related test on a shared edit-cage test-surface
   path; for a `weakly_exposed` finding that names its missing discriminator the
   fix site is instead the high-confidence directly-related test of graded
-  non-strong oracle strength that the repair extends, exactly the "test to
+  non-strong oracle strength that the repair targets, exactly the "test to
   extend" `ripr repair` names, because a strong direct test would make the item
-  exposed; an ungraded oracle, a lower-confidence relation or an off-surface
+  exposed; the edit cage keeps that test byte-identical and admits only a new
+  test function beside it, so `established_by` never tells the agent to extend
+  it; an ungraded oracle, a lower-confidence relation or an off-surface
   path stays refused, and the packet's `fix_site.oracle_strength` and
   `established_by` say so). The first failing gate is the typed reason (`not_candidate_actionable`,
   `missing_discriminator`,

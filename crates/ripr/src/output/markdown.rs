@@ -536,7 +536,6 @@ fn confined_typescript_package_directory(
     workspace_root: &std::path::Path,
     record: &serde_json::Value,
 ) -> Option<std::path::PathBuf> {
-    use std::path::Component;
     let rel = typescript_package_root_from_gap_record(record).or_else(|| {
         record
             .get("verify_cwd")
@@ -545,10 +544,18 @@ fn confined_typescript_package_directory(
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     })?;
+    confined_nested_directory(workspace_root, &rel)
+}
+
+pub(crate) fn confined_nested_directory(
+    workspace_root: &std::path::Path,
+    rel: &str,
+) -> Option<std::path::PathBuf> {
+    use std::path::Component;
     if rel == "." {
         return None;
     }
-    let rel_path = std::path::Path::new(&rel);
+    let rel_path = std::path::Path::new(rel);
     if rel_path.is_absolute()
         || rel_path
             .components()
@@ -580,14 +587,24 @@ fn python_verify_cwd_unconfined(
         && confined_typescript_package_directory(workspace_root, record).is_none()
 }
 
-/// Clipboard verify command for nested TypeScript packages when a rooted Bash
-/// form exists; otherwise withhold the clipboard value (#5439).
+/// Clipboard verify command for nested TypeScript packages (#5439) and nested
+/// Python projects (`verify_cwd`, #15500) when a rooted Bash form exists;
+/// otherwise withhold the clipboard value. A Python directory that cannot be
+/// confined under `workspace_root` yields nothing, never a root-bound command
+/// that cannot find its test.
 pub(crate) fn verify_command_clipboard_for_record(
     workspace_root: &std::path::Path,
     record: &serde_json::Value,
     verify: &str,
 ) -> Option<String> {
-    typescript_package_root_from_gap_record(record)?;
+    if typescript_package_root_from_gap_record(record).is_none() {
+        let cwd = record
+            .get("verify_cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?;
+        confined_nested_directory(workspace_root, cwd)?;
+    }
     let directory = command_context_directory(workspace_root, record);
     let context = selected_command_context(&directory, verify, verify);
     let bash = context

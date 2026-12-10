@@ -535,6 +535,26 @@ between machines and cannot be pinned from the command line, so
 configuration. The ranges, the hunk bodies and every other line are kept as
 Git wrote them. A `--diff` file is read as given (#14230).
 
+The same patches hold a source file's text whatever Git would print for the
+path. A `-diff` or `binary` attribute, or a diff driver marked `binary`,
+makes Git print `Binary files ... differ` in place of hunks, and the
+attribute can come from `.git/info/attributes`, `core.attributesFile` or the
+system attributes file, none of which the repository carries. When a section
+for a path in a language ripr routes comes back binary, the loader asks Git
+for those paths again with `--text` and takes the text section in place of
+the binary one. It takes the section only when it holds no NUL byte, so a
+UTF-16 source file or a binary file with a source extension stays as Git
+printed it and is disclosed as unread (RIPR-SPEC-0083). NUL is Git's own
+test for binary content, applied to a blob's first 8000 bytes, so two
+checkouts of one range load the same patch. One case is left: a NUL past
+those bytes, on a line the patch shows, in a file under a binary attribute,
+which Git alone prints as text and ripr leaves binary and disclosed. A
+committed `.gitattributes` line is read through the same way: an
+attribute does not take a text source file out of the analysis. A deleted
+source file is read the same way, so its removed lines are in the patch on
+both checkouts. Files in other languages and `--diff` input are untouched
+(#14230).
+
 ## Classifications
 
 Static findings may use only these exposure classes:
@@ -563,7 +583,14 @@ owner-named test, but must not name tests linked only by
 `weak_token_substring`. When every related test is a name-token match, the
 summary reads that tests share only a name token without listing names. That
 filter applies only to the reach evidence summary; related-test rows and
-other evidence paths may still name token-linked tests (#8387).
+other evidence paths may still name token-linked tests (#8387). One exception
+applies in a diff run: a related test whose span contains a line the diff adds
+or changes is named first in that look-text whatever links it, because the
+author wrote it for this change. The reach state and confidence are unchanged.
+In the related-test rows, when no row has an established relation (every row
+is a same-file, same-module, owner-named or name-token link), such a
+diff-touched test leads the whole list rather than only its own confidence
+tier; confidences, credit and lists with any reach-bearing row are unchanged.
 When a `weakly_exposed` finding has weak reach and every related row is a
 canonical proximity relation, its next step asks the reader to inspect existing
 tests, doctests and examples before changing assertions. Proximity does not

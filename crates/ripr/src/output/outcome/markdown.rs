@@ -66,8 +66,11 @@ fn count_for_class(counts: &BTreeMap<String, usize>, class: &str) -> usize {
 /// mismatching, and head-less pairs each get the sentence that is true of
 /// them — the markdown receipt must not leave the mismatch on stderr only.
 fn repository_heads_line(report: &TargetedTestOutcomeReport) -> String {
-    match (&report.heads.before_repository_head, &report.heads.after_repository_head) {
-        (Some(before), Some(after)) if before == after => format!(
+    if let Some(problem) = report.heads.problem_disclosure() {
+        return format!("- repository heads: {problem}\n");
+    }
+    match (report.heads.before.commit(), report.heads.after.commit()) {
+        (Some(before), Some(after)) if before.eq_ignore_ascii_case(after) => format!(
             "- repository heads: both snapshots report {}\n",
             code_span(before)
         ),

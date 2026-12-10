@@ -8,7 +8,12 @@ use std::process::Command;
 
 /// Run the real binary with no stdin, so a command that reads it sees EOF.
 fn run_ripr(args: &[&str]) -> Result<std::process::Output, String> {
+    run_ripr_in(std::path::Path::new("."), args)
+}
+
+fn run_ripr_in(dir: &std::path::Path, args: &[&str]) -> Result<std::process::Output, String> {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(dir)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -169,6 +174,19 @@ fn leaf_rows(document: &serde_json::Value) -> Result<Vec<&serde_json::Value>, St
         .collect())
 }
 
+/// Gate's machine rows are scoped, but its human page documents both forms.
+fn human_leaf_rows(document: &serde_json::Value) -> Result<Vec<&serde_json::Value>, String> {
+    Ok(leaf_rows(document)?
+        .into_iter()
+        .filter(|row| {
+            !matches!(
+                row["path"].as_str(),
+                Some("gate" | "gate evaluate" | "gate check")
+            )
+        })
+        .collect())
+}
+
 fn run_ripr_text(args: &[&str]) -> Result<(bool, String, String), String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
@@ -189,12 +207,9 @@ fn shared_body_leaf_rows_list_only_the_leaf_flags() -> Result<(), String> {
     let leaves = leaf_rows(&document)?;
     assert_eq!(
         leaves.len(),
-        23,
+        26,
         "every option_section leaf of a leaf-scoped family is leaf_section"
     );
-    // No shared-body row remains for these families. Other families (for
-    // example `gate`, whose body documents both subcommands) may still
-    // share a body.
     let families: Vec<&str> = leaves
         .iter()
         .filter_map(|row| row["path"].as_str()?.split(' ').next())
@@ -277,7 +292,7 @@ fn every_leaf_row_flag_is_accepted_by_the_leaf_parser() -> Result<(), String> {
 fn every_leaf_usage_flag_is_in_the_leaf_row() -> Result<(), String> {
     let document = catalog()?;
     let mut checked = 0;
-    for row in leaf_rows(&document)? {
+    for row in human_leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
         let names = flag_names(row);
         let mut args: Vec<&str> = path.split(' ').collect();
@@ -320,7 +335,7 @@ fn leaf_help_is_scoped_and_family_help_is_unchanged() -> Result<(), String> {
     let (_, family_stdout, _) = run_ripr_text(&["help", "reports"])?;
     assert!(family_stdout.contains("Kani result options:"));
     assert!(family_stdout.contains("Index options:"));
-    for row in leaf_rows(&document)? {
+    for row in human_leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
         let words: Vec<&str> = path.split(' ').collect();
         let mut via_flag = words.clone();
@@ -354,27 +369,166 @@ fn leaf_help_is_scoped_and_family_help_is_unchanged() -> Result<(), String> {
     Ok(())
 }
 
-/// #14086: `gate check` and `gate evaluate` print the gate help, so their rows
-/// carry its flags. The body documents both subcommands, so all three gate
-/// rows say `shared_help_body` rather than claiming the union as their own.
+/// Gate keeps one human help page. Probe every documented gate option on
+/// all three spellings, including the implicit evaluator. The sentinel stops
+/// each accepted flag at parsing, before a report or analysis can run.
 #[test]
-fn gate_rows_carry_the_shared_gate_flags() -> Result<(), String> {
+fn gate_rows_match_the_gate_parsers() -> Result<(), String> {
+    const SENTINEL: &str = "--zz-catalog-probe";
     let document = catalog()?;
     let commands = document["commands"].as_array().ok_or("commands missing")?;
-    for path in ["gate", "gate check", "gate evaluate"] {
-        let row = commands
+    let row = |path: &str| {
+        commands
             .iter()
             .find(|row| row["path"] == path)
-            .ok_or_else(|| format!("{path} missing from help --json"))?;
-        assert_eq!(row["flags_scope"], "shared_help_body", "{path}");
+            .ok_or("gate row missing")
+    };
+    let check = row("gate check")?;
+    let evaluate = row("gate evaluate")?;
+    assert_eq!(row("gate")?["flags"], evaluate["flags"]);
+    let names = [
+        "--acknowledgement-label",
+        "--acknowledgements",
+        "--agent-receipt",
+        "--agent-verify",
+        "--base",
+        "--baseline",
+        "--exception-policy",
+        "--gap-ledger",
+        "--guidance-out",
+        "--head",
+        "--label",
+        "--labels-json",
+        "--mode",
+        "--mutation-calibration",
+        "--out",
+        "--out-md",
+        "--pr-guidance",
+        "--recommendation-calibration",
+        "--repo-exposure",
+        "--root",
+        "--sarif-policy",
+        "--suppression-policy",
+        "--timeout-ms",
+    ];
+    let catalog_names: std::collections::BTreeSet<_> = flag_names(check)
+        .into_iter()
+        .chain(flag_names(evaluate))
+        .collect();
+    assert_eq!(
+        catalog_names,
+        names.map(str::to_owned).into_iter().collect()
+    );
+    for path in ["gate", "gate check", "gate evaluate"] {
+        let row = row(path)?;
+        assert_eq!(row["flags_scope"], "leaf_section");
         let flags = row["flags"].as_array().ok_or("flags missing")?;
-        for name in ["--base", "--mode", "--root", "--pr-guidance", "--out-md"] {
-            let flag = flags
-                .iter()
-                .find(|flag| flag["name"] == name)
-                .ok_or_else(|| format!("{path} lost {name}: {:?}", flag_names(row)))?;
-            assert_eq!(flag["takes_value"], true, "{path} {name}");
+        for name in names {
+            let value = match name {
+                "--root" => ".",
+                "--mode" => "visible-only",
+                "--timeout-ms" => "1",
+                _ => "x",
+            };
+            let mut args: Vec<_> = path.split(' ').collect();
+            args.extend([name, value, SENTINEL]);
+            let output = run_ripr(&args)?;
+            let refused = if let Some(flag) = flags.iter().find(|flag| flag["name"] == name) {
+                assert_eq!(flag["takes_value"], true, "{path} {name}");
+                assert_eq!(
+                    flag["required"],
+                    path == "gate check" && name == "--base",
+                    "{path} {name}"
+                );
+                assert_eq!(
+                    flag["repeatable"],
+                    matches!(name, "--label" | "--acknowledgement-label"),
+                    "{path} {name}"
+                );
+                SENTINEL
+            } else {
+                name
+            };
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(
+                stderr.contains(&format!("unknown {path} argument {refused:?}")),
+                "{args:?}: {stderr}"
+            );
         }
+    }
+    Ok(())
+}
+
+/// The bare command has two forms. Its catalog metadata must cover every
+/// status and file the evaluator can produce, while help alone writes nothing.
+#[test]
+fn bare_gate_row_covers_help_and_evaluation() -> Result<(), Box<dyn std::error::Error>> {
+    let document = catalog()?;
+    let gate = document["commands"]
+        .as_array()
+        .ok_or("commands missing")?
+        .iter()
+        .find(|row| row["path"] == "gate")
+        .ok_or("gate missing")?;
+    let empty = tempfile::tempdir()?;
+    let help = run_ripr_in(empty.path(), &["gate"])?;
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8(help.stdout)?.contains("Usage: ripr gate evaluate"));
+    assert_eq!(std::fs::read_dir(empty.path())?.count(), 0);
+
+    let guidance = include_bytes!(
+        "../../../fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json"
+    );
+    for (input, mode, code, status) in [
+        (guidance.as_slice(), None, 0, "advisory"),
+        (guidance.as_slice(), Some("acknowledgeable"), 3, "blocked"),
+        (b"{broken".as_slice(), None, 2, "config_error"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("input.json"), input)?;
+        let mut args = vec!["gate", "--pr-guidance", "input.json"];
+        if let Some(mode) = mode {
+            args.extend(["--mode", mode]);
+        }
+        let run = run_ripr_in(dir.path(), &args)?;
+        assert_eq!(
+            run.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report = dir.path().join("target/ripr/reports");
+        let decision: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(report.join("gate-decision.json"))?)?;
+        assert_eq!(decision["status"], status);
+        assert_eq!(decision["mode"], mode.unwrap_or("visible-only"));
+        assert!(!std::fs::read_to_string(report.join("gate-decision.md"))?.is_empty());
+    }
+    let malformed = run_ripr_in(empty.path(), &["gate", "--pr-guidance"])?;
+    assert_eq!(malformed.status.code(), Some(2));
+    assert_eq!(std::fs::read_dir(empty.path())?.count(), 0);
+
+    assert_eq!(gate["operation"], "writes-artifacts");
+    assert_eq!(gate["writes_json_artifacts"], true);
+    assert_eq!(
+        gate["exit"],
+        serde_json::json!({"kind":"gate_evaluate","completed":0,"config_error":2,"blocked":3})
+    );
+    assert!(gate["outputs"]["default"].is_null());
+    let outputs = gate["outputs"]["optional"]
+        .as_array()
+        .ok_or("optional outputs missing")?;
+    for path in [
+        "target/ripr/reports/gate-decision.json",
+        "target/ripr/reports/gate-decision.md",
+    ] {
+        assert!(
+            outputs
+                .iter()
+                .any(|role| role.as_str().is_some_and(|s| s.contains(path))),
+            "{path}"
+        );
     }
     Ok(())
 }
@@ -455,5 +609,111 @@ fn every_flag_an_own_body_row_lists_is_accepted_by_the_parser() -> Result<(), St
         reached_sentinel >= 250,
         "only {reached_sentinel} of {probed} probes were refused at the sentinel"
     );
+    Ok(())
+}
+
+fn required_flags(document: &serde_json::Value, path: &str) -> Result<Vec<String>, String> {
+    let row = document["commands"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["path"] == path))
+        .ok_or_else(|| format!("{path} row missing"))?;
+    let flags = row["flags"]
+        .as_array()
+        .ok_or_else(|| format!("{path} flags missing"))?;
+    Ok(flags
+        .iter()
+        .filter(|flag| flag["required"] == true)
+        .filter_map(|flag| flag["name"].as_str().map(str::to_string))
+        .collect())
+}
+
+/// `required` names a flag every invocation must pass. One branch of a
+/// `(A|B)` choice, or a flag only one of several usage forms names, is not
+/// required: an agent that trusted the old inventory sent all four sources
+/// to `agent brief` and both `--remove-resolved` and
+/// `--migrate-legacy-identities` to `baseline update`.
+#[test]
+fn required_names_only_flags_every_usage_form_needs() -> Result<(), String> {
+    let document = catalog()?;
+    let cases: [(&str, &[&str]); 13] = [
+        // (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json
+        ("agent brief", &["--json"]),
+        // four forms; only --phase appears outside brackets in each
+        ("agent repair", &["--phase"]),
+        // two forms that share --baseline and --current
+        ("baseline update", &["--baseline", "--current"]),
+        // (--from PATH | --from-check PATH)
+        ("baseline create", &[]),
+        // --seam-id form and --gap-ledger --gap-id form
+        ("agent packet", &["--json"]),
+        // one --records / --check-output / --repo-exposure per form
+        ("reports gap-ledger", &[]),
+        // single form: the controls stay required
+        ("reports kani", &["--binding", "--input"]),
+        (
+            "calibrate cargo-mutants",
+            &["--mutants-json", "--repo-exposure-json"],
+        ),
+        // (--at <finding-id|file:line> | --finding ID): --finding is an alias
+        ("context", &[]),
+        // (--repo-exposure-summary <path> | --gap-ledger <path>)
+        ("plus", &[]),
+        ("pr-ledger record", &["--base", "--head", "--pr-number"]),
+        // one shared body; only the `ripr gate check` form needs --base
+        ("gate check", &["--base"]),
+        ("gate evaluate", &[]),
+    ];
+    for (path, expected) in cases {
+        let mut actual = required_flags(&document, path)?;
+        actual.sort();
+        assert_eq!(actual, expected, "{path} required flags");
+    }
+    Ok(())
+}
+
+/// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
+/// usage line reads as two required flags to the catalog (and to a person),
+/// so every own-body usage line keeps its flag alternatives in parentheses.
+/// A value list such as `--phase before|after` is not a flag choice.
+#[test]
+fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
+    let document = catalog()?;
+    let rows = document["commands"].as_array().ok_or("commands missing")?;
+    let mut offenders = Vec::new();
+    let mut usage_lines = 0;
+    for row in rows {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        let mut args: Vec<&str> = path.split(' ').collect();
+        args.push("--help");
+        let output = run_ripr(&args)?;
+        let body = String::from_utf8_lossy(&output.stdout);
+        let mut in_usage = false;
+        for line in body.lines() {
+            if line.starts_with("Usage:") {
+                in_usage = true;
+            } else if line.trim().is_empty() {
+                in_usage = false;
+            }
+            if !in_usage {
+                continue;
+            }
+            usage_lines += 1;
+            let mut depth = 0i32;
+            for (index, ch) in line.char_indices() {
+                match ch {
+                    '[' | '(' | '<' => depth += 1,
+                    ']' | ')' | '>' => depth -= 1,
+                    '|' if depth == 0 && line[index + 1..].trim_start().starts_with("--") => {
+                        offenders.push(format!("{path}: {line}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
+    assert!(offenders.is_empty(), "{offenders:#?}");
     Ok(())
 }

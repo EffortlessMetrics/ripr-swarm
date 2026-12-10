@@ -13,7 +13,7 @@ const DEFAULT_GENERATED_AT: &str = "unknown";
 pub(crate) const DEFAULT_MAX_INLINE_COMMENTS: usize = 3;
 /// Character budget for one untrusted field rendered as a code span in an
 /// inline comment body: a changed expression or behavior, a missing
-/// discriminator, a verify command, or a repair start (#4446). Source text
+/// discriminator, or a repair start (#4446). Source text
 /// has no size bound; without this a 40,000-character string literal made an
 /// 80,324-character body.
 const CODE_FIELD_CHAR_BUDGET: usize = 1_000;
@@ -25,6 +25,7 @@ const TITLE_FIELD_CHAR_BUDGET: usize = 200;
 /// Skip reason for a comment whose projected published body exceeds
 /// [`PUBLISHED_BODY_BYTE_CEILING`] (#4446).
 const SKIP_REASON_COMMENT_BODY_TOO_LARGE: &str = "comment_body_too_large";
+pub(super) const VERIFY_IN_ARTIFACT: &str = "Read the complete Verify command for this gap in the review guidance JSON (repair_card.verify_command).";
 const SKIP_REASON_NOT_PUBLISHABLE: &str = "not_publishable";
 const GAP_STATE_ACTIONABLE: &str = "actionable";
 /// Hard ceiling on the projected published body of one inline comment.
@@ -290,9 +291,22 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.summary_only = summary_only.len();
     report.summary.suppressed = suppressed.len();
 
+    // Keys this run's guidance names. An existing comment with one of them is
+    // matched by key and never taken over by the line fallback below.
+    let guidance_keys = comments
+        .iter()
+        .filter_map(|item| string_field(item, "dedupe_key"))
+        .collect::<BTreeSet<_>>();
     let mut matched_existing = BTreeSet::new();
     for item in comments {
-        add_comment_item_plan(&input, item, &existing, &mut matched_existing, &mut report);
+        add_comment_item_plan(
+            &input,
+            item,
+            &existing,
+            &guidance_keys,
+            &mut matched_existing,
+            &mut report,
+        );
     }
     for item in summary_only {
         report.skipped.push(PlanSkipped {
@@ -476,6 +490,8 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
                 }
                 if let Some(verify) = verify_from_body(Some(body)) {
                     out.push_str(&format!("  - verify: {}\n", code_span(&verify)));
+                } else if body.ends_with(VERIFY_IN_ARTIFACT) {
+                    out.push_str(&format!("  - verify: {VERIFY_IN_ARTIFACT}\n"));
                 }
             }
         }
@@ -650,6 +666,7 @@ fn add_comment_item_plan(
     input: &CommentPublishPlanInput,
     item: &Value,
     existing: &BTreeMap<String, ExistingComment>,
+    guidance_keys: &BTreeSet<String>,
     matched_existing: &mut BTreeSet<String>,
     report: &mut CommentPublishPlanReport,
 ) {
@@ -717,9 +734,11 @@ fn add_comment_item_plan(
     }
 
     let body = comment_body(item);
-    let existing_comment = existing.get(&dedupe_key);
-    if existing_comment.is_some() {
-        matched_existing.insert(dedupe_key.clone());
+    let existing_comment = existing.get(&dedupe_key).or_else(|| {
+        existing_comment_at_same_line(existing, guidance_keys, matched_existing, &placement)
+    });
+    if let Some(existing_comment) = existing_comment {
+        matched_existing.insert(existing_comment.dedupe_key.clone());
     }
     if projected_published_body_bytes(&body, &dedupe_key) > PUBLISHED_BODY_BYTE_CEILING {
         // Kept out of the batched review so it cannot fail the request for
@@ -755,6 +774,33 @@ fn add_comment_item_plan(
         skip_reason: None,
         blocked_reason: None,
     });
+}
+
+/// An existing RIPR comment that GitHub still shows on the line a new
+/// recommendation targets, under a key this run no longer produces.
+///
+/// The dedupe key carries the seam's line, so a push that only moves the code
+/// (a line inserted above it) changes the key while GitHub moves the old
+/// comment along with the code. Matching by key alone would post a second,
+/// identical comment on that line and leave the first one as stale. Taking
+/// the old comment over turns that into an `update` that rewrites its body
+/// and marker. An outdated comment (GitHub could not follow its line), a
+/// comment another recommendation matches by key, and one already taken are
+/// never used.
+fn existing_comment_at_same_line<'a>(
+    existing: &'a BTreeMap<String, ExistingComment>,
+    guidance_keys: &BTreeSet<String>,
+    matched_existing: &BTreeSet<String>,
+    placement: &PlanPlacement,
+) -> Option<&'a ExistingComment> {
+    existing.values().find(|comment| {
+        !comment.outdated
+            && comment.placement.path == placement.path
+            && comment.placement.line == placement.line
+            && comment.placement.side == placement.side
+            && !guidance_keys.contains(&comment.dedupe_key)
+            && !matched_existing.contains(&comment.dedupe_key)
+    })
 }
 
 /// Upper bound, in UTF-8 bytes, of the body the generated workflow publishes
@@ -877,7 +923,26 @@ fn placement_from_comment(item: &Value) -> Option<PlanPlacement> {
 }
 
 fn comment_body(item: &Value) -> String {
-    let body = card_body(item);
+    let verify = item
+        .pointer("/repair_card/verify_command")
+        .and_then(Value::as_str);
+    // The projected limit includes the compact wrapper, dedupe key and any
+    // displaced-line note. Render a whole command or a whole recovery message.
+    let include_verify =
+        verify.is_none_or(|command| command.trim().len() <= PUBLISHED_BODY_BYTE_CEILING);
+    let body = placed_comment_body(item, include_verify);
+    if include_verify
+        && verify.is_some()
+        && projected_published_body_bytes(&body, item["dedupe_key"].as_str().unwrap_or_default())
+            > PUBLISHED_BODY_BYTE_CEILING
+    {
+        return placed_comment_body(item, false);
+    }
+    body
+}
+
+fn placed_comment_body(item: &Value, include_verify: bool) -> String {
+    let body = card_body(item, include_verify);
     // A card placed on another changed line of the seam's function names the
     // gap's own line first (#14303), so "Changed behavior" is not read as the
     // line the comment sits on.
@@ -901,7 +966,7 @@ fn comment_body(item: &Value) -> String {
     }
 }
 
-fn card_body(item: &Value) -> String {
+fn card_body(item: &Value, include_verify: bool) -> String {
     if let Some(card) = item.get("repair_card").and_then(Value::as_object) {
         let gap_kind = card
             .get("gap_kind")
@@ -936,7 +1001,11 @@ fn card_body(item: &Value) -> String {
             why,
             repair_route.as_deref(),
             repair,
-            NextStep::Verify(verify),
+            if include_verify {
+                NextStep::Verify(verify)
+            } else {
+                NextStep::VerifyInArtifact
+            },
         );
     }
     if let Some(missing) = string_field(item, "missing_discriminator") {
@@ -982,6 +1051,7 @@ fn card_body(item: &Value) -> String {
 #[derive(Clone, Copy)]
 enum NextStep<'a> {
     Verify(&'a str),
+    VerifyInArtifact,
     /// `ripr agent repair ... --phase before` for a seam past the
     /// repair-packet flip (#3906).
     StartRepair(&'a str),
@@ -1021,10 +1091,11 @@ fn repair_card_body(
     match next {
         NextStep::Verify(verify) => {
             body.push_str("\n\nVerify:\n");
-            body.push_str(&code_span(&bounded_field(
-                verify.trim(),
-                CODE_FIELD_CHAR_BUDGET,
-            )));
+            body.push_str(&code_span(verify.trim()));
+        }
+        NextStep::VerifyInArtifact => {
+            body.push_str("\n\n");
+            body.push_str(VERIFY_IN_ARTIFACT);
         }
         NextStep::StartRepair(command) => {
             body.push_str("\n\nStart the repair:\n");
