@@ -11,4 +11,4 @@ def test_above():
 
 
 def test_at():
-    assert Pricing().discount(pkg.LIMIT) == 9_000
+    assert Pricing().discount(pkg.LIMIT) == 18_000

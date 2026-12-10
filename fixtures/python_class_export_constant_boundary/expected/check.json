@@ -56,7 +56,7 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 3 related Python test(s) found for owner `discount`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if amount >= LIMIT: (line 6)", "related test svc/a/tests/test_pricing.py:9 test_above uses strong exact value oracle: assert Pricing().discount(20_000) == 18_000", "related test svc/a/tests/test_pricing.py:13 test_at uses strong exact value oracle: assert Pricing().discount(pkg.LIMIT) == 9_000", "related test svc/a/tests/test_pricing.py:5 test_below uses strong exact value oracle: assert Pricing().discount(5_000) == 5_000", "source function argument value amount = 5000 at line 6", "source function argument value amount = 20000 at line 10"],
+      "evidence_path": ["reach yes: 3 related Python test(s) found for owner `discount`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if amount >= LIMIT: (line 6)", "related test svc/a/tests/test_pricing.py:9 test_above uses strong exact value oracle: assert Pricing().discount(20_000) == 18_000", "related test svc/a/tests/test_pricing.py:13 test_at uses strong exact value oracle: assert Pricing().discount(pkg.LIMIT) == 18_000", "related test svc/a/tests/test_pricing.py:5 test_below uses strong exact value oracle: assert Pricing().discount(5_000) == 5_000", "source function argument value amount = 5000 at line 6", "source function argument value amount = 20000 at line 10"],
       "flow_sinks": [
         {"kind":"unknown","text":"if amount >= LIMIT:","line":6}
       ],
@@ -112,7 +112,7 @@
           "line": 13,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert Pricing().discount(pkg.LIMIT) == 9_000"
+          "oracle": "assert Pricing().discount(pkg.LIMIT) == 18_000"
         },
         {
           "name": "test_below",
