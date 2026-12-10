@@ -271,7 +271,9 @@ can only hint that a caller "may lead here" without changing anything.
   a renamed import) is not resolved and enters exactly as the name-only
   rule above decides, a bare `kb(...)` still enters, and an owner whose
   impl context is unknown (a trait default method, a blanket impl)
-  competes for every type path (#18921).
+  competes for every type path (#18921). Known limit: the qualifier is
+  matched by name, so a module or renamed import spelled exactly like a
+  sibling's self type (`mod Foo` beside `impl Foo`) is read as that type.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
