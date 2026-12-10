@@ -310,6 +310,26 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .filter(|token| !token.is_empty())
         })
         .collect();
+    // An exported `const` value another module may import and mutate is no
+    // followable node, but a function that references it (in its body or a
+    // default parameter) may observe it: such a value is a closure target
+    // only, so its readers' entries read unknown and never more. A mutation
+    // through the value or an alias leaves that reading unknown too, so no
+    // mutation scan is needed: `extract_owners` (owners.rs) reads every entry
+    // of an owner outside `value_names` as a closure entry. A bare rebinding
+    // of the name anywhere in the module (`reassigned`) removes the edge, so
+    // the reading falls back to `no_static_path`. A call-built value is a
+    // node of its own (#18431).
+    let exported_read_values: BTreeSet<&str> = values
+        .iter()
+        .copied()
+        .filter(|name| {
+            exported_values.contains(name)
+                && !nodes.contains_key(name)
+                && !built.contains_key(name)
+                && mentioned.contains(name)
+        })
+        .collect();
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
@@ -477,7 +497,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && nodes.contains_key(target)
+                        && (nodes.contains_key(target) || exported_read_values.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
