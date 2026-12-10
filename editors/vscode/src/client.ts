@@ -34,6 +34,7 @@ import {
   missingRepairQueueLeadLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
+  topLimitationNextStep,
   topLimitationReportLines
 } from './statusPlainLanguage';
 import {
@@ -2624,7 +2625,13 @@ export class RiprClientController {
             const parts = [cat, route].filter(Boolean);
             const headline = topLimitationHeadline({ category: cat, repairRoute: route });
             if (headline && parts.length > 0) {
-              liveLines.push(`ripr top limitation: ${headline} (${parts.join(' | ')}; run ripr: Show Main Analysis Limit for what to do)`);
+              // Show Main Analysis Limit is hidden from the Command Palette
+              // (#17161), so name the next step here instead of the command.
+              const next = topLimitationNextStep(route, REFRESH_DIAGNOSTICS_COMMAND_TITLE);
+              liveLines.push(`ripr top limitation: ${headline} (${parts.join(' | ')})`);
+              if (next) {
+                liveLines.push(`  What to do: ${next}`);
+              }
             } else if (parts.length > 0) {
               liveLines.push(`ripr top limitation: ${parts.join(' | ')}`);
             }
