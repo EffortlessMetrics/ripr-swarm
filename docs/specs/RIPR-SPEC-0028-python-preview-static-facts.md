@@ -297,17 +297,31 @@ Test discovery:
   under the printed command unless something names the settings module for
   the run (#17400). When nothing statically does, the pytest or unittest
   route drops to `low` and gains
-  `suggested_verify_django_settings: unconfigured`. For `python -m unittest`,
-  established means the test module or a package `__init__.py` between the
-  project directory and the test whose code holds the string literal
-  `"DJANGO_SETTINGS_MODULE"` (an `os.environ` write or `setdefault`) or
-  calls `settings.configure(`. For `python -m pytest` the `conftest.py`
-  files pytest loads for the test count the same way, and so does a
-  pytest section (`[pytest]`, `[tool:pytest]`,
-  `[tool.pytest.ini_options]`) of `pytest.ini`, `pyproject.toml`,
-  `setup.cfg` or `tox.ini` that sets pytest-django's
-  `DJANGO_SETTINGS_MODULE` or passes `--ds`; a tox `setenv` or a comment
-  does not. Files are read with the Python lexer; nothing is imported or
+  `suggested_verify_django_settings: unconfigured`. A module names the
+  settings when its code writes the string literal
+  `"DJANGO_SETTINGS_MODULE"` into the environment
+  (`os.environ["DJANGO_SETTINGS_MODULE"] = ...`,
+  `os.environ.setdefault(...)`, `os.putenv(...)` or a key of the dict
+  passed to `os.environ.update(...)`) or calls `settings.configure(`; a
+  read (`os.environ[...]`, `.get(...)`, `os.getenv(...)`, `in os.environ`),
+  a message or an aliased environment receiver does not (#17837). For
+  `python -m unittest`, established means the test module and the package
+  `__init__.py` files between the project directory and the test both name
+  the settings and call `django.setup()`: setting the variable alone does
+  not load the installed apps, so a test that imports models fails with
+  `AppRegistryNotReady`. For `python -m pytest`, pytest-django sets Django
+  up, so naming the settings in the test module or a `conftest.py` pytest
+  loads for the test is enough, and so is the one configuration file pytest
+  selects. pytest never merges configuration files: from the test's
+  directory up to the project directory, the first directory with a
+  matching file decides, and within it `pytest.toml`, `.pytest.toml`,
+  `pytest.ini` or `.pytest.ini` always match, then `pyproject.toml` with
+  `[tool.pytest]` or `[tool.pytest.ini_options]`, `tox.ini` with
+  `[pytest]` and `setup.cfg` with `[tool:pytest]`. That file's pytest
+  section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
+  `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
+  comment does not count, and a file above the project directory is not
+  read. Files are read with the Python lexer; nothing is imported or
   run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
