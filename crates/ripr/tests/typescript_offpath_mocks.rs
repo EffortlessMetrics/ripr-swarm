@@ -279,11 +279,15 @@ fn a_mock_of_a_module_the_owner_imports_through_a_bundler_alias_keeps_the_limit(
     // `kinds.ts` imports the store through `@app/store`, a Vite or Jest alias
     // that tsconfig does not carry. The specifier's last segment names the
     // mocked module, so the walk cannot rule the store off the owner's path.
+    // The tsconfig `paths` are read, so the walk would otherwise take
+    // `@app/store` for a package.
+    const TSCONFIG: &str =
+        "{ \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@/*\": [\"src/*\"] } } }\n";
     const KINDS_ALIASED: &str = "import { trimmed } from \"./labels\";\nimport { loadKinds } from \"@app/store\";\nexport function normalize(kind: string): string {\n  return loadKinds().includes(kind) ? trimmed(kind).toLowerCase() : kind;\n}\n";
     let finding = owner_finding_with(
         "bundler-alias",
         Some("./store"),
-        &[("src/kinds.ts", KINDS_ALIASED)],
+        &[("src/kinds.ts", KINDS_ALIASED), ("tsconfig.json", TSCONFIG)],
     )?;
     if finding.static_limit.as_deref() != Some("mocked_module")
         || finding.actionability != "mocked_module"
