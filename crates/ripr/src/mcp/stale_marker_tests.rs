@@ -12,6 +12,7 @@ use crate::mcp::protocol::{
     tool_result,
 };
 use serde_json::{Value, json};
+use std::path::Path;
 
 const MARKER_KEYS: [&str; 4] = [
     "stale",
@@ -21,7 +22,11 @@ const MARKER_KEYS: [&str; 4] = [
 ];
 
 /// Every snapshot-served read, by tool (or resource) name, from one session.
-fn reads(session: &mut WorkspaceSession, item: &str) -> Result<Vec<(&'static str, Value)>, String> {
+fn reads(
+    session: &mut WorkspaceSession,
+    item: &str,
+    root: &Path,
+) -> Result<Vec<(&'static str, Value)>, String> {
     let failed = |failure: AttemptFailure| format!("{}: {}", failure.code, failure.detail);
     let list = session
         .list_gaps(
@@ -39,9 +44,9 @@ fn reads(session: &mut WorkspaceSession, item: &str) -> Result<Vec<(&'static str
         .map(|snapshot| snapshot.snapshot_id.clone())
         .ok_or("the session must hold a snapshot")?;
     let snapshot = session.snapshot_document(&snapshot_id).map_err(failed)?;
-    // No root: the session-only prepare route (no store, no custody read).
+    // The custody route over the fixture root, without the durable store.
     let prepare = session
-        .prepare_repair_checked(item, None, None, None)
+        .prepare_repair(item, None, None, Some(root))
         .map_err(failed)?;
     Ok(vec![
         (LIST_GAPS_TOOL_NAME, list),
@@ -65,7 +70,7 @@ fn reads_after_a_failed_refresh_carry_the_stale_marker_until_a_good_one() -> Res
     let budget = crate::mcp::MAX_RESPONSE_BYTES;
 
     // Good: no read carries any marker key.
-    for (surface, document) in reads(&mut session, &item)? {
+    for (surface, document) in reads(&mut session, &item, &fixture.root)? {
         if let Some(key) = MARKER_KEYS.iter().find(|key| document.get(**key).is_some()) {
             return Err(format!(
                 "{surface} carries {key} before any failure: {document}"
@@ -77,7 +82,7 @@ fn reads_after_a_failed_refresh_carry_the_stale_marker_until_a_good_one() -> Res
     // the document root, with the same fields the refresh document uses.
     session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
     session.last_failure_base = Some("no-such-base-18296".to_string());
-    for (surface, document) in reads(&mut session, &item)? {
+    for (surface, document) in reads(&mut session, &item, &fixture.root)? {
         if document.get("stale") != Some(&json!(true))
             || document.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
             || document.get("retained_from") != Some(&json!("last_good"))
@@ -94,7 +99,7 @@ fn reads_after_a_failed_refresh_carry_the_stale_marker_until_a_good_one() -> Res
     // A good refresh (modelled as the server records it) clears the marker.
     session.last_failure = None;
     session.last_failure_base = None;
-    for (surface, document) in reads(&mut session, &item)? {
+    for (surface, document) in reads(&mut session, &item, &fixture.root)? {
         if let Some(key) = MARKER_KEYS.iter().find(|key| document.get(**key).is_some()) {
             return Err(format!("{surface} kept {key} after recovery: {document}"));
         }
