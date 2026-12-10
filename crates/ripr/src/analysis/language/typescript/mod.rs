@@ -236,6 +236,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod registration_tables;
 mod rethrow_wrapper;
 mod returned_value_witness;
 #[cfg(test)]

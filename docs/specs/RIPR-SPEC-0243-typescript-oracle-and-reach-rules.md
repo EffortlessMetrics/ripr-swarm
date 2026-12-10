@@ -43,6 +43,8 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #18939 (registration loops over literal tables read through their rows;
+  rule 21b)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
@@ -280,6 +282,69 @@ oracle-eligible related test is guarded, otherwise decided by the unguarded
 tests. A loop over a known non-empty literal keeps its expansion (Rule 13). A
 loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
+
+**Rule 21b. A registration loop reads a literal table through its rows (#18939).**
+A `const` bound to an array or object literal carries the literal's shape:
+arrays element by element, objects property by property, constants as truthy or
+falsy, and everything else (a call, a name, a spread, a hole, a computed,
+repeated or `__proto__` key, an accessor) as unknown. A `for...of` over that
+name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
+a `.forEach` over that name or an inline literal, binds each name of its header
+pattern to the values it takes across the rows. Two readings follow, and both
+need the values to be known:
+
+- a loop over such a binding (`for (const [a, b, todo] of cases)`, where
+  `cases` came from `for (const [platform, cases] of Object.entries(globs))`)
+  is known to run when one of the arrays it can hold has a row, so it is walked
+  as a loop over a known non-empty literal instead of guarded under Rule 21;
+- an `if (flag)` or `if (!flag)` around a registration is decided per arm: the
+  arm some row takes is walked without a guard, and the other arm stays guarded
+  under Rule 20. Inside a decided arm only bindings with one value are still
+  read, because which rows reached the arm is not tracked, so a second flag
+  test or a loop over a per-row binding inside it is guarded again.
+
+The literal says what runs only while the file leaves it as written. One pass
+over the file records how each name is used, and every use is unsafe unless
+listed (an allowlist). For the first-level reading of Rule 13 (the table is not
+empty) the container must be untouched: no member write, `delete`, mutating or
+unrecognized method call, rebinding, alias, or use as an argument; reads of
+`.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
+`at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
+`JSON.stringify(rows)`, `Array.from(rows)`, `Object.freeze(rows)` and
+`console.log(rows)` with that one argument are allowed. A callback method (`forEach`, `map`, `filter`,
+`find`, `some`, `every`, `flatMap`, `reduce`, ...) is allowed only with a
+callback written in place that declares no parameter for the array the runtime
+passes last (at most element and index; accumulator, element and index for
+`reduce`; no rest). A computed method call (`rows["pop"]()`), a member used as
+a template tag, `expect(rows)` and `it.each(rows)` are unrecognized uses. The
+built-ins are trusted by name, so a file that declares or imports `Object`,
+`JSON`, `Array` or `console`, writes a member of one (`Object.entries = ...`),
+hands one to an `Object.*` or `Reflect.*` call, or reads `arguments`, withholds
+every table. Patching through an alias (`const O = Object`) or a prototype
+(`Array.prototype.forEach = ...`) is not detected. For the row readings above the
+contents must also be untouched: the name is declared once in the file,
+iterated at most once, and its elements are reached no other way. `eval`,
+`Function` or a `with` statement anywhere in the file withholds every table.
+The pass is scope-blind on purpose: a same-named local counts against the
+table.
+
+A statement that can leave its statement list early (a `return`, or a
+`continue`/`break` that targets an enclosing loop; nested function bodies are
+not entered) guards every later registration in that list with
+`no earlier exit at <statement>`: `if (row.skip) continue;` may skip the
+registration on every pass. A registration written before the exit keeps the
+first-level credit of Rule 13, since the first pass reaches it. The row
+readings above need every row, so a `for...of` whose body can end the loop
+early (a `break` that targets it, a labeled jump, a `return`) binds no known
+values: `if (run) { it(...) } break;` and `if (stop) { break; } else { it(...) }`
+stay guarded. A `throw` is not an exit here: it fails the file's collection,
+which the run reports.
+
+Before this rule a table emptied by `rows.length = 0`, `rows.splice(0)` or a
+`delete`, and a registration behind `continue`, `break` or an early `return`,
+were credited and could read `exposed` with no test registered. They now read
+as Rule 21 loops do: reach yes, `static_unknown`, with the
+`typescript_conditional_registration` limitation naming the guard.
 
 **Rule 21a. A `#private` class method is an owner whose reach is unknown (#10440).**
 A direct ordinary method of a top-level class declared with a `#name` key is extracted as an owner named with its

@@ -1,0 +1,16 @@
+# Registers the literal-table registration loop tests (#18939) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::literal_table_rows_decide_the_registration",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::a_registration_that_may_not_run_is_reached_without_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::literal_table_registrations_expose_the_owner_they_pin",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::a_registration_that_may_not_run_never_exposes_the_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::a_registration_before_the_exit_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::reading_a_table_does_not_withhold_its_loop",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::the_early_exit_guard_names_the_statement",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::table_value_reads_only_what_the_literal_fixes",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::iteration_and_truthiness_follow_the_rows",
+  "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::table_uses_allow_only_listed_reads",
+]
+code = ["crates/ripr/src/analysis/language/typescript/registration_tables.rs"]
