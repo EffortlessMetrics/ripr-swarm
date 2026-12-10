@@ -25156,13 +25156,6 @@ fn check_detects_python_project_without_ripr_config() {
     assert!(stdout.contains("python_preview"));
 }
 
-/// #13277 measured case: the `fixtures/python/basic` diff flips
-/// `calculate_discount`'s `amount > threshold` boundary to `>=` while the only
-/// related test is a weak `assert result` smoke. Both compact agent surfaces
-/// must project the producer-owned discriminator (`amount == threshold`) and
-/// the related test, and neither may print the old "nothing more is fixable"
-/// terminal, even though the guided repair route is unavailable for this
-/// preview seam (`agent card` answers `seam_not_found`).
 /// #18721: a preview finding stopped by a named analysis limit (here a dunder
 /// whose call target is chosen at run time) names that limit in the compact
 /// agent `stop=`, as the human `Safe next action` does. It used to blame the
@@ -25208,6 +25201,13 @@ fn python_preview_static_limit_agent_stop_names_the_limit() -> Result<(), String
     Ok(())
 }
 
+/// #13277 measured case: the `fixtures/python/basic` diff flips
+/// `calculate_discount`'s `amount > threshold` boundary to `>=` while the only
+/// related test is a weak `assert result` smoke. Both compact agent surfaces
+/// must project the producer-owned discriminator (`amount == threshold`) and
+/// the related test, and neither may print the old "nothing more is fixable"
+/// terminal, even though the guided repair route is unavailable for this
+/// preview seam (`agent card` answers `seam_not_found`).
 #[test]
 #[cfg(feature = "lang-python")]
 fn python_preview_weak_gap_agent_surfaces_keep_the_discriminator_open() -> Result<(), String> {
