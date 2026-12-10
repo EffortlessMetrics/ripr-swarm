@@ -3510,7 +3510,7 @@ fn analyze_related_assertions(
                     && match_context.owner_callee.is_some_and(|owner| {
                         owner_field_value_flow(
                             test,
-                            &assertion.text,
+                            assertion,
                             owner,
                             predicate_field,
                             None,

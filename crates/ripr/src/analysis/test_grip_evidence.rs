@@ -6441,7 +6441,7 @@ fn owner_value_is_masked(
     };
     crate::analysis::classify::owner_field_value_flow(
         test,
-        &oracle.text,
+        oracle,
         &owner.name,
         None,
         Some(index),

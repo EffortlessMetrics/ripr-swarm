@@ -31,11 +31,13 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::{RustIndex, TestSummary};
+use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::{AstNode, ast, ast::HasArgList, ast::HasGenericArgs, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasName,
+};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
@@ -171,7 +173,7 @@ impl Sink {
     }
 }
 
-/// The owner-value reading of `assertion_text` in `test`, for a call of the
+/// The owner-value reading of `assertion` in `test`, for a call of the
 /// function named `owner`.
 ///
 /// #14562: `kept_field` names the one field of the record the owner returns
@@ -184,7 +186,7 @@ impl Sink {
 /// the rest of the operand is read as with no kept field.
 pub(in crate::analysis) fn owner_field_value_flow(
     test: &TestSummary,
-    assertion_text: &str,
+    assertion: &OracleFact,
     owner: &str,
     kept_field: Option<&str>,
     test_index: Option<&RustIndex>,
@@ -193,7 +195,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
-    let Some(operands) = assertion_oracle_text(assertion_text) else {
+    let Some(operands) = assertion_oracle_text(&assertion.text) else {
         return OwnerValueFlow::Absent;
     };
     // The operand text is the assertion macro with its message arguments
@@ -214,6 +216,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         credit: false,
         strict: false,
         test_index,
+        assertion: Some(assertion),
         helper_ignores_argument,
         owner_aliases: OnceCell::new(),
     };
@@ -265,6 +268,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         credit: false,
         strict: true,
         test_index: None,
+        assertion: None,
         helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
     };
@@ -359,6 +363,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         credit: true,
         strict: false,
         test_index: None,
+        assertion: None,
         helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
     };
@@ -760,6 +765,7 @@ struct Reader<'a> {
     /// cannot follow to one `let` is not read as unrelated.
     strict: bool,
     test_index: Option<&'a RustIndex>,
+    assertion: Option<&'a OracleFact>,
     /// #17066: whether a bare one-argument call of this name runs a helper
     /// that never reads its argument ([`helper_ignores_its_argument`]).
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -1432,6 +1438,98 @@ impl Reader<'_> {
         connected
     }
 
+    /// A direct boolean comparison before a mutable local can be changed (#17059).
+    /// The source location identifies the particular assertion. Only a direct
+    /// owner call and a straight-line read in the same test block qualify.
+    fn reads_initial_boolean(
+        &self,
+        tree: &ast::SourceFile,
+        binding: &ast::LetStmt,
+        name: &str,
+    ) -> Option<bool> {
+        let assertion = self.assertion?;
+        let ast::Expr::CallExpr(initializer) = binding.initializer()? else {
+            return None;
+        };
+        if initializer.expr()?.syntax().text().to_string() != self.owner
+            || !initializer
+                .arg_list()?
+                .args()
+                .all(|arg| matches!(arg, ast::Expr::Literal(_)))
+            || binding.attrs().next().is_some()
+            || self.test.generated.is_some()
+        {
+            return None;
+        }
+        let call = super::builder_override::assertion_macro_at_line(
+            tree,
+            &self.test.body,
+            self.test,
+            assertion,
+        )?;
+        let spelling = call.path()?.syntax().text().to_string();
+        if !matches!(
+            spelling.as_str(),
+            "assert_eq"
+                | "std::assert_eq"
+                | "core::assert_eq"
+                | "::std::assert_eq"
+                | "::core::assert_eq"
+        ) {
+            return None;
+        }
+        let args = macro_arguments(&call)?;
+        let [left, right] = args.as_slice() else {
+            return None;
+        };
+        if !((left == name && matches!(right.as_str(), "true" | "false"))
+            || (right == name && matches!(left.as_str(), "true" | "false")))
+        {
+            return None;
+        }
+
+        let function = binding.syntax().ancestors().find_map(ast::Fn::cast)?;
+        let block = function.body()?.stmt_list()?;
+        if binding.syntax().parent().as_ref() != Some(block.syntax())
+            || call.syntax().text_range().start() < binding.syntax().text_range().end()
+        {
+            return None;
+        }
+        // A nested expression, loop or closure may execute its read in a
+        // different order. Require a statement in the test function itself.
+        let mut node = call.syntax().clone();
+        while node.parent().as_ref() != Some(block.syntax()) {
+            node = node.parent()?;
+            if !ast::MacroExpr::can_cast(node.kind()) && !ast::ExprStmt::can_cast(node.kind()) {
+                return None;
+            }
+        }
+        for statement in block.statements() {
+            if statement.syntax().text_range().start() >= node.text_range().start() {
+                break;
+            }
+            if statement.syntax() == binding.syntax() {
+                continue;
+            }
+            // A call or macro, even before the binding, can leave the test.
+            // Only other literal locals can precede this read in our proof.
+            let ast::Stmt::LetStmt(other) = statement else {
+                return Some(false);
+            };
+            let Some(ast::Pat::IdentPat(pattern)) = other.pat() else {
+                return Some(false);
+            };
+            if other.attrs().next().is_some()
+                || other.let_else().is_some()
+                || pattern.name()?.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                || !matches!(other.initializer(), Some(ast::Expr::Literal(_)))
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     /// A bare name the test body binds exactly once with a plain `let`.
     fn binding(&self, path: &ast::PathExpr, depth: usize) -> Sink {
         let Some(name) = path
@@ -1560,9 +1658,15 @@ impl Reader<'_> {
         // Repo grading already relates this test to the owner. Losing the
         // initial value must therefore withhold credit, rather than return
         // Absent and leave the original oracle grade in place.
-        // A mutable local can also be written by an implicit mutable
-        // receiver (e.g. clone_from), with no assignment or borrow node.
-        // Without receiver resolution, only follow immutable locals here.
+        if initial.reaches()
+            && mutable_binding
+            && depth == 0
+            && let Some(stable) = self.reads_initial_boolean(&parse.tree(), &statement, &name)
+        {
+            return if stable { initial } else { Sink::Masked };
+        }
+        // Other mutable locals may be changed by a receiver method such as
+        // clone_from without an assignment or an explicit borrow node.
         if self.test_index.is_some() {
             if initial.reaches() && (mutable_binding || write_possible()) {
                 return Sink::Masked;
