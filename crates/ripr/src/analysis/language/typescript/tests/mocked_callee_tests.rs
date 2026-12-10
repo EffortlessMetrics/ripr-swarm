@@ -102,25 +102,6 @@ fn assert_mocked_static_unknown(finding: &Finding) {
     );
 }
 
-fn assert_exposed_with_advisory_mock(finding: &Finding) {
-    assert_eq!(finding.class, ExposureClass::Exposed);
-    assert_eq!(
-        finding.static_limit_kind,
-        Some(StaticLimitKind::MockedModule)
-    );
-    assert!(finding.stop_reasons.is_empty());
-    assert_evidence_contains(finding, "gap_state: static_limitation");
-    assert_evidence_lacks(finding, "typescript_mock_only_observer");
-    assert!(
-        finding
-            .missing
-            .iter()
-            .any(|line| line.contains("Static limit `mocked_module`")),
-        "the limit's missing text stays: {:?}",
-        finding.missing
-    );
-}
-
 /// A mock off the owner's path is dropped (#17574): the finding stays
 /// `exposed` and carries neither the `mocked_module` limit nor
 /// `typescript_mock_only_observer`.
