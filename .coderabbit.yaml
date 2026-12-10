@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Keeps the organization settings and changes only when automatic review runs
+# (#17438): review while a pull request is still a Draft, and stop once it
+# carries merge-ready, so no review thread is opened on a head that is already
+# requesting qualification or sitting in the merge queue. Admission refuses any
+# head with an open review thread, including in the queue a day later.
+inheritance: true
+reviews:
+  auto_review:
+    drafts: true
+    labels:
+      - "!merge-ready"
