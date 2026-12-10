@@ -8599,7 +8599,7 @@ fn case_table_product_within_budget(case_rows: usize, table_rows: usize) -> bool
 /// function, crossed rstest `#[case]` rows with a constant-row table past
 /// [`CASE_TABLE_ROW_BUDGET`] (#18002). Every same-named call counts: a call
 /// this over-counts only turns a reading into an unresolved one.
-fn case_table_budget_exhausted(
+pub(in crate::analysis) fn case_table_budget_exhausted(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     helper_chain: Option<&super::helper_transfer::HelperChain>,
@@ -8629,9 +8629,10 @@ fn case_table_budget_exhausted(
     })
 }
 
-fn case_table_budget_reason() -> String {
+/// Why a boundary is unresolved when [`case_table_budget_exhausted`] holds.
+pub(in crate::analysis) fn case_table_budget_reason() -> String {
     format!(
-        "a related rstest test runs its `#[case]` rows across a constant-row `for` table, giving one call more than {CASE_TABLE_ROW_BUDGET} input rows; ripr stops reading that call's inputs past this limit, so it cannot tell which side of the boundary they reach"
+        "a related rstest test runs its `#[case]` rows across a constant-row `for` table, giving one call more than {CASE_TABLE_ROW_BUDGET} input rows, so ripr reads none of that call's inputs and cannot tell which side of the boundary they reach; fewer cases or table rows in that test would keep its inputs readable"
     )
 }
 

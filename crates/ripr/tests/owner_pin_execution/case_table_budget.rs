@@ -21,8 +21,8 @@ const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
 
 /// A library whose rstest test crosses `cases` `#[case]` rows (starting at
 /// `first_case`) with a 64-row threshold table `37..=100`, beside a plain
-/// test whose one call sits off the boundary.
-fn source(first_case: u32, cases: u32) -> String {
+/// test whose one call is `plain_call`.
+fn source(first_case: u32, cases: u32, plain_call: &str) -> String {
     let attrs = (first_case..first_case + cases)
         .map(|case| format!("    #[case({case})]\n"))
         .collect::<String>();
@@ -45,8 +45,8 @@ mod tests {{
         }}
     }}
     #[test]
-    fn off_boundary() {{
-        assert!(!at_least(5, 7));
+    fn plain() {{
+        {plain_call}
     }}
 }}
 "
@@ -55,26 +55,33 @@ mod tests {{
 
 #[test]
 fn case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary() -> Result<(), String> {
-    // (case, first #[case] value, #[case] count, expected class)
+    // (case, first #[case] value, #[case] count, plain call, expected class)
     // 64 x 64 = 4096 rows is the whole budget; 65 x 64 = 4160 is past it.
     // Cases from 100 put `amount == threshold == 100` in the product; cases
     // from 200 never meet the table's largest threshold.
+    const OFF: &str = "assert!(!at_least(5, 7));";
+    // A boundary row another call reads is real evidence, so it still
+    // credits the boundary past the budget.
+    const ON: &str = "assert!(at_least(7, 7));";
     let cases = [
-        ("at_budget_with_boundary_row", 100, 64, None),
+        ("at_budget_with_boundary_row", 100, 64, OFF, None),
         (
             "at_budget_without_boundary_row",
             200,
             64,
+            OFF,
             Some(ExposureClass::WeaklyExposed),
         ),
         (
             "past_budget_with_boundary_row",
             100,
             65,
+            OFF,
             Some(ExposureClass::InfectionUnknown),
         ),
+        ("past_budget_beside_a_read_boundary_row", 200, 65, ON, None),
     ];
-    for (case, first_case, count, expected) in cases {
+    for (case, first_case, count, plain_call, expected) in cases {
         let scratch = Scratch::create()?;
         std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
         std::fs::write(
@@ -82,7 +89,7 @@ fn case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary() -> Resul
             "[package]\nname = \"case-table-budget\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dev-dependencies]\nrstest = \"0.23\"\n",
         )
         .map_err(|error| error.to_string())?;
-        let library = source(first_case, count);
+        let library = source(first_case, count, plain_call);
         assert_eq!(
             library.matches("#[case(").count(),
             usize::try_from(count).map_err(|error| error.to_string())?,
@@ -108,6 +115,7 @@ fn case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary() -> Resul
             .collect();
         assert_eq!(changed.len(), 1, "{case}: one changed predicate");
         let finding = changed[0];
+        let expects_unknown = expected == Some(ExposureClass::InfectionUnknown);
         match expected {
             Some(class) => assert_eq!(finding.class, class, "{case}: {finding:?}"),
             None => assert!(
@@ -120,10 +128,104 @@ fn case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary() -> Resul
         }
         let names_budget = format!("{finding:?}").contains("more than 4096 input rows");
         assert_eq!(
-            names_budget,
-            count * 64 > 4096,
-            "{case}: only an exhausted budget is named: {finding:?}"
+            names_budget, expects_unknown,
+            "{case}: only an unknown from an exhausted budget names it: {finding:?}"
         );
+    }
+    Ok(())
+}
+
+/// A helper whose test calls cross `cases` rstest rows with a 64-row table,
+/// and whose one hop hands the changed owner a computed argument.
+fn chain_source(cases: u32) -> String {
+    let attrs = (0..cases)
+        .map(|case| format!("    #[case({case})]\n"))
+        .collect::<String>();
+    let table = (0..64)
+        .map(|row: u32| row.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "pub fn inner(x: u32) -> u32 {{
+    x + 2
+}}
+pub fn outer(a: u32, b: u32) -> u32 {{
+    inner(a + b)
+}}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    use rstest::rstest;
+    #[rstest]
+{attrs}    fn through_helper(#[case] a: u32) {{
+        for b in [{table}] {{
+            assert_eq!(outer(a, b), a + b + 2);
+        }}
+    }}
+}}
+"
+    )
+}
+
+const CHAIN_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn inner(x: u32) -> u32 {
+-    x + 1
++    x + 2
+ }
+";
+
+/// Reached only through a helper whose entry call passes the budget, a
+/// non-predicate change reads infection unknown with the budget named, the
+/// same as the computed-argument abstain it would get with its rows read.
+#[test]
+fn helper_entry_past_its_budget_keeps_infection_unknown() -> Result<(), String> {
+    for (case, count, names_budget) in [("at_budget", 64, false), ("past_budget", 65, true)] {
+        let scratch = Scratch::create()?;
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("Cargo.toml"),
+            "[package]\nname = \"case-table-chain\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dev-dependencies]\nrstest = \"0.23\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let library = chain_source(count);
+        assert_eq!(
+            library.matches("#[case(").count(),
+            usize::try_from(count).map_err(|error| error.to_string())?,
+            "{case}: case rows"
+        );
+        std::fs::write(scratch.0.join("src/lib.rs"), &library)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(scratch.0.join("change.diff"), CHAIN_DIFF)
+            .map_err(|error| error.to_string())?;
+        let report = check_workspace(CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let changed: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.probe.location.line == 2)
+            .collect();
+        assert!(!changed.is_empty(), "{case}: a finding on the changed line");
+        for finding in changed {
+            assert_ne!(
+                finding.class,
+                ExposureClass::WeaklyExposed,
+                "{case}: {finding:?}"
+            );
+            assert_eq!(
+                format!("{finding:?}").contains("more than 4096 input rows"),
+                names_budget,
+                "{case}: {finding:?}"
+            );
+        }
     }
     Ok(())
 }
