@@ -80,7 +80,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
-use crate::analysis::facts::drop_in::DropInManifests;
+use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests};
 use crate::analysis::facts::expanded_assertion_view;
 use crate::analysis::facts::member_crates::LibraryExportSummary;
 use crate::analysis::facts::{
@@ -95,7 +95,7 @@ use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
     RootShadow, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome, cfg_if_module_name,
-    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
+    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
     empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
     is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
     owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
@@ -2919,8 +2919,9 @@ impl OwnerPinSyntax {
     /// synthetic source. `ambiguous` already holds what the workspace and
     /// the holding file may rebind (conservative: that file's items are not
     /// in the example's scope, but its exported macros may be). The
-    /// example's own bindings are added on top; no module of it resolves
-    /// and no drop-in crate is verified for it, so each stays broad. A
+    /// example's own bindings are added on top. Only its claims imports can
+    /// use registry-package proof from the holding target. Other drop-ins
+    /// and unresolved modules keep their conservative binding refusal. A
     /// `std::`/`core::`-rooted `assert_eq!` needs root proof this path does
     /// not establish for the example's crate, so it refuses.
     fn doctest_refusal(
@@ -2938,7 +2939,15 @@ impl OwnerPinSyntax {
                 index.macro_scope_crates(),
                 &context_macros,
                 &|_, _| false,
-                &|_| false,
+                &|krate| {
+                    krate == "claims"
+                        && macro_root_verified_in_contexts(
+                            &test.file,
+                            DOCTEST_CLAIMS_ROOT,
+                            index,
+                            self.target_roots(index),
+                        )
+                },
             )
             .into_iter()
             .map(|(name, _)| name),
@@ -13742,9 +13751,17 @@ fn bound_by_macro(masked: &str, name: &str) -> bool {
 /// [`bound_by_macro`] where the macros in `bounded` are also known to bind
 /// nothing: the caller verified their import (claims' assertion macros).
 fn bound_by_macro_with(masked: &str, name: &str, bounded: &[&str]) -> bool {
+    bound_by_macro_unless(masked, name, |macro_name, _| bounded.contains(&macro_name))
+}
+
+/// A caller can certify individual invocations by the offset of their opening
+/// delimiter, without granting other macros that share the final path segment.
+fn bound_by_macro_unless(masked: &str, name: &str, admitted: impl Fn(&str, usize) -> bool) -> bool {
     macro_invocations(masked)
         .into_iter()
-        .filter(|(macro_name, _)| !is_bounded_macro(macro_name) && !bounded.contains(macro_name))
+        .filter(|&(macro_name, delimiter)| {
+            !is_bounded_macro(macro_name) && !admitted(macro_name, delimiter)
+        })
         .any(|(_, delimiter)| {
             let (open, close) = match masked.as_bytes()[delimiter] {
                 b'(' => (b'(', b')'),
@@ -14080,13 +14097,74 @@ fn free_call_reaches_definition(
             && !syntax.file_cfg_gated(index, &owner.file)))
         && !test_body_shadows_owner(test, &owner.name)
         && !binds_outside_let(&masked_body, &owner.name)
-        && !bound_by_macro(&masked_body, &owner.name)
+        && (!bound_by_macro(&masked_body, &owner.name)
+            || index.doctest_source(test).is_some_and(|source| {
+                doctest_reads_claims_operand(test, source, &owner.name, index, syntax)
+            }))
         && !file_renames_to(&facts.source, &owner.name)
         && if test_build_helper {
             binding.bare_call_reaches_owner_uncached(test, &facts.source, index, syntax, true)
         } else {
             binding.bare_call_reaches_owner(test, &facts.source, index, syntax)
         }
+}
+
+/// A direct owner call in a verified claims payload is evaluated. Use the
+/// registered example's own top-level statements and bindings. A nested,
+/// qualified, or unrelated invocation keeps its original binding treatment.
+fn doctest_reads_claims_operand(
+    test: &TestSummary,
+    source: &str,
+    owner: &str,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let imported = source_imported_claims_macros(source, (test.start_line, test.end_line));
+    if imported.is_empty()
+        || !macro_root_verified_in_contexts(
+            &test.file,
+            DOCTEST_CLAIMS_ROOT,
+            index,
+            syntax.target_roots(index),
+        )
+    {
+        return false;
+    }
+    let masked = mask_comments_and_strings(source);
+    let ambiguous: BTreeSet<_> = trusted_macro_binding_sites(
+        source,
+        index.macro_scope_crates(),
+        &assertion_context_macros(),
+        &|_, _| false,
+        &|krate| krate == "claims",
+    )
+    .into_iter()
+    .map(|(name, _)| name)
+    .collect();
+    // A rebound assertion before the call may expand to an early return.
+    if macro_invocations(&masked)
+        .iter()
+        .any(|(name, _)| ambiguous.contains(*name))
+    {
+        return false;
+    }
+    let admitted_offsets: BTreeSet<_> = eager_doctest_let_macros(source)
+        .into_iter()
+        .filter_map(|call| {
+            let text = call.syntax().text().to_string();
+            let (name, operand) = claims_payload_call(&text)?;
+            if !imported.contains(&name) || !is_bare_owner_call(operand, owner) {
+                return None;
+            }
+            Some(usize::from(
+                call.token_tree()?.syntax().text_range().start(),
+            ))
+        })
+        .collect();
+    !admitted_offsets.is_empty()
+        && !bound_by_macro_unless(&masked, owner, |_, offset| {
+            admitted_offsets.contains(&offset)
+        })
 }
 
 /// Executable helper admission shares lexical call identity and item refusal,
