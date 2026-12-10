@@ -4,6 +4,7 @@ mod classify;
 mod diff;
 mod expectations;
 mod family;
+mod function_header;
 mod identifier_rename;
 mod ids;
 mod lexical;
