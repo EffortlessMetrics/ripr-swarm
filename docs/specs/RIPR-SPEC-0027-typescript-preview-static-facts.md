@@ -218,7 +218,10 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). The native boundary fixture at
+  per row (#10760). A direct renamed Vitest import such as `test as spec`
+  also owns `spec.for(rows)` when its binding is intact and unshadowed.
+  The same inactive-option, empty-table and row-reading rules apply.
+  The native boundary fixture at
   `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
   changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
   saved edit through each surface. Vitest passes each row whole as the
