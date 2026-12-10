@@ -2124,6 +2124,39 @@ fn tap_esm_test_members_require_an_intact_runner_and_callback() {
 }
 
 #[test]
+fn tap_member_registrations_withhold_a_runner_reachable_through_another_test() {
+    let last = "runner.test('later', ctx => { ctx.equal(value(), 1); ctx.end(); });";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        for earlier in [
+            "runner.test('first', t => { t.parent.test = () => {}; t.end(); });",
+            "runner.test('first', t => { changeRunner(t); t.end(); });",
+            "runner.test('first', function(t) { this.parent.test = () => {}; t.end(); });",
+            "runner.test('first', function(t) { arguments[0].parent.test = () => {}; t.end(); });",
+            "import other from 'tap/lib/tap.js'; other.test = () => {};",
+            "import {test as other} from 'tap'; other('first', t => { t.parent.test = () => {}; t.end(); });",
+        ] {
+            let source = format!("{header} {earlier} {last}");
+            assert!(
+                extract_tests(Path::new("test.mjs"), &source)
+                    .iter()
+                    .all(|test| test.name != "later"),
+                "{source}"
+            );
+        }
+        let source = format!(
+            "{header} runner.test('first', t => {{ t.same(value(), 1); t.end(); }}); {last}"
+        );
+        let tests = extract_tests(Path::new("test.mjs"), &source);
+        assert_eq!(tests.len(), 2, "{source}");
+        assert!(tests[0].assertions.is_empty());
+        assert_eq!(tests[1].assertions.len(), 1);
+    }
+}
+
+#[test]
 fn tap_registration_keeps_namespace_and_binding_refusals() {
     for prelude in [
         "const test = require('tap');",
