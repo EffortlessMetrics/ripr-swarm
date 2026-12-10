@@ -190,6 +190,10 @@ fn swapped_operands_at_separating_input_stay_exposed() -> Result<(), String> {
     )
 }
 
+// Parity only, not a correctness row: the fold cannot read a `let`-bound
+// argument, so today both forms keep their credit although `weight(0)` is
+// the same under both versions. That older reading is tracked in #17988;
+// when it is repaired both sides move together and this row still holds.
 #[test]
 fn let_bound_zero_input_matches_bare_call() -> Result<(), String> {
     assert_parity(
