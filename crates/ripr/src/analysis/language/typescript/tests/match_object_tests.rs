@@ -1175,6 +1175,17 @@ fn ava_like_credit_needs_the_ava_runner_and_a_plain_receiver() -> Result<(), Str
                 "  const t2 = t;\n  t2.truthy(true);\n  t.like(buildProfile(\"bo\", 18), { adult: true });",
             ),
         ),
+        // #18626 review: `valueOf` returns the context itself.
+        (
+            "ava-like-receiver-returned-by-value-of",
+            ava(
+                "  const alias = t.valueOf();\n  alias.like = () => t.pass();\n  t.like(buildProfile(\"bo\", 18), { adult: true });",
+            ),
+        ),
+        (
+            "ava-like-receiver-unknown-method",
+            ava("  t.custom();\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
+        ),
         (
             "ava-like-receiver-passed-on",
             ava("  helper(t);\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),

@@ -1369,6 +1369,34 @@ fn callback_parameter_count(callback: &oxc_ast::ast::Argument<'_>) -> Option<usi
     }
 }
 
+/// AVA `ExecutionContext` methods that return an assertion result, a promise
+/// of one, or nothing: none hands back the context.
+const AVA_EXECUTION_CONTEXT_METHODS: [&str; 23] = [
+    "assert",
+    "deepEqual",
+    "fail",
+    "false",
+    "falsy",
+    "is",
+    "like",
+    "log",
+    "not",
+    "notDeepEqual",
+    "notRegex",
+    "notThrows",
+    "notThrowsAsync",
+    "pass",
+    "plan",
+    "regex",
+    "snapshot",
+    "teardown",
+    "throws",
+    "throwsAsync",
+    "timeout",
+    "true",
+    "truthy",
+];
+
 /// A strong `t.like` pin requires AVA's own execution context. The implicit
 /// `arguments[0]` of a regular callback also exposes it, and a parameter
 /// initializer can replace the method before the callback body starts.
@@ -1397,6 +1425,13 @@ fn plain_ava_like_receiver(callback: &oxc_ast::ast::Argument<'_>) -> Option<Stri
                 && matches!(member.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name)
             {
                 self.method_calls += 1;
+                // `t.valueOf()` (inherited from `Object.prototype`) or any
+                // method this list does not know may return the context
+                // itself, whose `like` the test can then replace (#18626
+                // review). Only AVA's own assertions and test utilities keep
+                // `t` a plain receiver.
+                self.opaque |=
+                    !AVA_EXECUTION_CONTEXT_METHODS.contains(&member.property.name.as_str());
             }
             walk::walk_call_expression(self, call);
         }
