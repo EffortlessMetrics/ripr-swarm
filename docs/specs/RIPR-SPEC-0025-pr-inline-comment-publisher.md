@@ -185,7 +185,12 @@ Each publishable or stale-comment operation in `operations[]` must have one
   `omitted_by_policy` may be above 0: once the test is added, the seam on the
   changed line is judged, found not actionable and counted there, so that
   count is the fixed gap itself. Seams ripr could not judge are counted in
-  `static_limited_omitted_seams` and do refuse. Guidance
+  `static_limited_omitted_seams` and do refuse. A listed key is also compared
+  by its `file:line` tail, so a summary-only item with no placement still
+  holds a comment whose seam got a new id on the same line. A gap class the
+  repository configures off is likewise no longer reported, and its comment
+  is rewritten; the line states what RIPR reports, not that a test was
+  added. Guidance
   with no `analysis_scope` never yields `resolve`. A recommendation that is
   still listed but not posted inline (over the cap, summary-only, suppressed,
   no test to suggest, too large) leaves its comment a `delete`, and a

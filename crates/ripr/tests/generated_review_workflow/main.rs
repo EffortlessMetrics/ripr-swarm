@@ -3881,6 +3881,15 @@ fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
         serde_json::json!([]),
         "{second_guidance}"
     );
+    // The fixed seam is judged, found not actionable and counted as a policy
+    // omission. This is the state a rule that refused every policy omission
+    // would never rewrite the comment on.
+    assert!(
+        second_guidance["analysis_scope"]["omitted_by_policy"]
+            .as_u64()
+            .is_some_and(|omitted| omitted > 0),
+        "{second_guidance}"
+    );
     let second = comment_push(root, Some((path, line, card)))?;
     assert_eq!(second.len(), 1, "{second_guidance}");
     assert_eq!(second[0].method, "PATCH");

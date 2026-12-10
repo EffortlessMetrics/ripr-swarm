@@ -929,53 +929,58 @@ fn a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap() {
     // The rewrite is a statement about what RIPR reports, so each of these
     // keeps today's review-only delete.
     let existing = existing_fixed_gap(false);
-    let listed = |guidance: &str| scoped(guidance);
-    let unscoped = |edit: fn(&mut Value)| scoped_with(NOTHING_REPORTED, edit);
+    let with_scope = |edit: fn(&mut Value)| scoped_with(NOTHING_REPORTED, edit);
     let cases = [
         (
             "incomplete analysis",
-            listed(r#"{"status":"incomplete","comments":[],"summary_only":[],"suppressed":[]}"#),
+            scoped(r#"{"status":"incomplete","comments":[],"summary_only":[],"suppressed":[]}"#),
         ),
         (
             "listed as summary-only",
-            listed(
+            scoped(
                 r#"{"comments":[],"summary_only":[{"id":"s","dedupe_key":"ripr:gone:src/lib.rs:16","placement":null}],"suppressed":[]}"#,
             ),
         ),
         (
             "suppressed",
-            listed(
+            scoped(
                 r#"{"comments":[],"summary_only":[],"suppressed":[{"id":"s","dedupe_key":"ripr:gone:src/lib.rs:16"}]}"#,
             ),
         ),
         (
             "no test to suggest",
-            listed(
+            scoped(
                 r#"{"comments":[{"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:gone:src/lib.rs:16","placement":{"path":"src/lib.rs","line":16}}],"summary_only":[],"suppressed":[]}"#,
             ),
         ),
         (
             "moved with the code, then not posted",
-            listed(
+            scoped(
                 r#"{"comments":[{"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:new:src/lib.rs:16","placement":{"path":"src/lib.rs","line":16}}],"summary_only":[],"suppressed":[]}"#,
+            ),
+        ),
+        (
+            "listed without a placement under a new seam id on the same line",
+            scoped(
+                r#"{"comments":[],"summary_only":[{"id":"s","dedupe_key":"ripr:renamed:src/lib.rs:16","placement":null}],"suppressed":[]}"#,
             ),
         ),
         // The gap may be among seams this run left out of the document.
         ("no scope disclosure", NOTHING_REPORTED.to_string()),
         (
             "seams dropped by the cap",
-            unscoped(|scope| scope["cap_omitted_seams"] = serde_json::json!(1)),
+            with_scope(|scope| scope["cap_omitted_seams"] = serde_json::json!(1)),
         ),
         (
             "changed seams ripr could not judge",
-            unscoped(|scope| {
+            with_scope(|scope| {
                 scope["omitted_by_policy"] = serde_json::json!(1);
                 scope["static_limited_omitted_seams"] = serde_json::json!(1);
             }),
         ),
         (
             "an undisclosed policy omission count",
-            unscoped(|scope| {
+            with_scope(|scope| {
                 if let Some(scope) = scope.as_object_mut() {
                     scope.remove("omitted_by_policy");
                 }
@@ -983,7 +988,7 @@ fn a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap() {
         ),
         (
             "a producer that predates the omission counts",
-            unscoped(|scope| {
+            with_scope(|scope| {
                 if let Some(scope) = scope.as_object_mut() {
                     scope.remove("cap_omitted_seams");
                 }
@@ -991,25 +996,25 @@ fn a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap() {
         ),
         (
             "seams the staged scope skipped",
-            unscoped(|scope| scope["unevaluated_seams"] = serde_json::json!(2)),
+            with_scope(|scope| scope["unevaluated_seams"] = serde_json::json!(2)),
         ),
         (
             "seams the review budget stopped",
-            unscoped(|scope| scope["budget_stopped_seams"] = serde_json::json!(2)),
+            with_scope(|scope| scope["budget_stopped_seams"] = serde_json::json!(2)),
         ),
         (
             "the file was not parsed",
-            unscoped(|scope| scope["parser_declined_files"] = serde_json::json!(["src/lib.rs"])),
+            with_scope(|scope| scope["parser_declined_files"] = serde_json::json!(["src/lib.rs"])),
         ),
         (
             "the file is outside the analyzed files",
-            unscoped(|scope| {
+            with_scope(|scope| {
                 scope["changed_production_files"] = serde_json::json!(["src/other.rs"])
             }),
         ),
         (
             "a working-set scope",
-            unscoped(|scope| scope["scope"] = serde_json::json!("working_set")),
+            with_scope(|scope| scope["scope"] = serde_json::json!("working_set")),
         ),
     ];
     for (name, guidance) in cases {

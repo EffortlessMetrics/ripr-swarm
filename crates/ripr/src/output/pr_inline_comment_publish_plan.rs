@@ -406,16 +406,32 @@ struct StaleScope<'a> {
     complete: bool,
     analysis_scope: PreparedAnalysisScope<'a>,
     keys: BTreeSet<String>,
+    /// The `file:line` tail of each listed key (`ripr:<seam>:<file>:<line>`).
+    /// An edit can give a seam a new id on the same line, and a summary-only
+    /// item has no placement to compare.
+    key_locations: BTreeSet<String>,
     lines: BTreeSet<(String, u64, String)>,
+}
+
+/// The part of a dedupe key after its seam id, when the key has one.
+fn key_location(dedupe_key: &str) -> Option<&str> {
+    dedupe_key
+        .splitn(3, ':')
+        .nth(2)
+        .filter(|tail| !tail.is_empty())
 }
 
 impl<'a> StaleScope<'a> {
     fn from_guidance(guidance: &'a Value) -> Self {
         let mut keys = BTreeSet::new();
+        let mut key_locations = BTreeSet::new();
         let mut lines = BTreeSet::new();
         for collection in ["comments", "summary_only", "suppressed"] {
             for item in array_items(guidance, collection) {
                 if let Some(key) = string_field(item, "dedupe_key") {
+                    if let Some(location) = key_location(&key) {
+                        key_locations.insert(location.to_string());
+                    }
                     keys.insert(key);
                 }
                 if let Some(placement) = placement_from_comment(item) {
@@ -427,6 +443,7 @@ impl<'a> StaleScope<'a> {
             complete: guidance.get("status").and_then(Value::as_str) != Some("incomplete"),
             analysis_scope: PreparedAnalysisScope::new(guidance.get("analysis_scope")),
             keys,
+            key_locations,
             lines,
         }
     }
@@ -434,6 +451,8 @@ impl<'a> StaleScope<'a> {
     /// Whether this run's guidance lists the comment's gap, by key or line.
     fn still_listed(&self, comment: &ExistingComment) -> bool {
         self.keys.contains(&comment.dedupe_key)
+            || key_location(&comment.dedupe_key)
+                .is_some_and(|location| self.key_locations.contains(location))
             || self.lines.contains(&(
                 comment.placement.path.clone(),
                 comment.placement.line,
