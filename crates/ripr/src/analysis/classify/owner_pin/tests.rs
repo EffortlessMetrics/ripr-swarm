@@ -7208,6 +7208,10 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         "if weight(4) > 12 { return; }",
         "if weight(4) <= 11 { return; }",
         "if weight(4) < -1 { return; }",
+        // #7044: returns only at the expected value, so every wrong value
+        // reaches the assertion.
+        "if weight(4) == 12 { return; }",
+        "if 12 == weight(4) { return }",
     ] {
         let found = refusal(&format!("{guard}\n{pin}"));
         assert_eq!(
@@ -7226,7 +7230,6 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         // The guard fires at the expected value: left to the guarded-return
         // refusal.
         "if weight(4) < 1000 { return; }",
-        "if weight(4) == 12 { return; }",
         "if weight(4) >= 12 { return; }",
         // The guard returns for every wrong value: a certain gap.
         "if weight(4) != 12 { return }",
@@ -7260,6 +7263,19 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
             "{guard}"
         );
     }
+    // #7044: the `== e` guard's disclosure does not claim it spares `e`.
+    let described = |guard: &str| {
+        refusal(&format!("{guard}\n{pin}"))
+            .map(|refusal| refusal.describe())
+            .unwrap_or_default()
+    };
+    let taken = described("if weight(4) == 12 { return; }");
+    assert!(
+        taken.contains("returns only at the value the assertion expects")
+            && !taken.contains("spares"),
+        "{taken}"
+    );
+    assert!(described("if weight(4) > 1000 { return; }").contains("spares the value"));
     // The guard reads the call the assertion compares, against a literal.
     let found = refusal("if weight(4) > 1000 { return; }\nassert_eq!(weight(4), TWELVE);");
     assert!(found.is_some_and(|refusal| refusal.value_guard_subject().is_none()));

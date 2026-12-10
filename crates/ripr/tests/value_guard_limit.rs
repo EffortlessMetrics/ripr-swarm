@@ -2,7 +2,8 @@
 //!
 //! A test whose only `return` is `if weight(2) <op> k { return; }` before
 //! `assert_eq!(weight(2), e)` reads as `static_unknown` when the guard spares
-//! `e` and some wrong value. A guard that holds at `e`, a `!=` guard, a
+//! `e` and some wrong value, or when it is `== e` and so returns for no wrong
+//! value (#7044). Another guard that holds at `e`, a `!=` guard, a
 //! compared value that is not the owner call's own return, and a guard over
 //! another function keep the certain gap.
 
@@ -112,6 +113,9 @@ fn a_guard_that_spares_the_expected_value_reads_as_static_unknown() -> Result<()
     for body in [
         "if weight(2) > 1000 { return; }\n        assert_eq!(weight(2), 18);",
         "if 1000 < weight(2) { return; }\n        assert_eq!(18, weight(2));",
+        // #7044: returns only at the expected value; every wrong value
+        // reaches the assertion, so no missed check is established.
+        "if weight(2) == 18 { return; }\n        assert_eq!(weight(2), 18);",
     ] {
         assert_eq!(
             line_two_class(body)?,
