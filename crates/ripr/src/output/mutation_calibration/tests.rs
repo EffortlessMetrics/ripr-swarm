@@ -2201,3 +2201,34 @@ fn markdown_tables_show_imported_text_literally() -> Result<(), String> {
     assert_eq!(ambiguous[4], "seam-b, seam-c");
     Ok(())
 }
+
+/// #16890 review: a real gate decision has schema 0.1 and a `summary` object
+/// of advisory/blocking counts. It must not pass as a legacy calibration,
+/// while a genuine legacy `summary` with calibration totals and the committed
+/// calibration fixture still do.
+#[test]
+fn calibration_shape_refuses_a_gate_decision_in_the_calibration_slot() -> Result<(), String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root.join("fixtures/boundary_gap/expected/calibrated-gate/calibration-disagreement");
+    let read = |name: &str| -> Result<Value, String> {
+        let text = std::fs::read_to_string(dir.join(name)).map_err(|err| err.to_string())?;
+        serde_json::from_str(&text).map_err(|err| err.to_string())
+    };
+    let gate = read("gate-decision.json")?;
+    assert_eq!(gate["schema_version"], "0.1", "fixture premise");
+    assert!(gate["summary"].is_object(), "fixture premise");
+    let error = check_calibration_context_shape(&gate)
+        .err()
+        .ok_or("a gate decision must not pass as mutation calibration")?;
+    assert!(error.contains("has no metrics object"), "{error}");
+
+    check_calibration_context_shape(&read("mutation-calibration.json")?)?;
+    let legacy = serde_json::json!({
+        "schema_version": "0.2",
+        "summary": {"matched_total": 2, "unmatched_mutants_total": 3}
+    });
+    check_calibration_context_shape(&legacy)?;
+    let empty_summary = serde_json::json!({"schema_version": "0.1", "summary": {}});
+    assert!(check_calibration_context_shape(&empty_summary).is_err());
+    Ok(())
+}

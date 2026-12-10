@@ -274,8 +274,9 @@ fn calibration_input_promotes_baseline_check_to_calibrated_gate() {
     input.recommendation_calibration_json = Some(Ok(r#"{"schema_version":"0.1"}"#.to_string()));
     input.mutation_calibration_path =
         Some("target/ripr/reports/mutation-calibration.json".to_string());
-    input.mutation_calibration_json =
-        Some(Ok(r#"{"schema_version":"0.1","summary":{}}"#.to_string()));
+    input.mutation_calibration_json = Some(Ok(
+        r#"{"schema_version":"0.1","summary":{"matched_total":0}}"#.to_string(),
+    ));
 
     let mut wrong = input.clone();
     wrong.mutation_calibration_json = Some(Ok(r#"{"schema_version":"0.1"}"#.to_string()));

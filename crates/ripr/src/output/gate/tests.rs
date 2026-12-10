@@ -2024,7 +2024,7 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
         &mutation,
         r#"{
               "schema_version": "0.1",
-              "summary": {},
+              "summary": {"matched_total": 1},
               "matches": [
                 {
                   "join_method": "seam_id",

@@ -12,6 +12,18 @@ pub(crate) const MUTATION_CALIBRATION_SCHEMA_VERSION: &str = "0.3";
 
 const READABLE_CALIBRATION_SCHEMAS: [&str; 3] = ["0.1", "0.2", MUTATION_CALIBRATION_SCHEMA_VERSION];
 
+/// Totals a calibration producer wrote under the legacy `summary` object;
+/// evidence-health reads these names. A `summary` without any of them is not
+/// calibration output.
+const LEGACY_SUMMARY_TOTALS: [&str; 6] = [
+    "mutants_total",
+    "matched_total",
+    "static_seams_total",
+    "static_without_runtime_total",
+    "ambiguous_file_line_total",
+    "unmatched_mutants_total",
+];
+
 /// Check the schema version and totals container used by the calibration producer.
 pub(crate) fn check_calibration_context_shape(value: &Value) -> Result<(), String> {
     match value.get("schema_version") {
@@ -35,10 +47,21 @@ pub(crate) fn check_calibration_context_shape(value: &Value) -> Result<(), Strin
         None => Err(
                 "has no schema_version; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string()),
     }?;
-    let has_totals = ["metrics", "summary"]
-        .into_iter()
-        .any(|section| value.get(section).is_some_and(Value::is_object));
-    if !has_totals {
+    // `metrics` is what every producer writes. A legacy `summary` counts only
+    // when it carries a calibration total: a gate decision also has schema
+    // 0.1 and a `summary` object (advisory/blocking counts), and must not
+    // load as calibration (#16890 review).
+    let has_metrics = value.get("metrics").is_some_and(Value::is_object);
+    let has_legacy_summary =
+        value
+            .get("summary")
+            .and_then(Value::as_object)
+            .is_some_and(|summary| {
+                LEGACY_SUMMARY_TOTALS
+                    .iter()
+                    .any(|total| summary.contains_key(*total))
+            });
+    if !has_metrics && !has_legacy_summary {
         return Err(
             "has no metrics object to read calibration totals from; regenerate it with `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH`, then rerun".to_string());
     }
