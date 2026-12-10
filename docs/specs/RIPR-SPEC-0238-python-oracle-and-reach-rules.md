@@ -413,8 +413,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `__class__`, `getattr`, `vars`, `dir`, `type`, `inspect`); its methods
    are then same-file code outside the class, scanned for the name and the
    readers like the rest of the file (#17970). An imported, dotted,
-   computed, rebound or twice-defined base keeps the existing verdict. A
-   test that reaches a reader only through a helper in another source file
+   computed, rebound or twice-defined base keeps the existing verdict, and
+   so does any base but `object` on a class nested in another class, whose
+   enclosing body can rebind the base name. A test that reaches a reader only through a helper in another source file
    is not seen.
    Class dunder binding (#16009): when the changed line binds a dunder
    directly in the owner's class body to a plain value, whether it rebinds

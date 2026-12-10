@@ -573,3 +573,61 @@ fn class_attribute_value_fails_open_for_a_base_whose_readers_cannot_be_listed() 
     }
     Ok(())
 }
+
+/// `Clock` nested in `Outer`, with `outer_body` ahead of it in `Outer`.
+fn nested(outer_body: &str, header: &str) -> (String, usize) {
+    let clock = CLOCK
+        .replace("class Clock:", &format!("class Clock{header}:"))
+        .lines()
+        .map(|text| {
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!("    {text}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!(
+        "from lib import Imported\n\n\nclass Base:\n    pass\n\n\nclass Outer:\n{outer_body}{clock}\n"
+    );
+    let line = 9 + outer_body.lines().count() + 1;
+    (source, line)
+}
+
+#[test]
+fn class_attribute_value_in_a_nested_class_fails_open_for_any_base_but_object() -> Result<(), String>
+{
+    // Base names resolve against module bindings only; the enclosing class
+    // body can rebind `Base` to an imported class whose readers the file
+    // does not show.
+    let rebinding = "    Base = Imported\n\n";
+    let (source, line) = nested(rebinding, "(Base)");
+    let finding = classify_lines(
+        &source,
+        line,
+        "        _PER_YEAR = 12",
+        "        _PER_YEAR = 13",
+        DAYS_TEST,
+    )?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{source}: {finding:?}"
+    );
+    // The same nested class without a base keeps the gate.
+    let (source, line) = nested("", "");
+    let finding = classify_lines(
+        &source,
+        line,
+        "        _PER_YEAR = 12",
+        "        _PER_YEAR = 13",
+        DAYS_TEST,
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{source}: {finding:?}"
+    );
+    Ok(())
+}

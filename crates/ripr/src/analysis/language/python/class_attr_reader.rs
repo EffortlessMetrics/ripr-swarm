@@ -16,9 +16,9 @@
 //!
 //! - the class has a decorator or a keyword, or a base that is neither
 //!   `object` nor a plain class defined once at the top of the same file
-//!   with listable bases and no reflective read (dataclass-like fields,
-//!   inherited or metaclass readers; a same-file base's methods are scanned
-//!   with the rest of the file, #17970);
+//!   with listable bases and no reflective read; a nested class admits only
+//!   `object` (dataclass-like fields, inherited or metaclass readers; a
+//!   same-file base's methods are scanned with the rest of the file, #17970);
 //! - the name is a dunder (`__nonzero__ = __bool__` dispatches through the
 //!   interpreter, not through a method call a test spells);
 //! - the old or new value is not a plain value (a call, a subscript, a
@@ -348,12 +348,22 @@ fn readers_of(
     line: usize,
     name: &str,
 ) -> Option<BTreeSet<String>> {
+    // Base names resolve against module bindings only, so a nested class
+    // admits no base but `object`: its enclosing class body can rebind the
+    // name to a class whose readers the file does not show.
+    let top_level = module_body
+        .iter()
+        .any(|statement| matches!(statement, Stmt::ClassDef(top) if std::ptr::eq(top, class)));
+    let listable = |base: &Expr| {
+        if top_level {
+            listable_base(base, module_body, source, 0)
+        } else {
+            matches!(base, Expr::Name(base) if base.id.as_str() == "object")
+        }
+    };
     if !class.decorator_list.is_empty()
         || !class.keywords.is_empty()
-        || !class
-            .bases
-            .iter()
-            .all(|base| listable_base(base, module_body, source, 0))
+        || !class.bases.iter().all(listable)
     {
         return None;
     }
