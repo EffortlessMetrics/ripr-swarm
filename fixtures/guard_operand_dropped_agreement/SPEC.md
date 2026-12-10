@@ -18,6 +18,12 @@ The return-value finding is not `exposed`: the dropped `n != 0` is `true` at
 both pinned inputs, so both versions return the same value there and neither
 assertion can notice the edit (#8361, short-circuit tails item 5).
 
+The only small input where the versions differ is `n = 0`, where the new
+owner's `n - 1` underflows `u32` inside a comparison operand. The fold leaves
+that input unevaluated (#17022), so it confirms no separating input and the
+infection stage keeps its plain reading; the finding stays `weakly_exposed`
+on its weak assertion.
+
 ## Must Not
 
 - Promote the change to `exposed` from pins whose literal inputs leave the

@@ -114,3 +114,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_operand_dropped_agreement (11)
+
+Reason:
+RIPR-SPEC-0233 (#17022): the only grid input where the versions differ is n = 0, where the new owner's n - 1 underflows u32 inside a comparison operand; the fold now leaves it unevaluated, so no separating input is confirmed and the RIPR-SPEC-0197 agreement downgrade of infection does not fire. Still weakly_exposed; no exposed promotion.
+
+Command:
+`cargo xtask goldens bless guard_operand_dropped_agreement --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
