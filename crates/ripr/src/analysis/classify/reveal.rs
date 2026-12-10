@@ -118,6 +118,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// to such a helper is masked for a predicate probe.
     pub(in crate::analysis) owner_value_helper_ignores_argument:
         &'a dyn Fn(&TestSummary, &str) -> bool,
+    /// #17872: whether this assertion compares the owner's result only
+    /// through arithmetic that folds to one value on the baseline and on the
+    /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
+    /// relative to this probe it is masked like a discarded call.
+    pub(in crate::analysis) asserted_operand_collapses_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -244,6 +250,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -298,6 +305,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -372,6 +380,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3518,7 +3527,20 @@ fn analyze_related_assertions(
                                 (return_admission.owner_value_helper_ignores_argument)(test, name)
                             },
                         ) == OwnerValueFlow::Masked
-                    });
+                    })
+                    // #17872: the operand carries the value through
+                    // arithmetic that collapses both versions to one.
+                    || (predicate_family
+                        && ((return_admission.asserted_operand_collapses_change)(test, assertion)
+                            // The same change read through one bit of the
+                            // result (`.is_empty()`, `.is_positive()`).
+                            || match_context.owner_callee.is_some_and(|owner| {
+                                predicate_method_equality::equality_reads_owner_through_boolean_test(
+                                    &assertion.text,
+                                    owner,
+                                    free_owner,
+                                )
+                            })));
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -4200,6 +4222,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 
 #[cfg(any(test, kani))]
 mod cap_contract;
+
+mod predicate_method_equality;
 
 #[cfg(kani)]
 mod kani_proofs;
