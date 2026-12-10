@@ -643,8 +643,7 @@ fn an_xfail_raised_by_a_fixture_or_hook_controls_the_test() -> Result<(), String
     // #18338 review: a generator fixture hands `42` to the asserting test at
     // its first suspension; an xfail after it runs only at teardown, so the
     // test body ran and keeps its credit.
-    let consuming =
-        "import calc\nimport pytest\n\n\ndef test_p(backend):\n    assert backend == 42\n    assert calc.price(3) == 6\n";
+    let consuming = "import calc\nimport pytest\n\n\ndef test_p(backend):\n    assert backend == 42\n    assert calc.price(3) == 6\n";
     for body in [
         "    result = yield from [42]\n    pytest.xfail('teardown')\n",
         "    result: int = yield 42\n    pytest.xfail('teardown')\n",
