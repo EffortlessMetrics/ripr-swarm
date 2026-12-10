@@ -682,6 +682,11 @@ impl TreeScopeIndex {
     }
 }
 
+/// The scopes around `function`, innermost first, as a test caller reads them.
+pub(super) fn scopes_of_fn(function: &ast::Fn, line_index: &LineIndex) -> NameScopes {
+    scopes_around_fn(function, line_index, |node| item_scope(node).map(Arc::new))
+}
+
 /// The scopes around `function`, innermost first. `item_scope` supplies the
 /// scope of each enclosing module and of the file.
 fn scopes_around_fn(

@@ -299,6 +299,22 @@ the refusal (#12876). `core` and `alloc` paths stay refused, because a Cargo
 dependency renamed to either can stand in for that path unseen, and a
 crate-root rebinding in another file is not seen.
 
+A call through a renaming import is the call of the imported function only
+when the alias names one item (#14558). `use crate::pricing::owner as dt;` in
+the test, its enclosing module or the file root, with a single binding of
+`dt` there and no local binding, item, block-scoped item or `cfg`-gated
+import of it, makes each bare `dt(..)` read as `crate::pricing::owner(..)`
+when the index is built. Call identity then resolves that path like a
+spelled one, through `crate::`, `self::`, `super::`, the package's own crate
+name, inline modules and file modules, so the call is credited to the owner
+only when the path reaches the module declaring it, and it observes the same
+input and oracle as the direct form. Examples: `crate::pricing::owner as dt`
+credits a changed `pricing::owner`; `crate::other::owner as dt` does not,
+nor does a sibling inline module's same-named function; `let dt = |x| ..;`
+before the call, a second import of `dt` or a glob re-export ripr cannot
+follow keeps the earlier reading, where a renaming import never becomes the
+owner.
+
 A generator that is a table, itoa's `test! { name(value, expected) ... }`
 (#6925), is the one repetition shape: the whole matcher is
 `$( row ) sep? *` (or `+`), where a row is `$name:ident`, `literal`, `tt`

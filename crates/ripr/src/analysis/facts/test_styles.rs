@@ -95,6 +95,9 @@ pub(super) fn normalize_index_test_styles(index: &mut RustIndex) -> Result<(), S
     drop(role_by_function);
     index.apply_function_roles(updates, std::iter::empty());
     cancellation::checkpoint()?;
+    // #14558: after the test roles settle, a call through a renaming import
+    // reads as the path-qualified call it stands for.
+    super::renamed_import_calls::normalize_renamed_import_calls(index)?;
     Ok(())
 }
 

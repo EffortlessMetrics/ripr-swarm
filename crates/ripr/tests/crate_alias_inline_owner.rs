@@ -1,0 +1,324 @@
+//! #14558: a `use crate::pricing::owner as dt;` alias of a changed owner
+//! that lives in an inline `mod pricing { .. }` or in a flat bin target's
+//! sibling module credits the aliased call like the unaliased one. The
+//! alias path is compared with the owner's compilation-unit-relative module
+//! path (inline nesting included), never with the owner's file name alone.
+//! Negative controls keep a same-named function of ANOTHER module uncredited.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-crate-alias-inline-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const LIB_MANIFEST: &str = "[package]\nname = \"alias_inline\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+const BIN_MANIFEST: &str = "[package]\nname = \"alias_inline\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\nautobins = false\n\n[[bin]]\nname = \"cli\"\npath = \"src/bin/cli.rs\"\n";
+
+fn finding(files: &[(&str, &str)], diff: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    for (relative, text) in files.iter().chain([("change.diff", diff)].iter()) {
+        let path = scratch.0.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())?;
+    }
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("change.diff")),
+        mode: Mode::Draft,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .first()
+        .cloned()
+        .ok_or_else(|| format!("no finding: {json}"))
+}
+
+fn relation_of<'a>(finding: &'a Value, test: &str) -> Option<&'a str> {
+    finding["related_tests"]
+        .as_array()?
+        .iter()
+        .find(|related| related["name"] == test)
+        .and_then(|related| related["relation_reason"].as_str())
+}
+
+/// The call's own argument (`x = 100`, `amount = 100`) as an owner input,
+/// which only a call resolved to the owner can bind.
+fn observes_call_input(finding: &Value) -> bool {
+    finding["activation"]["observed_values"]
+        .as_array()
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["context"] == "function_argument"
+                    && row["value"].as_str().is_some_and(|v| v.ends_with("= 100"))
+            })
+        })
+}
+
+fn assert_credited(finding: &Value, test: &str) {
+    assert_eq!(
+        relation_of(finding, test),
+        Some("direct_owner_call"),
+        "{finding}"
+    );
+    assert!(observes_call_input(finding), "{finding}");
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+}
+
+/// The alias reads exactly as the same test spelling the path directly: the
+/// credit never exceeds the direct form's, whatever limits that form has.
+fn assert_reads_as_direct_form(alias: &Value, direct: &Value, test: &str) {
+    assert_eq!(
+        relation_of(alias, test),
+        relation_of(direct, test),
+        "{alias}"
+    );
+    assert_eq!(alias["classification"], direct["classification"], "{alias}");
+    assert_eq!(
+        observes_call_input(alias),
+        observes_call_input(direct),
+        "{alias}"
+    );
+}
+
+fn assert_uncredited(finding: &Value, test: &str) {
+    assert_ne!(
+        relation_of(finding, test),
+        Some("direct_owner_call"),
+        "{finding}"
+    );
+    assert!(!observes_call_input(finding), "{finding}");
+}
+
+/// Inline `mod pricing` owner on line 3 of `src/lib.rs`, changed from
+/// `x - 9` to `x - 10`.
+fn inline_lib(mods: &str, import: &str) -> String {
+    format!(
+        "{mods}\n#[cfg(test)]\nmod tests {{\n    {import}\n    #[test]\n    fn aliased_inline_owner() {{\n        assert_eq!(dt(100), 90);\n    }}\n}}\n"
+    )
+}
+
+const PRICING: &str =
+    "mod pricing {\n    pub fn owner(x: i32) -> i32 {\n        x - 10\n    }\n}\n";
+const INLINE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n mod pricing {\n     pub fn owner(x: i32) -> i32 {\n-        x - 9\n+        x - 10\n     }\n }\n";
+
+#[test]
+fn crate_alias_of_an_inline_module_owner_is_credited() -> Result<(), String> {
+    let lib = inline_lib(PRICING, "use crate::pricing::owner as dt;");
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_credited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
+/// Control: the same test spelled without an alias was already credited.
+#[test]
+fn unaliased_inline_module_owner_is_credited() -> Result<(), String> {
+    let lib = inline_lib(PRICING, "use crate::pricing::owner;").replace("dt(100)", "owner(100)");
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_credited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
+/// Negative: the alias names `other::owner`, not the changed `pricing::owner`.
+#[test]
+fn crate_alias_of_another_modules_same_named_fn_is_not_credited() -> Result<(), String> {
+    let mods = format!(
+        "{PRICING}mod other {{\n    pub fn owner(x: i32) -> i32 {{\n        x - 10\n    }}\n}}\n"
+    );
+    let lib = inline_lib(&mods, "use crate::other::owner as dt;");
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n mod pricing {\n     pub fn owner(x: i32) -> i32 {\n-        x - 9\n+        x - 10\n     }\n }\n";
+    let finding = finding(&[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)], diff)?;
+    assert_eq!(finding["probe"]["expression"], "x - 10", "{finding}");
+    assert_uncredited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
+/// Negative: sibling inline modules `a` and `b`; the diff is in `a`, the
+/// alias names `b`.
+#[test]
+fn crate_alias_of_a_sibling_inline_module_is_not_credited() -> Result<(), String> {
+    let mods = "mod a {\n    pub fn owner(x: i32) -> i32 {\n        x - 10\n    }\n}\nmod b {\n    pub fn owner(x: i32) -> i32 {\n        x - 10\n    }\n}\n";
+    let lib = inline_lib(mods, "use crate::b::owner as dt;");
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n mod a {\n     pub fn owner(x: i32) -> i32 {\n-        x - 9\n+        x - 10\n     }\n }\n";
+    let finding = finding(&[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)], diff)?;
+    assert_eq!(finding["probe"]["expression"], "x - 10", "{finding}");
+    assert_uncredited(&finding, "aliased_inline_owner");
+    // The same alias spelled at `a` credits the changed owner.
+    let lib_a = inline_lib(mods, "use crate::a::owner as dt;");
+    let finding = self::finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib_a)],
+        diff,
+    )?;
+    assert_credited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
+const BIN_CLI: &str = "mod pricing;\nuse crate::pricing::owner as dt;\n\n#[test]\nfn t() {\n    assert_eq!(dt(100), 90);\n}\n\nfn main() {}\n";
+const BIN_OWNER: &str = "pub fn owner(amount: i32) -> i32 {\n    if amount >= 100 {\n        amount - 10\n    } else {\n        amount\n    }\n}\n";
+const BIN_DIFF: &str = "diff --git a/src/bin/pricing.rs b/src/bin/pricing.rs\n--- a/src/bin/pricing.rs\n+++ b/src/bin/pricing.rs\n@@ -1,3 +1,3 @@\n pub fn owner(amount: i32) -> i32 {\n-    if amount > 100 {\n+    if amount >= 100 {\n         amount - 10\n";
+
+#[test]
+fn crate_alias_of_a_flat_bin_sibling_module_owner_reads_as_the_direct_form() -> Result<(), String> {
+    let files = |cli: &str| {
+        finding(
+            &[
+                ("Cargo.toml", BIN_MANIFEST),
+                ("src/bin/cli.rs", cli),
+                ("src/bin/pricing.rs", BIN_OWNER),
+            ],
+            BIN_DIFF,
+        )
+    };
+    let alias = files(BIN_CLI)?;
+    assert_eq!(
+        relation_of(&alias, "t"),
+        Some("direct_owner_call"),
+        "{alias}"
+    );
+    assert!(observes_call_input(&alias), "{alias}");
+    let direct = BIN_CLI
+        .replace("use crate::pricing::owner as dt;\n", "")
+        .replace("dt(100)", "crate::pricing::owner(100)");
+    assert_reads_as_direct_form(&alias, &files(&direct)?, "t");
+    Ok(())
+}
+
+/// The alias names `crate::other::owner`, a sibling module of the bin root;
+/// the diff is in `pricing`. The alias reads exactly as the direct spelling
+/// `crate::other::owner(100)` does. (That direct reading of a flat bin's
+/// sibling modules is name-keyed today; the alias adds nothing to it.)
+#[test]
+fn crate_alias_of_another_flat_bin_module_reads_as_the_direct_form() -> Result<(), String> {
+    let cli = BIN_CLI
+        .replace("mod pricing;", "mod pricing;\nmod other;")
+        .replace("crate::pricing::owner", "crate::other::owner");
+    let files = |cli: &str| {
+        finding(
+            &[
+                ("Cargo.toml", BIN_MANIFEST),
+                ("src/bin/cli.rs", cli),
+                ("src/bin/pricing.rs", BIN_OWNER),
+                ("src/bin/other.rs", BIN_OWNER),
+            ],
+            BIN_DIFF,
+        )
+    };
+    let direct = cli
+        .replace("use crate::other::owner as dt;\n", "")
+        .replace("dt(100)", "crate::other::owner(100)");
+    assert_reads_as_direct_form(&files(&cli)?, &files(&direct)?, "t");
+    Ok(())
+}
+
+/// A file-module owner aliased by `crate::` path binds the call's input and
+/// reads as the same test spelling `crate::pricing::owner(100)`. The pin
+/// reader credits a qualified call only for an owner in the target root
+/// file, so both read `weakly_exposed` (a limit of the direct form, not of
+/// the alias).
+#[test]
+fn crate_alias_of_a_file_module_owner_reads_as_the_direct_form() -> Result<(), String> {
+    let lib = "mod pricing;\n\n#[cfg(test)]\nmod tests {\n    use crate::pricing::owner as dt;\n    #[test]\n    fn aliased_inline_owner() {\n        assert_eq!(dt(100), 90);\n    }\n}\n";
+    let direct_lib = "mod pricing;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn aliased_inline_owner() {\n        assert_eq!(crate::pricing::owner(100), 90);\n    }\n}\n";
+    let owner = "pub fn owner(x: i32) -> i32 {\n    x - 10\n}\n";
+    let diff = "diff --git a/src/pricing.rs b/src/pricing.rs\n--- a/src/pricing.rs\n+++ b/src/pricing.rs\n@@ -1,3 +1,3 @@\n pub fn owner(x: i32) -> i32 {\n-    x - 9\n+    x - 10\n }\n";
+    let run = |lib: &str| {
+        finding(
+            &[
+                ("Cargo.toml", LIB_MANIFEST),
+                ("src/lib.rs", lib),
+                ("src/pricing.rs", owner),
+            ],
+            diff,
+        )
+    };
+    let alias = run(lib)?;
+    assert_eq!(
+        relation_of(&alias, "aliased_inline_owner"),
+        Some("direct_owner_call"),
+        "{alias}"
+    );
+    assert!(observes_call_input(&alias), "{alias}");
+    assert_reads_as_direct_form(&alias, &run(direct_lib)?, "aliased_inline_owner");
+    Ok(())
+}
+
+/// Negative: a local `let dt` rebinds the alias before the call, so the call
+/// runs the closure, never the imported owner. Only the rebinding differs
+/// from the credited inline case.
+#[test]
+fn rebound_alias_is_not_credited() -> Result<(), String> {
+    let lib = inline_lib(PRICING, "use crate::pricing::owner as dt;").replace(
+        "        assert_eq!(dt(100), 90);",
+        "        let dt = |x: i32| x - 10;\n        assert_eq!(dt(100), 90);",
+    );
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_eq!(finding["probe"]["expression"], "x - 10", "{finding}");
+    assert_uncredited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
+/// An alias through a glob re-export reads as the direct spelling does.
+#[test]
+fn alias_through_a_glob_reexport_reads_as_the_direct_form() -> Result<(), String> {
+    let mods = format!("{PRICING}mod facade {{\n    pub use crate::pricing::*;\n}}\n");
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n mod pricing {\n     pub fn owner(x: i32) -> i32 {\n-        x - 9\n+        x - 10\n     }\n }\n";
+    let alias = inline_lib(&mods, "use crate::facade::owner as dt;");
+    let direct = inline_lib(&mods, "").replace("dt(100)", "crate::facade::owner(100)");
+    let run = |lib: &str| finding(&[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", lib)], diff);
+    assert_reads_as_direct_form(&run(&alias)?, &run(&direct)?, "aliased_inline_owner");
+    Ok(())
+}
+
+/// Negative: a second binding of the alias name makes it ambiguous.
+#[test]
+fn doubly_imported_alias_is_not_credited() -> Result<(), String> {
+    let mods = format!(
+        "{PRICING}mod other {{\n    pub fn owner(x: i32) -> i32 {{\n        x - 10\n    }}\n}}\n"
+    );
+    let lib = inline_lib(
+        &mods,
+        "use crate::pricing::owner as dt;\n    use crate::other::owner as dt;",
+    );
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_uncredited(&finding, "aliased_inline_owner");
+    Ok(())
+}

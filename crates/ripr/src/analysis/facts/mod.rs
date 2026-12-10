@@ -62,6 +62,7 @@ pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
 }
 mod quickcheck_generator;
 mod rebound_assertion_roots;
+mod renamed_import_calls;
 pub(crate) use quickcheck_generator::is_generator_subject;
 #[cfg(test)]
 mod quickcheck_generator_tests;

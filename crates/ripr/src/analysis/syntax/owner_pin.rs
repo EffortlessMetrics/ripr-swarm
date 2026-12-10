@@ -4742,6 +4742,7 @@ fn owner_pin_assertions_with_matches(
     // `Ok`, so its guards are never twin candidates (#7130 review).
     let err_bound = file_binds_value_name(parse.tree().syntax(), "Err");
     let process_names = StdProcessNames::of_file(parse.tree().syntax());
+    let file_renames_imports = super::renamed_import::spells_a_renaming_import(source);
     for module in parse
         .tree()
         .syntax()
@@ -4900,10 +4901,20 @@ fn owner_pin_assertions_with_matches(
             }
             continue;
         }
-        let body_source = slice_text(
-            source,
-            token.text_range().start(),
-            function.syntax().text_range().end(),
+        // #14558: the fact pass writes a renaming import's calls as the path
+        // they stand for; the fingerprint and assertion keys follow it.
+        let aliases = if file_renames_imports {
+            super::renamed_import::aliases_of_fn(&function, &lines)
+        } else {
+            Vec::new()
+        };
+        let body_source = super::renamed_import::rewrite_alias_calls(
+            &slice_text(
+                source,
+                token.text_range().start(),
+                function.syntax().text_range().end(),
+            ),
+            &aliases,
         );
         let mut candidates = MacroCandidates::new();
         for call in function
@@ -5009,6 +5020,20 @@ fn owner_pin_assertions_with_matches(
             .chain(root_divergence_start(&function, &process_names))
             .min();
         let mut assertions = admitted_assertions(candidates, &function, first_return);
+        if !aliases.is_empty() {
+            assertions = std::mem::take(&mut assertions)
+                .into_iter()
+                .map(|((line, text), verdict)| {
+                    (
+                        (
+                            line,
+                            super::renamed_import::rewrite_alias_calls(&text, &aliases),
+                        ),
+                        verdict,
+                    )
+                })
+                .collect();
+        }
         // RIPR-SPEC-0231 harness-compared return: a clean `#[test_case(..
         // => literal)]` function has no assertion macro, so the oracle the
         // harness runs is admitted here, on the same synthesis the fact
