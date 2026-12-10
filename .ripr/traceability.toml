@@ -158,7 +158,8 @@ tests = [
   "crates/ripr/tests/removed_field_declaration.rs::removed_item_macro_body_constructor_keeps_runtime_probe",
   "crates/ripr/src/analysis/probes/classify/declarations/tests.rs::removed_field_declarations_need_exact_old_line_and_one_owner",
   "crates/ripr/src/analysis/probes/classify/declarations/tests.rs::removed_field_declarations_reject_expressions_bodies_and_macros",
-  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_keeps_bounds_unknown_and_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_seeds_no_bound_and_keeps_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::bound_added_to_existing_function_stays_unknown",
   "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::changed_source_mismatch_cannot_admit_a_removed_bound",
   "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::removed_bound_after_earlier_insertion_uses_old_coordinates",
   "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::identical_added_bound_cannot_hide_removed_runtime_field",
@@ -22167,13 +22168,15 @@ id = "RIPR-SPEC-0300"
 name = "A wrapped function signature seeds one probe, not one per physical line"
 spec = "docs/specs/RIPR-SPEC-0300-wrapped-signature-one-probe.md"
 tests = [
-  "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound",
+  "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_skips_wrapped_signature_and_bound_lines_of_new_function",
+  "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_bound_added_to_existing_wrapped_function",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_groups_changed_wrapped_signature_lines_into_one_probe",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_body_probe_beside_changed_wrapped_signature",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_parameter_inserted_into_existing_wrapped_signature",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_probe_when_earlier_signature_line_emitted_none",
   "crates/ripr/src/analysis/probes/diff/tests.rs::signature_open_line_fails_closed_on_ambiguous_headers",
-  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_keeps_bounds_unknown_and_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_seeds_no_bound_and_keeps_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::bound_added_to_existing_function_stays_unknown",
 ]
 fixtures = []
 code = [

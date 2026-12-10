@@ -199,8 +199,11 @@ fn removed_only_bound_uses_old_parser_context() -> Result<(), String> {
     Ok(())
 }
 
+/// #17431: in a function base source does not hold, the bound seeds no
+/// probe at all (nothing changed it) and gains no runtime authority (#7251);
+/// the body keeps its runtime shape.
 #[test]
-fn new_function_diff_keeps_bounds_unknown_and_body_executable() -> Result<(), String> {
+fn new_function_diff_seeds_no_bound_and_keeps_body_executable() -> Result<(), String> {
     let source = "fn f<T>()\nwhere\n    T: Clone,\n{\n    Packet { Upper: construct() }\n}\n";
     let diff = "--- /dev/null\n+++ b/src/lib.rs\n@@ -0,0 +1,6 @@\n+fn f<T>()\n+where\n+    T: Clone,\n+{\n+    Packet { Upper: construct() }\n+}\n";
     let changed = crate::analysis::diff::parse_unified_diff(diff)
@@ -210,16 +213,35 @@ fn new_function_diff_keeps_bounds_unknown_and_body_executable() -> Result<(), St
     assert_eq!(changed.added_lines.len(), 6);
     let result = probes(source, changed)?;
     assert!(
-        result
-            .iter()
-            .any(|p| p.family == ProbeFamily::StaticUnknown && p.expression == "T: Clone,"),
-        "lost new bound: {result:?}"
+        result.iter().all(|p| p.location.line > 4),
+        "new function header probed: {result:?}"
     );
     assert!(
         result
             .iter()
             .any(|p| p.family == ProbeFamily::FieldConstruction && p.expression.contains("Upper:")),
         "new bound erased runtime body: {result:?}"
+    );
+    Ok(())
+}
+
+/// #17431 control: the same bound added to a function that exists at base
+/// stays an unknown declaration probe, never a runtime one (#7251).
+#[test]
+fn bound_added_to_existing_function_stays_unknown() -> Result<(), String> {
+    let source = "fn f<T>()\nwhere\n    T: Clone,\n{\n    Packet { Upper: construct() }\n}\n";
+    let result = added(source, 3)?;
+    assert!(
+        result
+            .iter()
+            .any(|p| p.family == ProbeFamily::StaticUnknown && p.expression == "T: Clone,"),
+        "lost added bound: {result:?}"
+    );
+    assert!(
+        result
+            .iter()
+            .all(|p| p.family == ProbeFamily::StaticUnknown),
+        "runtime bound: {result:?}"
     );
     Ok(())
 }

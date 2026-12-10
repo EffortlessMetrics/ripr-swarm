@@ -2542,7 +2542,8 @@ fn scan_signature_open_line(
 /// another added body line carries the behavior. A signature has no runtime
 /// behavior of its own (Rust has no default arguments), so probing it, once
 /// per physical line for a wrapped one, only repeats the body findings. One-line
-/// bodies keep their probes.
+/// bodies keep their probes. Type-bound lines keep theirs (#8999) unless base
+/// source holds no function of that name at all (#17431).
 fn opens_new_function_with_added_body(
     index: &RustIndex,
     changed: &ChangedFile,
@@ -2564,7 +2565,10 @@ fn opens_new_function_with_added_body(
     };
     line <= open_line
         && function.end_line > open_line
-        && !is_signature_type_bound(index, changed, added_index, cx)
+        // #17431: a bound keeps its probe so a changed bound is disclosed
+        // (#8999). A function base source does not hold has no bound to
+        // change; its behavior is carried by its body probes.
+        && (absent_at_base || !is_signature_type_bound(index, changed, added_index, cx))
         && changed
             .added_lines
             .iter()
