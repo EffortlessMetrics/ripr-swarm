@@ -2718,3 +2718,228 @@ fn wrapped_commonjs_exports_track_destructured_config_writes() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn snapshot_preset_must_be_known_on_the_exported_jest_config() -> Result<(), String> {
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (file, text, expected) in [
+        (
+            "package.json",
+            r#"{"\u006aest":{"preset":"custom-project"}}"#,
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "Object.assign(exports, {preset:'custom-project'});",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = c; Object.defineProperty(a, 'preset', {enumerable:true, value:'custom-project'}); module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = {}; Object.assign(a, {preset:'custom-project'}); module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "exports.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = c; const b = a; b.preset = 'custom-project'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {}; let a; a = module.exports; a['preset'] = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = c; const key = 'preset'; a[key] = 'custom-project'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {test:{}}; c.test.preset = 'custom-project'; module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; const a = {}; a.preset = 'custom-project'; module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {preset:'custom-project'};",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.js",
+            "module.exports = {['preset']:'./private-preset.js'};",
+            OracleStrength::Medium,
+        ),
+        (
+            "unit-jest.config.ts",
+            "const c = {preset: selectPreset()}; export default c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; c.preset = './custom'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; c.preset += 'ts-jest'; module.exports = c;",
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.json",
+            r#"{"preset":"custom-project"}"#,
+            OracleStrength::Medium,
+        ),
+        (
+            "package.json",
+            r#"{"jest":{"preset":"custom-project"}}"#,
+            OracleStrength::Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {preset:'ts-jest'};",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = {}; c.preset = 'ts-jest'; module.exports = c;",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "module.exports = {transform: {preset:'custom-project'}};",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const unrelated = {preset:'custom-project'}; module.exports = {};",
+            OracleStrength::Strong,
+        ),
+        (
+            "jest.config.json",
+            r#"{"preset":"ts-jest"}"#,
+            OracleStrength::Strong,
+        ),
+        (
+            "package.json",
+            r#"{"jest":{"preset":"ts-jest"},"scripts":{"preset":"custom-project"}}"#,
+            OracleStrength::Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-root-preset",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    // Vitest has no `preset` option. Its control needs a Vitest-written
+    // snapshot: a Jest header under a Vitest config withholds credit anyway.
+    let vitest = format!("{VITEST_HEADER}{}", entry("price 1", "140"));
+    assert_eq!(
+        strengths(
+            "snap-root-preset",
+            PRICE_TEST,
+            &[
+                (SNAP_PATH, &vitest),
+                (
+                    "vitest.config.ts",
+                    "export default {preset:'custom-project'};"
+                )
+            ]
+        )?,
+        vec![OracleStrength::Strong]
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_preset_follows_exports_destructured_from_module() -> Result<(), String> {
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (text, expected) in [
+        // Destructuring `exports` out of `module` binds the exported object.
+        (
+            "module.exports = {}; const { exports: cfg } = module; cfg.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "const { exports: cfg = {} } = module; cfg.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "let cfg; ({ exports: cfg } = module); cfg['preset'] = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        // Uses of `module` the reader does not follow decline credit.
+        (
+            "const { ...m } = module; m.exports.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "const m = module; m.exports.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "const key = 'exports'; const { [key]: cfg } = module; cfg.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "const holder = {}; ({ exports: holder.cfg } = module); holder.cfg.preset = 'custom-project';",
+            OracleStrength::Medium,
+        ),
+        (
+            "configure(module); module.exports = {};",
+            OracleStrength::Medium,
+        ),
+        // Controls: a known preset, other options, other `module` fields,
+        // `typeof module`, and nested option reads keep their credit.
+        (
+            "module.exports = {}; const { exports: cfg } = module; cfg.preset = 'ts-jest';",
+            OracleStrength::Strong,
+        ),
+        (
+            "module.exports = {}; const { exports: cfg } = module; cfg.testTimeout = 5000;",
+            OracleStrength::Strong,
+        ),
+        (
+            "const { id } = module; module.exports = {};",
+            OracleStrength::Strong,
+        ),
+        (
+            "if (typeof module !== 'undefined') { module.exports = {}; }",
+            OracleStrength::Strong,
+        ),
+        (
+            "module.exports = {globals: {}}; const { exports: { globals } } = module; globals.preset = 'custom-project';",
+            OracleStrength::Strong,
+        ),
+    ] {
+        let file = "jest.config.cjs";
+        assert_eq!(
+            strengths(
+                "snap-root-preset",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    Ok(())
+}
