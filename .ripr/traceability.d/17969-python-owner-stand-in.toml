@@ -1,0 +1,12 @@
+# A test body that replaces the changed owner keeps the mocked_module limit (#17969).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_owner_substituted.rs::a_body_that_replaces_the_owner_is_not_credited",
+  "crates/ripr/tests/python_owner_substituted.rs::a_body_that_leaves_the_owner_in_place_keeps_its_credit",
+  "crates/ripr/tests/python_owner_substituted.rs::an_assignment_that_runs_a_property_setter_is_not_called_a_mock",
+]
+fixtures = [
+  "fixtures/python_owner_attribute_stand_in",
+  "fixtures/python_owner_other_attribute_assigned",
+]
