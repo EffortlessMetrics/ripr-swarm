@@ -1030,6 +1030,79 @@ fn repo_exposure_whitespace_verify_cannot_authorize_rust_projections() -> Result
     Ok(())
 }
 
+/// #16329: a Rust row with typed routes carries the canonical
+/// `ripr receipt write` as its typed receipt route (same argv as the printed
+/// string, the default receipt path as its write), and a route whose display
+/// would fail validation stays string-only so the ledger remains readable.
+#[test]
+fn repo_exposure_typed_receipt_route_is_the_canonical_writer() -> Result<(), String> {
+    let verify_spec = crate::agent::command_specs::agent_verify_command_spec(
+        ".",
+        "target/ripr/pilot/repo-exposure.json",
+        "target/ripr/pilot/after.repo-exposure.json",
+        None,
+    );
+    let verify_value =
+        serde_json::to_value(&verify_spec).map_err(|error| format!("serialize: {error}"))?;
+    let long_verify = format!("cargo test {}", "x".repeat(480));
+    for (label, verify, typed) in [
+        ("short", verify_spec.display.clone(), true),
+        ("over the display cap", long_verify, false),
+    ] {
+        let mut seam =
+            make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+        seam["evidence_record"]["canonical_item"]["verify_command"] = Value::String(verify.clone());
+        seam["evidence_record"]["canonical_item"]["command_specs"] =
+            serde_json::json!({"verify": [verify_value.clone()]});
+        let payload = serde_json::json!({"seams": [seam]});
+        let records = gap_records_from_repo_exposure_json(&payload.to_string())
+            .map_err(|error| format!("{label}: bridge parse failed: {error}"))?;
+        let record = records
+            .first()
+            .ok_or_else(|| format!("{label}: no record"))?;
+        let printed = record
+            .receipt_command
+            .clone()
+            .ok_or_else(|| format!("{label}: no receipt_command"))?;
+        let specs = record
+            .command_specs
+            .as_ref()
+            .ok_or_else(|| format!("{label}: typed routes were dropped"))?;
+        assert_eq!(specs.verify.len(), 1, "{label}");
+        if !typed {
+            assert!(specs.receipt.is_empty(), "{label}: {:?}", specs.receipt);
+            continue;
+        }
+        assert_eq!(specs.receipt.len(), 1, "{label}");
+        let receipt = &specs.receipt[0];
+        assert_eq!(receipt.command_id, "ripr:receipt:write");
+        assert_eq!(receipt.role, crate::domain::CommandRole::Receipt);
+        assert_eq!(receipt.display, printed);
+        assert_eq!(
+            receipt.args,
+            vec![
+                "receipt".to_string(),
+                "write".to_string(),
+                "--gap".to_string(),
+                record.canonical_gap_id.clone(),
+                "--verify-command".to_string(),
+                verify.clone(),
+                "--status".to_string(),
+                "not_run".to_string(),
+            ]
+        );
+        assert_eq!(receipt.expected_writes.len(), 1);
+        assert!(
+            receipt.expected_writes[0].starts_with("target/ripr/receipts/")
+                && receipt.expected_writes[0].ends_with(".json"),
+            "{:?}",
+            receipt.expected_writes
+        );
+        assert!(receipt.validate().is_ok());
+    }
+    Ok(())
+}
+
 #[test]
 fn repo_exposure_null_typed_command_slots_remain_legacy_readable() -> Result<(), String> {
     let mut seam = make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");

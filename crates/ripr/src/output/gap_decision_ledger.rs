@@ -1572,7 +1572,12 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
             (display, spec)
         });
     let receipt_command = receipt_route.as_ref().map(|(display, _)| display.clone());
-    let receipt_spec = receipt_route.map(|(_, spec)| spec);
+    // A typed route that fails validation (for example a display past the
+    // command-spec length cap) would make the written ledger unreadable, so
+    // the row keeps only the printed string route.
+    let receipt_spec = receipt_route
+        .map(|(_, spec)| spec)
+        .filter(|spec| spec.validate().is_ok());
     let command_specs = command_specs.and_then(|mut specs| {
         specs.receipt = receipt_spec.into_iter().collect();
         (!specs.verify.is_empty() || !specs.regeneration.is_empty()).then_some(specs)
