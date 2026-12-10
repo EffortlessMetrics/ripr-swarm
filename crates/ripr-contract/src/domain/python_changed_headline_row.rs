@@ -26,7 +26,9 @@ pub fn python_headline_related_test(finding: &Finding) -> Option<&RelatedTest> {
         .filter(|row| eligible(row))
         .min_by_key(|row| Reverse(finding.headline_row_rank(row)))?;
     if !matches!(finding.language, Some(LanguageId::Python)) {
-        return Some(first);
+        // #17731: equal rows keep producer order unless one of them supplies
+        // the changed boundary input.
+        return Some(finding.boundary_input_headline_row(first, eligible));
     }
     let rank = finding.headline_row_rank(first);
     let changed: Vec<(String, usize)> = finding
