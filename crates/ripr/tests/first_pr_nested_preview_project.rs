@@ -13,6 +13,11 @@
 //!
 //! Every case first asserts the fixture: `ripr check` sees the one changed
 //! Python predicate (positives) or the layout holds no root markers.
+//!
+//! Every fixture is a Python project, so the file needs a Python-enabled
+//! binary: a Rust-only build refuses the root `ripr.toml` as `config_invalid`.
+
+#![cfg(feature = "lang-python")]
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
