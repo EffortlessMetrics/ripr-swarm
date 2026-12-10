@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: field_construction changed at src/def.ts:3: `opts: { level: string } = { level: 'AAA' },`
   related test: test/def.test.ts:5 pick joins the level
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related call lets the default of `opts` apply: observed `pick` calls: `('x', { level: 'B' })`. Add a test input that exercises the changed behavior.
   verify: npx --no-install vitest run test/def.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape

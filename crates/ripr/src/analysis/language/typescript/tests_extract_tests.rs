@@ -2486,9 +2486,9 @@ const group = (name, define) => suite(name, () => {
 group('suite', it => { it('active', t => t.check(true)); });"#;
     let tests = extract_tests(file, source);
     assert!(tests.is_empty());
-    let gap = detect_partial_test_extraction(file, source, &tests).expect("missing aliased call");
-    assert_eq!(gap.sample_line, 5);
-    assert!(gap.snippet.contains("vIt(label"));
+    let gap = detect_partial_test_extraction(file, source, &tests);
+    assert_eq!(gap.as_ref().map(|gap| gap.sample_line), Some(5));
+    assert!(gap.is_some_and(|gap| gap.snippet.contains("vIt(label")));
     for control in [
         source.replace(
             "it as vIt } from 'vitest'",
