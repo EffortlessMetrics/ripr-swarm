@@ -810,10 +810,12 @@ before/after, delta kind, probe family, and for a head-only match arm the
 owner, behavior kind, probe kind, normalized discriminator), discriminator
 availability and the producer's observed/missing evidence, related tests with
 oracle kind and strength, the nonnegative `related_tests_total` before the
-producer's retained-row cap, and typed limitation states for anything the
-producer did not establish. The readiness block reports the committed
-producer repair-readiness facts (candidate actionability, an established
-discriminator, and a strong directly-related test fix site on a test
+retained-row cap (the first eight rows in producer order, as in check JSON),
+the producer's `evidence` lines without the per-test lines of rows the cap
+omits, with `evidence_omitted` counting the dropped lines, and typed
+limitation states for anything the producer did not establish. The readiness
+block reports the committed producer repair-readiness facts (candidate
+actionability, an established discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
 weak directly-related test the repair targets; the new test goes beside it
 and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
@@ -1091,7 +1093,13 @@ id is never stale there (an id the snapshot does not hold refuses earlier with
 non-Rust item or a `static_unknown` finding keeps the CLI's terminal cause; a
 listed Rust id the seam inventory resolves to no seam (for example a compound
 `while`/`if` condition whose inventory seams name only its sub-expressions,
-#16996) is described as current rather than stale. Every such
+#16996) is described as current rather than stale. An item the resolver maps
+to one seam that the shared repair gate refuses, or to several seams, but that
+no seam owner-discriminated binds, keeps `seam_not_found` with the detail
+`ripr agent card` gives: the refused seam and the gate's reason (the item's
+list row reads `seam_gate_refused`), or the candidate seams (`seam_ambiguous`),
+never a bare "no seam binds"; for an `exposed` item whose seam the existing
+tests already check, it says the gap is closed and nothing remains to do (#18039). Every other such
 `seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
 route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
 re-listing or calling the card again changes nothing
