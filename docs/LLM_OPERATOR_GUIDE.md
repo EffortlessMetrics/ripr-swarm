@@ -50,7 +50,6 @@ The default compatibility paths are:
 | Analysis outcome | `target/ripr/workflow/analysis-outcome.json` |
 | Workflow manifest / commands | `target/ripr/workflow/workflow.json` / `commands.md` |
 | Brief / full packet | `target/ripr/workflow/agent-brief.json` / `agent-packet.json` |
-| Optional saved compact card | `target/ripr/workflow/agent-card.json` |
 | Verify | `target/ripr/workflow/agent-verify.json` |
 | Agent receipt | `target/ripr/reports/agent-receipt.json` |
 | Status / review summary | `target/ripr/workflow/agent-status.{json,md}` / `agent-review-summary.{json,md}` |

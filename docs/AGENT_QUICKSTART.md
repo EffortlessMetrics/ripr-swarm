@@ -49,7 +49,7 @@ variant requires a full JSON report for ordinary completion.
 
 ## What `--agents` does to your files
 
-- It writes a short block (about 3.4 KB, roughly 900 tokens) between `<!-- ripr:agents:begin ... -->`
+- It writes a short block (about 3.8 KB, roughly 950 tokens) between `<!-- ripr:agents:begin ... -->`
   and `<!-- ripr:agents:end -->` markers.
 - A missing file is created. An existing file keeps all of your content; the
   section is appended after it.
@@ -134,7 +134,7 @@ run through `npx` (see below).
 | Agent | Register |
 | --- | --- |
 | Claude Code | `ripr init --mcp` writes `.mcp.json` (keeps your other servers), or `claude mcp add --scope project ripr -- ripr mcp --stdio`. Claude Code asks you to approve the project server. |
-| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` (keeps your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
+| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` and, like every `--mcp`, `.mcp.json` (both keep your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
 | Cursor | `ripr init --agents cursor --mcp` writes `.cursor/mcp.json` (keeps your other servers), or add the entry below by hand. |
 
 Cursor and Claude Code share one entry shape:

@@ -165,7 +165,7 @@ list every case with its old and new value:
   (`ripr baseline update --migrate-legacy-identities`) and re-check
   suppressions keyed on gap ids.
 - **Text.** Human output says "check" where it said "discriminator", and
-  `ripr -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
+  `ripr check -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
   `--format agent` or `--format missed-txt` over matching human text.
 
 ### Let incompatible caches miss; check editor overrides

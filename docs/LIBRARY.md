@@ -54,7 +54,7 @@ must not claim.
 
 | Document | What you'll learn / when to reach for it |
 |---|---|
-| [CLAUDE.md](../CLAUDE.md) | The product contract, language rules, workspace shape, and Rust baseline in one place. The `## Product Contract` section is the authoritative one-sentence scope boundary. |
+| [CLAUDE.md](../CLAUDE.md) | The product contract, language rules, workspace shape, and Rust baseline in one place. The `## Product contract` section is the authoritative one-sentence scope boundary. |
 | [Static Exposure Model](STATIC_EXPOSURE_MODEL.md) | The RIPR chain (Reach → Infect → Propagate → Observe → Discriminate), what a probe is, exposure classes, oracle strength, and how static analysis differs from runtime mutation. The domain reference. |
 | [Output Schema](OUTPUT_SCHEMA.md) | The versioned JSON shape (`schema_version 0.2`), field stability rules, additive-change policy, and the SARIF/badge/LSP surface constraints. Consult before touching any rendered output field. |
 | [Capability Matrix](CAPABILITY_MATRIX.md) | Current capability status per area (planned / alpha / usable-alpha / …), artifact proofs, and which roadmap item moves each capability. The deeper proof map behind the support-tier page. |
