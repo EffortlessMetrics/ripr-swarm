@@ -9843,3 +9843,104 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// #10760: the whole-row Vitest boundary that fails in the native control
+/// must yield the same producer decision in the digest, JSON and MCP.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = dir.path();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vitest_for_boundary");
+    for path in [
+        "src/tier.ts",
+        "tests/tier.test.ts",
+        "package.json",
+        "ripr.toml",
+    ] {
+        let dest = root.join(path);
+        std::fs::create_dir_all(dest.parent().ok_or("missing fixture parent")?)
+            .and_then(|()| std::fs::copy(fixture.join(path), &dest))
+            .map_err(|error| format!("install {path}: {error}"))?;
+    }
+    fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+    commit_fixture(root, "Vitest boundary before the owner edit")?;
+    let patch = fixture.join("change.patch");
+    fixture_git_ok(
+        root,
+        &["apply", patch.to_str().ok_or("non-UTF-8 fixture path")?],
+    )?;
+
+    let render = |format| -> Result<String, String> {
+        let output = worktree_ripr()
+            .args([
+                "check",
+                "--worktree",
+                "--base",
+                "HEAD",
+                "--format",
+                format,
+                "--root",
+            ])
+            .arg(root)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = render("human")?;
+    assert!(human.contains("Static exposure: exposed"), "{human}");
+    assert!(
+        human.contains("Related test: tests/tier.test.ts:4 tier %i"),
+        "{human}"
+    );
+    let json: Value = serde_json::from_str(&render("json")?).map_err(|error| error.to_string())?;
+    let [finding] = json["findings"].as_array().ok_or("no findings")?.as_slice() else {
+        return Err(format!("expected one changed owner in {json}"));
+    };
+    assert_eq!(finding["classification"], "exposed");
+    assert_eq!(finding["probe"]["owner"], "typescript:src/tier.ts::tier");
+    assert_eq!(finding["probe"]["line"], 2);
+    assert_eq!(finding["related_tests"][0]["oracle_kind"], "exact_value");
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"],
+        "direct_owner_call"
+    );
+
+    let timeout = Duration::from_secs(90);
+    let mut session = SequentialStdio::spawn(root)?;
+    let mut read = |id, tool, args| {
+        let reply = session.call_tool(id, tool, args, timeout)?;
+        structured_tool_success(&reply, tool)
+    };
+    read(
+        "refresh",
+        "ripr_refresh",
+        json!({"source":"worktree","base":"HEAD"}),
+    )?;
+    let list = read("list", "ripr_list_gaps", json!({}))?;
+    let detail = read(
+        "detail",
+        "ripr_get_gap",
+        json!({"canonical_id": finding["id"]}),
+    )?;
+    let item = &detail["item"];
+    assert_eq!(list["snapshot_id"], detail["snapshot_id"]);
+    assert_eq!(list["items"][0]["canonical_id"], finding["id"]);
+    assert_eq!(list["items"][0]["class"], finding["classification"]);
+    assert_eq!(item["finding_id"], finding["id"]);
+    assert_eq!(item["class"], finding["classification"]);
+    assert_eq!(item["location"]["file"], finding["probe"]["file"]);
+    assert_eq!(item["location"]["line"], finding["probe"]["line"]);
+    assert_eq!(item["related_tests_total"], 1);
+    for key in ["name", "file", "line", "relation_reason", "oracle_kind"] {
+        assert_eq!(
+            item["related_tests"][0][key], finding["related_tests"][0][key],
+            "{key}"
+        );
+    }
+    assert_eq!(item["readiness"]["repair_packet_ready"], false);
+    Ok(())
+}
