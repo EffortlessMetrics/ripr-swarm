@@ -2501,20 +2501,7 @@ fn gap_record_from_embedded_preview_projection(finding: &Value) -> Option<GapRec
         return None;
     }
     let record: GapRecord = serde_json::from_value(card.get("gap_record")?.clone()).ok()?;
-    if record.language != "perl"
-        || record.language_status != "preview"
-        || record.authority_boundary != "preview_advisory_only"
-        || record.gap_state != EvidenceState::Actionable.as_str()
-        || record.policy_state != "not_policy_targeted"
-        || record.static_limit_kind.as_deref() != Some("perl_preview")
-        || record.receipt_command.is_some()
-        || record.command_specs.is_some()
-        || record.receipt.is_some()
-        || record.safe_gate_predicate.is_some()
-        || record.repair_route.is_none()
-        || !command_displays_are_complete(&record.verification_commands)
-        || record.verification_commands.len() != 1
-    {
+    if !embedded_preview_record_is_redacted(&record) {
         return None;
     }
     let route = record.repair_route.as_ref()?;
@@ -2540,26 +2527,106 @@ fn gap_record_from_embedded_preview_projection(finding: &Value) -> Option<GapRec
     {
         return None;
     }
-    let markdown = record.projection_eligibility.get("markdown_advisory")?;
-    if !markdown.eligible {
-        return None;
-    }
-    for projection in [
-        "agent_packet",
-        "pr_comment",
-        "gate_candidate",
-        "ripr_zero_count",
-        "ripr_plus_count",
-    ] {
-        if record
-            .projection_eligibility
-            .get(projection)
-            .is_none_or(|eligibility| eligibility.eligible)
-        {
-            return None;
-        }
-    }
     Some(record)
+}
+
+/// Projections an embedded Perl preview record must declare. Only
+/// `markdown_advisory` may be eligible; every other declared projection must
+/// be present and ineligible so a missing entry cannot read as "unknown".
+const EMBEDDED_PREVIEW_PROJECTIONS: [&str; 6] = [
+    "markdown_advisory",
+    "agent_packet",
+    "pr_comment",
+    "gate_candidate",
+    "ripr_zero_count",
+    "ripr_plus_count",
+];
+
+/// The complete redaction invariant for the advisory `GapRecord` embedded in a
+/// Perl preview card (#17236 review). It mirrors what
+/// `perl_gap_record_projection::perl_preview_gap_record_from_shared` clears,
+/// so a card edited after production cannot smuggle a seam identity,
+/// inspection/regeneration command, proposed target, receipt route, gate
+/// predicate, currentness claim or authority projection into downstream
+/// ledgers. The destructuring is exhaustive on purpose: a new `GapRecord` or
+/// `GapRepairRoute` field fails to compile here until its preview-advisory
+/// disposition is decided.
+fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
+    let GapRecord {
+        gap_id: _,
+        canonical_gap_id: _,
+        seam_id,
+        kind: _,
+        language,
+        language_status,
+        scope,
+        evidence_class: _,
+        gap_state,
+        policy_state,
+        repairability: _,
+        repair_route,
+        static_limit_kind,
+        static_limit_detail: _,
+        static_limits: _,
+        anchor: _,
+        evidence_ids: _,
+        projection_eligibility,
+        source_currentness,
+        verification_commands,
+        command_specs,
+        receipt_command,
+        regeneration_commands,
+        receipt,
+        safe_gate_predicate,
+        authority_boundary,
+        typescript_package_root,
+        verify_cwd,
+    } = record;
+    let Some(GapRepairRoute {
+        route_kind: _,
+        target_file: _,
+        target_line: _,
+        related_test: _,
+        assertion_shape: _,
+        missing_discriminator: _,
+        changed_behavior: _,
+        inspection_command,
+        proposed_target,
+        stop_conditions: _,
+    }) = repair_route
+    else {
+        return false;
+    };
+    let projections_are_advisory_only = projection_eligibility.len()
+        == EMBEDDED_PREVIEW_PROJECTIONS.len()
+        && EMBEDDED_PREVIEW_PROJECTIONS.iter().all(|projection| {
+            projection_eligibility
+                .get(*projection)
+                .is_some_and(|eligibility| {
+                    eligibility.eligible == (*projection == "markdown_advisory")
+                })
+        });
+    language == "perl"
+        && language_status == "preview"
+        && scope == "pr_local"
+        && authority_boundary == "preview_advisory_only"
+        && gap_state == EvidenceState::Actionable.as_str()
+        && policy_state == "not_policy_targeted"
+        && static_limit_kind.as_deref() == Some("perl_preview")
+        && seam_id.is_none()
+        && source_currentness.is_none()
+        && command_specs.is_none()
+        && receipt_command.is_none()
+        && regeneration_commands.is_empty()
+        && receipt.is_none()
+        && safe_gate_predicate.is_none()
+        && typescript_package_root.is_none()
+        && verify_cwd.is_none()
+        && inspection_command.is_none()
+        && proposed_target.is_none()
+        && verification_commands.len() == 1
+        && command_displays_are_complete(verification_commands)
+        && projections_are_advisory_only
 }
 
 fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) -> Option<GapRecord> {

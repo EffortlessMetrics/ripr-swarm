@@ -773,7 +773,12 @@ must not expose receipt argv, allowed edit surfaces, forbidden files, PR, CI,
 LSP, or swarm routing. The embedded gap-ledger record may set
 `projection_eligibility.markdown_advisory = true`; it must keep
 `agent_packet`, `pr_comment`, `gate_candidate`, `ripr_zero_count`, and
-`ripr_plus_count` ineligible and must not synthesize a receipt command.
+`ripr_plus_count` ineligible and must not synthesize a receipt command. The
+ledger rehydrates only a fully redacted record: it rejects an embedded record
+that carries a seam id, source currentness, typed command specs, receipt
+command, regeneration commands, receipt, safe gate predicate, inspection
+command, proposed repair target, TypeScript package root, verify cwd, or any
+projection entry beyond those six.
 
 ### Smoke-only ok evidence
 

@@ -3304,6 +3304,119 @@ fn embedded_perl_preview_gap_record_fails_closed_on_authority_promotion() -> Res
     Ok(())
 }
 
+/// #17236 review counterexample: the embedded record must hold the producer's
+/// complete redaction, not only the direct receipt/gate fields. Each mutation
+/// is applied to the typed record and re-serialized, so a rejection comes from
+/// the redaction check and not from a malformed shape failing to deserialize.
+#[test]
+fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() -> Result<(), String>
+{
+    fn route(record: &mut GapRecord) -> Result<&mut GapRepairRoute, String> {
+        record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "embedded record has no repair route".to_string())
+    }
+    type Mutation = fn(&mut GapRecord);
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let embedded: GapRecord = serde_json::from_value(
+        card.get("gap_record")
+            .cloned()
+            .ok_or("card carries no gap_record")?,
+    )
+    .map_err(|error| format!("embedded record does not deserialize: {error}"))?;
+    let records_for = |record: &GapRecord| -> Result<Vec<GapRecord>, String> {
+        let mut mutated = card.clone();
+        mutated["gap_record"] = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": mutated,
+            }]
+        })
+        .to_string();
+        gap_records_from_check_output_json(&payload).map_err(|error| error.to_string())
+    };
+
+    // Positive control: the unmodified typed round-trip is still accepted, so
+    // every rejection below is caused by its single mutation.
+    assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
+
+    let record_mutations: [(&str, Mutation); 11] = [
+        ("seam_id", |record| {
+            record.seam_id = Some("seam:smuggled".to_string());
+        }),
+        ("regeneration_commands", |record| {
+            record.regeneration_commands = vec!["echo smuggled regeneration".to_string()];
+        }),
+        ("source_currentness", |record| {
+            record.source_currentness = Some("candidate_current".to_string());
+        }),
+        ("command_specs", |record| {
+            record.command_specs = Some(GapRecordCommandSpecs::default());
+        }),
+        ("receipt", |record| {
+            record.receipt = Some(GapReceipt::default());
+        }),
+        ("safe_gate_predicate", |record| {
+            record.safe_gate_predicate = Some(SafeGatePredicate::default());
+        }),
+        ("typescript_package_root", |record| {
+            record.typescript_package_root = Some("web".to_string());
+        }),
+        ("verify_cwd", |record| {
+            record.verify_cwd = Some("nested".to_string());
+        }),
+        ("scope", |record| {
+            record.scope = "repo".to_string();
+        }),
+        ("extra eligible projection", |record| {
+            record.projection_eligibility.insert(
+                "github_check".to_string(),
+                ProjectionEligibility {
+                    eligible: true,
+                    reason: "smuggled".to_string(),
+                },
+            );
+        }),
+        ("missing ineligible projection", |record| {
+            record.projection_eligibility.remove("ripr_plus_count");
+        }),
+    ];
+    for (label, mutate) in record_mutations {
+        let mut mutated = embedded.clone();
+        mutate(&mut mutated);
+        assert_ne!(mutated, embedded, "{label}: mutation changed nothing");
+        assert!(
+            records_for(&mutated)?.is_empty(),
+            "{label}: smuggled record was accepted"
+        );
+    }
+
+    let mut inspect = embedded.clone();
+    route(&mut inspect)?.inspection_command = Some("echo smuggled inspect".to_string());
+    assert!(
+        records_for(&inspect)?.is_empty(),
+        "inspection_command: smuggled record was accepted"
+    );
+
+    let mut proposed = embedded.clone();
+    route(&mut proposed)?.proposed_target = Some(GapProposedRepairTarget {
+        proposal_kind: "new_test".to_string(),
+        file: "t/smuggled.t".to_string(),
+        owner: "My::App::discount".to_string(),
+        provenance: None,
+    });
+    assert!(
+        records_for(&proposed)?.is_empty(),
+        "proposed_target: smuggled record was accepted"
+    );
+    Ok(())
+}
+
 #[test]
 fn check_output_non_actionable_item_produces_record_without_repair_route() -> Result<(), String> {
     let payload = serde_json::json!({
