@@ -1011,11 +1011,31 @@ Candidates come from the first non-empty tier:
    destructuring-assignment target, `Reflect.set`/`Reflect.deleteProperty`/
    `Reflect.defineProperty`/`Object.defineProperty`/`Object.assign` first
    argument, or a navigated call result (`X.get(k).p = 1`) of the name
-   anywhere in the module leaves no edge. Module-wide, every mention of the
+   anywhere in the module leaves no value-read edge. Module-wide, every mention of the
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
-   also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. Limits: an exported value, a value mutated
+   also leave no value-read edge, and an `export const` value is never followed because
+   another module may mutate it. Such an exported, non-call-built `const`
+   that a same-module node references (in its body or a default parameter,
+   `small = SMALL` or `{ small = SMALL } = options`) is instead a closure
+   target (#18431): its readers reach it as closure entries, so a change to
+   it reads `static_unknown` with the readers' tests related, never
+   `exposed` or `weakly_exposed`. A mutation through the value or an alias
+   (`SMALL.add(x)`, `const s = SMALL`) keeps that reading unknown; a bare
+   rebinding of the name anywhere in the module (`SMALL = ...` on a
+   same-named `let` or parameter) removes the edge, failing closed to
+   `no_static_path`. Type-only, string and comment mentions and exported
+   `let`/`var` bindings add no edge. The same closure-target reading
+   covers a module-private, non-call-built `const` that a same-module node
+   references in any form the read-only allowlist refuses (#18675): an
+   alias such as `const s = opts ?? DEFAULT`, a default parameter, a cast
+   (`(X as T).includes(c)`), a passed-along or returned value, or a reader
+   of a value the module mutates. Its readers reach it as closure entries
+   only, so the change reads `static_unknown`, never a credit; the
+   allowlisted read keeps its value-read edge, and a bare rebinding of the
+   name still removes the edge. A const read this way by more than the
+   per-owner closure-entry cap keeps only its value-read entries, so it may
+   still read `no_static_path`. Limits: an exported value (a closure target at most), a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1024,7 +1044,7 @@ Candidates come from the first non-empty tier:
    while plain member reads of `X` keep their edge. The resulting relation
    is advisory (`static_unknown` or non-actionable `weakly_exposed`), so this
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
-   (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
+   (no value-read edge; a closure entry since #18675): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
    optional-chained call results and template-literal interpolation
    (`${X}`).
@@ -3251,8 +3271,23 @@ keys); do not take the next number.
 
 - #13592 (module-level `const` reached through a reader): `tests/module_value_read_tests.rs`
   pins the read-only allowlist, the shadowed, aliased, passed-along, `let`/`var`,
-  assigned and module-mutated refusals, the unused and uncalled-reader controls
-  (`no_static_path`), and the called-reader `static_unknown` reading.
+  assigned and module-mutated refusals of a value-read edge, the unused and
+  uncalled-reader controls (`no_static_path`), and the called-reader
+  `static_unknown` reading. Since #18675 the aliased, passed-along, assigned
+  and module-mutated readers are closure entries, while shadowed, `let`/`var`,
+  unused, comment and member mentions still add no entry.
+- #18675 (module-private `const` read through an alias): `tests/private_value_alias_tests.rs`
+  pins the scule-shaped `opts ?? DEFAULT` reader, a default parameter and a
+  cast as closure entries reading `static_unknown` (exact or weak oracle), and
+  the uncalled-reader, unexported-reader, shadowing-parameter and same-name
+  rebinding controls.
+- #18431 (exported `const` read by a same-module function): `tests/exported_value_read_tests.rs`
+  pins the body, default-parameter and destructured-option readers as closure
+  entries, the called-reader `static_unknown` reading, the uncalled-reader
+  `no_static_path` control (an unexported alias is a closure entry since
+  #18675), and the shadowing, member,
+  `export { X }`, type-only, string/comment, `export let`/`var` and
+  same-name rebinding refusals.
 
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the

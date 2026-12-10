@@ -310,6 +310,27 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .filter(|token| !token.is_empty())
         })
         .collect();
+    // A `const` value a function references outside the read-only
+    // allowlist below may still be observed by that function: an exported
+    // value another module may import and mutate (#18431), or a
+    // module-private one the function aliases (`a ?? DEFAULT`, a default
+    // parameter, `const r = X`) or passes along (#18675). Such a value is a
+    // closure target only, so its readers' entries read unknown and never
+    // more. A mutation through the value or an alias leaves that reading
+    // unknown too, so no mutation scan is needed: `extract_owners`
+    // (owners.rs) reads every entry of an owner outside `value_names` as a
+    // closure entry, and a followable value reached only along a closure
+    // edge gets a closure entry from `reachable_through_closures`. A bare
+    // rebinding of the name anywhere in the module (`reassigned`) removes the
+    // edge, so the reading falls back to `no_static_path`. A call-built value
+    // is a node of its own.
+    let referenced_values: BTreeSet<&str> = values
+        .iter()
+        .copied()
+        .filter(|name| {
+            !nodes.contains_key(name) && !built.contains_key(name) && mentioned.contains(name)
+        })
+        .collect();
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
@@ -477,7 +498,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && nodes.contains_key(target)
+                        && (nodes.contains_key(target) || referenced_values.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
