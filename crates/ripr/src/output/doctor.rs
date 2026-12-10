@@ -66,8 +66,24 @@ fn doctor_unborn_first_commit_route(root: &Path) -> String {
 /// they had just been given. The CLI path prints the same line for the same
 /// state, so both read it from here rather than keeping two copies of the
 /// text.
+///
+/// #17835: the line is built in two parts so the run's timing sits beside
+/// "failed", where it reads as how long the checks took. Appended to the end
+/// of the sentence it read as "its fix in 48ms". The tail names the problems
+/// in words first and the `!` mark second, so it still makes sense when a
+/// screen reader does not speak the mark.
+const DOCTOR_FAILED_HEAD: &str = "! doctor checks failed";
+const DOCTOR_FAILED_TAIL: &str = "; each problem above is on a `!` line with its fix";
+
+/// The closing line of a failing run, with `timing` (empty, or
+/// ` in 48ms (slowest: ...)`) placed after "failed".
+pub(crate) fn doctor_failed_line(timing: &str) -> String {
+    format!("{DOCTOR_FAILED_HEAD}{timing}{DOCTOR_FAILED_TAIL}")
+}
+
+#[cfg(test)]
 pub(crate) const DOCTOR_FAILED_LINE: &str =
-    "! doctor checks failed; each `!` line above names the check and its fix\n";
+    "! doctor checks failed; each problem above is on a `!` line with its fix\n";
 
 /// Name of the check doctor adds only when `ripr check` would refuse the
 /// default output location (#14114). Absent on a usable root, so a healthy
@@ -1402,7 +1418,10 @@ impl DoctorReport {
         }
         match self.status {
             DoctorStatus::Pass => out.push_str("✓ doctor checks passed\n"),
-            DoctorStatus::Fail => out.push_str(DOCTOR_FAILED_LINE),
+            DoctorStatus::Fail => {
+                out.push_str(&doctor_failed_line(""));
+                out.push('\n');
+            }
         }
         out
     }
