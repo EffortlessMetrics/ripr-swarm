@@ -60,26 +60,100 @@ pub(super) fn changed_result_selectors(
     old_line_text: Option<&str>,
 ) -> Option<Vec<String>> {
     let mut selectors = match dict_changed_keys_and_values(old_line_text, line_text) {
-        Some((keys, _)) => keys,
+        // The dict-literal reader drops quotes, so an integer-looking key may
+        // be `0` or `"0"`; neither is selected (#18730 review).
+        Some((keys, _)) => keys
+            .into_iter()
+            .filter(|key| key.parse::<i64>().is_err())
+            .collect(),
         None => match old_line_text {
             Some(old) => changed_line_selectors(line_text, old),
             None => line_selectors(line_text),
         },
     };
+    // A changed line that stores nothing writes through later stores only
+    // when they depend on it (#18730 review): a changed condition through the
+    // stores its own branches hold, and a changed `name = ...` through a later
+    // store whose written value names `name` or the branches of a later
+    // condition that names it. A store after the branches, or one whose value
+    // does not read the changed name, runs the same on every path.
     if selectors.is_empty()
         && let Some(source) = owner_source
     {
-        for later in source
+        let later: Vec<&str> = source
             .lines()
             .enumerate()
             .skip(line)
             .take_while(|(index, _)| *index < owner.end_line)
             .map(|(_, text)| text)
-        {
-            push_unique(&mut selectors, line_selectors(later));
+            .collect();
+        if is_condition_line(line_text) {
+            push_unique(&mut selectors, branch_selectors(line_text, &later));
+        } else if let Some(name) = assigned_name(line_text) {
+            for (offset, text) in later.iter().enumerate() {
+                if is_condition_line(text)
+                    && super::module_constants::mentions_identifier(text, name)
+                {
+                    push_unique(&mut selectors, branch_selectors(text, &later[offset + 1..]));
+                }
+                for (selector, value) in line_selector_values(text) {
+                    if super::module_constants::mentions_identifier(&value, name)
+                        && !selectors.contains(&selector)
+                    {
+                        selectors.push(selector);
+                    }
+                }
+            }
         }
     }
     (!selectors.is_empty()).then_some(selectors)
+}
+
+/// The selectors stored inside the branches of the condition `header`
+/// (its `elif` and `else` branches included), from the lines after it.
+fn branch_selectors(header: &str, after: &[&str]) -> Vec<String> {
+    let indent = indentation(header);
+    let mut selectors = Vec::new();
+    for text in after {
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let depth = indentation(text);
+        let next_branch = depth == indent
+            && (code.starts_with("elif ")
+                || code.starts_with("else:")
+                || code.starts_with("else "));
+        if depth <= indent && !next_branch {
+            break;
+        }
+        push_unique(&mut selectors, line_selectors(text));
+    }
+    selectors
+}
+
+/// The single name a plain `name = value` line binds.
+fn assigned_name(line: &str) -> Option<&str> {
+    let (target, value) = line.trim().split_once('=')?;
+    let target = target.trim();
+    (!value.starts_with('=')
+        && !target.is_empty()
+        && target.chars().all(is_python_identifier_char)
+        && !target.starts_with(|ch: char| ch.is_ascii_digit()))
+    .then_some(target)
+}
+
+/// An `if`, `elif` or `while` header.
+fn is_condition_line(line: &str) -> bool {
+    let code = line.trim_start();
+    ["if", "elif", "while"].iter().any(|keyword| {
+        code.strip_prefix(keyword)
+            .is_some_and(|rest| rest.starts_with([' ', '(']))
+    })
+}
+
+fn indentation(line: &str) -> usize {
+    line.len() - line.trim_start().len()
 }
 
 fn push_unique(selectors: &mut Vec<String>, more: Vec<String>) {
@@ -259,7 +333,9 @@ fn closing_bracket(blank: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// A single quoted string (`"K"`, `'K'`) or integer literal, without quotes.
+/// A single quoted string (`"K"`, `'K'`) without quotes, or an integer
+/// literal marked `#` (`#0`), so `out[0]` and `out["0"]` stay distinct keys
+/// (#18730 review).
 fn literal_key(text: &str) -> Option<String> {
     let text = text.trim();
     if !text.is_empty()
@@ -270,7 +346,7 @@ fn literal_key(text: &str) -> Option<String> {
             .all(|ch| ch.is_ascii_digit())
         && text != "-"
     {
-        return Some(text.to_string());
+        return Some(format!("#{text}"));
     }
     let quote = text.chars().next().filter(|ch| *ch == '"' || *ch == '\'')?;
     let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
@@ -480,20 +556,31 @@ const READ_ONLY_BUILTINS: &[&str] = &[
     "type",
 ];
 
-/// Whether a call in the parsed `body` takes `local` itself as a positional,
-/// starred or keyword argument and may change it: every callee except a bare
-/// read-only builtin and a `self.assertX` unittest method. A user helper is
-/// never read-only, whatever its name (`assert_valid`, `obj.len`), and a
-/// builtin name the test or its module rebinds is not the builtin (#18706).
-/// Binding the local to another name (`alias = result`, `a, b = result, 1`,
-/// a walrus) also counts: a change made through the alias is not traced
-/// (#18706). `None` when the body does not parse.
+/// Whether the parsed `body` may change or alias `local` (#18706, #18730
+/// review). Every use of the local must be one of these reads:
+///
+/// - an operand of a comparison, or a truth test of `assert`, `if`, `while`
+///   or a conditional expression (through `and`, `or` and `not`);
+/// - the receiver of a subscript or attribute read, or of a method call
+///   other than a known mutating method;
+/// - a positional, starred or keyword argument of a bare read-only builtin
+///   the test and its module do not rebind, or of a `self.assertX` method;
+/// - the iterable of a `for` loop, a formatted value, or a bare expression
+///   statement.
+///
+/// Any other use (an assignment value, a container element, a `with` item, a
+/// return, any other call argument) may alias or change it, as do a second
+/// binding of the name, a subscript or attribute store or delete through
+/// it, and any use inside a lambda, comprehension or nested definition,
+/// whose own names this reader does not resolve. `None` when the body does
+/// not parse.
 fn call_argument_may_change(
     body: &str,
     local: &str,
     builtin_shadowed: &dyn Fn(&str) -> bool,
 ) -> Option<bool> {
-    use rustpython_parser::ast::{Expr, Mod, Stmt};
+    use rustpython_parser::ast::{Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp};
+    use rustpython_parser::text_size::TextRange;
     use rustpython_parser::{Mode, parse};
     let module = parse(body, Mode::Module, "<python-test-body>")
         .or_else(|_| {
@@ -507,38 +594,123 @@ fn call_argument_may_change(
     let Mod::Module(module) = module else {
         return None;
     };
-    let is_local = |expr: &Expr| match expr {
-        Expr::Name(name) => name.id.as_str() == local,
-        Expr::Starred(starred) => {
-            matches!(starred.value.as_ref(), Expr::Name(name) if name.id.as_str() == local)
-        }
-        _ => false,
+    let statements = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => &function.body,
+        [Stmt::AsyncFunctionDef(function)] => &function.body,
+        other => other,
     };
-    let aliases = |value: &Expr| match value {
-        Expr::Tuple(tuple) => tuple.elts.iter().any(is_local),
-        Expr::List(list) => list.elts.iter().any(is_local),
-        other => is_local(other),
-    };
+    let is_local = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == local);
+    let mut safe: Vec<TextRange> = Vec::new();
+    let mut scopes: Vec<TextRange> = Vec::new();
+    let mut uses: Vec<TextRange> = Vec::new();
+    let mut bindings = 0usize;
     let mut changes = false;
-    super::module_constants::visit_statements(&module.body, &mut |stmt| match stmt {
-        Stmt::Assign(assign) if aliases(&assign.value) => changes = true,
-        Stmt::AnnAssign(assign) if assign.value.as_deref().is_some_and(aliases) => {
-            changes = true;
+
+    fn truth_test(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool, safe: &mut Vec<TextRange>) {
+        match expr {
+            Expr::BoolOp(bool_op) => {
+                for value in &bool_op.values {
+                    truth_test(value, is_local, safe);
+                }
+            }
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                truth_test(&unary.operand, is_local, safe);
+            }
+            other if is_local(other) => safe.push(other.range()),
+            _ => {}
         }
+    }
+    fn roots_at_local(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool) -> bool {
+        match expr {
+            Expr::Subscript(subscript) => roots_at_local(&subscript.value, is_local),
+            Expr::Attribute(attribute) => roots_at_local(&attribute.value, is_local),
+            other => is_local(other),
+        }
+    }
+
+    super::module_constants::visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) => scopes.push(function.range),
+        Stmt::AsyncFunctionDef(function) => scopes.push(function.range),
+        Stmt::ClassDef(class) => scopes.push(class.range),
+        Stmt::Assert(assert) => truth_test(&assert.test, &is_local, &mut safe),
+        Stmt::If(stmt) => truth_test(&stmt.test, &is_local, &mut safe),
+        Stmt::While(stmt) => truth_test(&stmt.test, &is_local, &mut safe),
+        Stmt::AugAssign(assign) if is_local(&assign.target) => changes = true,
+        Stmt::For(stmt) if is_local(&stmt.iter) => safe.push(stmt.iter.range()),
+        Stmt::Expr(stmt) if is_local(&stmt.value) => safe.push(stmt.value.range()),
         _ => {}
     });
-    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| match expr {
-        Expr::NamedExpr(named) if is_local(&named.value) => changes = true,
-        Expr::Call(call) => {
-            let passes_local = call.args.iter().any(is_local)
-                || call.keywords.iter().any(|keyword| is_local(&keyword.value));
-            if passes_local && !callee_reads_only(&call.func, builtin_shadowed) {
+    super::module_constants::visit_exprs_in_statements(statements, &mut |expr| match expr {
+        Expr::Name(name) if name.id.as_str() == local => match name.ctx {
+            ExprContext::Load => uses.push(name.range),
+            ExprContext::Store => bindings += 1,
+            ExprContext::Del => changes = true,
+        },
+        Expr::Lambda(_)
+        | Expr::ListComp(_)
+        | Expr::SetComp(_)
+        | Expr::DictComp(_)
+        | Expr::GeneratorExp(_) => scopes.push(expr.range()),
+        Expr::IfExp(if_exp) => truth_test(&if_exp.test, &is_local, &mut safe),
+        Expr::Compare(compare) => {
+            for operand in std::iter::once(compare.left.as_ref()).chain(&compare.comparators) {
+                if is_local(operand) {
+                    safe.push(operand.range());
+                }
+            }
+        }
+        Expr::Subscript(subscript) => {
+            if subscript.ctx != ExprContext::Load && roots_at_local(&subscript.value, &is_local) {
                 changes = true;
+            } else if is_local(&subscript.value) {
+                safe.push(subscript.value.range());
+            }
+        }
+        Expr::Attribute(attribute) => {
+            if attribute.ctx != ExprContext::Load && roots_at_local(&attribute.value, &is_local) {
+                changes = true;
+            } else if is_local(&attribute.value) {
+                safe.push(attribute.value.range());
+            }
+        }
+        Expr::FormattedValue(formatted) if is_local(&formatted.value) => {
+            safe.push(formatted.value.range());
+        }
+        Expr::Call(call) => {
+            if let Expr::Attribute(attribute) = call.func.as_ref()
+                && roots_at_local(&attribute.value, &is_local)
+                && MUTATING_METHODS.contains(&attribute.attr.as_str())
+            {
+                changes = true;
+            }
+            if callee_reads_only(&call.func, builtin_shadowed) {
+                let arguments = call
+                    .args
+                    .iter()
+                    .chain(call.keywords.iter().map(|keyword| &keyword.value));
+                for argument in arguments {
+                    let argument = match argument {
+                        Expr::Starred(starred) => starred.value.as_ref(),
+                        other => other,
+                    };
+                    if is_local(argument) {
+                        safe.push(argument.range());
+                    }
+                }
             }
         }
         _ => {}
     });
-    Some(changes)
+    let inside = |ranges: &[TextRange], range: TextRange| {
+        ranges.iter().any(|outer| outer.contains_range(range))
+    };
+    Some(
+        changes
+            || bindings > 1
+            || uses
+                .iter()
+                .any(|&range| inside(&scopes, range) || !safe.contains(&range)),
+    )
 }
 
 /// A bare read-only builtin or a unittest `self.assertX` method.

@@ -47,10 +47,39 @@ fn a_changed_condition_selects_the_stores_after_it() -> Result<(), String> {
     Ok(())
 }
 
+/// #18730 review: a changed value selects only the stores whose value reads
+/// it, and a changed condition only the stores in its own branches; the
+/// `stable` store after the branches runs on every path.
+#[test]
+fn only_a_changed_condition_selects_its_own_branch_stores() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, status):\n        code = 10\n        out = {\"code\": code, \"stable\": 7}\n        if status >= 500:\n            out[\"a\"] = 1\n        elif status >= 400:\n            out[\"b\"] = 1\n        else:\n            out[\"c\"] = 2\n        out[\"stable\"] = 7\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = |n: usize| OWNER.lines().nth(n - 1).unwrap_or_default();
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 3, line(3), Some("        code = 20")),
+        Some(vec!["code".to_string()])
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            5,
+            line(5),
+            Some("        if status > 500:")
+        ),
+        Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
+    );
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);
-    assert_eq!(line_selectors("    out[0] += 1"), vec!["0"]);
+    assert_eq!(line_selectors("    out[0] += 1"), vec!["#0"]);
     assert_eq!(line_selectors("    self.kind = \"plain\""), vec!["kind"]);
     assert_eq!(
         line_selectors("    return Out(kind=\"plain\", status=200)"),
@@ -74,7 +103,7 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
     let keys = [
         "Cache-Control".to_string(),
         "kind".to_string(),
-        "1".to_string(),
+        "#1".to_string(),
     ];
     let keys = Some(&keys[..]);
     for read in [
@@ -95,6 +124,8 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         "assert response.get('Content-Type') == \"text/plain\"",
         "assert response.status == 200",
         "assert response[0] == 1",
+        // #18730 review: the string key "1" is not the integer key 1.
+        "assert response[\"1\"] == 2",
         "assert response[key] == 1",
         "assert len(response) == 2",
         "assert response.items() == []",
@@ -150,6 +181,18 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    assert (alias := response)\n",
         // #18730 review: a body that does not parse cannot rule out an alias.
         "    alias = response\n    normalize(alias\n",
+        // #18730 review: every other use may alias or change the local.
+        "    alias = response or {}\n",
+        "    alias = [response][0]\n",
+        "    (alias, other), x = (response, 1), 2\n",
+        "    (lambda len: len(response))(normalize)\n",
+        "    assert all(len(response) for len in [normalize])\n",
+        "    response = View().m()\n    response, ignored = {}, None\n",
+        "    response [\"k\"] = 1\n",
+        "    response .clear()\n",
+        "    response += {}\n",
+        "    with response:\n        pass\n",
+        "    return response\n",
     ] {
         assert!(result_local_mutated(body, "response", &|_| false), "{body}");
     }
@@ -169,6 +212,12 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    assert len((response)) == 1\n",
         "    self.assertEqual(first=response, second={})\n",
         "    assert response[\"code\"] == normalize(other)\n",
+        "    assert response and response[\"k\"] == 1\n",
+        "    assert not response\n",
+        "    assert \"k\" in response\n",
+        "    for key in response:\n        pass\n",
+        "    log(f\"{response}\")\n",
+        "    value = response.get(\"k\", 1) if response else None\n",
     ] {
         assert!(
             !result_local_mutated(body, "response", &|_| false),
