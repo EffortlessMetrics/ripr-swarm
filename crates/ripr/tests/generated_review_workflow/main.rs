@@ -3621,6 +3621,153 @@ fn generated_update_only_plan_sends_no_count_only_review() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// #17596, seen on scratch PR #17581: the comment asked for a boundary test,
+/// push 2 added it, and the comment stayed on the PR unchanged. The loop runs
+/// the three commands the generated workflow runs on every push, with the
+/// comment GitHub would hold after each one.
+#[test]
+fn a_fixed_gap_rewrites_its_inline_comment_once_and_a_returning_gap_restores_it()
+-> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-fixed-gap-comment-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(root.join("target/ripr/review"))?;
+    let ran = fixed_gap_comment_loop(&root);
+    let _ = fs::remove_dir_all(&root);
+    ran
+}
+
+fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let key = "ripr:9c577a49308bc7b2:src/lib.rs:16";
+    let reported = serde_json::json!({"comments": [{
+        "id": "g", "gap_state": "actionable", "dedupe_key": key,
+        "missing_discriminator": "200 (equality boundary)",
+        "placement": {"path": "src/lib.rs", "line": 16, "side": "RIGHT"}
+    }], "summary_only": [], "suppressed": []});
+    let fixed = serde_json::json!({"comments": [], "summary_only": [], "suppressed": []});
+    let incomplete = serde_json::json!({
+        "status": "incomplete", "comments": [], "summary_only": [], "suppressed": []
+    });
+    // One push: capture what GitHub holds, plan, write the requests.
+    let push = |guidance: &serde_json::Value,
+                held: Option<&str>|
+     -> Result<Vec<PublishRequest>, Box<dyn Error>> {
+        let review = root.join("target/ripr/review");
+        fs::write(review.join("comments.json"), guidance.to_string())?;
+        let comments = held.map_or_else(Vec::new, |body| {
+            vec![serde_json::json!({
+                "id": 4847205137u64,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "path": "src/lib.rs", "line": 16, "position": 3, "side": "RIGHT",
+                "body": body
+            })]
+        });
+        fs::write(
+            review.join("pages.json"),
+            serde_json::json!([comments]).to_string(),
+        )?;
+        for args in [
+            &[
+                "pr-comments",
+                "existing",
+                "--root",
+                ".",
+                "--raw",
+                "target/ripr/review/pages.json",
+            ][..],
+            &[
+                "pr-comments",
+                "plan",
+                "--root",
+                ".",
+                "--pr-guidance",
+                "target/ripr/review/comments.json",
+                "--existing-comments",
+                "target/ripr/review/existing-comments.json",
+                "--mode",
+                "inline",
+                "--event-name",
+                "pull_request",
+                "--pull-request",
+                "42",
+                "--head-repo",
+                "o/r",
+                "--base-repo",
+                "o/r",
+                "--out",
+                "target/ripr/review/comment-publish-plan.json",
+                "--out-md",
+                "target/ripr/review/comment-publish-plan.md",
+                "--token-available",
+                "--write-permission",
+            ][..],
+        ] {
+            let output = run_ripr_in(root, args)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "ripr {args:?} failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .into());
+            }
+        }
+        let plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+            review.join("comment-publish-plan.json"),
+        )?)?;
+        Ok(run_pr_comments_requests(root, &plan)?.0)
+    };
+    let calls = |requests: &[PublishRequest]| -> Vec<(String, String)> {
+        requests
+            .iter()
+            .map(|request| (request.method.clone(), request.endpoint.clone()))
+            .collect()
+    };
+    let patch = ("PATCH".to_string(), "pulls/comments/4847205137".to_string());
+
+    // Push 1: the gap is reported and its card is posted in a review.
+    let first = push(&reported, None)?;
+    assert_eq!(
+        calls(&first),
+        [("POST".to_string(), "pulls/42/reviews".to_string())]
+    );
+    let card = first[0].payload["comments"][0]["body"]
+        .as_str()
+        .ok_or("the review carries no comment body")?
+        .to_string();
+    assert!(
+        card.contains("**ripr: missing boundary assertion**"),
+        "{card}"
+    );
+
+    // An incomplete analysis lists nothing either; the comment is untouched.
+    assert_eq!(calls(&push(&incomplete, Some(&card))?), []);
+
+    // Push 2: the test was added. The same comment is rewritten to one line.
+    let second = push(&fixed, Some(&card))?;
+    assert_eq!(calls(&second), [patch.clone()]);
+    let resolved = second[0].payload["body"]
+        .as_str()
+        .ok_or("the PATCH carries no body")?
+        .to_string();
+    assert_eq!(
+        resolved,
+        format!(
+            "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123abc`.\n\n<!-- ripr:dedupe={key} presentation=resolved-v1 -->"
+        )
+    );
+
+    // Push 3: nothing changed, so nothing is sent.
+    assert_eq!(calls(&push(&fixed, Some(&resolved))?), []);
+
+    // Push 4: the test was removed again. The comment gets its card back.
+    let fourth = push(&reported, Some(&resolved))?;
+    assert_eq!(calls(&fourth), [patch]);
+    assert_eq!(fourth[0].payload["body"], card.as_str());
+    Ok(())
+}
+
 /// The CI summary's PR review summary and Recommended next test blocks
 /// print commands a reader copies on
 /// another machine. When `ripr agent start` bound them to the runner's

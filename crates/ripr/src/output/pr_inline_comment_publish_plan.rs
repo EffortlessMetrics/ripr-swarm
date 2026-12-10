@@ -28,6 +28,13 @@ const SKIP_REASON_COMMENT_BODY_TOO_LARGE: &str = "comment_body_too_large";
 pub(super) const VERIFY_IN_ARTIFACT: &str = "Read the complete Verify command for this gap in the review guidance JSON (repair_card.verify_command).";
 const SKIP_REASON_NOT_PUBLISHABLE: &str = "not_publishable";
 const GAP_STATE_ACTIONABLE: &str = "actionable";
+/// Plan operation for an existing RIPR comment whose gap this run no longer
+/// reports (#17596): its body is rewritten in place to [`resolved_body`].
+const OPERATION_RESOLVE: &str = "resolve";
+/// Placement mode of a `resolve` operation, and of the `keep` planned for a
+/// comment an earlier run already rewrote.
+pub(super) const PLACEMENT_RESOLVED_EXISTING: &str = "resolved_existing";
+const SOURCE_EXISTING_COMMENTS: &str = "existing_comments";
 /// Hard ceiling on the projected published body of one inline comment.
 ///
 /// GitHub rejects a comment body over 65,536 characters, and the generated
@@ -166,6 +173,7 @@ struct PlanSummary {
     planned_update: usize,
     planned_keep: usize,
     planned_delete: usize,
+    planned_resolve: usize,
     skipped: usize,
     blocked: usize,
     safe_to_publish: bool,
@@ -226,6 +234,8 @@ struct ExistingComment {
     body_hash: Option<String>,
     body: Option<String>,
     outdated: bool,
+    /// An earlier run already rewrote this comment to the resolved note.
+    resolved: bool,
 }
 
 pub(crate) fn build_comment_publish_plan_report(
@@ -328,35 +338,142 @@ pub(crate) fn build_comment_publish_plan_report(
                 .to_string(),
         });
     }
+    let stale_scope = StaleScope::from_guidance(&guidance);
+    let resolve_is_safe =
+        input.mode == CommentMode::Inline && permission_blockers(&input).is_empty();
     for existing_comment in existing
         .values()
         .filter(|comment| !matched_existing.contains(&comment.dedupe_key))
     {
-        report.operations.push(PlanOperation {
-            operation: "delete".to_string(),
-            safe_to_publish: false,
-            dry_run: true,
-            source_collection: "existing_comments".to_string(),
-            source_id: existing_comment.comment_id.to_string(),
-            dedupe_key: existing_comment.dedupe_key.clone(),
-            placement: PlanPlacement {
-                mode: "stale_existing".to_string(),
-                ..existing_comment.placement.clone()
-            },
-            body: None,
-            existing_comment_id: Some(existing_comment.comment_id),
-            skip_reason: None,
-            blocked_reason: None,
-        });
-        report.warnings.push(PlanWarning {
-            kind: "stale_existing_comment".to_string(),
-            message: "Existing RIPR comment no longer has a matching publishable recommendation."
-                .to_string(),
-        });
+        let operation = if existing_comment.resolved {
+            // Already rewritten by an earlier run: nothing to send.
+            resolved_existing_operation("keep", existing_comment, None, false)
+        } else if stale_scope.no_longer_reported(existing_comment) {
+            resolved_existing_operation(
+                OPERATION_RESOLVE,
+                existing_comment,
+                Some(resolved_body(existing_comment)),
+                resolve_is_safe,
+            )
+        } else {
+            report.warnings.push(PlanWarning {
+                kind: "stale_existing_comment".to_string(),
+                message:
+                    "Existing RIPR comment no longer has a matching publishable recommendation."
+                        .to_string(),
+            });
+            PlanOperation {
+                operation: "delete".to_string(),
+                safe_to_publish: false,
+                dry_run: true,
+                source_collection: SOURCE_EXISTING_COMMENTS.to_string(),
+                source_id: existing_comment.comment_id.to_string(),
+                dedupe_key: existing_comment.dedupe_key.clone(),
+                placement: PlanPlacement {
+                    mode: "stale_existing".to_string(),
+                    ..existing_comment.placement.clone()
+                },
+                body: None,
+                existing_comment_id: Some(existing_comment.comment_id),
+                skip_reason: None,
+                blocked_reason: None,
+            }
+        };
+        report.operations.push(operation);
     }
 
     summarize(&mut report);
     report
+}
+
+/// What this run's guidance still says, for deciding whether an unmatched
+/// existing comment can be rewritten as no longer reported (#17596).
+///
+/// Fail closed: the rewrite states that RIPR no longer reports the gap, so it
+/// is planned only when the guidance is complete and names neither the
+/// comment's key nor its line in any collection. A recommendation that is
+/// still listed but not posted inline (over the cap, summary-only,
+/// suppressed, no test to suggest, too large) keeps its comment as a
+/// review-only `delete`, as does an outdated comment.
+struct StaleScope {
+    complete: bool,
+    keys: BTreeSet<String>,
+    lines: BTreeSet<(String, u64, String)>,
+}
+
+impl StaleScope {
+    fn from_guidance(guidance: &Value) -> Self {
+        let mut keys = BTreeSet::new();
+        let mut lines = BTreeSet::new();
+        for collection in ["comments", "summary_only", "suppressed"] {
+            for item in array_items(guidance, collection) {
+                if let Some(key) = string_field(item, "dedupe_key") {
+                    keys.insert(key);
+                }
+                if let Some(placement) = placement_from_comment(item) {
+                    lines.insert((placement.path, placement.line, placement.side));
+                }
+            }
+        }
+        Self {
+            complete: guidance.get("status").and_then(Value::as_str) != Some("incomplete"),
+            keys,
+            lines,
+        }
+    }
+
+    fn no_longer_reported(&self, comment: &ExistingComment) -> bool {
+        self.complete
+            && !comment.outdated
+            && !self.keys.contains(&comment.dedupe_key)
+            && !self.lines.contains(&(
+                comment.placement.path.clone(),
+                comment.placement.line,
+                comment.placement.side.clone(),
+            ))
+    }
+}
+
+fn resolved_existing_operation(
+    operation: &str,
+    existing_comment: &ExistingComment,
+    body: Option<String>,
+    safe_to_publish: bool,
+) -> PlanOperation {
+    PlanOperation {
+        operation: operation.to_string(),
+        safe_to_publish,
+        dry_run: true,
+        source_collection: SOURCE_EXISTING_COMMENTS.to_string(),
+        source_id: existing_comment.comment_id.to_string(),
+        dedupe_key: existing_comment.dedupe_key.clone(),
+        placement: PlanPlacement {
+            mode: PLACEMENT_RESOLVED_EXISTING.to_string(),
+            ..existing_comment.placement.clone()
+        },
+        body,
+        existing_comment_id: Some(existing_comment.comment_id),
+        skip_reason: None,
+        blocked_reason: None,
+    }
+}
+
+/// The one-line body a comment is rewritten to once its gap is no longer
+/// reported: the earlier lead struck through, so a reviewer sees which
+/// request it was. The publish step adds the head commit and the marker.
+fn resolved_body(existing_comment: &ExistingComment) -> String {
+    let title = existing_comment
+        .body
+        .as_deref()
+        .and_then(gap_title_from_comment_body)
+        .filter(|title| !title.is_empty());
+    match title {
+        Some(title) => format!(
+            "~~**ripr: {}**~~ No longer reported.",
+            inline_prose(&bounded_field(&title, TITLE_FIELD_CHAR_BUDGET))
+        ),
+        None => "~~**ripr gap**~~ No longer reported.".to_string(),
+    }
 }
 
 pub(crate) fn render_comment_publish_plan_json(
@@ -465,6 +582,15 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
                     "- delete stale existing RIPR comment {}\n",
                     code_span(&operation.dedupe_key)
                 ));
+                continue;
+            }
+            if operation.source_collection == SOURCE_EXISTING_COMMENTS {
+                let what = if operation.operation == OPERATION_RESOLVE {
+                    "mark as no longer reported: existing RIPR comment"
+                } else {
+                    "keep (already marked as no longer reported): existing RIPR comment"
+                };
+                out.push_str(&format!("- {what} {}\n", code_span(&operation.dedupe_key)));
                 continue;
             }
             out.push_str(&format!(
@@ -658,6 +784,10 @@ fn parse_existing_comments(
                 body: string_field(item, "body"),
                 outdated: item
                     .get("outdated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                resolved: item
+                    .get("resolved")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             },
@@ -881,15 +1011,22 @@ fn summarize(report: &mut CommentPublishPlanReport) {
     report.summary.planned_update = count_operations(report, "update");
     report.summary.planned_keep = count_operations(report, "keep");
     report.summary.planned_delete = count_operations(report, "delete");
+    report.summary.planned_resolve = count_operations(report, OPERATION_RESOLVE);
     report.summary.skipped = report.skipped.len();
     report.summary.blocked = report.blocked.len();
+    // A plan with nothing to create or update is still worth publishing when
+    // it rewrites a comment whose gap is gone (#17596).
+    let safe_resolve = report
+        .operations
+        .iter()
+        .any(|operation| operation.operation == OPERATION_RESOLVE && operation.safe_to_publish);
     report.summary.safe_to_publish = report.mode == CommentMode::Inline
-        && report.summary.publishable > 0
+        && (report.summary.publishable > 0 || safe_resolve)
         && report.summary.blocked == 0
         && report
             .operations
             .iter()
-            .filter(|operation| operation.operation != "delete")
+            .filter(|operation| operation.source_collection != SOURCE_EXISTING_COMMENTS)
             .all(|operation| operation.safe_to_publish);
 }
 

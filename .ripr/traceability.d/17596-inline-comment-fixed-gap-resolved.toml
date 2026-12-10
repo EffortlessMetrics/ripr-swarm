@@ -1,0 +1,17 @@
+# An inline comment whose gap is no longer reported is rewritten in place, fail-closed (#17596).
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_comment_whose_gap_was_fixed_is_rewritten_in_place_not_left_standing",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_comment_already_marked_as_no_longer_reported_is_kept_not_rewritten_again",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_gap_that_comes_back_rewrites_the_marked_comment_with_its_card",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::over_the_cap_recommendation_keeps_its_comment_out_of_the_no_longer_reported_rewrite",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_no_longer_reported_rewrite_is_dry_outside_a_safe_inline_context",
+  "crates/ripr/src/output/pr_inline_comment_github/tests.rs::a_no_longer_reported_comment_is_patched_to_one_line_and_found_again",
+  "crates/ripr/src/output/pr_inline_comment_github/tests.rs::a_dry_or_unaddressed_no_longer_reported_rewrite_and_a_marked_keep_send_nothing",
+]
+code = [
+  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs",
+  "crates/ripr/src/output/pr_inline_comment_github.rs",
+]

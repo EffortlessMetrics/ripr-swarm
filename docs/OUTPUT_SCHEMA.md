@@ -11733,6 +11733,7 @@ JSON shape:
     "planned_update": 1,
     "planned_keep": 0,
     "planned_delete": 0,
+    "planned_resolve": 0,
     "skipped": 2,
     "blocked": 0,
     "safe_to_publish": false
@@ -11793,11 +11794,24 @@ Field contract:
   planned publishing operation satisfies the permission boundary.
 - `operations[]` records publishable operations sourced from `comments[]` and
   stale existing-comment cleanup candidates.
-- `operations[].operation` is `create`, `update`, `keep`, or `delete`.
+- `operations[].operation` is `create`, `update`, `keep`, `delete`, or
+  `resolve`. `resolve` (#17596) rewrites an existing RIPR comment that is not
+  outdated and whose gap this run no longer reports: `body` is the one-line
+  note ending `No longer reported.`, `source_collection` is
+  `existing_comments` and `placement.mode` is `resolved_existing`. It is
+  planned only when the guidance `status` is not `incomplete` and no
+  `comments[]`, `summary_only[]` or `suppressed[]` item names the comment's
+  `dedupe_key` or its path, line and side; otherwise the comment stays a
+  `delete`. A comment already rewritten (`resolved: true` in the
+  existing-comment metadata) gets a `keep` with the same source collection
+  and placement mode, `body` null and `safe_to_publish` false.
+- `summary.planned_resolve` counts `resolve` operations. A safe `resolve`
+  makes `summary.safe_to_publish` true in `inline` mode even when
+  `publishable` is 0.
 - `operations[].source_collection` must be `comments` for publishable
   operations.
-- `operations[].dedupe_key` is required for `create`, `update`, `keep`, and
-  `delete`.
+- `operations[].dedupe_key` is required for `create`, `update`, `keep`,
+  `delete`, and `resolve`.
 - `operations[].placement` is copied from the source `comments[]` item; the
   plan must not invent placement.
 - `operations[].body` preserves advisory static-evidence language and must not

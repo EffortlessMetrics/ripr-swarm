@@ -432,3 +432,67 @@ fn compact_review_preserves_the_withheld_verification_fallback() {
     assert_eq!(body.matches(fallback).count(), 2);
     assert!(!body.contains("ripr agent verify"));
 }
+
+#[test]
+fn a_no_longer_reported_comment_is_patched_to_one_line_and_found_again() {
+    // #17596: the plan's `resolve` becomes a PATCH of the same comment. No
+    // review is posted, and nothing is deleted.
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 0, "planned_resolve": 1},
+        "operations": [{
+            "operation": "resolve", "safe_to_publish": true,
+            "source_collection": "existing_comments",
+            "dedupe_key": "ripr:9c57:src/lib.rs:16", "existing_comment_id": 4847205137u64,
+            "placement": {"path": "src/lib.rs", "line": 16, "side": "RIGHT", "mode": "resolved_existing"},
+            "body": "~~**ripr: missing boundary assertion**~~ No longer reported."
+        }]
+    });
+    let requests = publish_requests(&plan, "7", "0123456789abcdef");
+    assert!(requests.notes.is_empty(), "{:?}", requests.notes);
+    assert_eq!(requests.requests.len(), 1);
+    let request = &requests.requests[0];
+    assert_eq!(request.method, "PATCH");
+    assert_eq!(request.endpoint, "pulls/comments/4847205137");
+    let body = "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123456`.\n\n<!-- ripr:dedupe=ripr:9c57:src/lib.rs:16 presentation=resolved-v1 -->";
+    assert_eq!(request.payload, json!({ "body": body }));
+    assert_eq!(
+        request.message,
+        "Marked RIPR inline comment as no longer reported: ripr:9c57:src/lib.rs:16"
+    );
+
+    // The next run reads the rewritten comment back with its key and the
+    // flag the plan keeps it on.
+    let bot = json!({"login": "github-actions[bot]", "type": "Bot"});
+    let pages = json!([[{"id": 4847205137u64, "user": bot, "path": "src/lib.rs", "line": 16,
+        "position": 3, "body": body}]]);
+    assert_eq!(
+        existing_comments(&pages)["comments"],
+        json!([{"comment_id": 4847205137u64, "dedupe_key": "ripr:9c57:src/lib.rs:16",
+            "path": "src/lib.rs", "line": 16, "side": "RIGHT",
+            "body": "__ripr_resolved_presentation__", "outdated": false, "resolved": true}])
+    );
+}
+
+#[test]
+fn a_dry_or_unaddressed_no_longer_reported_rewrite_and_a_marked_keep_send_nothing() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 1},
+        "operations": [
+            {"operation": "resolve", "safe_to_publish": false, "dedupe_key": "dry",
+             "existing_comment_id": 1, "body": "x"},
+            {"operation": "resolve", "safe_to_publish": true, "dedupe_key": "no-id", "body": "x"},
+            {"operation": "keep", "safe_to_publish": true, "dedupe_key": "marked",
+             "placement": {"mode": "resolved_existing"}},
+            {"operation": "delete", "safe_to_publish": true, "dedupe_key": "stale",
+             "existing_comment_id": 2}
+        ]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert!(requests.requests.is_empty(), "{:?}", requests.requests);
+    assert_eq!(
+        requests.notes,
+        vec![
+            "Skipped a RIPR inline comment update without a numeric comment id: no-id".to_string()
+        ]
+    );
+}
