@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0229"
 tests = [
-  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee.rs::a_tuple_scrutinee_may_project_positional_fields",
-  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee.rs::a_projected_component_reads_the_tuple_literal_entry",
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee/tests.rs::a_tuple_scrutinee_may_project_positional_fields",
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee/tests.rs::a_projected_component_reads_the_tuple_literal_entry",
 ]
 fixtures = [
   "fixtures/match_arm_tuple_field_scrutinee_selected",
