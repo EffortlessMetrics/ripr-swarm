@@ -623,6 +623,26 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     {
         return Err("the card must bind the analyzed snapshot head".to_string());
     }
+    // #17485: the basis names the read-time evidence re-check, which
+    // refuses a changed evidence file with stale_snapshot, instead of saying
+    // post-refresh edits stay invisible; the per-card limitations are one
+    // non-empty pointer, not four repeated sentences.
+    let basis = document
+        .pointer("/currentness/basis")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if basis != super::CURRENTNESS_BASIS
+        || !basis.contains("stale_snapshot")
+        || basis.contains("visible only after")
+    {
+        return Err(format!("currentness basis drifted: {basis}"));
+    }
+    if document.get("limitations") != Some(&serde_json::json!([super::CARD_LIMITATIONS])) {
+        return Err(format!(
+            "card limitations drifted: {:?}",
+            document.get("limitations")
+        ));
+    }
     let snapshot_link = document
         .pointer("/links/snapshot")
         .and_then(Value::as_str)
