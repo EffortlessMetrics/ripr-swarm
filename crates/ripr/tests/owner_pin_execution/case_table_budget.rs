@@ -136,8 +136,9 @@ fn case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary() -> Resul
 }
 
 /// A helper whose test calls cross `cases` rstest rows with a 64-row table,
-/// and whose one hop hands the changed owner a computed argument.
-fn chain_source(cases: u32) -> String {
+/// and whose one hop hands the changed owner a computed argument, beside
+/// `direct` (another test body, empty for none).
+fn chain_source(cases: u32, direct: &str) -> String {
     let attrs = (0..cases)
         .map(|case| format!("    #[case({case})]\n"))
         .collect::<String>();
@@ -162,6 +163,10 @@ mod tests {{
             assert_eq!(outer(a, b), a + b + 2);
         }}
     }}
+    #[test]
+    fn direct() {{
+        {direct}
+    }}
 }}
 "
     )
@@ -177,12 +182,26 @@ const CHAIN_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
  }
 ";
 
-/// Reached only through a helper whose entry call passes the budget, a
-/// non-predicate change reads infection unknown with the budget named, the
-/// same as the computed-argument abstain it would get with its rows read.
+/// Reached only through a helper, a non-predicate change is credited at the
+/// budget, where the chain guards read the entry rows and find nothing to
+/// abstain on. Past the budget those rows are unread, so whether a guard
+/// would abstain is unknown: infection reads unknown with the budget named.
+/// A test that calls the owner directly is not helper-only reach, so the
+/// budget guard stays quiet and that test's exact assertion credits it.
 #[test]
 fn helper_entry_past_its_budget_keeps_infection_unknown() -> Result<(), String> {
-    for (case, count, names_budget) in [("at_budget", 64, false), ("past_budget", 65, true)] {
+    const DIRECT: &str = "assert_eq!(inner(3), 5);";
+    for (case, count, direct, class, names_budget) in [
+        ("at_budget", 64, "", ExposureClass::Exposed, false),
+        ("past_budget", 65, "", ExposureClass::InfectionUnknown, true),
+        (
+            "past_budget_beside_a_direct_call",
+            65,
+            DIRECT,
+            ExposureClass::Exposed,
+            false,
+        ),
+    ] {
         let scratch = Scratch::create()?;
         std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
         std::fs::write(
@@ -190,7 +209,7 @@ fn helper_entry_past_its_budget_keeps_infection_unknown() -> Result<(), String> 
             "[package]\nname = \"case-table-chain\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dev-dependencies]\nrstest = \"0.23\"\n",
         )
         .map_err(|error| error.to_string())?;
-        let library = chain_source(count);
+        let library = chain_source(count, direct);
         assert_eq!(
             library.matches("#[case(").count(),
             usize::try_from(count).map_err(|error| error.to_string())?,
@@ -215,11 +234,7 @@ fn helper_entry_past_its_budget_keeps_infection_unknown() -> Result<(), String> 
             .collect();
         assert!(!changed.is_empty(), "{case}: a finding on the changed line");
         for finding in changed {
-            assert_ne!(
-                finding.class,
-                ExposureClass::WeaklyExposed,
-                "{case}: {finding:?}"
-            );
+            assert_eq!(finding.class, class, "{case}: {finding:?}");
             assert_eq!(
                 format!("{finding:?}").contains("more than 4096 input rows"),
                 names_budget,
