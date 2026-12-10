@@ -330,8 +330,8 @@ fn listing_pattern_names_planted_transport_programs() -> Result<(), String> {
 }
 
 /// Calls that start no listing cannot reset transport programs, so they must
-/// not fetch; every call gets the transport allow-list unless the user set
-/// one.
+/// not fetch and open no transport; every other call gets the transport
+/// allow-list unless the user set one.
 #[test]
 fn listing_free_calls_never_fetch_and_every_call_limits_transports() {
     let envs = |args: &[&str]| -> Vec<(String, Option<String>)> {

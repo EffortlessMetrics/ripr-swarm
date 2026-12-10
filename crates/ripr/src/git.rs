@@ -530,7 +530,8 @@ const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|requir
 /// repository's own configuration) on this machine, `ext::` runs any command,
 /// and `git://` runs `core.gitProxy`. Set as `GIT_ALLOW_PROTOCOL`, which
 /// overrides every `protocol.*.allow` key a repository configuration sets. A
-/// `GIT_ALLOW_PROTOCOL` the user exported is kept.
+/// `GIT_ALLOW_PROTOCOL` the user exported is kept on calls that may fetch;
+/// a call that never fetches gets an empty list instead.
 const LAZY_FETCH_PROTOCOLS: &str = "https:http:ssh";
 
 // Filter listings started on this test thread, so tests can show when a
@@ -815,8 +816,7 @@ fn git_command_with_filter_pins(
     // so the call also gets an empty transport allow-list, as
     // `local_merge_base` does: with the repository's `core.sshCommand` not
     // reset here, `ssh` must not stay open. This replaces a list the user
-    // exported, which only widens what a fetch may use and this call never
-    // fetches.
+    // exported, which governs fetches only, and this call never fetches.
     if runs_no_filter_driver(args) {
         command.env("GIT_NO_LAZY_FETCH", "1");
         command.env("GIT_ALLOW_PROTOCOL", "");
