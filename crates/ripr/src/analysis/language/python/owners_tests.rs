@@ -1135,6 +1135,13 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                super::bool_oracle::settle_method_receivers(
+                    &mut assertions,
+                    &function.body,
+                    &function.args,
+                    function.range,
+                    &text_for_range(source, function.range),
+                );
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1283,6 +1290,13 @@ pub(super) fn collect_tests_from_statements(
                             && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
+                );
+                super::bool_oracle::settle_method_receivers(
+                    &mut assertions,
+                    &function.body,
+                    &function.args,
+                    function.range,
+                    &text_for_range(source, function.range),
                 );
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(

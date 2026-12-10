@@ -337,7 +337,16 @@ mock expectations, and custom `assert_*` helpers.
     or non-literal argument stays smoke, except a plain name that is a direct,
     settled pytest parametrize argname of the test with recorded cases, rebound
     nowhere in the body (no statement binding and no `:=`) and not a
-    Hypothesis input (#15310), which counts as the row's literal. The patch veto is narrowed
+    Hypothesis input (#15310), which counts as the row's literal. A bare
+    `assert recv.m(lit, ..)` / `assert not recv.m(..)` is read the same way when
+    `recv` is an inline `Cls(..)` or a local whose only binding in the test
+    function is one top-level `name = Cls(..)` before the assertion, `Cls`
+    resolves to the one workspace class that owns the method, and the method
+    provably returns `bool` (#18687); a fixture, parameter, attribute, factory
+    result or dotted constructor receiver stays smoke. A call of a known-bool
+    builtin (`isinstance`, `callable`, `hasattr`, `issubclass`) or string
+    predicate (`startswith`, `endswith`, `isdigit`, ..) on a plain operand
+    counts as a `bool` operand for functions and methods alike. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,
     `delattr` or `monkey` is an exact `monkeypatch.setenv(` / `delenv(` /

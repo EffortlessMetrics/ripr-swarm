@@ -1280,7 +1280,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     is a direct, settled pytest parametrize argname of the test with
     recorded cases, rebound nowhere in the test body (no statement binding
     and no `:=`) and not a Hypothesis input (#15310); every other name keeps
-    the assertion smoke. Native Python repo analysis uses this same bare-call
+    the assertion smoke. The same credit applies to `assert recv.m(lit, ..)`
+    when `recv` provably is an instance of the one workspace class that owns
+    the undecorated method `m`: an inline `Cls(..)`, or a local bound exactly
+    once, at the test's top level before the assertion, to `Cls(..)`; no
+    fixture, parameter, attribute or factory receiver qualifies (#18687). A
+    known-bool builtin or string-predicate call is a `bool` operand. Native Python repo analysis uses this same bare-call
     rule when the selected inventory is complete and the source identifies
     the callee. A capped or incomplete inventory cannot establish uniqueness
     for this credit (#10945).

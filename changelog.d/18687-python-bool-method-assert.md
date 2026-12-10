@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a bare `assert P("").is_dir()` or `assert not p.is_dir()` on a method that provably returns `bool` is now read as an exact pin, so a change the test catches reads `exposed` instead of `weakly_exposed` with a `return value == <expected value>` placeholder. The receiver must be an inline `Cls(..)` or a local bound once to one; a fixture, parameter or attribute such as `assert tmp_path.is_dir()` stays a smoke check. Plain functions that return a known-bool builtin (`isinstance`, `hasattr`, `str.startswith`, ..) are credited too (#18687).
