@@ -80,3 +80,61 @@ fn unknown_import_relevance_is_retained() {
             .is_some_and(|g| g.relevant(Path::new("other.py")))
     );
 }
+
+#[test]
+fn generated_registration_relevance_follows_local_helpers_and_preserves_unrelated_files()
+-> Result<(), String> {
+    let registration = SIMPLE.replace(
+        "from counter import increment",
+        "from other import increment",
+    );
+    for (helper, affected, unrelated) in [
+        (Some("from counter import increment\n"), true, false),
+        (
+            Some("def increment(value):\n    return value + 1\n"),
+            false,
+            false,
+        ),
+        (
+            Some(
+                "import importlib\ndef increment(value):\n    return importlib.import_module(target).increment(value)\n",
+            ),
+            true,
+            true,
+        ),
+        (Some("from external_plugin import increment\n"), true, true),
+        (None, true, true),
+    ] {
+        let test_file = Path::new("tests/test_counter.py");
+        let paths = [
+            test_file,
+            Path::new("other.py"),
+            Path::new("counter.py"),
+            Path::new("unrelated.py"),
+        ];
+        let facts = extract_source_facts(test_file, &registration);
+        let mut groups = vec![
+            facts
+                .generated_tests
+                .ok_or("expected a state-machine registration")?,
+        ];
+        expand(&mut groups, paths.into_iter(), |path| {
+            if path == Path::new("other.py") {
+                helper
+            } else {
+                Some("")
+            }
+        });
+        assert_eq!(
+            groups[0].relevant(Path::new("counter.py")),
+            affected,
+            "{helper:?}"
+        );
+        assert_eq!(
+            groups[0].relevant(Path::new("unrelated.py")),
+            unrelated,
+            "{helper:?}"
+        );
+    }
+    Ok(())
+}

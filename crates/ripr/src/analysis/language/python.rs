@@ -1651,11 +1651,7 @@ impl PythonAdapter {
                 debug_assert!(source_fact_snapshot_observation(&facts) > 0);
                 if let Some(group) = facts.generated_tests.take()
                     && group.framework_available(&options.root)
-                    && changed_files
-                        .iter()
-                        .any(|change| group.relevant(&change.path))
                 {
-                    group.extend_limitations(&mut limitations)?;
                     generated_tests.push(group);
                 }
                 if let Some(limitation) = parse_budget_limitation(relative, &facts)? {
@@ -1722,6 +1718,23 @@ impl PythonAdapter {
                     all_owners.extend(facts.owners);
                 }
             }
+        }
+        hypothesis_registration::expand(
+            &mut generated_tests,
+            reach
+                .as_ref()
+                .map_or(&workspace_files, |admission| &admission.discovered)
+                .iter()
+                .map(PathBuf::as_path),
+            |path| workspace_read.sources.get(path).map(String::as_str),
+        );
+        generated_tests.retain(|group| {
+            changed_files
+                .iter()
+                .any(|change| group.relevant(&change.path))
+        });
+        for group in &generated_tests {
+            group.extend_limitations(&mut limitations)?;
         }
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);

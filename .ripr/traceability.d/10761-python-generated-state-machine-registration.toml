@@ -4,10 +4,12 @@ tests = [
   "crates/ripr/src/analysis/language/python/hypothesis_registration/tests.rs::recognizes_stable_hypothesis_registration_without_indexing_a_generated_test",
   "crates/ripr/src/analysis/language/python/hypothesis_registration/tests.rs::unrelated_properties_rebindings_and_unregistered_machines_have_no_framework_authority",
   "crates/ripr/src/analysis/language/python/hypothesis_registration/tests.rs::unknown_import_relevance_is_retained",
+  "crates/ripr/src/analysis/language/python/hypothesis_registration/tests.rs::generated_registration_relevance_follows_local_helpers_and_preserves_unrelated_files",
   "crates/ripr/src/analysis/language/python/repo/evidence/tests.rs::repo_retains_generated_registrations_separately_from_indexed_tests",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/hypothesis_registration.rs",
+  "crates/ripr/src/analysis/language/python/hypothesis_registration/dependencies.rs",
   "crates/ripr/src/analysis/language/python/source_facts.rs",
   "crates/ripr/src/analysis/language/python/repo/evidence.rs",
 ]

@@ -20,3 +20,5 @@ unrelated-owner: [0, 0]; tests/test_counter.py::TestCounter::runTest
 local-testcase: [0, 0]; tests/test_counter.py::TestCounter::test_example
 shadowed: [5, 5]
 independent: [0, 1]; tests/test_counter.py::TestCounter::runTest, tests/test_counter.py::test_increment
+transitive-helper: [0, 1]; tests/test_counter.py::TestCounter::runTest. A local other.py reexports counter.increment.
+dynamic-helper: [0, 1]; tests/test_counter.py::TestCounter::runTest. A local other.py uses importlib.import_module to call counter.increment.

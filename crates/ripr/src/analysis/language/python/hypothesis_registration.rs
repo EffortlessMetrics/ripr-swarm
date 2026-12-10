@@ -1,6 +1,9 @@
 //! A module can register a generated unittest TestCase without declaring a test
 //! function. Preserve where that happens without synthesizing a test or oracle.
 
+mod dependencies;
+pub(super) use dependencies::expand;
+
 use super::module_constants::PythonModuleNames;
 use super::owners_tests::collect_imports_from_statements;
 use super::source_utils::{SourceText, line_for_range_start};
@@ -19,7 +22,7 @@ pub(super) struct GeneratedTests {
     pub(super) file: PathBuf,
     pub(super) registrations: Vec<Registration>,
     modules: BTreeSet<String>,
-    dynamic_import: bool,
+    unresolved_import: bool,
 }
 
 impl GeneratedTests {
@@ -100,26 +103,12 @@ impl GeneratedTests {
         if registrations.is_empty() {
             return None;
         }
-        let mut modules = BTreeSet::new();
-        let mut blocks = vec![statements];
-        while let Some(block) = blocks.pop() {
-            for imp in collect_imports_from_statements(file, block) {
-                if imp.source_module.is_empty() {
-                    modules.insert(imp.imported);
-                } else {
-                    modules.insert(format!("{}.{}", imp.source_module, imp.imported));
-                    modules.insert(imp.source_module);
-                }
-            }
-            blocks.extend(block.iter().flat_map(super::admission::nested_blocks));
-        }
-        let dynamic_import = rustpython_parser::lexer::lex(source, rustpython_parser::Mode::Module).flatten().any(|(token,_)|
-            matches!(token,rustpython_parser::Tok::Name {name} if matches!(name.as_str(),"__import__"|"import_module"|"exec"|"eval")));
+        let (modules, unresolved_import) = dependencies::dependencies(file, source, statements);
         Some(Self {
             file: file.to_owned(),
             registrations,
             modules,
-            dynamic_import,
+            unresolved_import,
         })
     }
 
@@ -162,7 +151,7 @@ impl GeneratedTests {
     }
 
     pub(super) fn relevant(&self, file: &Path) -> bool {
-        self.file == file || self.dynamic_import || self.imports(file)
+        self.file == file || self.unresolved_import || self.imports(file)
     }
 
     fn imports(&self, file: &Path) -> bool {
@@ -173,7 +162,7 @@ impl GeneratedTests {
 
     pub(super) fn detail(&self, registration: &Registration) -> String {
         format!(
-            "unsupported_generated_registration: Hypothesis state-machine TestCase `{}` is registered at {}:{}. Static analysis does not inspect its generated rule sequences or assertions.",
+            "unsupported_generated_registration: Hypothesis state-machine TestCase `{}` is declared at {}:{}. Static analysis does not inspect its generated rule sequences or assertions.",
             registration.name,
             super::normalized_path(&self.file),
             registration.line
@@ -202,8 +191,8 @@ pub(super) fn disclose(findings: &mut [crate::domain::Finding], registrations: &
             for registration in &group.registrations {
                 finding.evidence.push(group.detail(registration));
             }
-            if group.dynamic_import && !group.imports(&finding.probe.location.file) {
-                finding.evidence.push("The registration's module uses dynamic imports; its relevance to this change is unresolved.".to_owned());
+            if group.unresolved_import && !group.imports(&finding.probe.location.file) {
+                finding.evidence.push("The registration's import dependencies could not be completely resolved; their relevance to this change is unknown.".to_owned());
             }
             if finding.class == crate::domain::ExposureClass::NoStaticPath {
                 finding

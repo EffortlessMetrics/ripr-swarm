@@ -2899,7 +2899,9 @@ and the test is `tests/test_subject.py`, which imports each owner from
   such as `TestCounter = LocalMachine.TestCase` records the location of a
   registration when the local class directly inherits the imported Hypothesis
   `RuleBasedStateMachine`. The adapter reports a named limitation on affected
-  changes. It indexes ordinary tests separately and leaves generated rule
+  changes, following local imports through up to 32 dependency modules per
+  registration. Dynamic imports, unavailable dependencies and the traversal
+  cutoff leave relevance unresolved. It indexes ordinary tests separately and leaves generated rule
   selection and oracle behavior unresolved. Independent indexed assertions
   keep their evidence. The repository count describes retained registrations.
 - Rules 15 to 19:

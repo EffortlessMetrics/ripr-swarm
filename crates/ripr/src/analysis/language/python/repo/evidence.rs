@@ -655,6 +655,34 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     // was never fully enumerated), and an existing cap stays the reported
     // structural fact — parse failures remain typed in `counts.failed` and
     // the limitation rows either way.
+    if !generated_tests.is_empty() {
+        let unselected: BTreeSet<&Path> = input
+            .ambiguous_files
+            .iter()
+            .chain(&input.capped_source_paths)
+            .map(PathBuf::as_path)
+            .collect();
+        super::super::hypothesis_registration::expand(
+            &mut generated_tests,
+            input
+                .production_files
+                .iter()
+                .chain(&input.helper_files)
+                .chain(&input.test_files)
+                .chain(&input.ambiguous_files)
+                .chain(&input.capped_source_paths)
+                .map(PathBuf::as_path),
+            |path| {
+                if unselected.contains(path) {
+                    return None;
+                }
+                let limit = super::super::bounded_read::python_file_read_limit();
+                super::super::bounded_read::scan_source_for(root, path, limit)
+                    .read(limit)?
+                    .ok()
+            },
+        );
+    }
     super::super::hypothesis_registration::disclose(&mut findings, &generated_tests);
     let registrations = generated_tests
         .iter()
