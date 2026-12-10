@@ -685,7 +685,7 @@ pub(super) const MAX_EXPLAIN_TESTS: usize = 4;
 /// tests (printed as `tK=` rows), observed inputs (printed as `seen=`), stage
 /// prose that restates `stages=` and producer-internal limitations, so `next=`
 /// is omitted and the agent writes the test instead of fetching it (#18836:
-/// the packet was 62% of the agent loop's tokens and never the first step to
+/// the packet was 57% of the agent loop's tokens and never the first step to
 /// carry an answer). The terminal is matched by its prefix; a reworded
 /// terminal keeps `next=` (fails closed). Any other finding keeps the pointer:
 /// the discriminator's reason, flow sink, and related tests beyond the cap or

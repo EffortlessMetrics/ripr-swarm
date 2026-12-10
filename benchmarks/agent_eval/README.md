@@ -258,7 +258,7 @@ Route totals are the `routes` rows at the top of `baseline.json`. What they show
   is about 4,300 estimated tokens per session.
 - The loop fetches the `ripr context` packet only when an explain ends in
   `open=` and still prints `next=` (#18836). Before that rule, and before
-  explain listed up to four related tests itself, the packet was 12,825 of the
+  explain listed up to four related tests itself, the packet was 11,825 of the
   loop's 20,635 estimated tokens over the 24 scenarios and never the first
   step to carry an answer; the loop now reads 10,443 for the same 20 answers.
   `py_invalid_version` (a preview `open=` with a concrete check) still fetches it.
