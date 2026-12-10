@@ -1620,6 +1620,33 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+Rule 29 also applies to the test file (#18227): a class-method relation is
+withheld (`no_static_path`) when the related test file, anywhere including
+hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without
+naming one: a call whose first argument is `X.prototype`, `.__proto__`,
+`Object.getPrototypeOf(..)` or a local aliasing one (`Object.defineProperty`,
+`Object.assign`, `Reflect.set`, `replaceProperty`, an aliased spy or a stub
+with a variable key), an index assignment on such a base (`p[key] = ...`), an
+assignment to `X.prototype` or its `constructor`, any `setPrototypeOf(` call,
+or a `.__proto__` assignment. The scan is raw text (comments and strings
+included), so it can only withhold. A file that merely mentions `prototype`
+(`Array.prototype.slice.call(..)`) next to `Object.assign({}, o)`,
+`const [a, b] = x` or `arr[i] = v` keeps its relation; a file that only
+reads `Array.prototype` keeps its relation.
+Only a read-only intrinsic called through its own receiver keeps a
+prototype first argument from counting as a write (`Object.create`,
+`Object.getOwnPropertyDescriptor`, `Object.hasOwn`, or `assert.equal` and its
+siblings with `assert` bound to Node's assertion module). A bare or aliased
+name (`const create = Object.assign; create(X.prototype, ..)`) or a rebound
+receiver (`const Object = ..`) withholds the relation (#18322).
+A prototype write whose key is a string literal (`jest.spyOn(X.prototype,
+'other')`, `sinon.stub(X.prototype, 'other')`, `Object.defineProperty(X.prototype,
+'m', ..)`, `p['m'] = ..`) names its member, so it withholds only that method's
+relation; a spy on `other` leaves `first` credited. A read-only
+`Object.prototype` method borrowed through `.call` or `.apply`
+(`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`) reads its argument
+and withholds nothing (#18840).
+
 ### Observation guard
 
 The guard runs at ladder step 4. Predicate, MatchArm, ErrorPath and

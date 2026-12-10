@@ -51,11 +51,9 @@ const REPLACEMENT_CALLS: [&str; 7] = [
 ///   argument is the literal name. The body is read directly because the
 ///   any-name marker hides the file's names.
 pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
-    if test
-        .member_replacements_in_file
-        .iter()
-        .any(|replaced| replaced == name)
-    {
+    if test.member_replacements_in_file.iter().any(|replaced| {
+        replaced == name || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
+    }) {
         return true;
     }
     // Read unmasked: `defineProperty(c, 'apply', ...)` names the member in a
