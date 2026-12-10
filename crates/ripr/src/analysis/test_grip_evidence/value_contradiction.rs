@@ -3632,7 +3632,16 @@ pub(in crate::analysis) fn fold_integer_payload(
     environment: &BTreeMap<String, i128>,
     ty: &str,
 ) -> Option<i128> {
-    fold_expression_with_width(text, environment, Some(declared_integer_range(ty)?))
+    let (low, high) = declared_integer_range(ty)?;
+    // Rust permits out-of-range input literals when their lint is allowed.
+    // Their source magnitude is then different from the actual typed input.
+    if environment
+        .values()
+        .any(|value| !(low..=high).contains(value))
+    {
+        return None;
+    }
+    fold_expression_with_width(text, environment, Some((low, high)))
 }
 
 fn fold_expression_with_width(

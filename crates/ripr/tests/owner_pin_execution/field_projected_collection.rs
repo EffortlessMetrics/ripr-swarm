@@ -347,6 +347,23 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
             super::source_runtime_control(version, after, 1, fails)?;
         }
     }
+    // With the lint allowed, 256 is received as zero by a u8 parameter.
+    let narrowed = format!(
+        "#![allow(overflowing_literals)]\n{}",
+        source_for("256", "", 0)
+    )
+    .replace("u32", "u8")
+    .replace("x * 3", "x / 4");
+    let patch = diff
+        .replace("@@ -1,3 +1,3 @@", "@@ -2,3 +2,3 @@")
+        .replace("u32", "u8")
+        .replace("x * 2", "x / 2")
+        .replace("x * 3", "x / 4");
+    let report = check(&narrowed, &patch)?;
+    assert!(report.findings.iter().any(|f| f.probe.family == ProbeFamily::SideEffect && f.class != ExposureClass::Exposed));
+    for source in [&narrowed, &narrowed.replace("x / 4", "x / 2")] {
+        super::source_runtime_control(source, "out-of-range input", 1, false)?;
+    }
     // A previous unconditional push may call a function that mutates a scalar
     // parameter. Its value at the later push is no longer the call argument.
     let mutated = source_for("4", "", 0)
