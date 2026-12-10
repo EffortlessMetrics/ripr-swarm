@@ -772,3 +772,16 @@ and the rejected alternative.
 
 - `typescript_corpus_amendment_mismatch`: acceptance examples whose
   observed reading differs from this spec. Target: zero.
+
+### Query getter string inputs (#13726)
+
+A getter that builds native `URLSearchParams` by iterating a receiver field
+may append array items individually and serialize other non-string values with
+`JSON.stringify`. Replacing only its `typeof value === "string"` selector with
+`true` reads `weakly_exposed` when each related test directly checks the full
+query string and then checks literal string or string-array entries on the same
+constructed receiver. Every expected query component must be accounted for in
+order. A partial field matcher in isolation supplies no such evidence.
+Unrecognized encodings, extra observations, a changed serializer, and the
+opposite mutation keep their existing verdicts. The analyzer does not infer the
+runtime contents of a constructor's input from its declared type.
