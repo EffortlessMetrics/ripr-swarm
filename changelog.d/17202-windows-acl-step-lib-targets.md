@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- The nightly Windows advisory real-ACL step now builds only the workspace's lib test targets, the same selection its workspace runs already built. A Windows compile error in an unrelated integration test target can no longer delete all four real-ACL observations. When a lib compile error does stop cargo, the step summary quotes it and the evidence guard names it as the cause instead of reporting a renamed test (#17202).
