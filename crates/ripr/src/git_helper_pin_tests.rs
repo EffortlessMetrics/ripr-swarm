@@ -352,17 +352,29 @@ fn listing_free_calls_never_fetch_and_every_call_limits_transports() {
     let lazy = ("GIT_NO_LAZY_FETCH".to_string(), Some("1".to_string()));
     assert!(envs(&["rev-parse", "HEAD"]).contains(&lazy));
     assert!(!envs(&["diff", "HEAD~1"]).contains(&lazy));
+    // A listing-free call opens no transport at all, whatever the user
+    // exported: an older Git ignores GIT_NO_LAZY_FETCH, and this call leaves
+    // the repository's `core.sshCommand` in place.
+    let no_transport = ("GIT_ALLOW_PROTOCOL".to_string(), Some(String::new()));
+    for args in [
+        &["rev-parse", "HEAD"][..],
+        &["merge-base", "--", "main", "HEAD"],
+        &["ls-tree", "HEAD"],
+    ] {
+        assert!(envs(args).contains(&no_transport), "{args:?}");
+    }
+    assert!(!envs(&["diff", "HEAD~1"]).contains(&no_transport));
+    assert!(
+        !LAZY_FETCH_PROTOCOLS
+            .split(':')
+            .any(|p| matches!(p, "file" | "ext" | "git"))
+    );
     if std::env::var_os("GIT_ALLOW_PROTOCOL").is_none() {
         let protocols = (
             "GIT_ALLOW_PROTOCOL".to_string(),
             Some(LAZY_FETCH_PROTOCOLS.to_string()),
         );
         assert!(envs(&["diff", "HEAD~1"]).contains(&protocols));
-        assert!(
-            !LAZY_FETCH_PROTOCOLS
-                .split(':')
-                .any(|p| matches!(p, "file" | "ext" | "git"))
-        );
     }
 }
 

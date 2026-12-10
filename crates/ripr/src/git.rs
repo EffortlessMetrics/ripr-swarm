@@ -811,9 +811,15 @@ fn git_command_with_filter_pins(
     }
     // A call that starts no configuration listing cannot reset those keys,
     // and it never needs a missing blob: it reads refs, trees, the index or
-    // configuration only.
+    // configuration only. A Git that predates `GIT_NO_LAZY_FETCH` ignores it,
+    // so the call also gets an empty transport allow-list, as
+    // `local_merge_base` does: with the repository's `core.sshCommand` not
+    // reset here, `ssh` must not stay open. This replaces a list the user
+    // exported, which only widens what a fetch may use and this call never
+    // fetches.
     if runs_no_filter_driver(args) {
         command.env("GIT_NO_LAZY_FETCH", "1");
+        command.env("GIT_ALLOW_PROTOCOL", "");
     }
     // #14242: an inherited `GIT_CONFIG` redirects only `git config`, so the
     // filter listing would read that file while every other git call still

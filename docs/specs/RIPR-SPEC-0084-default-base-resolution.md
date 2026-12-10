@@ -370,7 +370,9 @@ would run on this machine), an `ext::` command and a `git://` proxy are
 refused, and a `file://` partial clone gets the partial-clone message above.
 A call that starts no listing (`rev-parse`, `merge-base`, `config`,
 `ls-tree`, `check-ignore`, index-only `ls-files`) cannot reset those keys and
-never needs a missing blob, so it sets `GIT_NO_LAZY_FETCH=1` (Unix proof).
+never needs a missing blob, so it sets `GIT_NO_LAZY_FETCH=1` and, for a Git
+that predates that variable, an empty `GIT_ALLOW_PROTOCOL` that replaces any
+exported list (Unix proof).
 
 A populated submodule's own configuration is never read for a program to run
 (#15101): every diff and status call passes `--ignore-submodules=dirty`, so
