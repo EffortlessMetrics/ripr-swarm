@@ -21,18 +21,28 @@
 //! `Cls` must be imported from the owner's module and resolve to one workspace
 //! class that has exactly one such method owner, with no decorator, keyword
 //! (metaclass), base other than none or `object`, `__new__` or
-//! `__getattribute__`, and no replacement of the method anywhere in the owner
-//! module (`X.m = ..`, `del X.m`, or any `setattr(`). The method is read by the
+//! `__getattribute__`. A class `__init__` must only store a parameter or a
+//! literal in `self.<name>` (no call, control flow or `super()`), because a call
+//! there can swap the instance's class or state. The method is read by the
 //! function rules (`-> bool`, or one `return` of a comparison, `not`, bool
 //! literal, `and`/`or` of those, or a known-bool builtin); a string predicate
 //! (`startswith`, `isdigit`, ..) on an operand rooted at `self` is not read in
 //! a method, because `__init__` or a later write may set the attribute to any
-//! type. The test file must not patch the class or the method. A dotted
-//! constructor (`mod.Cls(..)`) is not resolved and stays smoke.
+//! type.
 //!
-//! Residual, not proven: a custom `__eq__` returning a non-bool in a compared
-//! operand, a `-> bool` annotation that lies, and a custom string-like
-//! `startswith` on a module global read by a plain function.
+//! Rewrites from outside the class body refuse, in the owner module, in the
+//! whole test file and in every package `__init__.py` above the owner file: an
+//! attribute write whose name is the method or any dunder (`P.is_dir = ..`,
+//! `P.__new__ = ..`, `P.__init__ = ..`, `del P.is_dir`), and the text
+//! `__class__`, `setattr(`, `__setattr__` or `__dict__`. A dotted constructor
+//! (`mod.Cls(..)`) is not resolved and stays smoke.
+//!
+//! Residual, not established: a custom `__eq__` returning a non-bool in a
+//! compared operand, a `-> bool` annotation that lies, state changed by a call
+//! on the receiver between construction and the assert, a custom string-like
+//! `startswith` on a module global read by a plain function, and rewrites made
+//! from a module other than the owner module, the test file and the owner's
+//! package `__init__.py` files.
 
 use super::super::oracles::is_literal_constructor_call;
 use super::super::{
@@ -49,7 +59,53 @@ use std::{collections::BTreeMap, path::Path, path::PathBuf};
 
 /// Text in a test function that can change an object's class or its attributes
 /// behind the construction the credit trusts.
-const CLASS_REWRITE_MARKERS: [&str; 3] = ["__class__", "setattr(", "__dict__"];
+const CLASS_REWRITE_MARKERS: [&str; 4] = ["__class__", "setattr(", "__dict__", "__setattr__"];
+
+/// Whether `source` (parsed as `body`) can rewrite a class or its method from
+/// outside the class body: a rewrite marker anywhere in the file, or an
+/// attribute write whose name is the method or any dunder (`P.__new__ = ..`,
+/// `P.__init__ = ..`). A class's own `def __init__` is not an attribute write.
+fn rewrites_class(source: &str, body: &[Stmt], method: &str) -> bool {
+    CLASS_REWRITE_MARKERS
+        .iter()
+        .any(|marker| source.contains(marker))
+        || writes_attribute(body, &|attribute| {
+            let name = attribute.attr.as_str();
+            name == method || is_dunder(name)
+        })
+}
+
+fn is_dunder(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+/// Whether every package `__init__.py` above the owner file (up to the first
+/// directory without one) is readable and free of class rewrites. Such a file
+/// may patch the class after importing it.
+fn package_inits_keep_class<'a>(
+    owner_file: &Path,
+    method: &str,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> bool {
+    let mut dir = owner_file.parent();
+    while let Some(current) = dir {
+        let init = current.join("__init__.py");
+        if init != owner_file
+            && let Some(source) = read_source(&init)
+        {
+            let Ok(Mod::Module(module)) = parse_module_result(&init, source) else {
+                return false;
+            };
+            if rewrites_class(source, &module.body, method) {
+                return false;
+            }
+        } else if init != owner_file {
+            break;
+        }
+        dir = current.parent();
+    }
+    true
+}
 
 /// Fill the constructor class of each `assert local.m(..)` whose local is bound
 /// exactly once, at the test function's top level before the assertion
@@ -187,6 +243,7 @@ pub(super) fn credits_method_call<'a, 'o>(
     });
     matches!(module, Some((Mod::Module(module), source))
         if method_returns_bool(&module.body, source, owner, &class_name, &call.bool_arguments))
+        && package_inits_keep_class(&owner.file, &owner.name, read_source)
 }
 
 /// The one method owner `Cls.m` the test's receiver class and call name reach,
@@ -236,6 +293,7 @@ fn test_keeps_class(
         return false;
     };
     !may_rebind_dynamically(source, &[alias, class_name, method], &module.body)
+        && !rewrites_class(source, &module.body, method)
         && count_bindings(&module.body, alias) == 1
         // `Cls.m = fake` or any other binding of the method name in the file.
         && count_bindings(&module.body, method) == 0
@@ -254,10 +312,10 @@ fn method_returns_bool(
     if !owner.decorators.is_empty()
         || may_rebind_dynamically(source, &[owner.name.as_str(), class_name], module)
         || count_bindings(module, class_name) != 1
-        // `X.m = ..` / `del X.m` anywhere (any receiver, any nesting) or a
-        // `setattr(` call replaces the method after the class body ran.
-        || source.contains("setattr(")
-        || writes_attribute(module, &|attribute| attribute.attr.as_str() == owner.name)
+        // `X.m = ..` / `del X.m` / `X.__new__ = ..` anywhere (any receiver,
+        // any nesting), a `setattr(` call or a `__class__` text replaces the
+        // method or the instance after the class body ran.
+        || rewrites_class(source, module, &owner.name)
     {
         return false;
     }
@@ -280,6 +338,7 @@ fn method_returns_bool(
             .iter()
             .any(|hook| count_bindings(&class.body, hook) != 0)
         || count_bindings(&class.body, &owner.name) != 1
+        || !init_only_stores_plain_values(class)
     {
         return false;
     }
@@ -392,6 +451,76 @@ fn target_writes_attribute(target: &Expr, hit: &dyn Fn(&ast::ExprAttribute) -> b
             .iter()
             .any(|elt| target_writes_attribute(elt, hit)),
         Expr::Starred(starred) => target_writes_attribute(starred.value.as_ref(), hit),
+        _ => false,
+    }
+}
+
+/// Whether the class has no `__init__`, or one whose body (after an optional
+/// docstring) is only `self.<name> = <parameter | literal>` assignments. A call
+/// or any control flow in `__init__` could swap the instance's class or state.
+fn init_only_stores_plain_values(class: &ast::StmtClassDef) -> bool {
+    let bindings = count_bindings(&class.body, "__init__");
+    if bindings == 0 {
+        return true;
+    }
+    let mut inits = class.body.iter().filter_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == "__init__" => Some(function),
+        _ => None,
+    });
+    let (Some(init), None) = (inits.next(), inits.next()) else {
+        return false;
+    };
+    if bindings != 1 || !init.decorator_list.is_empty() {
+        return false;
+    }
+    let args = &init.args;
+    let mut parameters = args
+        .posonlyargs
+        .iter()
+        .chain(args.args.iter())
+        .chain(args.kwonlyargs.iter())
+        .map(|arg| arg.def.arg.as_str());
+    let Some(receiver) = parameters.next() else {
+        return false;
+    };
+    let parameters: Vec<&str> = parameters
+        .chain(args.vararg.iter().map(|arg| arg.arg.as_str()))
+        .chain(args.kwarg.iter().map(|arg| arg.arg.as_str()))
+        .collect();
+    let body = match init.body.as_slice() {
+        [Stmt::Expr(docstring), rest @ ..]
+            if matches!(docstring.value.as_ref(), Expr::Constant(_)) =>
+        {
+            rest
+        }
+        all => all,
+    };
+    body.iter().all(|stmt| {
+        let (target, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, Some(assign.value.as_ref())),
+                _ => return false,
+            },
+            Stmt::AnnAssign(assign) => (assign.target.as_ref(), assign.value.as_deref()),
+            _ => return false,
+        };
+        let Expr::Attribute(attribute) = target else {
+            return false;
+        };
+        matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == receiver)
+            && !is_dunder(attribute.attr.as_str())
+            && value.is_some_and(|value| plain_value(value, &parameters))
+    })
+}
+
+fn plain_value(value: &Expr, parameters: &[&str]) -> bool {
+    match value {
+        Expr::Constant(_) => true,
+        Expr::Name(name) => parameters.contains(&name.id.as_str()),
+        Expr::UnaryOp(unary) => {
+            matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && matches!(unary.operand.as_ref(), Expr::Constant(_))
+        }
         _ => false,
     }
 }

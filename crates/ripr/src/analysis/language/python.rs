@@ -1049,7 +1049,7 @@ struct PythonBoolReceiver {
     class: String,
     /// The plain local name the call is made on (`p.is_dir()`), when not inline.
     local: Option<String>,
-    /// Whether `class` is proven the receiver's class.
+    /// Whether `class` is shown to be the receiver's class.
     settled: bool,
 }
 

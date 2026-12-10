@@ -4795,7 +4795,7 @@ fixtures = [
   "fixtures/python_bool_owner_patched_callee",
   "fixtures/python_bool_method_bare_assert_exposed",
   "fixtures/python_bool_method_non_bool_weak",
-  "fixtures/python_bool_method_unproven_receiver_weak",
+  "fixtures/python_bool_method_unsettled_receiver_weak",
   "fixtures/python_bool_owner_unrelated_patching",
   "fixtures/python_bool_owner_escaped_patch_target",
   "fixtures/python_bool_owner_formatted_patch",

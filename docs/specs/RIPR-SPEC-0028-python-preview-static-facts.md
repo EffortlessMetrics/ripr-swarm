@@ -347,13 +347,21 @@ mock expectations, and custom `assert_*` helpers.
     decorator, keyword, base other than `object`, `__new__` or
     `__getattribute__`, and its module does not replace the method (`X.m = ..`,
     `del X.m`, `setattr(`); a fixture, parameter, attribute, factory result,
-    dotted constructor or non-literal constructor argument stays smoke. A call
-    of a known-bool builtin (`isinstance`, `callable`, `hasattr`, `issubclass`)
+    dotted constructor or non-literal constructor argument stays smoke. A class
+    `__init__` must only store a parameter or a literal in `self.<name>`; any
+    call, control flow or `super()` there refuses. Any attribute write whose
+    name is the method or a dunder (`X.__new__ = ..`, `X.__init__ = ..`), and
+    the text `__class__`, `setattr(`, `__setattr__` or `__dict__`, refuse when
+    found anywhere in the owner module, the whole test file or a package
+    `__init__.py` above the owner file. A call of a known-bool builtin
+    (`isinstance`, `callable`, `hasattr`, `issubclass`)
     counts as a `bool` operand; so does a string predicate (`startswith`,
     `endswith`, `isdigit`, ..) on a plain operand in a function, but not on an
-    operand rooted at `self` in a method. Residual, not proven: a custom
-    `__eq__` returning a non-bool, a lying `-> bool` annotation, and a custom
-    string-like predicate on a module global read by a plain function. The patch veto is narrowed
+    operand rooted at `self` in a method. Residual, not established: a custom
+    `__eq__` returning a non-bool, a lying `-> bool` annotation, state changed
+    by a call on the receiver between construction and the assert, a custom
+    string-like predicate on a module global read by a plain function, and
+    rewrites from a module other than those three. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,
     `delattr` or `monkey` is an exact `monkeypatch.setenv(` / `delenv(` /

@@ -17,3 +17,20 @@ Swapped.is_dir = lambda self: False
 class Workspace:
     def is_dir(self) -> bool:
         return True
+
+
+class Other:
+    def is_dir(self) -> bool:
+        return True
+
+
+class Reborn:
+    def is_dir(self) -> bool:
+        return True
+
+
+def _new(cls):
+    return Other()
+
+
+Reborn.__new__ = _new

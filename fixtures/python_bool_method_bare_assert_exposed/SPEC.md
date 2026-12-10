@@ -25,5 +25,5 @@ provably-`bool` method is an exact pin (#18687).
 Credit a bare method assert whose receiver is a fixture, parameter, rebound local or has a
 non-literal constructor argument, whose class has a base or a replaced method, or whose method
 is not provably `bool`; see the neighbors `python_bool_method_non_bool_weak` and
-`python_bool_method_unproven_receiver_weak` and the unit tests in
+`python_bool_method_unsettled_receiver_weak` and the unit tests in
 `bool_oracle_tests/method_receivers.rs`. Residual: a lying `-> bool` annotation.

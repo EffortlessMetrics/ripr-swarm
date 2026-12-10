@@ -364,3 +364,103 @@ fn given_a_credited_method_assert_then_the_changed_return_is_exposed() -> Result
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn given_a_class_rewrite_outside_the_class_body_then_the_assert_stays_smoke() {
+    for tail in [
+        // A construction hook or `__init__` swapped after the class body.
+        "\n\ndef _new(cls, *rest):\n    return object.__new__(cls)\n\n\nP.__new__ = _new\n",
+        "\n\ndef _init(self, at):\n    self.at = at\n\n\nP.__init__ = _init\n",
+        "\n\nAlias = P\nAlias.__new__ = None\n",
+        "\n\nobject.__setattr__(P, \"x\", 1)\n",
+        "\n\nP.__dict__\n",
+    ] {
+        let owner = format!("{PATH_OWNER}{tail}");
+        let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
+    }
+}
+
+#[test]
+fn given_a_class_rewrite_in_the_test_file_outside_the_test_then_the_assert_stays_smoke() {
+    for prelude in [
+        "def _init(self, at):\n    self.at = at\n\n\nP.__init__ = _init\n",
+        "def _new(cls, *rest):\n    return object.__new__(cls)\n\n\nP.__new__ = _new\n",
+        "def swap(o):\n    o.__class__ = Q\n",
+        "Q = P\nQ.__new__ = None\n",
+    ] {
+        let source = format!(
+            "from src.rules import P\n\n\n{prelude}\n\ndef test_dir():\n    assert P(\"\").is_dir()\n"
+        );
+        let strengths = credited_strengths(PATH_OWNER, &source);
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{source}");
+    }
+    let source = "from src.rules import P\n\n\ndef swap(o):\n    o.__class__ = Q\n\n\ndef test_dir():\n    p = P(\"\")\n    swap(p)\n    assert p.is_dir()\n";
+    assert_eq!(
+        credited_strengths(PATH_OWNER, source),
+        vec![OracleStrength::Smoke]
+    );
+}
+
+#[test]
+fn given_an_init_that_does_more_than_store_plain_values_then_the_assert_stays_smoke() {
+    let check = |init: &str| {
+        let owner = format!(
+            "class P:\n{init}\n    def is_dir(self) -> bool:\n        return self.at == \"\"\n"
+        );
+        credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]))
+    };
+    for init in [
+        "    def __init__(self, at):\n        fix(self)\n        self.at = at\n",
+        "    def __init__(self, at):\n        super().__init__()\n        self.at = at\n",
+        "    def __init__(self, at):\n        if at:\n            self.at = at\n",
+        "    def __init__(self, at):\n        self.at = at.strip()\n",
+        "    def __init__(self, at):\n        other = at\n        self.at = other\n",
+        "    def __init__(self, at):\n        self.at, self.b = at, 1\n",
+        "    def __init__(self, at):\n        self.__class__ = Q\n",
+        "    @helper\n    def __init__(self, at):\n        self.at = at\n",
+        "    __init__ = make_init()\n",
+    ] {
+        assert_eq!(check(init), vec![OracleStrength::Smoke], "{init}");
+    }
+    for init in [
+        "    def __init__(self, at):\n        self.at = at\n",
+        "    def __init__(self, at):\n        \"\"\"Doc.\"\"\"\n        self.at = at\n        self.n: int = 0\n        self.flag = None\n",
+        "",
+    ] {
+        assert_eq!(check(init), vec![OracleStrength::Strong], "{init}");
+    }
+}
+
+#[test]
+fn given_a_package_init_that_rewrites_the_class_then_the_assert_stays_smoke() {
+    let tests_source = tests_in(&["assert P(\"\").is_dir()"]);
+    let owners = extract_owners(Path::new(RULES), PATH_OWNER);
+    let strength_with = |package_init: Option<&str>| {
+        let mut tests = extract_tests(Path::new(TESTS_PATH), &tests_source);
+        bool_oracle::credit_bare_bool_asserts(&mut tests, &owners, |path| {
+            if path == Path::new(TESTS_PATH) {
+                Some(tests_source.as_str())
+            } else if path == Path::new(RULES) {
+                Some(PATH_OWNER)
+            } else if path == Path::new("src/__init__.py") {
+                package_init
+            } else {
+                None
+            }
+        });
+        tests[0].assertions[0].oracle_strength.clone()
+    };
+    assert_eq!(strength_with(None), OracleStrength::Strong);
+    assert_eq!(
+        strength_with(Some("from .rules import P\n")),
+        OracleStrength::Strong
+    );
+    for init in [
+        "from .rules import P\nP.is_dir = lambda self: False\n",
+        "from .rules import P\nP.__new__ = None\n",
+        "from .rules import P\nsetattr(P, \"is_dir\", None)\n",
+    ] {
+        assert_eq!(strength_with(Some(init)), OracleStrength::Smoke, "{init}");
+    }
+}
