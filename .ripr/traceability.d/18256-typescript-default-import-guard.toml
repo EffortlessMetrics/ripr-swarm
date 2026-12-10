@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/classifier.rs::ts_unentered_guard"]
+tests = ["crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_renamed_default_import_can_prove_an_unentered_guard"]
