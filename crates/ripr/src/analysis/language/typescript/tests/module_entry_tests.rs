@@ -577,3 +577,85 @@ fn no_static_path_step_names_at_most_three_reaching_exports() -> Result<(), Stri
     );
     Ok(())
 }
+
+// #18650 review: once a generic owner call relates, every reader of its
+// arguments must see it too, or a test that pins the boundary reads as a
+// ready repair for the discriminator it already has. A generic call bound to
+// a local (`const r = pick<number>(2)`) reads like the plain spelling.
+const PICK: &str = "export function pick<T>(x: number): number {\n  return x > 2 ? 1 : 0;\n}\n";
+const PICK_LINE: (usize, &str) = (2, "  return x >= 2 ? 1 : 0;");
+
+fn pick_finding(label: &str, body: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/pick.ts"), PICK)?;
+    ts_write_file(
+        &root.join("tests/pick.test.ts"),
+        &format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ pick }} from '../src/pick';\n\nit('picks', () => {{\n  {body}\n}});\n"
+        ),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/pick.ts", &[PICK_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::pick"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `pick`"))
+}
+
+#[test]
+fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(), String> {
+    for (label, body, class) in [
+        // The test pins the boundary input 2: both spellings are exposed.
+        (
+            "ts-18650-local-generic",
+            "const r = pick<number>(2);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-local-plain",
+            "const r = pick(2);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-observed-generic",
+            "expect(pick<number>(2)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        // Off the boundary both spellings keep the same weak reading.
+        (
+            "ts-18650-off-boundary-generic",
+            "const r = pick<number>(3);\n  expect(r).toBe(1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "ts-18650-off-boundary-plain",
+            "const r = pick(3);\n  expect(r).toBe(1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.evidence);
+        if class == ExposureClass::Exposed {
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.contains("repair_packet_ready: true")),
+                "{label}: a pinned boundary is no repair: {:?}",
+                finding.evidence
+            );
+        }
+    }
+    Ok(())
+}
