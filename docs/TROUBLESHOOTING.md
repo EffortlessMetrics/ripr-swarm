@@ -192,7 +192,10 @@ no longer has them. Re-run where Git can reach that remote, or
 analyze a full clone (in GitHub Actions, remove `filter:` from
 actions/checkout). ripr's Git calls never prompt on the terminal or open a
 Git Credential Manager window, so an unreachable or unauthenticated remote
-fails at once (a `GIT_ASKPASS` helper you configured still runs).
+fails at once (a `GIT_ASKPASS` helper you configured still runs). Only the
+`https`, `http` and `ssh` transports may fetch during ripr's Git calls, so a
+clone whose promisor remote is a local `file://` path gets this message too:
+analyze a full clone instead.
 
 ### The directory is not a Git repository
 

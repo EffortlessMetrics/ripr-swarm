@@ -53,6 +53,10 @@ fn network_namespace_available() -> bool {
 }
 
 fn sealed_ripr(cwd: &Path, args: &[&str]) -> std::io::Result<Output> {
+    sealed_ripr_command(cwd, args).output()
+}
+
+fn sealed_ripr_command(cwd: &Path, args: &[&str]) -> Command {
     let ripr = env!("CARGO_BIN_EXE_ripr");
     let mut command = if network_namespace_available() {
         let mut command = Command::new("unshare");
@@ -66,7 +70,7 @@ fn sealed_ripr(cwd: &Path, args: &[&str]) -> std::io::Result<Output> {
         .current_dir(cwd)
         .env("RIPR_CACHE_DIR", "")
         .envs(NETWORK_SEAL);
-    command.output()
+    command
 }
 
 fn git(cwd: &Path, args: &[&str]) -> TestResult {
@@ -219,6 +223,64 @@ fn offline_partial_clone_names_the_missing_download_not_object_damage() -> TestR
     assert!(
         elapsed < std::time::Duration::from_mins(1),
         "the failed fetch must fail fast, took {elapsed:?}"
+    );
+    Ok(())
+}
+
+/// #17489: a partial clone's on-demand fetch reads the repository's own
+/// configuration. A planted `.git/config` (an extracted archive) that names a
+/// `file://` promisor's `uploadpack` program must not run it during
+/// `ripr check`, even with the promisor still reachable. The control shows
+/// plain Git runs the same program, so the fixture really reaches the fetch.
+#[cfg(unix)]
+#[test]
+fn planted_promisor_transport_program_does_not_run() -> TestResult {
+    let outer = unique_external_workspace("planted-promisor-program")?;
+    let _cleanup = DeclaredHunkScratch(outer.clone());
+    let origin = outer.join("origin");
+    write_committed_change(&origin)?;
+    git(&origin, &["config", "uploadpack.allowFilter", "true"])?;
+    let origin_url = format!(
+        "file://{}",
+        origin.to_str().ok_or("origin path must be UTF-8")?
+    );
+    git(
+        &outer,
+        &["clone", "-q", "--filter=blob:none", &origin_url, "clone"],
+    )?;
+    let clone = outer.join("clone");
+    let marker = outer.join("planted-program-ran");
+    let marker_text = marker.to_str().ok_or("marker path must be UTF-8")?;
+    git(
+        &clone,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("touch '{marker_text}'; git-upload-pack"),
+        ],
+    )?;
+    // The seal's own `GIT_ALLOW_PROTOCOL=file` would stand in for the user's
+    // limit; without it ripr must supply its own. `file://` needs no network,
+    // so the rest of the seal stays.
+    let mut ripr = sealed_ripr_command(&clone, &["check", "--base", "HEAD~1"]);
+    ripr.env_remove("GIT_ALLOW_PROTOCOL")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    let output = ripr.output()?;
+    let stderr = text(&output.stderr);
+    assert!(
+        !marker.exists(),
+        "ripr check ran the repository's uploadpack program: {stderr}"
+    );
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("partial clone"), "{stderr}");
+
+    // Control: plain git in the same clone fetches the missing blob through
+    // the planted program.
+    git(&clone, &["diff", "HEAD~1", "--", "src/lib.rs"])?;
+    assert!(
+        marker.exists(),
+        "fixture premise: plain git must run the planted program"
     );
     Ok(())
 }

@@ -3819,8 +3819,15 @@ fn shallow_checkout_without_a_base_branch_is_advised() -> Result<(), String> {
     ];
     let mut failure = None;
     for (dir, args) in steps {
-        let ran = crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE));
-        if !ran.is_ok_and(|output| output.status.success()) {
+        // The local `fetch` goes through the trusted fixture runner, which
+        // allows the `file` transport ripr's own git calls refuse (#17489).
+        let ran = if args.first() == Some(&"fetch") {
+            crate::testing::fixture_git::fixture_git_ok(dir, args).is_ok()
+        } else {
+            crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE))
+                .is_ok_and(|output| output.status.success())
+        };
+        if !ran {
             failure = Some(format!("fixture git {args:?} failed"));
             break;
         }

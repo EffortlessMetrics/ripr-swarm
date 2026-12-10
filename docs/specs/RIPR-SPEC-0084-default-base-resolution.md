@@ -337,7 +337,8 @@ to `git fsck` for a healthy store. Every ripr Git invocation sets
 `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`, so Git neither prompts
 on the terminal nor opens a Git Credential Manager window; a user-configured
 `GIT_ASKPASS`/`core.askPass` helper is left in place (CI token helpers rely
-on it) and is outside this guarantee. Everyday commands (`doctor`, `check`,
+on it) and is outside this guarantee; a `core.askPass` that only the
+repository's own configuration defines is reset (#17489). Everyday commands (`doctor`, `check`,
 `pilot`, `first-pr`, `cache status`, `help --json`, `init --ci github`)
 complete with the network sealed.
 
@@ -356,6 +357,22 @@ starts no process), and an inherited `GIT_CONFIG` is removed so the listing
 reads the same configuration the call does. When the filter listing cannot be
 read, is ended by a signal, is truncated, or names a driver that cannot be reset on the command
 line, ripr does not run Git in that repository (Unix proof).
+
+The same reset covers the programs a partial clone's on-demand fetch of a
+missing object reads (#17489): a repository-defined `core.sshCommand` becomes
+the user's value or plain `ssh`, `core.askPass` the user's value or none, and
+repository credential helpers are cleared before the user's own
+`credential.helper` and `credential.<url>.helper` entries are added back in
+their original order. Every call also sets `GIT_ALLOW_PROTOCOL=https:http:ssh`
+unless the user exported one, which overrides every `protocol.*.allow` key:
+a `file://` promisor (whose `remote.<name>.uploadpack` and own configuration
+would run on this machine), an `ext::` command and a `git://` proxy are
+refused, and a `file://` partial clone gets the partial-clone message above.
+A call that starts no listing (`rev-parse`, `merge-base`, `config`,
+`ls-tree`, `check-ignore`, index-only `ls-files`) cannot reset those keys and
+never needs a missing blob, so it sets `GIT_NO_LAZY_FETCH=1` and, for a Git
+that predates that variable, an empty `GIT_ALLOW_PROTOCOL` that replaces any
+exported list (Unix proof).
 
 A populated submodule's own configuration is never read for a program to run
 (#15101): every diff and status call passes `--ignore-submodules=dirty`, so
@@ -481,6 +498,10 @@ pointer; a moved submodule commit still is (Unix proof).
 - `crates/ripr/src/git_helper_pin_tests.rs::probe_exit_states_fail_closed_when_the_listing_is_unknown`
 - `crates/ripr/src/git_helper_pin_tests.rs::trusted_valueless_required_stays_required`
 - `crates/ripr/src/git_helper_pin_tests.rs::trusted_valueless_required_filter_still_refuses_raw_content`
+- `crates/ripr/src/git_helper_pin_tests.rs::repository_transport_programs_are_reset_and_user_helpers_return_in_order`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_pattern_names_planted_transport_programs`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_free_calls_never_fetch_and_every_call_limits_transports`
+- `crates/ripr/tests/cli_smoke/offline_network.rs::planted_promisor_transport_program_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::inherited_git_config_selector_is_removed_from_every_call`
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_added_to_an_included_file_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::filter_listing_runs_inside_the_callers_deadline`
