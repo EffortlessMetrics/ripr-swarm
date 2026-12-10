@@ -1,8 +1,8 @@
 use super::{
     ActivationEvidence, Unconfirmed, annotate_related_test_misses,
     bound_identifiers_from_owner_calls, closure_parameter_at, exact_oracle_aligns_with_sink,
-    mark_ok_only_pins_not_observing, oracle_binds_sink_identity, oracle_text_aligns_with_sink,
-    sink_kind_corresponds, swaps_one_error_variant_for_another,
+    mark_ok_only_pins_not_observing, occurrence_in_arm_body, oracle_binds_sink_identity,
+    oracle_text_aligns_with_sink, sink_kind_corresponds, swaps_one_error_variant_for_another,
 };
 use crate::analysis::classifier::evidence::ClassifiedProbeEvidence;
 use crate::analysis::rust_index::TestSummary;
@@ -1504,4 +1504,29 @@ fn closure_parameter_at_rejects_bitwise_or_operands() {
     assert!(!locate("a | amount | b"));
     assert!(!locate("let x = a | amount | b;"));
     assert!(!locate("a || amount || b"));
+}
+
+#[test]
+fn name_in_an_earlier_arm_body_is_not_a_match_arm_pattern() {
+    let body_text = "match x {\n Some(_) => assert_eq!(amount, 90),\n None => {}\n}";
+    let at = body_text.find("amount").unwrap_or(0);
+    assert!(occurrence_in_arm_body(body_text, at));
+
+    let block = "match x {\n Some(_) => {\n assert_eq!(amount, 90);\n }\n None => {}\n}";
+    assert!(occurrence_in_arm_body(
+        block,
+        block.find("amount").unwrap_or(0)
+    ));
+
+    // Arm heads, including a name in a tuple after a comma, are not bodies.
+    for head in [
+        "match x {\n A => 1,\n Some(amount) => 2,\n}",
+        "match x {\n A => 1,\n (Some(amount), other) => 2,\n}",
+        "match x {\n A => 1,\n (other, Some(amount)) => 2,\n}",
+        "match x {\n A => {}\n Some(amount) if amount > 1 => 2,\n}",
+        "match x {\n Some(amount) => 2,\n}",
+    ] {
+        let at = head.find("amount").unwrap_or(0);
+        assert!(!occurrence_in_arm_body(head, at), "{head}");
+    }
 }

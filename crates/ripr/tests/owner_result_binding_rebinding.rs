@@ -129,6 +129,29 @@ fn match_arm_binding_rebinds_the_name() -> Result<(), String> {
 }
 
 #[test]
+fn tuple_arm_pattern_binding_rebinds_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "tuple match arm",
+        "        let amount = tax(100);\n        match (Some(90), 1) {\n            (Some(amount), other) => assert_eq!(amount, 90),\n            _ => {}\n        }",
+        "reachable_unrevealed",
+    )
+}
+
+/// The name only appears in the body of a non-final arm, so the next arm's
+/// `=>` must not read as the name being a pattern binding (#18365).
+#[test]
+fn name_in_a_non_final_arm_body_keeps_owner_result_credit() -> Result<(), String> {
+    assert_credited(
+        "arm body before another arm",
+        "        let amount = tax(100);\n        assert_eq!(amount, 90);\n        match Some(1) {\n            Some(_) => drop(amount),\n            None => {}\n        }",
+    )?;
+    assert_credited(
+        "block arm body before another arm",
+        "        let amount = tax(100);\n        assert_eq!(amount, 90);\n        match Some(1) {\n            Some(_) => {\n                drop(amount);\n            }\n            None => {}\n        }",
+    )
+}
+
+#[test]
 fn closure_parameter_rebinds_the_name() -> Result<(), String> {
     assert_not_credited(
         "closure parameter",

@@ -1253,7 +1253,7 @@ fn bound_identifiers_from_owner_calls(
                 head.ends_with("let") || head.ends_with("mut") || head.ends_with("ref");
             if !binds_here
                 && (closure_parameter_at(body, at, from)
-                    || match_arm_pattern_at(body, from)
+                    || (!occurrence_in_arm_body(body, at) && match_arm_pattern_at(body, from))
                     || destructuring_assignment_at(body, from))
             {
                 // A closure parameter, a match-arm binding and a destructuring
@@ -1448,6 +1448,48 @@ fn closure_parameter_at(text: &str, at: usize, from: usize) -> bool {
         || before.ends_with(['(', ',', '=', '{', ';', '['])
         || before.ends_with("move")
         || before.ends_with("async")
+}
+
+/// The occurrence at `at` sits in the body of an earlier match arm
+/// (`Some(_) => assert_eq!(name, 90), None => ..`), not in an arm head, so a
+/// later arm's `=>` says nothing about it (#18365). Scans backward level by
+/// level: an arrow reached with no `,` or `}` at its level in between is the
+/// arrow of the arm that holds the occurrence. A `,` or `}` first means an arm
+/// boundary sits between, so the occurrence is in a head. Anything unproven
+/// (no arrow found) is not a body, which keeps the caller's rebinding rule.
+fn occurrence_in_arm_body(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = at;
+    let mut boundary_at_level = false;
+    while index > 0 {
+        let byte = bytes[index - 1];
+        match byte {
+            b'>' if index >= 2 && bytes[index - 2] == b'=' => {
+                return !boundary_at_level;
+            }
+            b')' | b']' | b'}' => {
+                if byte == b'}' {
+                    boundary_at_level = true;
+                }
+                let mut depth = 1usize;
+                index -= 1;
+                while index > 0 && depth > 0 {
+                    match bytes[index - 1] {
+                        b')' | b']' | b'}' => depth += 1,
+                        b'(' | b'[' | b'{' => depth -= 1,
+                        _ => {}
+                    }
+                    index -= 1;
+                }
+                continue;
+            }
+            b'(' | b'[' | b'{' => boundary_at_level = false,
+            b',' => boundary_at_level = true,
+            _ => {}
+        }
+        index -= 1;
+    }
+    false
 }
 
 /// The occurrence ending at `from` sits in a match-arm pattern (`Some(name)
