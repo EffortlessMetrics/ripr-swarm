@@ -2476,15 +2476,12 @@ fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
         ))
     );
     let fallback = CausalDeltaSubject::checkout_head(root);
-    // Non-vacuous: the fallback must be a real head-only subject, so the
-    // equalities below cannot pass as `None == None`.
-    let expected_fallback = fallback
-        .clone()
-        .ok_or("the test checkout HEAD must resolve")?;
-    assert_eq!(
-        expected_fallback,
-        CausalDeltaSubject::new(expected_fallback.head_commit.clone(), None)
-    );
+    // Non-vacuous: the fallback is this checkout's real HEAD with no base
+    // claim, so the equalities below cannot pass as `None == None`.
+    let head = crate::git::run_git(root, &["rev-parse", "HEAD"])
+        .map(|out| out.trim().to_string())
+        .unwrap_or_default();
+    assert_eq!(fallback, Some(CausalDeltaSubject::new(head, None)));
     let no_subject = serde_json::json!({"subject": {"inputs": {}}}).to_string();
     assert_eq!(
         super::baseline_causal_subject(root, Ok(&no_subject)),
