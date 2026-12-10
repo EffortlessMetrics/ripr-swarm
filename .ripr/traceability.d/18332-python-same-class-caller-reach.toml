@@ -23,8 +23,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_caller_called_on_another_class_beside_a_class_mention_then_no_same_class_reach",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_caller_called_on_a_bound_or_inline_instance_then_related_controls",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_receiver_also_bound_to_something_else_then_no_same_class_reach",
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_annotated_tuple_or_augmented_assignment_over_helper_then_no_same_class_reach",
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_helper_only_read_or_compared_in_the_test_then_related_control",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_helper_named_without_an_assignment_then_related_control",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/tests.rs::plain_annotated_tuple_list_starred_and_augmented_targets_replace_the_method",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/tests.rs::reads_comparisons_and_other_attributes_do_not_replace_the_method",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",

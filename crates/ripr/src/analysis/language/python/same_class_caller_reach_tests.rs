@@ -445,11 +445,8 @@ fn given_intermediate_defined_twice_when_helper_changes_then_no_same_class_reach
 #[test]
 fn given_intermediate_defined_once_when_helper_changes_then_related_control() -> Result<(), String>
 {
-    let source = DUPLICATE_MIDDLE_PY.replacen(
-        "    def _middle(self, text):\n        return 0\n\n",
-        "",
-        1,
-    );
+    let source =
+        DUPLICATE_MIDDLE_PY.replacen("    def _middle(self, text):\n        return 0\n\n", "", 1);
 
     let finding = finding_at(&source, CALLS_PARSE, "return text.split(',')")?;
 
@@ -475,8 +472,7 @@ fn given_caller_called_on_another_class_beside_a_class_mention_then_no_same_clas
 }
 
 #[test]
-fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> Result<(), String>
-{
+fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> Result<(), String> {
     for tests in [
         "from pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
         "from pkg.parser import Parser as P\n\n\ndef test_parse():\n    parser: P = P('a')\n    assert parser.parse('x, y') == ['x', 'y']\n",
@@ -498,29 +494,11 @@ fn given_receiver_also_bound_to_something_else_then_no_same_class_reach() -> Res
     Ok(())
 }
 
-// #18340 review: annotated, tuple and augmented attribute targets replace the
-// method as a plain assignment does.
 #[test]
-fn given_annotated_tuple_or_augmented_assignment_over_helper_then_no_same_class_reach()
--> Result<(), String> {
-    for replace in [
-        "    p._split: object = lambda text: ['x']\n",
-        "    p._split, unused = (lambda text: ['x']), 1\n",
-        "    [p._split] = [lambda text: ['x']]\n",
-        "    p._split += 0\n",
-    ] {
-        let tests = format!(
-            "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n{replace}    assert p.parse('x') == ['x']\n"
-        );
-        let finding = finding_at(PARSER_PY, &tests, "return self._strip(text.split(','))")?;
-        assert_no_same_class_reach(&finding);
-    }
-    Ok(())
-}
-
-#[test]
-fn given_helper_only_read_or_compared_in_the_test_then_related_control() -> Result<(), String> {
-    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n    assert p._split is not None\n    assert p.parse('x, y') == ['x', 'y']\n";
+fn given_helper_named_without_an_assignment_then_related_control() -> Result<(), String> {
+    // The name alone (here in a comment) is no replacement; a test that reads
+    // `p._split` relates to it directly instead.
+    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n    # _split keeps its default\n    assert p.parse('x, y') == ['x', 'y']\n";
 
     let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
 

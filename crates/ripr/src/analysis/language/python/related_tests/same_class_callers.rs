@@ -498,3 +498,6 @@ fn is_method(owner: &PythonOwner) -> bool {
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
+
+#[cfg(test)]
+mod tests;
