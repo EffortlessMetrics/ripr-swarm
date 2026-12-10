@@ -237,6 +237,12 @@ workspace-relative path. Outside-root paths, parent-traversal remainders and
 unrooted relative paths retain the shared renderer's fallback spelling and
 encoding. This presentation rule also applies when no finding is selected;
 it does not re-coordinate base-side findings or change their currentness.
+A hidden finding that carries `base_line` (a finding on a removed line,
+RIPR-SPEC-0151) names that old-file line as `./path (old line N)`, the same
+wording as the `Removed code` rows, instead of `./path:N` with the head
+anchor, and it is never folded into a grouped multi-line row; rows for
+different old lines therefore stay separate (#17421). A finding without
+`base_line` keeps `./path:N`.
 
 When `ripr check` runs from a directory strictly below an absolute analysis
 root, the human location rows (the `File:` digest row, the arm-head note,
@@ -1072,6 +1078,18 @@ A repository therefore cannot clear the screen, retitle the window, overwrite a
 line with a bare carriage return, or reorder displayed text. The escape changes
 no classification, count or selection. Machine formats keep the raw value and
 escape it with their own encoders.
+
+Repository text can also carry a real newline, such as a multi-line string
+literal in a changed expression or an observed value. A line of such text that
+starts with `::` after its leading whitespace would read as a GitHub Actions
+workflow command in a CI log (a forged annotation, `::add-mask::`, or
+`::stop-commands::` that silences later annotations), and the runner trims
+leading whitespace before it matches, so indentation is no defense. The same
+final escape therefore spells the first `:` of every such line as `\u{3a}`
+(#17467). No line ripr writes itself starts with `::`, so only repository text
+changes, and it stays visible. The GitHub workflow annotation encoders apply the
+character escape alone to their data, so their own `::warning`/`::notice` lines
+are unchanged.
 
 The same escape covers the other terminal-bound text: the GitHub workflow
 annotation encoders (`--format github`), the command-failure line on stderr

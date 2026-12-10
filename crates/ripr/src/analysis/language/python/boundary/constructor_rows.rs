@@ -96,15 +96,15 @@ pub(super) fn constructor_call_rows(
     Some((rows, unread))
 }
 
+/// A constructor's parameters, and the `(parameter, "self.<name>")` aliases
+/// for the parameters its body stores unchanged.
+type ConstructorInputs = (Vec<PythonParameter>, Vec<(String, String)>);
+
 /// `__init__`'s parameters after `self`, and `self.p` aliases for each
 /// parameter the body's top level stores unchanged. None when the body
 /// rebinds a parameter or stores any other `self` attribute: the guard may
 /// then read a value the call did not pass (#18123 review).
-fn init_inputs(
-    owner: &PythonOwner,
-    owner_source: &str,
-    class: &str,
-) -> Option<(Vec<PythonParameter>, Vec<(String, String)>)> {
+fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<ConstructorInputs> {
     let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
     let (body, stored) = method_stores(owner, owner_source, class)?;
     if parameters
@@ -145,7 +145,7 @@ fn dataclass_inputs(
     owner_source: &str,
     lines: &[&str],
     class: &str,
-) -> Option<(Vec<PythonParameter>, Vec<(String, String)>)> {
+) -> Option<ConstructorInputs> {
     if owner.parameters.len() != 1 {
         return None;
     }
