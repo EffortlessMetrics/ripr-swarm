@@ -1,0 +1,9 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,5 +3,5 @@ pub fn from_usize(n: usize) -> Option<usize> {
+ }
+ 
+ pub fn increment(current: usize) -> usize {
+-    from_usize(current + 1).unwrap_or(current)
++    from_usize(current + 1).unwrap_or(current + 1)
+ }
