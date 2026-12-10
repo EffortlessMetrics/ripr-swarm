@@ -286,7 +286,7 @@ pub(super) fn test_loop_values(
         return None;
     }
     let looped = find_for(&function.body, name)?;
-    let (target_start, position) = loop_target(&looped.target, name)?;
+    let (target_start, position, tuple_len) = loop_target(&looped.target, name)?;
     let body_start = usize::from(looped.body.first()?.range().start());
     let body_end = usize::from(looped.body.last()?.range().end());
     if !(body_start..body_end).contains(&call_start) {
@@ -307,7 +307,7 @@ pub(super) fn test_loop_values(
     {
         return None;
     }
-    let values = loop_sequence(test, &looped.iter, position)?;
+    let values = loop_sequence(test, &looped.iter, position, tuple_len)?;
     (!values.is_empty() && values.len() <= LOOP_VALUE_LIMIT).then_some(values)
 }
 
@@ -325,29 +325,45 @@ fn find_for<'a>(body: &'a [Stmt], name: &str) -> Option<&'a ast::StmtFor> {
     })
 }
 
-/// Where in a loop target `name` is stored: the byte offset of its store and
-/// its position (0 for a bare target, the tuple index otherwise).
-fn loop_target(target: &Expr, name: &str) -> Option<(usize, usize)> {
+/// Where in a loop target `name` is stored: the byte offset of its store, its
+/// position (0 for a bare target, the tuple index otherwise) and the tuple's
+/// length (`None` for a bare target).
+fn loop_target(target: &Expr, name: &str) -> Option<(usize, usize, Option<usize>)> {
     match target {
         Expr::Name(bound) if bound.id.as_str() == name => {
-            Some((usize::from(bound.range.start()), 0))
+            Some((usize::from(bound.range.start()), 0, None))
         }
         Expr::Tuple(tuple) => tuple.elts.iter().enumerate().find_map(|(index, element)| {
             let Expr::Name(bound) = element else {
                 return None;
             };
-            (bound.id.as_str() == name).then_some((usize::from(bound.range.start()), index))
+            (bound.id.as_str() == name).then_some((
+                usize::from(bound.range.start()),
+                index,
+                Some(tuple.elts.len()),
+            ))
         }),
         _ => None,
     }
 }
 
 /// The values the target at `position` takes over `iter`.
-fn loop_sequence(test: &PythonTest, iter: &Expr, position: usize) -> Option<Vec<String>> {
+fn loop_sequence(
+    test: &PythonTest,
+    iter: &Expr,
+    position: usize,
+    tuple_len: Option<usize>,
+) -> Option<Vec<String>> {
     if let Expr::Call(call) = iter
         && matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == "enumerate")
     {
-        if !call.keywords.is_empty() || !(1..=2).contains(&call.args.len()) || position > 1 {
+        // Only `for i, item in enumerate(..)` splits the pair; a bare target
+        // takes the whole `(index, item)` tuple.
+        if tuple_len != Some(2)
+            || !call.keywords.is_empty()
+            || !(1..=2).contains(&call.args.len())
+            || position > 1
+        {
             return None;
         }
         let start = match call.args.get(1) {
@@ -363,8 +379,8 @@ fn loop_sequence(test: &PythonTest, iter: &Expr, position: usize) -> Option<Vec<
             Some(items)
         };
     }
-    // A bare target reads the element itself; a tuple position cannot.
-    if position != 0 {
+    // A bare target reads the element itself; a tuple target unpacks it.
+    if tuple_len.is_some() || position != 0 {
         return None;
     }
     plain_sequence(test, iter)

@@ -144,3 +144,19 @@ fn a_loop_name_that_is_rebound_or_unreadable_stays_unread() {
         "def test_each():\n    for i in range(3):\n        pass\n    assert nth('abc', i) == 'a'\n";
     assert_eq!(loop_values(outside, "i", "nth('abc', i)"), None);
 }
+
+#[test]
+fn a_loop_target_whose_shape_does_not_split_the_element_stays_unread() {
+    // A tuple target unpacks each element, so position 0 is not the element.
+    let unpacked =
+        "def test_each():\n    for a, b in ['xy', 'zw']:\n        assert nth('abc', a) == b\n";
+    assert_eq!(loop_values(unpacked, "a", "nth('abc', a)"), None);
+    let string = "def test_each():\n    for a, b in 'ab':\n        assert nth('abc', a) == b\n";
+    assert_eq!(loop_values(string, "a", "nth('abc', a)"), None);
+    // A bare target over enumerate takes the whole `(index, item)` pair.
+    let pair = "def test_each():\n    for pair in enumerate('abc'):\n        assert nth('abc', pair) == 'a'\n";
+    assert_eq!(loop_values(pair, "pair", "nth('abc', pair)"), None);
+    // Three names cannot unpack an enumerate pair.
+    let triple = "def test_each():\n    for i, ch, x in enumerate('abc'):\n        assert nth('abc', i) == ch\n";
+    assert_eq!(loop_values(triple, "i", "nth('abc', i)"), None);
+}
