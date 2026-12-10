@@ -1304,14 +1304,9 @@ fn named_default_roots(
         .collect()
 }
 
-/// Whether a candidate target root exists in the committed-source view the
-/// walk reads: `None` when it cannot be read.
+/// Whether a candidate target root exists at `HEAD` for name-only layout walks.
 fn root_present(workspace_root: &Path, file: &Path) -> Option<bool> {
-    match read_source(workspace_root, file) {
-        SourceRead::Text(_) => Some(true),
-        SourceRead::Absent => Some(false),
-        SourceRead::Unreadable => None,
-    }
+    crate::analysis::committed_source::head_regular_file_present(workspace_root, file)
 }
 
 /// Cargo's autodiscovery shapes under one directory: `<dir>/<name>.rs` and
