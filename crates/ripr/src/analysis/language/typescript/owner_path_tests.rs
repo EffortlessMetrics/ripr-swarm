@@ -511,15 +511,16 @@ fn owner_path_enclosing_scope_shadow_is_a_local_shadow() -> Result<(), String> {
     })
 }
 
-/// Discriminating control: the same `describe` with the local under another
-/// name keeps the direct owner call.
+/// Discriminating control: a heuristic-linked test (the owner name is not
+/// imported, so no trusted relation returns early) whose enclosing
+/// `describe` declares only another name stays unanchored and readable.
 #[test]
 fn owner_path_enclosing_scope_other_name_is_not_a_shadow() -> Result<(), String> {
     check(&Case {
         name: "enclosing describe-scope other name",
-        test_source: "import { applyDiscount } from '../src/pricing';\ndescribe('pricing', () => {\n  const fake = (x: number) => 42;\n  it('discounts', () => {\n    expect(applyDiscount(100)).toBe(90);\n  });\n});\n",
-        relation: TypeScriptRelationKind::DirectOwnerCall,
-        disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
+        test_source: "describe('pricing', () => {\n  const fake = (x: number) => 42;\n  it('discounts', () => {\n    expect(applyDiscount(100)).toBe(90);\n  });\n});\n",
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::OwnerNameCallUnanchored,
         observes: true,
         ..DIRECT
     })
