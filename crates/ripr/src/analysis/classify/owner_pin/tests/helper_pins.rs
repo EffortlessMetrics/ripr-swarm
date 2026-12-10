@@ -1231,7 +1231,7 @@ fn a_gated_predicate_assert_eq_value_guard_is_an_analyzer_limit() -> Result<(), 
     assert!(
         matches!(
             &refusal,
-            Some(AssertionRefusal::ValueGuard { condition, subject })
+            Some(AssertionRefusal::ValueGuard { condition, subject, .. })
                 if condition == "gate(10) == 11" && subject == "gate(10)"
         ),
         "the gated-mod retry must preserve the expected-value guard, not report a false gap (refusal={refusal:?})"

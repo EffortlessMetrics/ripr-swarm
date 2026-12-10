@@ -21274,6 +21274,8 @@ id = "RIPR-SPEC-0240"
 name = "Unknown, not a gap"
 spec = "docs/specs/RIPR-SPEC-0240-unknown-not-a-gap.md"
 tests = [
+  "crates/ripr-contract/src/domain/guard_refusal/tests.rs::value_guard_firing_at_the_expected_value_is_recognized",
+  "crates/ripr/tests/value_guard_limit.rs::equal_expected_guard_note_says_it_returns_only_at_the_expected_value",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_same_named_associated_function_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_receiver_call_of_the_same_name_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_real_conditional_owner_call_still_outranks_the_limit_refusal",
