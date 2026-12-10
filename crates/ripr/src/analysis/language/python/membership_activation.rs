@@ -44,9 +44,12 @@
 //!
 //! A subject that is a local bound once, before the comparison, to a read of
 //! the process environment (`os.environ.get(...)`, `os.getenv(...)`,
-//! `os.environ[...]`) is set by tests through `monkeypatch.setenv` or
-//! `mock.patch.dict(os.environ, ...)`, which this rule does not read as
-//! inputs: it withholds credit and names the first altered member (#17643).
+//! `os.environ[...]`, optionally followed by a method chain, and nothing
+//! else on the right-hand side) takes its value from the environment. This
+//! rule does not read environment settings in tests as inputs, so it
+//! withholds credit and names the first altered member, whatever the tests
+//! do (#17643). A right-hand side that can select another value (a
+//! conditional, `or`, an operator) does not engage the rule.
 //!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
@@ -411,7 +414,7 @@ fn forced_gap(site: &Site, first: Option<&Member>, why: &str) -> PythonBoundaryE
 }
 
 /// Whether `subject` is a local the owner binds exactly once, before the
-/// comparison on line index `compare_index` and outside a loop, to a read of
+/// comparison on line index `compare_index`, to a read of
 /// the process environment: `os.environ.get(...)`, `os.getenv(...)` or
 /// `os.environ[...]`, optionally followed by a method chain.
 fn environment_subject(
@@ -442,7 +445,11 @@ fn environment_subject(
 }
 
 /// Whether `rest` (starting at the binding's `=`) assigns a read of the
-/// process environment.
+/// process environment and nothing else. The whole right-hand side must be
+/// the read, optionally followed by a method chain: a conditional, a boolean
+/// or arithmetic operator, or a tuple can select a value tests pass
+/// directly (`os.getenv("X") if from_env else supplied`), so the rule
+/// abstains on those.
 fn environment_read(rest: &str) -> bool {
     let Some(value) = rest.strip_prefix('=') else {
         return false;
@@ -452,6 +459,47 @@ fn environment_read(rest: &str) -> bool {
         && ["os.environ.get(", "os.getenv(", "os.environ["]
             .iter()
             .any(|read| value.starts_with(read))
+        && single_expression_chain(value)
+}
+
+/// Whether `value` is one call/subscript chain (`a.b(...)[...].c()`) with
+/// nothing after it but an optional comment. Bracket contents and string
+/// literals are skipped; outside them only name characters and `.` may
+/// appear. A chain still open at the end of the line (a call continued on
+/// the next line) is not read.
+fn single_expression_chain(value: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in value.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => match depth.checked_sub(1) {
+                Some(outer) => depth = outer,
+                None => return false,
+            },
+            _ if depth > 0 => {}
+            c if c.is_alphanumeric() || c == '_' || c == '.' => {}
+            c if c.is_whitespace() => {
+                let tail = value[at..].trim_start();
+                return tail.is_empty() || tail.starts_with('#');
+            }
+            '#' => return true,
+            _ => return false,
+        }
+    }
+    depth == 0 && quote.is_none()
 }
 
 /// A gap that withholds `exposed` for a subject read from the environment,

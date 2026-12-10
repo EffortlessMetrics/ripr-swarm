@@ -526,10 +526,13 @@ fn an_environment_read_subject_withholds_credit() -> Result<(), String> {
         discriminators(&finding),
         vec!["value.casefold() == \"y\"".to_string()]
     );
-    // `os.getenv` and a subscript read engage the same way.
+    // `os.getenv`, a subscript read, a method chain on the read and a
+    // trailing comment engage the same way.
     for read in [
         "os.getenv(\"PKG_DISABLED\", \"\")",
         "os.environ[\"PKG_DISABLED\"]",
+        "os.getenv(\"PKG_DISABLED\", \"\").strip()",
+        "os.environ.get(\"PKG_DISABLED\", \"\")  # one flag",
     ] {
         let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", read);
         assert_eq!(
@@ -570,6 +573,25 @@ fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String
         "{:?}",
         discriminators(&finding)
     );
+    // A right-hand side that can select a value other than the environment
+    // read (#17682 review): a test passing `supplied` directly checks the
+    // edit, so the rule must not engage and claim no input reaches it.
+    for selecting in [
+        "os.getenv(\"PKG_DISABLED\") if from_env else supplied",
+        "os.getenv(\"PKG_DISABLED\") or supplied",
+        "os.environ.get(\"PKG_DISABLED\", \"\") + supplied",
+        "os.getenv(\"A\"), os.getenv(\"B\")",
+    ] {
+        let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", selecting);
+        let finding = finding_at(&owner, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.starts_with("value.casefold()")),
+            "{selecting}: {:?}",
+            discriminators(&finding)
+        );
+    }
     // An environment read bound twice is not one environment value.
     let rebound = ENV_OWNER.replace(
         "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n",
