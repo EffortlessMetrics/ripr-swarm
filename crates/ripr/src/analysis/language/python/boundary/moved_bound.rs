@@ -71,8 +71,8 @@ impl MovedBound {
             return None;
         }
         let (new_value, old_value) = (number(new_text)?, number(old_text)?);
-        // Ordered either way, so `0` against `-0.0` is not a move.
-        (new_value < old_value || new_value > old_value).then(|| Self {
+        // A nonzero distance, so `0` against `-0.0` is not a move.
+        ((new_value - old_value).abs() > 0.0).then(|| Self {
             variable: variable.to_string(),
             old_operator,
             new_operator,
