@@ -15,8 +15,11 @@
 //! the owner's module, and from the mocked module) are read completely
 //! without reaching the other. An unreadable or bare mock specifier, a module
 //! without source, a specifier the adapter cannot resolve that could be an
-//! alias, a mock matching an owner import (RIPR-SPEC-0243 rule 8), and a walk
-//! past [`MAX_CLOSURE_MODULES`] all keep the mock.
+//! alias, an unresolved bare specifier on either closure whose last segment
+//! names the module sought (`@app/store` for `src/store`: a bundler or
+//! test-runner alias tsconfig does not carry), a mock matching an owner import
+//! (RIPR-SPEC-0243 rule 8), and a walk past [`MAX_CLOSURE_MODULES`] all keep
+//! the mock.
 //!
 //! Import edges are read from the source text, not the parsed import list:
 //! every single-line string literal starting with `.` or `/`, plus every one
@@ -24,8 +27,9 @@
 //! is a superset of the static, side-effect, re-export and dynamic imports
 //! (comments included), and an extra edge only keeps more mocks. A module
 //! that loads another through a computed specifier (`require(`./h/${kind}`)`,
-//! `import(name)`) has edges the text cannot name, so a walk that reads one
-//! answers unknown and the mock is kept.
+//! `import(name)`), a glob (`import.meta.glob`) or a directory context
+//! (`require.context`) has edges the text cannot name, so a walk that reads
+//! one answers unknown and the mock is kept.
 
 use super::paths::{is_relative_specifier, normalized_path};
 use super::related_tests::{normalized_module_path, normalized_relative_import_module};
@@ -175,6 +179,10 @@ impl<'a> ModuleGraph<'a> {
     }
 
     fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
+        if specifier.contains('*') {
+            // A glob (`import.meta.glob("./h/*.ts")`) names many modules.
+            return Edge::Opaque(specifier.to_string());
+        }
         let relative = is_relative_specifier(specifier);
         match normalized_relative_import_module(
             importer,
@@ -197,9 +205,10 @@ impl<'a> ModuleGraph<'a> {
                     Edge::Opaque(specifier.to_string())
                 }
             }
-            None if relative => Edge::Opaque(specifier.to_string()),
             None if specifier.starts_with("node:") => Edge::Outside,
-            None if self.inputs.aliases_modeled && !alias_like(specifier) => Edge::Outside,
+            // A bare specifier tsconfig does not resolve may still be a
+            // bundler or test-runner alias (`@app/store`, `src/store`), so
+            // its text is kept for the tail match in [`ModuleGraph::reaches`].
             None => Edge::Opaque(specifier.to_string()),
         }
     }
@@ -234,6 +243,7 @@ impl<'a> ModuleGraph<'a> {
                     Edge::Outside => {}
                     Edge::Opaque(text) => {
                         if is_relative_specifier(&text)
+                            || text.contains('*')
                             || alias_like(&text)
                             || !self.inputs.aliases_modeled
                             || unresolved_specifier_tail_matches(&text, target)
@@ -253,6 +263,10 @@ impl<'a> ModuleGraph<'a> {
 /// loads cannot be read from the text. Over-matching (a comment, a local
 /// function named `require`) only keeps more mocks.
 fn has_computed_module_load(source: &str) -> bool {
+    // Bundler loaders that take a directory or glob, not one module.
+    if source.contains("import.meta.glob") || source.contains("require.context") {
+        return true;
+    }
     ["require", "require.resolve", "import"]
         .iter()
         .any(|keyword| {

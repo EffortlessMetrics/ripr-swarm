@@ -7,8 +7,12 @@ tests = [
   "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_of_a_transitive_dependency_keeps_the_limit",
   "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_of_a_module_that_imports_the_owner_keeps_the_limit",
   "crates/ripr/tests/typescript_offpath_mocks.rs::a_package_or_unresolved_alias_mock_keeps_the_limit",
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_a_computed_load_on_the_owner_path_may_reach_keeps_the_limit",
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_of_a_module_the_owner_imports_through_a_bundler_alias_keeps_the_limit",
+  "crates/ripr/tests/typescript_offpath_mocks.rs::a_mock_a_glob_load_on_the_owner_path_may_reach_keeps_the_limit",
   "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::import_specifiers_reads_every_import_form",
   "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::import_specifiers_survives_a_quote_in_a_comment",
+  "crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs::computed_module_loads_are_detected",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/offpath_mocks.rs::retain_owner_path_mocks",

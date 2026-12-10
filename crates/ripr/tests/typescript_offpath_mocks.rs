@@ -272,3 +272,48 @@ fn a_mock_a_computed_load_on_the_owner_path_may_reach_keeps_the_limit() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn a_mock_of_a_module_the_owner_imports_through_a_bundler_alias_keeps_the_limit()
+-> Result<(), String> {
+    // `kinds.ts` imports the store through `@app/store`, a Vite or Jest alias
+    // that tsconfig does not carry. The specifier's last segment names the
+    // mocked module, so the walk cannot rule the store off the owner's path.
+    const KINDS_ALIASED: &str = "import { trimmed } from \"./labels\";\nimport { loadKinds } from \"@app/store\";\nexport function normalize(kind: string): string {\n  return loadKinds().includes(kind) ? trimmed(kind).toLowerCase() : kind;\n}\n";
+    let finding = owner_finding_with(
+        "bundler-alias",
+        Some("./store"),
+        &[("src/kinds.ts", KINDS_ALIASED)],
+    )?;
+    if finding.static_limit.as_deref() != Some("mocked_module")
+        || finding.actionability != "mocked_module"
+    {
+        return Err(format!(
+            "a mock of a module the owner path imports through an unmodelled alias must keep the mocked_module limit, got {finding:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mock_a_glob_load_on_the_owner_path_may_reach_keeps_the_limit() -> Result<(), String> {
+    // `labels.ts`, on the owner's path, loads every handler through a glob.
+    const LABELS_GLOB: &str = "const handlers = import.meta.glob(\"./handlers/*.ts\", { eager: true });\nexport function trimmed(text: string): string {\n  return Object.keys(handlers).length > 0 ? text.trim() : text;\n}\n";
+    const HANDLER: &str = "export const label = \"remote\";\n";
+    let finding = owner_finding_with(
+        "glob",
+        Some("./handlers/remote"),
+        &[
+            ("src/labels.ts", LABELS_GLOB),
+            ("src/handlers/remote.ts", HANDLER),
+        ],
+    )?;
+    if finding.static_limit.as_deref() != Some("mocked_module")
+        || finding.actionability != "mocked_module"
+    {
+        return Err(format!(
+            "a mock a glob load on the owner path may reach must keep the mocked_module limit, got {finding:?}"
+        ));
+    }
+    Ok(())
+}

@@ -36,6 +36,8 @@ fn computed_module_loads_are_detected() {
         "const m = await import(path);\n",
         "const m = await import (`./m/${x}.js`);\n",
         "const p = require.resolve(dir);\n",
+        "const pages = import.meta.glob(\"./pages/*.ts\");\n",
+        "const ctx = require.context(\"./handlers\", false, /\\.ts$/);\n",
     ] {
         assert!(has_computed_module_load(source), "{source}");
     }

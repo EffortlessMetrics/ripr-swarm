@@ -2014,8 +2014,11 @@ so static, side-effect, re-export and dynamic imports all count. The drop is
 fail-closed: an unreadable or bare specifier, a mock rule 8's matcher would
 pair with an owner import, a module without source, an unresolved relative
 or alias-like (`@/`, `~`, `#`, `$`, `/`) specifier, any unresolved bare
-specifier when tsconfig `paths` are not modelled, one whose last segment
-names the module sought, and a walk past 512 modules all keep the mock.
+specifier when tsconfig `paths` are not modelled, any unresolved bare
+specifier whose last segment names the module sought (a bundler or
+test-runner alias such as `@app/store` that tsconfig does not carry), a
+computed, glob (`import.meta.glob`) or `require.context` load, and a walk
+past 512 modules all keep the mock.
 
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
