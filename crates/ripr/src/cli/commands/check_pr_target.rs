@@ -50,7 +50,7 @@ pub(super) fn default_base_mismatch_note(
     let fetch = if target_fetched {
         String::new()
     } else {
-        format!("`git fetch origin {target}`, then ")
+        format!("`{}`, then ", target_fetch_command(target))
     };
     Some(format!(
         "ripr: this pull request merges into `{target}` (GITHUB_BASE_REF), but the default \
@@ -65,8 +65,17 @@ pub(super) fn default_base_mismatch_note(
 pub(super) fn unresolved_default_base_hint(target: &str) -> String {
     format!(
         " This pull request merges into `{target}` (GITHUB_BASE_REF): fetch it with \
-         `git fetch origin {target}` and pass `--base origin/{target}`."
+         `{}` and pass `--base origin/{target}`.",
+        target_fetch_command(target)
     )
+}
+
+/// The fetch that makes `origin/<target>` resolve. It names the destination
+/// ref explicitly: a plain `git fetch origin <target>` only writes
+/// `FETCH_HEAD` when the remote's fetch refspec does not cover the branch, as
+/// in a `--single-branch` or shallow CI checkout.
+fn target_fetch_command(target: &str) -> String {
+    format!("git fetch origin +refs/heads/{target}:refs/remotes/origin/{target}")
 }
 
 #[cfg(test)]

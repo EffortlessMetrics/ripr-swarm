@@ -2,6 +2,7 @@
 //! its default base but names the branch the pull request merges into when
 //! the default is a different branch, and an unresolved default base names
 //! the fetch for that branch.
+use super::common::fixture_git::fixture_git_output;
 use super::{DeclaredHunkScratch, run_command_with_env, run_git, unique_temp_workspace};
 use std::fs;
 use std::path::Path;
@@ -109,7 +110,7 @@ fn pull_request_job_names_its_target_when_the_default_base_differs() -> TestResu
         stderr.contains("`ripr check --base origin/develop`"),
         "{stderr}"
     );
-    assert!(!stderr.contains("git fetch origin develop"), "{stderr}");
+    assert!(!stderr.contains("git fetch"), "{stderr}");
     // The default base itself is unchanged: the run still compared against
     // `origin/main`, so develop's own commit is in the diff.
     assert!(stdout.contains("base origin/main"), "{stdout}");
@@ -161,7 +162,7 @@ fn pull_request_job_without_a_default_base_names_the_target_branch() -> TestResu
     );
     assert!(
         stderr.contains(
-            "This pull request merges into `develop` (GITHUB_BASE_REF): fetch it with `git fetch origin develop` and pass `--base origin/develop`."
+            "This pull request merges into `develop` (GITHUB_BASE_REF): fetch it with `git fetch origin +refs/heads/develop:refs/remotes/origin/develop` and pass `--base origin/develop`."
         ),
         "{stderr}"
     );
@@ -174,6 +175,72 @@ fn pull_request_job_without_a_default_base_names_the_target_branch() -> TestResu
         stderr.contains("could not resolve a default base"),
         "{stderr}"
     );
+    assert!(!stderr.contains("GITHUB_BASE_REF"), "{stderr}");
+    Ok(())
+}
+
+/// #17834 review: in a `--single-branch` checkout a plain
+/// `git fetch origin develop` writes only `FETCH_HEAD`, so `origin/develop`
+/// still does not resolve. The fetch the note names must make the suggested
+/// `--base origin/develop` work.
+#[test]
+fn single_branch_checkout_note_names_a_fetch_that_makes_the_base_resolve() -> TestResult {
+    let root = unique_temp_workspace("pr-target-single-branch");
+    fs::create_dir_all(&root)?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    pull_request_into_develop(&root)?;
+    let upstream = root.join("upstream");
+    let upstream_text = upstream.to_str().ok_or("upstream path must be UTF-8")?;
+    run_git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--single-branch",
+            "-b",
+            "main",
+            upstream_text,
+            "narrow",
+        ],
+    )?;
+    let work = root.join("narrow");
+    run_git(&work, &["checkout", "-q", "-b", "feature"])?;
+    fs::write(
+        work.join("src/lib.rs"),
+        "pub fn price(n: u32) -> u32 {\n    n + 2\n}\n\n#[test]\nfn price_adds_one() {\n    assert_eq!(price(1), 2);\n}\n",
+    )?;
+    commit(&work, "change price")?;
+
+    // The reported reproduction: the plain fetch succeeds but leaves
+    // `origin/develop` unresolved.
+    run_git(&work, &["fetch", "-q", "origin", "develop"])?;
+    assert!(
+        fixture_git_output(&work, &["rev-parse", "--verify", "-q", "origin/develop"]).is_err(),
+        "a single-branch clone must not map develop to origin/develop"
+    );
+
+    let in_job = check(
+        &work,
+        &[],
+        &[("GITHUB_ACTIONS", "true"), ("GITHUB_BASE_REF", "develop")],
+    )?;
+    let stderr = String::from_utf8_lossy(&in_job.stderr);
+    assert_eq!(in_job.status.code(), Some(0), "{stderr}");
+    let fetch = stderr
+        .split('`')
+        .find(|span| span.starts_with("git fetch origin "))
+        .ok_or_else(|| format!("note names no fetch: {stderr}"))?;
+    let fetch_args: Vec<&str> = fetch.split_whitespace().skip(1).collect();
+    run_git(&work, &fetch_args)?;
+    fixture_git_output(&work, &["rev-parse", "--verify", "-q", "origin/develop"])?;
+
+    let with_base = check(
+        &work,
+        &["--base", "origin/develop"],
+        &[("GITHUB_ACTIONS", "true"), ("GITHUB_BASE_REF", "develop")],
+    )?;
+    let stderr = String::from_utf8_lossy(&with_base.stderr);
+    assert_eq!(with_base.status.code(), Some(0), "{stderr}");
     assert!(!stderr.contains("GITHUB_BASE_REF"), "{stderr}");
     Ok(())
 }

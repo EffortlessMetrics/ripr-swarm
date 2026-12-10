@@ -94,7 +94,7 @@ fn mismatch_note_names_the_target_base_only_when_the_default_differs() {
     let unfetched = default_base_mismatch_note("develop", "origin/main", false).unwrap_or_default();
     assert!(
         unfetched
-            .contains("Run `git fetch origin develop`, then `ripr check --base origin/develop`"),
+            .contains("Run `git fetch origin +refs/heads/develop:refs/remotes/origin/develop`, then `ripr check --base origin/develop`"),
         "{unfetched}"
     );
 }
@@ -103,6 +103,9 @@ fn mismatch_note_names_the_target_base_only_when_the_default_differs() {
 fn unresolved_hint_names_the_fetch_and_base_for_the_target() {
     let hint = unresolved_default_base_hint("release/1.2");
     assert!(hint.starts_with(' '), "{hint}");
-    assert!(hint.contains("`git fetch origin release/1.2`"), "{hint}");
+    assert!(
+        hint.contains("`git fetch origin +refs/heads/release/1.2:refs/remotes/origin/release/1.2`"),
+        "{hint}"
+    );
     assert!(hint.contains("`--base origin/release/1.2`"), "{hint}");
 }
