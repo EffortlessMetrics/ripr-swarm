@@ -41,6 +41,41 @@ pub fn receipt_lifecycle_state(raw: Option<&str>) -> String {
         .unwrap_or_else(|| RECEIPT_MISSING.to_string())
 }
 
+pub(super) fn recognized_receipt_movement_lifecycle(movement: &str) -> Option<&'static str> {
+    match movement.trim().to_ascii_lowercase().as_str() {
+        "improved" | "receipt_improved" | "movement_improved" | RECEIPT_MOVEMENT_IMPROVED => {
+            Some(RECEIPT_MOVEMENT_IMPROVED)
+        }
+        "unchanged" | "receipt_unchanged" | "movement_unchanged" | RECEIPT_MOVEMENT_UNCHANGED => {
+            Some(RECEIPT_MOVEMENT_UNCHANGED)
+        }
+        "missing" | "missing_receipt" | RECEIPT_MISSING => Some(RECEIPT_MISSING),
+        "stale" | "stale_receipt" | RECEIPT_STALE => Some(RECEIPT_STALE),
+        "gap_mismatch" | "mismatch" | RECEIPT_GAP_MISMATCH => Some(RECEIPT_GAP_MISMATCH),
+        // "changed" is a generic movement direction from actionable-gap receipts
+        // (summary.next_action.kind). It confirms the receipt exists and the
+        // evidence was reviewed — map to RECEIPT_FOUND, not the unrecognized
+        // default. Without this, the fail-closed default (#2404) would
+        // downgrade a receipt that explicitly reports a movement to MISSING.
+        "changed" | "present" | "found" => Some(RECEIPT_FOUND),
+        "not_attempted"
+        | "not_applicable"
+        | "not_available"
+        | "n/a"
+        | "none"
+        | RECEIPT_NOT_APPLICABLE => Some(RECEIPT_NOT_APPLICABLE),
+        _ => None,
+    }
+}
+
+pub(super) fn receipt_movement_is_recognized(movement: &str) -> bool {
+    recognized_receipt_movement_lifecycle(movement).is_some()
+        || matches!(
+            movement.trim().to_ascii_lowercase().as_str(),
+            "closed" | "resolved" | "receipt_movement_resolved" | "worsened" | "unknown"
+        )
+}
+
 pub fn receipt_lifecycle_state_from_movement(movement: Option<&str>) -> String {
     let Some(movement) = movement
         .map(str::trim)
@@ -52,32 +87,9 @@ pub fn receipt_lifecycle_state_from_movement(movement: Option<&str>) -> String {
         // receipt-lifecycle state.
         return RECEIPT_MISSING.to_string();
     };
-    match movement.to_ascii_lowercase().as_str() {
-        "improved" | "receipt_improved" | "movement_improved" | RECEIPT_MOVEMENT_IMPROVED => {
-            RECEIPT_MOVEMENT_IMPROVED.to_string()
-        }
-        "unchanged" | "receipt_unchanged" | "movement_unchanged" | RECEIPT_MOVEMENT_UNCHANGED => {
-            RECEIPT_MOVEMENT_UNCHANGED.to_string()
-        }
-        "missing" | "missing_receipt" | RECEIPT_MISSING => RECEIPT_MISSING.to_string(),
-        "stale" | "stale_receipt" | RECEIPT_STALE => RECEIPT_STALE.to_string(),
-        "gap_mismatch" | "mismatch" | RECEIPT_GAP_MISMATCH => RECEIPT_GAP_MISMATCH.to_string(),
-        // "changed" is a generic movement direction from actionable-gap receipts
-        // (summary.next_action.kind). It confirms the receipt exists and the
-        // evidence was reviewed — map to RECEIPT_FOUND, not the unrecognized
-        // default. Without this, the fail-closed default (#2404) would
-        // downgrade a receipt that explicitly reports a movement to MISSING.
-        "changed" | "present" | "found" => RECEIPT_FOUND.to_string(),
-        "not_attempted"
-        | "not_applicable"
-        | "not_available"
-        | "n/a"
-        | "none"
-        | RECEIPT_NOT_APPLICABLE => RECEIPT_NOT_APPLICABLE.to_string(),
-        // Fail-closed (#2404): an unrecognized movement token (typo, schema
-        // drift, future value) does not confirm a receipt exists.
-        _ => RECEIPT_MISSING.to_string(),
-    }
+    recognized_receipt_movement_lifecycle(movement)
+        .unwrap_or(RECEIPT_MISSING)
+        .to_string()
 }
 
 pub fn receipt_lifecycle_state_from_presence(

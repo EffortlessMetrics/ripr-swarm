@@ -293,9 +293,10 @@ which `<` does not open raw HTML and `@name` does not notify an account.
 whether movement is:
 
 - `improved`;
-- `unchanged_after_attempt`;
+- `unchanged` (saved records also accept `unchanged_after_attempt`);
 - `resolved`;
 - `worsened`;
+- `unknown` when the movement is undetermined;
 - `missing_receipt`;
 - `not_applicable`.
 
@@ -463,7 +464,7 @@ Receipt movement:
   path to the same `gap_id`.
 - If the missing discriminator is now observed, movement is `improved` or
   `resolved`.
-- If the same gap remains, movement is `unchanged_after_attempt` with the next
+- If the same gap remains, receipt movement is `unchanged` with the next
   repair route still visible.
 
 Missing artifacts:
