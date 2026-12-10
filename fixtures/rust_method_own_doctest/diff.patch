@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,6 +7,6 @@ impl Meters {
+     /// assert_eq!(m.doubled(), 4);
+     /// ```
+     pub fn doubled(&self) -> u32 {
+-        self.0 * 2
++        self.0 * 3
+     }
+ }

@@ -151,7 +151,17 @@ package (`[lib] name`, else the package name with `-` read as `_`):
 - `crate::`, `self::` and `super::` name the example's crate, never the
   library: a path or `use` rooted there refuses.
 - A method or associated call, and an owner with same-named rivals (whose
-  identity is settled in the holding file's scopes), refuse.
+  identity is settled in the holding file's scopes), refuse, with one
+  exception (#17427): an inherent method whose `impl` is a root item of its
+  package's `src/lib.rs` relates to an example in that file as
+  `direct_owner_call` when every captured call of its name is a receiver
+  call (`m.doubled()`), each receiver is a value of the impl's type by the
+  owner-pin receiver reader, the name has no other workspace function, and
+  the example binds the type name only by `use lib::Type;` or `use lib::*;`
+  through a library import name (no rename, no other `use` or glob that
+  could bind it, no item of that name in the example). This is reach only:
+  the example's assertion is not an owner pin under rule 2, so it cannot by
+  itself make the method `exposed`.
 
 The same binding is required to credit a direct call in the related-test set
 (#14935). A matching function name in an unresolved path supplies no reach
@@ -169,7 +179,12 @@ evidence, even when the example documents that function directly.
    unknown language or mode as a running test.
 3. **Free calls only.** Adopted: method, associated and rival-owner calls
    refuse. Typing a receiver or telling rivals apart reads file scopes
-   that are not the example's.
+   that are not the example's. #17427 relaxes this for reach only: an
+   inherent method's receiver call relates the example when the example's
+   own `use` binds the type to the library root and the receiver reader
+   types the receiver. Rejected: crediting the example's assertion as an
+   owner pin, which would still read the receiver's identity from scopes the
+   example does not have.
 
 ## Required Evidence
 
@@ -197,8 +212,9 @@ evidence, even when the example documents that function directly.
   binaries or moved library roots.
 - Examples with `fn main`, and fences rustdoc runs with a changed outcome
   (`should_panic`) or not at all (`no_run`, `ignore`).
-- Method, associated and trait calls from an example; owner identity among
-  same-named rivals.
+- Method, associated and trait calls from an example as owner pins; owner
+  identity among same-named rivals. An inherent method's receiver call
+  relates the example for reach only (rule 3, #17427).
 - A runtime claim: a registered example is static evidence that a test
   appears to discriminate, not a claim that it compiles or passes.
 - Resolving a cfg gate beyond the default-feature rule below: any
@@ -293,12 +309,19 @@ still register.
    `macro_rules! assert_eq`, or `std::assert_eq!`: not `exposed`.
 6. A method `Reader::read_u16` documented with
    `reader.read_u16(..)`: not `exposed`, while the same comparison in a
-   unit test is.
+   unit test is. With `use wire::Reader; let reader = Reader;` the example
+   relates as `direct_owner_call` and reach reads `yes`, still not
+   `exposed`; with `let reader = wire::Reader;`, a rename, a missing import
+   or the example's own `Reader`, it does not relate (#17427).
 
 ## Test Mapping
 
 - `crates/ripr/src/analysis/facts/doctests/tests.rs`: rule 1 and the enclosing cfg gates (#12453).
 - `crates/ripr/tests/doctest_owner_pins.rs`: rules 2 and 3, examples 1 to 6.
+- `crates/ripr/src/analysis/classify/related_tests/doctest_method/tests.rs`
+  and `fixtures/rust_method_own_doctest`,
+  `fixtures/rust_method_doctest_local_type`: the inherent-method reach
+  exception of rule 3 (#17427).
 - `fixtures/rust-verdict-corpus`: `mined-doctest-only-read-u16`,
   `mined-doctest-ignored-read-u16-le`, `spec0279-doc-use-bare-call` and
   `strsim-sorensen-dice-equal`.
@@ -312,6 +335,8 @@ still register.
 - `crates/ripr/src/analysis/facts/doctests.rs`: `gate_is_provably_true`.
 - `crates/ripr/src/analysis/facts/doctests/enclosing.rs`: `enclosing_gate_refuses`.
 - `crates/ripr/src/analysis/facts/index.rs`: `RustIndex::doctest_source`.
+- `crates/ripr/src/analysis/classify/related_tests/doctest_method.rs`:
+  `doctest_calls_inherent_owner` (#17427).
 - `crates/ripr/src/analysis/classify/owner_pin.rs`:
   `OwnerPinSyntax::doctest_refusal`, `OwnerReturnPin::admits`,
   `FreeOwnerBinding::path_reaches_owner_uncached`,

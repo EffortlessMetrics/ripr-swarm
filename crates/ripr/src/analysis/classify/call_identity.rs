@@ -5051,11 +5051,11 @@ fn names_a_type(qualifier: &[String]) -> bool {
 
 /// One `use` leaf: its full path (the last segment is a name or `*`) and
 /// the name it is renamed to, if any, and whether its path is external.
-type UseLeaf = (Vec<String>, Option<String>, bool);
+pub(super) type UseLeaf = (Vec<String>, Option<String>, bool);
 
 /// Walk parsed groups, inheriting the path and external marker only into
 /// their own descendants. Sibling leaves cannot change each other's origin.
-fn expand_use_tree(
+pub(super) fn expand_use_tree(
     tree: &ra_ap_syntax::ast::UseTree,
     prefix: &[String],
     external: bool,

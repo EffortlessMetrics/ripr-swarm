@@ -33,6 +33,7 @@ use std::path::Path;
 
 mod dependent_test_hosts;
 mod dispatch_target;
+mod doctest_method;
 pub(in crate::analysis::classify) use dispatch_target::{
     declared_unrestricted_pub, path_may_be_alias,
 };
@@ -1523,8 +1524,16 @@ fn find_related_tests_with_candidates<'a>(
             });
         // A doctest compiles as a separate crate. Its file and the spelling
         // of a free call cannot establish that it calls the library owner.
+        // An inherent method needs a receiver of its own type, imported from
+        // the library (#17427); that admission is its whole call identity.
+        let doctest_calls_inherent_owner = calls_owner_by_name
+            && index.doctest_source(test).is_some()
+            && owner_fn.is_some_and(|owner| {
+                doctest_method::doctest_calls_inherent_owner(index, owner, test)
+            });
         if calls_owner_by_name
             && index.doctest_source(test).is_some()
+            && !doctest_calls_inherent_owner
             && owner_fn.is_none_or(|owner| {
                 owner.item.container != crate::analysis::facts::FunctionContainer::Free
                     || !super::call_identity::doctest_calls_free_owner(
@@ -1995,7 +2004,7 @@ fn find_related_tests_with_candidates<'a>(
         // Determine the single highest-priority reason for the match so the
         // emitted `RelatedTest` can carry `relation_reason` /
         // `relation_confidence` tags for consumer filtering.
-        let reason = if equality_asserts_owner {
+        let reason = if equality_asserts_owner || (calls_owner && doctest_calls_inherent_owner) {
             RelationReason::DirectOwnerCall
         } else if calls_owner {
             // A unique owner name, or a receiver resolved to this impl, is a

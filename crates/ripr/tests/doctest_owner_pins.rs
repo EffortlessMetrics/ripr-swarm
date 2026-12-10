@@ -305,6 +305,11 @@ fn a_rival_owner_of_the_same_name_leaves_a_doc_example_unpinned() -> Result<(), 
 /// `Reader::read_u16` documented by `example`, beside `tests`; its body is
 /// on line 11.
 fn method_library(example: &str, tests: &str) -> String {
+    bound_method_library("let reader = wire::Reader;", example, tests)
+}
+
+/// [`method_library`] whose example binds `reader` by the one line `binding`.
+fn bound_method_library(binding: &str, example: &str, tests: &str) -> String {
     format!(
         "pub struct Reader;
 
@@ -312,7 +317,7 @@ impl Reader {{
     /// Reads a big-endian `u16`.
     ///
     /// ```
-    /// let reader = wire::Reader;
+    /// {binding}
     /// {example}
     /// ```
     pub fn read_u16(&self, bytes: &[u8]) -> u16 {{
@@ -359,5 +364,55 @@ mod tests {{
     let finding = the_return_value(&method_library(METHOD_PIN, ""), METHOD_PATCH, 11)?;
     assert_ne!(finding.ripr.reach.state, StageState::Yes, "{finding:?}");
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// #17427: a method's doc example that imports the method's type from the
+/// library and calls the method on a value of it runs the method, so reach
+/// reads `yes` through `direct_owner_call`. The example's assertion is not
+/// confirmed as an owner pin, so it is not `exposed`.
+#[test]
+fn a_method_call_on_an_imported_receiver_in_a_doc_example_reaches_it() -> Result<(), String> {
+    const METHOD_PIN: &str = "assert_eq!(reader.read_u16(&[0x12, 0x34]), 0x1234);";
+    let reaches = |binding: &str, example: &str| -> Result<Finding, String> {
+        the_return_value(
+            &bound_method_library(binding, example, ""),
+            METHOD_PATCH,
+            11,
+        )
+    };
+    let finding = reaches("use wire::Reader; let reader = Reader;", METHOD_PIN)?;
+    assert_eq!(finding.ripr.reach.state, StageState::Yes, "{finding:?}");
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(RelationReason::DirectOwnerCall)),
+        "{finding:?}"
+    );
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    // A discarded result reaches the method and observes nothing.
+    let finding = reaches(
+        "use wire::Reader; let reader = Reader;",
+        "let _ = reader.read_u16(&[0x12, 0x34]);",
+    )?;
+    assert_eq!(finding.ripr.reach.state, StageState::Yes, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // The example's own `Reader`, a rename and a missing import bind the
+    // name to something other than the library's type: no relation.
+    for binding in [
+        "struct Reader; impl Reader { fn read_u16(&self, _: &[u8]) -> u16 { 0x1234 } } let reader = Reader;",
+        "use wire::Reader as R; let reader = R;",
+        "let reader = Reader;",
+    ] {
+        let finding = reaches(binding, METHOD_PIN)?;
+        assert_ne!(
+            finding.ripr.reach.state,
+            StageState::Yes,
+            "{binding}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{binding}: {finding:?}");
+    }
     Ok(())
 }
