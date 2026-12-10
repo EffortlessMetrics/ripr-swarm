@@ -4458,6 +4458,16 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
         artifact["head"]["revision"],
         git_stdout(root, &["rev-parse", "HEAD"])?
     );
+    // #18061: consumers apply the file only to the commits it records, so
+    // the repair command must record them or its output is ignored.
+    assert_eq!(
+        artifact["base"]["commit"],
+        git_stdout(root, &["rev-parse", "HEAD^"])?
+    );
+    assert_eq!(
+        artifact["head"]["commit"],
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
     assert_eq!(artifact["base"]["available"], true);
     assert_eq!(artifact["head"]["available"], true);
     assert!(
@@ -4468,7 +4478,12 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
     );
     let repaired = cli(&["pilot", "--out", "target/pilot"])?;
     assert_success(&repaired);
-    assert!(!String::from_utf8(repaired.stderr)?.contains("artifact omitted from projection"));
+    let repaired_stderr = String::from_utf8(repaired.stderr)?;
+    assert!(!repaired_stderr.contains("artifact omitted from projection"));
+    assert!(
+        !repaired_stderr.contains("canonical-delta.json ignored"),
+        "{repaired_stderr}"
+    );
     // Running from a nested workspace must compare its complete subtree just
     // like selecting it explicitly from the repository root.
     assert_success(&cli(&[

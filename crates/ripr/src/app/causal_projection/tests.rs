@@ -273,7 +273,13 @@ fn subject_resolution_reads_the_checkout() -> Result<(), String> {
             .as_nanos()
     ));
     fs::create_dir_all(&repo).map_err(|error| format!("create fixture: {error}"))?;
+    // The repo's cargo config points TMPDIR inside the source checkout, so
+    // discovery would climb into it. An invalid gitfile stops discovery
+    // here and keeps the non-checkout probe hermetic.
+    let gitfile = repo.join(".git");
+    fs::write(&gitfile, "not a gitfile").map_err(|error| format!("write gitfile: {error}"))?;
     let outside = CausalDeltaSubject::checkout_head(&repo);
+    fs::remove_file(&gitfile).map_err(|error| format!("remove gitfile: {error}"))?;
     let git = |args: &[&str]| -> Result<String, String> {
         crate::git::run_git(&repo, args).map_err(|error| error.to_string())
     };
@@ -296,9 +302,7 @@ fn subject_resolution_reads_the_checkout() -> Result<(), String> {
     let unresolved = CausalDeltaSubject::resolve(&repo, "refs/heads/ripr-no-such-branch", "HEAD");
     fs::remove_dir_all(&repo).map_err(|error| format!("remove fixture: {error}"))?;
 
-    if outside.is_some() && !std::env::temp_dir().join(".git").exists() {
-        // A temp dir inside some other checkout would resolve that HEAD;
-        // only assert when the temp dir is not itself in a repository.
+    if outside.is_some() {
         return Err(format!("a non-checkout must have no subject: {outside:?}"));
     }
     let head = head.ok_or("checkout HEAD must resolve")?;
