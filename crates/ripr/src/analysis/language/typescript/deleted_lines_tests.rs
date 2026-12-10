@@ -1291,6 +1291,34 @@ fn deleted_nested_header_inside_a_callback_is_not_stolen() -> Result<(), String>
     Ok(())
 }
 
+#[test]
+fn an_edited_standalone_regex_stays_on_its_candidate_owner() -> Result<(), String> {
+    let findings = analyze(
+        "standalone-regex",
+        &[
+            " export const email: RegExp =",
+            "-  /[a-z]{2,}$/;",
+            "+  /[a-z]{1,}$/;",
+        ],
+    )?;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let finding = &findings[0];
+    assert_eq!(
+        finding.source_currentness,
+        SourceCurrentness::CandidateCurrent
+    );
+    assert_eq!(finding.probe.location.line, 2);
+    assert_eq!(
+        finding.probe.owner.as_ref().map(|owner| owner.0.as_str()),
+        Some("typescript:src/cart.ts::email")
+    );
+    assert!(
+        finding.related_tests.is_empty(),
+        "the fixture's tests import other owners"
+    );
+    Ok(())
+}
+
 /// #7705 residual 2: a deleted regex literal whose pattern holds `(` must
 /// stay a live-owner behavior line. The `(` is not code, so a following
 /// removed method in the same run is its own header and does not join the
