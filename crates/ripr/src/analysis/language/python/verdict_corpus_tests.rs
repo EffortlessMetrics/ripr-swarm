@@ -1082,6 +1082,45 @@ fn almost_equal_requires_the_used_testcase_root_and_an_unrebound_instance() -> R
 }
 
 #[test]
+fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Result<(), String> {
+    // Rule 12 (#7567): setup hooks, helpers and plain class attributes leave
+    // the bound assertion unchanged; assertListEqual's stricter class filter
+    // does not apply to it.
+    let test = "    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n";
+    let module = |members: &str| {
+        format!("import unittest\n\nclass FeeTest(unittest.TestCase):\n{members}{test}")
+    };
+    for members in [
+        "    def setUp(self):\n        self.rate = 3\n",
+        "    maxDiff = None\n    def tearDown(self):\n        pass\n",
+        "    \"Fee checks.\"\n    @classmethod\n    def setUpClass(cls):\n        cls.shared = 1\n",
+        "    def _make(self):\n        return 1\n    async def helper(self):\n        return 2\n",
+    ] {
+        assert_eq!(
+            fee_class(&module(members))?,
+            ExposureClass::Exposed,
+            "{members}"
+        );
+    }
+    for members in [
+        "    def setUp(self):\n        self.assertAlmostEqual = lambda *values: None\n",
+        "    def setUp(self):\n        setattr(self, \"assertAlmostEqual\", print)\n",
+        "    assertAlmostEqual = print\n",
+        "    failureException = unittest.SkipTest\n",
+        "    def run(self, result=None):\n        return None\n",
+        "    def __getattribute__(self, name):\n        return object.__getattribute__(self, name)\n",
+        "    if True:\n        pass\n",
+    ] {
+        assert_ne!(
+            fee_class(&module(members))?,
+            ExposureClass::Exposed,
+            "{members}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_fluent_helper_chain_is_an_opaque_custom_helper() -> Result<(), String> {
     // Rule 3 (#6603): the helper body is not read, so the verdict abstains
     // rather than reporting a gap the helper may already close.

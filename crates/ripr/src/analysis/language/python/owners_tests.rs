@@ -978,6 +978,10 @@ pub(super) struct TestImportContext<'a> {
     pub(super) module_values: &'a PythonModuleNames<'a>,
     pub(super) admission: &'a PythonAdmissionContext,
     pub(super) standard_unittest_root: Option<&'static str>,
+    /// The stock TestCase root when no class statement can replace the bound
+    /// `assertAlmostEqual` (RIPR-SPEC-0238 rule 12). Wider than
+    /// `standard_unittest_root`, which also excludes hooks and helpers.
+    pub(super) almost_unittest_root: Option<&'static str>,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
@@ -993,7 +997,7 @@ fn almost_receiver<'a>(
     function: &'a ast::StmtFunctionDef,
     source: &SourceText<'_>,
 ) -> Option<&'a str> {
-    let root = context.standard_unittest_root?;
+    let root = context.almost_unittest_root?;
     let text = source.get(std::ops::Range::<usize>::from(function.range))?;
     if !context.module_values.holds(root)
         || context.subclassed
@@ -1459,6 +1463,19 @@ pub(super) fn collect_tests_from_statements(
                             } else {
                                 None
                             },
+                            almost_unittest_root: if class_context.is_none() {
+                                source
+                                    .get(std::ops::Range::<usize>::from(class.range))
+                                    .and_then(|class_text| {
+                                        super::oracles::unittest_list::almost_class_root(
+                                            class,
+                                            &definition_imports,
+                                            class_text,
+                                        )
+                                    })
+                            } else {
+                                None
+                            },
                             subclassed: class_is_listed_as_base(statements, class_name),
                             async_case: names_isolated_async_case(class),
                         },
@@ -1490,6 +1507,7 @@ pub(super) fn collect_tests_from_statements(
                                 module_values: import_context.module_values,
                                 admission,
                                 standard_unittest_root: None,
+                                almost_unittest_root: None,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,
