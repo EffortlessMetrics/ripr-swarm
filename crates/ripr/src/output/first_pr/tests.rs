@@ -2477,6 +2477,14 @@ fn no_repairable_gap_is_advisory_no_action() -> Result<(), String> {
     assert_eq!(packet["status"], "no_action");
     assert_eq!(packet["selected"]["state"], "no_action");
     assert_eq!(packet["selected"]["output_state"], "no_actionable_gap");
+    // #16230: no-action names the changed-line route instead of reading as
+    // "the change is tested".
+    let reason = packet["selected"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("This is not a statement that the change is tested: `ripr check --root ")
+            && reason.contains("can still list changed-line findings that have no repair start"),
+        "{packet}"
+    );
     cleanup(&repo)
 }
 
