@@ -14,6 +14,14 @@ established `ripr::` paths. This crate's own API is not a separate public
 contract, carries no separate stability promise, and may change in any
 release. Use `ripr`, not this crate, as a direct dependency.
 
+## Cargo features
+
+The features exist for `ripr` and are not a configuration surface. The
+`lang-*` features mirror the `ripr` features of the same names, which forward
+to them; enable language support on `ripr`. `test-fixtures` compiles shared
+fixture builders for `ripr`'s own test suite and is not meant for other
+crates.
+
 ## License
 
 Licensed under either of
