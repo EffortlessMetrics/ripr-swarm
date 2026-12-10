@@ -272,11 +272,11 @@ fn a_collaborator_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
 
 #[test]
 fn a_method_print_is_not_credited_through_the_return_value() -> Result<(), String> {
-    let old = "class C:\n    def run(self, n):\n        print(\"ran\", n)\n        return n * 2\n";
+    let old = "class Doubler:\n    def run(self, n):\n        print(\"ran\", n)\n        return n * 2\n";
     reads_as(
         old,
         &old.replace("\"ran\"", "\"done\""),
-        "from m import C\n\n\ndef test_p():\n    assert C().run(2) == 4\n",
+        "from m import Doubler\n\n\ndef test_p():\n    assert Doubler().run(2) == 4\n",
         3,
         "weakly_exposed",
     )
