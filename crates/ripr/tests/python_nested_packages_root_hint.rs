@@ -4,6 +4,8 @@
 //! when the changed files span two packages it must name both and point back
 //! at enabling Python here instead of picking the first package.
 
+#![cfg(feature = "lang-python")]
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
