@@ -158,10 +158,10 @@ and named cross-language limits may explain a difference.
 - `crates/ripr/src/analysis/witness/tests.rs::json_and_markdown_derive_from_the_same_normalized_dto`
 - `crates/ripr/src/analysis/witness/tests.rs::unspecified_repo_completeness_is_a_typed_limitation_not_optimistic_parity`
 - `crates/ripr/src/analysis/witness/tests.rs::production_retain_does_not_mutate_producer_classes_or_relations`
-- `crates/ripr/src/analysis/test_grip_evidence/summary.rs::exact_and_broad_oracles_produce_distinct_fingerprints`
-- `crates/ripr/src/analysis/test_grip_evidence/summary.rs::proximity_relation_stays_in_the_semantic_fingerprint`
-- `crates/ripr/src/analysis/test_grip_evidence/summary.rs::missing_discriminator_identity_changes_the_fingerprint`
-- `crates/ripr-contract/src/domain/finding_test_evidence.rs::finding_projection_prefers_canonical_identity_and_does_not_invent_targets`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::exact_and_broad_oracles_produce_distinct_fingerprints`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::proximity_relation_stays_in_the_semantic_fingerprint`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::missing_discriminator_identity_changes_the_fingerprint`
+- `crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::finding_projection_prefers_canonical_identity_and_does_not_invent_targets`
 
 ## Implementation Mapping
 

@@ -709,7 +709,7 @@ value grip.
 - `analysis/repo-ripr-classification-v1`: tests for `SeamGripClass`
 classification rules and headline mapping.
 - Weak grip requires established activation:
-  `seam_classification.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
+  `crates/ripr/src/analysis/seam_classification/tests.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
   pins both directions of the rule, and
   `test_grip_evidence/tests.rs::boundary_with_unobserved_activation_is_activation_unknown_and_keeps_its_hint`
   pins it end to end from source.

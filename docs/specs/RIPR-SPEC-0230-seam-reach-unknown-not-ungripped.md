@@ -243,9 +243,9 @@ stay `ungripped`. humantime moves 8 of 8 (trait dispatch).
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::trait_method_of_a_type_no_test_reaches_stays_ungripped`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::helper_run_only_through_trait_dispatch_is_opaque_not_ungripped`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::trait_method_reached_only_by_delegation_is_opaque_not_ungripped`
-- `crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs::tests::identifiers_keep_type_shaped_tokens_outside_comments_and_strings`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::transitive_reach_limit_kind_names_integration_test_path`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::macro_reach_limit_kind_names_direct_test_body_macro_path`
+- `crates/ripr/src/analysis/test_grip_evidence/reach_limit/tests.rs::identifiers_keep_type_shaped_tokens_outside_comments_and_strings`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::transitive_reach_limit_kind_names_integration_test_path`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::macro_reach_limit_kind_names_direct_test_body_macro_path`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::debug_impl_of_a_type_tests_never_debug_format_stays_ungripped`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::debug_impl_of_a_type_a_test_debug_formats_is_opaque`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::display_impl_names_the_syntax_that_runs_it`
@@ -258,7 +258,7 @@ stay `ungripped`. humantime moves 8 of 8 (trait dispatch).
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::debug_impl_a_passing_test_formats_only_in_its_panic_stays_ungripped`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::debug_impl_a_should_panic_test_formats_in_its_panic_is_opaque`
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::partial_eq_impl_a_test_looks_up_in_a_hash_map_is_opaque`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::declaration_tests::a_declaration_is_not_a_call_but_a_one_line_self_call_is`
+- `crates/ripr/src/analysis/classify/transitive_reach/declaration_tests.rs::a_declaration_is_not_a_call_but_a_one_line_self_call_is`
 
 ## Implementation Mapping
 

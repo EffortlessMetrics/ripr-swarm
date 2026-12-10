@@ -168,7 +168,7 @@ denominator.
   `non_consumable_record_detection_requires_explicit_false`,
   `refusal_input_error_requires_explicit_consumable_false`,
   `gate_admits_consumable_document_with_known_refusal_status`.
-- `crates/ripr/src/output/gap_decision_ledger.rs`:
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs`:
   `gap_decision_ledger_refuses_diff_scope_oversized_refusal_envelope`,
   `gap_decision_ledger_refuses_repo_scope_oversized_refusal_envelope`,
   `gap_decision_ledger_refusal_admission_keeps_healthy_controls`,

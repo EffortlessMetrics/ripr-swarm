@@ -173,7 +173,7 @@ could not be verified without trusting hand-authored JSON.
   `gap_bound_verify_refuses_valid_repo_exposure_snapshots` (#9712: a valid
   repo-exposure pair passes unbound verification; `--gap-id` then refuses it
   with the before-side snapshot-kind diagnostic at exit 2).
-- `crates/ripr/src/agent/artifact.rs` tests: `check_findings_gaps_*`,
+- `crates/ripr/src/agent/artifact/tests.rs` tests: `check_findings_gaps_*`,
   `gap_closure_*`, `verify_snapshot_dispatch_routes_only_the_declared_findings_kind`,
   `gap_binding_over_a_non_findings_snapshot_is_operational_not_a_typed_refusal`
   (before-side kind label), and
@@ -190,9 +190,9 @@ could not be verified without trusting hand-authored JSON.
   `stale_old_type_test_is_not_reported_closed_and_names_both_types`,
   `new_type_forms_close_the_gap`,
   `old_type_assertion_of_a_subclass_raise_is_not_stale_and_does_not_close`.
-- `crates/ripr/src/agent/artifact.rs` tests:
+- `crates/ripr/src/agent/artifact/tests.rs` tests:
   `stale_raised_type_pin_refuses_python_closure_and_names_both_types`;
-  `crates/ripr/src/analysis/stale_raised_type_pin.rs`:
+  `crates/ripr/src/analysis/stale_raised_type_pin/tests.rs`:
   `evidence_line_round_trips_and_rejects_other_shapes`;
   `crates/ripr/src/analysis/language/python/exception_variant_tests.rs`:
   `stale_builtin_raised_type_is_advisory_evidence_and_keeps_the_class`,

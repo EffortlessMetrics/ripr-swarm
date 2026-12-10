@@ -400,7 +400,7 @@ pin, including when the numeric model is unestablished.
   (overwritten, shadowed, replaced, rival and uninvoked-closure assertions).
 - `crates/ripr/tests/iterator_adaptor_propagation.rs`: rule 3 through
   `check_workspace`, and the `map` + `count` refusal.
-- `crates/ripr/src/analysis/classify/propagation_witness.rs`
+- `crates/ripr/src/analysis/classify/propagation_witness/tests.rs`
   `logical_or_is_not_closure_syntax`: rule 3's closure-syntax reading,
   logical-or operands against closure openers.
 - `fixtures/rust-verdict-corpus`: examples 1 to 3 (`grid-iter-exact`,

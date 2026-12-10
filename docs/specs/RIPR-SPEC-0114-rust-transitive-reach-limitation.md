@@ -271,33 +271,33 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_test_calls_outer_which_calls_owner_then_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_test_calls_outer_which_calls_owner_then_witness_is_captured`
   — positive path found
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_no_path_to_owner_then_witness_is_none`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_no_path_to_owner_then_witness_is_none`
   — no path, limitation does not fire
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_witnesses_at_different_depths_then_the_closest_entry_is_named`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_witnesses_at_different_depths_then_the_closest_entry_is_named`
   — the entry closest to the owner is named before file order; ties keep file order (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_method_syntax_call_to_a_free_entry_then_it_does_not_win_on_depth`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_method_syntax_call_to_a_free_entry_then_it_does_not_win_on_depth`
   — a `.name(..)` call to a free-function entry does not outrank a farther free call (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::method_syntax_detection_reads_whole_names_outside_strings`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::method_syntax_detection_reads_whole_names_outside_strings`
   — method-syntax detection reads whole names outside strings and comments (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_an_admission_rule_then_a_refused_nearer_witness_does_not_hide_an_admitted_one`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_an_admission_rule_then_a_refused_nearer_witness_does_not_hide_an_admitted_one`
   — with an admission rule, only admitted witnesses are ranked, within and past the bound (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_file_applying_two_derives_offers_the_one_closest_to_the_owner`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_file_applying_two_derives_offers_the_one_closest_to_the_owner`
   — a file applying several reaching derives offers its closest admitted one (#14970)
 - `crates/ripr/tests/cross_package_wrapper_reach.rs::a_nearer_unrelated_namesake_does_not_hide_the_dependent_wrapper`
   — a nearer refused namesake chain does not drop the cross-package limit (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_path_at_depth_5_then_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_path_at_depth_5_then_witness_is_captured`
   — depth 5 boundary: still finds
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_path_depth_6_then_the_walk_past_the_bound_names_a_witness`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_path_depth_6_then_the_walk_past_the_bound_names_a_witness`
   — depth 6: the walk past the bound names the entering test; a test that enters no
   chain name still finds nothing (#8047)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_witness_within_the_bound_wins_over_a_deeper_one`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_witness_within_the_bound_wins_over_a_deeper_one`
   — a witness within 5 hops is named before the deeper walk runs (#8047)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::the_walk_past_the_bound_skips_levels_no_test_enters`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::the_walk_past_the_bound_skips_levels_no_test_enters`
   — an 8-hop chain entered only at the top is found; a back-edge cycle neither loops nor
   invents a witness (#8047)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_test_declaration_on_a_deep_level_does_not_end_the_walk`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_test_declaration_on_a_deep_level_does_not_end_the_walk`
   — a test named like a deep chain function does not stop the walk short of a real
   caller (#8047)
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::seam_behind_a_helper_chain_past_five_hops_is_opaque_not_ungripped`
@@ -313,20 +313,20 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
   — macro invocations skipped
 - `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_callee_not_in_crate_then_walk_stops_fail_closed`
   — external callees stop walk
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::wire_message_contains_honest_may_language_and_no_coverage_claim`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::wire_message_contains_honest_may_language_and_no_coverage_claim`
   — message uses "may", no coverage claim
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::transitive_reach_limitation_detail_names_edges_route_and_non_claim`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::transitive_reach_limitation_detail_names_edges_route_and_non_claim`
   — JSON evidence names the last established edge, first unresolved edge, analyzer route, and non-claim
-- `crates/ripr/src/output/human.rs::tests::human_output_surfaces_static_limitation_detail`
+- `crates/ripr/src/output/human/tests.rs::human_output_surfaces_static_limitation_detail`
   — human output projects limitation detail under `Limitation detail`
 
-- `crates/ripr/src/analysis/classifier.rs::tests::given_uncalled_owner_in_manifest_proc_macro_crate_without_markers_when_classified_then_static_unknown`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_uncalled_owner_in_manifest_proc_macro_crate_without_markers_when_classified_then_static_unknown`
   — proc-macro obligation: manifest authority, stages and evidence made consistent
-- `crates/ripr/src/analysis/classifier.rs::tests::given_non_library_target_of_proc_macro_package_when_classified_then_still_no_static_path`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_non_library_target_of_proc_macro_package_when_classified_then_still_no_static_path`
   — build script, bin and integration test keep `no_static_path`
-- `crates/ripr/src/analysis/classifier.rs::tests::given_proc_macro_marker_only_in_comment_or_string_of_ordinary_crate_when_classified_then_still_no_static_path`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_proc_macro_marker_only_in_comment_or_string_of_ordinary_crate_when_classified_then_still_no_static_path`
   — no source-text fallback
-- `crates/ripr/src/analysis/facts/member_crates.rs::tests::a_dirty_manifest_does_not_flip_the_committed_answer`
+- `crates/ripr/src/analysis/facts/member_crates/tests.rs::a_dirty_manifest_does_not_flip_the_committed_answer`
   — committed-overlay manifest read, both directions, fail closed when absent at HEAD
 - `crates/ripr/tests/proc_macro_no_static_path.rs::proc_macro_library_reads_static_unknown_in_findings_json_and_human`
   — JSON and human output

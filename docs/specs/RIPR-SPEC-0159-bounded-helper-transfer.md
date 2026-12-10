@@ -843,12 +843,12 @@ Reach on that rewritten finding is `unknown` and the stop reason is
 `crates/ripr/tests/concat_literal_return.rs` covers direct and forwarded
 literal returns and opaque or shadowed macro refusals.
 
-`analysis/classify/helper_transfer.rs` `tests`;
-`analysis/classifier.rs` (`given_helper_chain_refused_for_non_unique_entry_when_tests_call_it_then_static_unknown`,
+`crates/ripr/src/analysis/classify/helper_transfer/tests.rs`;
+`crates/ripr/src/analysis/classifier/tests.rs` (`given_helper_chain_refused_for_non_unique_entry_when_tests_call_it_then_static_unknown`,
 `given_helper_chain_refused_for_non_unique_callee_when_tests_call_a_unique_wrapper_then_no_static_path`,
 `given_helper_chain_refused_for_non_unique_entry_when_tests_only_call_a_receiver_then_no_static_path`,
 `assert_uniqueness_unknown_identity_stage`);
-`output/human/explain.rs` (`helper_identity_unresolved_explain_uses_domain_describe`);
+`crates/ripr/src/output/human/explain/tests.rs` (`helper_identity_unresolved_explain_uses_domain_describe`);
 `analysis/classify/related_tests.rs` (the `HelperOwnerCall` relation
 branch); `analysis/classify/activation.rs` (transferred rows and the
 call operand); fixtures `helper_chain_{one_hop,multi_hop,controls}`;
@@ -873,7 +873,7 @@ trait-entry and cfg-variant controls);
 `crates/ripr/tests/crate_qualified_entry_reach.rs` (own-crate qualified
 entry call, `[lib] name` and hyphen spellings, and each refusal above).
 `crates/ripr/tests/helper_wrapper_reach.rs` (qualified effect refusal and lower
-forwarder preservation), `helper_transfer.rs::tests::method_entry_checks_only_the_prefix_the_test_enters`;
+forwarder preservation), `crates/ripr/src/analysis/classify/helper_transfer/tests.rs::method_entry_checks_only_the_prefix_the_test_enters`;
 fixture `rust_qualified_helper_effect_reach` and its honesty-corpus rows;
 `crates/ripr/tests/pub_api_method_entry_reach.rs` (#8999 public inherent
 method entry through a module-qualified hop: typed-receiver positives, and the
@@ -885,13 +885,13 @@ integration-test helper: the imported baseline, the qualified,
 public-wrapper and unrelated-import positives, the below-`exposed` bound, and
 the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
 `[lib] name` refusals);
-`analysis/classify/helper_transfer/qualified_hop.rs` `tests` (the qualifier
+`crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs` (the qualifier
 resolution and each decline); corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
 example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).
 `crates/ripr/tests/computed_edge_argument_fold.rs` (computed chain-edge argument:
 single- and two-hop positives, and the unfoldable-expression, rebound,
 narrow/generic type, non-literal input, two-call and macro refusals) and
-`argument_fold.rs` `tests` (`folded_hop_argument`); corpus case
+`crates/ripr/src/analysis/classify/argument_fold/tests.rs` (`folded_hop_argument`); corpus case
 `tokens-add-fee-integration-api`.
 
 ## Non-Goals

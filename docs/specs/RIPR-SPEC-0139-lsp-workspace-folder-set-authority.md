@@ -274,17 +274,17 @@ and no duplicate analysis runs.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_canonicalizes_order_and_duplicates`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_canonicalizes_order_and_duplicates`
   — canonical ordering, dedup, and selection reasons.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_rejects_invalid_file_uri`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_rejects_invalid_file_uri`
   — non-file URI rejection.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_apply_event_validates_before_mutating`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_apply_event_validates_before_mutating`
   — duplicate, contradictory, and unknown-removal rejections leave the set
   untouched.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_apply_event_tracks_epoch_and_event_identity`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_apply_event_tracks_epoch_and_event_identity`
   — folder-set epoch and last applied event identity bookkeeping, including
   the no-op empty delta and the equivalent reconciliation.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_reconciliation_with_equivalent_uri_spelling_is_noop`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_reconciliation_with_equivalent_uri_spelling_is_noop`
   — path-identity reconciliation: a byte-different but path-equivalent URI
   spelling is a no-op; consistency checks are path-based.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_first_folder_after_none_starts_single_fresh_transition`

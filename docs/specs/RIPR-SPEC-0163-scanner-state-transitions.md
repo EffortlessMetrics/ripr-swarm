@@ -121,8 +121,8 @@ even when every related test row pins the exact state.
 
 ## Test Mapping
 
-`analysis/classify/scanner_transfer.rs` `tests` and
-`string_state_tests`; `analysis/classify/activation.rs` (the
+`crates/ripr/src/analysis/classify/scanner_transfer/tests.rs` and
+`crates/ripr/src/analysis/classify/scanner_transfer/string_state_tests.rs`; `analysis/classify/activation.rs` (the
 local-with-call-initializer operand jump); fixtures
 `scanner_{positive,controls}`.
 

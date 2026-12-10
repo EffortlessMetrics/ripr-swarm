@@ -475,7 +475,7 @@ stop with no `REBASE_HEAD`, unreadable heads).
   `pilot_never_prints_a_commit_over_a_staged_inline_target`.
 - `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_premise_probe_runs_only_when_a_repair_start_is_printed`.
-- `crates/ripr/src/output/pilot/render/complete.rs`:
+- `crates/ripr/src/output/pilot/render/complete/start_step_tests.rs`:
   `merged_commit_files_adds_the_inline_target_once`,
   `is_outside_root_reads_only_parent_spellings`,
   `repair_start_gate_reads_each_observation_without_calling_unknown_clean`.

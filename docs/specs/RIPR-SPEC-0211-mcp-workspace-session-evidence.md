@@ -877,23 +877,23 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/src/mcp/owner_opt_out_tests.rs::all_withheld_snapshot_reports_that_state_not_a_clean_empty_list` — negative: an all-withheld snapshot says `all_withheld` and `clean: false` on the list, snapshot resource, refresh and status (#14138).
 - `crates/ripr/src/mcp/owner_opt_out_tests.rs::owner_opt_out_results_validate_against_the_advertised_output_schemas` — mixed and all-withheld list, refresh, status and `owner_opt_out` refusals validate against the full advertised output schemas; malformed or undeclared disclosures fail the same oracle (#14138).
 - `crates/ripr/src/mcp/owner_opt_out_tests.rs::brief_gap_list_text_names_the_owner_opt_out` — the brief gap-list text names the withheld count and reason, says all-withheld is not clean, and adds nothing without an opt-out (#14138).
-- `crates/ripr/src/mcp/workspace.rs::tests::independent_continuations_cover_both_axes_without_replay` — pinned filtered walks cover the stored selected and omitted identities once, avoid other-axis replay, and reject a stale snapshot.
-- `crates/ripr/src/mcp/workspace.rs::tests::independent_omission_route_uses_filtered_end_and_respects_envelope` — a strict filtered subset binds the opposite-axis end and checks the envelope boundary.
+- `crates/ripr/src/mcp/workspace/tests.rs::independent_continuations_cover_both_axes_without_replay` — pinned filtered walks cover the stored selected and omitted identities once, avoid other-axis replay, and reject a stale snapshot.
+- `crates/ripr/src/mcp/workspace/tests.rs::independent_omission_route_uses_filtered_end_and_respects_envelope` — a strict filtered subset binds the opposite-axis end and checks the envelope boundary.
 - `crates/ripr/tests/mcp_stdio.rs::independent_gap_pages_walk_both_axes_over_stdio` — a refreshed real workspace follows both opt-in routes in full, summary and brief modes, preserves structured output, and checks default and explicit-false compatibility.
-- `crates/ripr/src/mcp/protocol.rs::tests::compact_text_distinguishes_empty_outcomes_and_paging` — complete and no-scope empty results remain distinct in both compact modes, and brief reports snapshot and independent omission paging.
-- `crates/ripr/src/mcp/protocol.rs::tests::brief_gap_text_carries_the_test_author_facts_and_drops_bulk_evidence` — a brief `ripr_get_gap` text is exactly the owner, location, changed expression, missing discriminator, related-test, readiness and next-step lines, stays under a third of the JSON copy, leaves `structuredContent` whole, and joins an `arm_result` when present (#14327).
-- `crates/ripr/src/mcp/protocol.rs::tests::brief_gap_text_marks_absent_facts_bounds_lists_and_cannot_forge_lines` — absent facts read `?`/`none listed` and never become `repair_ready=true` or a `next:` line; long lists list three and disclose the rest; hostile strings cannot add lines; a gap document without an `item` object keeps the digest.
+- `crates/ripr/src/mcp/protocol/tests.rs::compact_text_distinguishes_empty_outcomes_and_paging` — complete and no-scope empty results remain distinct in both compact modes, and brief reports snapshot and independent omission paging.
+- `crates/ripr/src/mcp/protocol/tests.rs::brief_gap_text_carries_the_test_author_facts_and_drops_bulk_evidence` — a brief `ripr_get_gap` text is exactly the owner, location, changed expression, missing discriminator, related-test, readiness and next-step lines, stays under a third of the JSON copy, leaves `structuredContent` whole, and joins an `arm_result` when present (#14327).
+- `crates/ripr/src/mcp/protocol/tests.rs::brief_gap_text_marks_absent_facts_bounds_lists_and_cannot_forge_lines` — absent facts read `?`/`none listed` and never become `repair_ready=true` or a `next:` line; long lists list three and disclose the rest; hostile strings cannot add lines; a gap document without an `item` object keeps the digest.
 - `crates/ripr/tests/mcp_stdio.rs::brief_get_gap_text_projects_the_served_document_over_stdio` — over real stdio, a `brief` session serves the same `ripr_get_gap` `structuredContent` as the default and its text names that document's class, location, owner and canonical id in under half the JSON copy's bytes.
 
 
-- `crates/ripr/src/mcp/workspace.rs::tests::omission_disclosure_pages_independently_of_items`
+- `crates/ripr/src/mcp/workspace/tests.rs::omission_disclosure_pages_independently_of_items`
   — with more omitted identities than one window, each response carries at
   most 200, `omitted_page`/`continuation.next_omitted_page` walk every
   omission exactly once, and a past-end window is empty and closed (#9360).
   `long_omitted_identities_are_byte_fitted_and_fully_walked` and
   `continuation_routes_preserve_the_other_axis` pin the byte budget and the
   two-axis replay.
-- `crates/ripr/src/mcp/workspace.rs::tests::status_serves_per_language_completeness_from_the_view`
+- `crates/ripr/src/mcp/workspace/tests.rs::status_serves_per_language_completeness_from_the_view`
   and `status_without_a_view_keeps_the_unchanged_shape` — literal
   `language_completeness` rows and absence without a view.
   `every_emitted_session_key_is_declared_by_the_status_schema` is a
@@ -929,10 +929,10 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
   stale replay after replacement. The frozen pre-feature closed v1 success
   schema rejects the extended envelope, which carries v2. A dropped-forwarding
   experiment must fail this oracle after argument validation.
-- `crates/ripr/src/mcp/workspace.rs::tests::gap_list_summaries_project_readiness_matching_get_gap`
+- `crates/ripr/src/mcp/workspace/tests.rs::gap_list_summaries_project_readiness_matching_get_gap`
   + `gap_list_filters_narrow_each_dimension_then_combine_before_paging`
   — direct stored-fact narrowing/readiness and continuation controls.
-- `crates/ripr/src/mcp/workspace.rs::tests::default_gap_list_omits_exposed_and_discloses_the_count`
+- `crates/ripr/src/mcp/workspace/tests.rs::default_gap_list_omits_exposed_and_discloses_the_count`
   — default list leaves out already-gripped `exposed` items and counts them
   in `exposed_omitted`; a truncation-refused `exposed` item and a
   repair-ready one stay listed; `class: "exposed"` lists them all.
@@ -956,7 +956,7 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
   raw-document ceiling, raw-document overflow, the `file` and `language` filters,
   typed refusals bound to the current snapshot, echo-driven refusals naming
   the filter rather than the snapshot identity route, and same-session recovery.
-- `crates/ripr/src/mcp/workspace.rs::tests::list_gaps_overflow_recovery_names_the_shrinkable_cause`
+- `crates/ripr/src/mcp/workspace/tests.rs::list_gaps_overflow_recovery_names_the_shrinkable_cause`
   — filter-driven shell overflow names the filter; shell-driven overflow
   keeps the snapshot identity route.
 - `crates/ripr/tests/mcp_stdio.rs::oversized_request_id_is_rejected_with_null_id_and_the_session_survives`
@@ -972,12 +972,12 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
   document-guard-approved item, asserting the serialized wire shape
   (`isError` plus structured `failure.code`), not a Debug rendering.
 
-- `crates/ripr/src/mcp/workspace.rs::tests` — session lifecycle, typed
+- `crates/ripr/src/mcp/workspace/tests.rs` — session lifecycle, typed
   failures, identity portability, boundedness, last-known-good retention;
   `session_profile_resolves_the_workspace_configuration` pins the #6825
   config postures (loaded with identity, built-in defaults,
   detected-not-loaded) at the profile level.
-- `crates/ripr/src/workspace_status.rs::tests::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
+- `crates/ripr/src/workspace_status/tests.rs::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
   — a dangling `ripr.toml` is present, not built-in defaults.
 - `crates/ripr/tests/mcp_workspace_config.rs` — the #6825 wire contract: a
   python-enabled workspace scores its finding through
@@ -988,10 +988,10 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
   — #14386: an invalid server `RIPR_GIT_TIMEOUT` fails the refresh with
   `config_invalid` naming the variable and a restart recovery; `0` keeps
   the analysis.
-- `crates/ripr/src/mcp/gaps.rs::tests` — canonical item projection and the
+- `crates/ripr/src/mcp/gaps/tests.rs` — canonical item projection and the
   readiness block this slice pinned (the readiness evaluation itself is
   owned with RIPR-SPEC-0214).
-- `crates/ripr/src/mcp/protocol.rs::tests::tool_result_carries_the_document_once_when_the_double_envelope_overflows`
+- `crates/ripr/src/mcp/protocol/tests.rs::tool_result_carries_the_document_once_when_the_double_envelope_overflows`
   + `crates/ripr/src/mcp/server_tests.rs::list_gaps_accepts_offset_and_limit_at_the_dispatch_edge`
   — the #6021 envelope calibration and paging dispatch contract; the
   first also pins the #7768 refusal window (a document the document guard
@@ -1030,23 +1030,23 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
   `::consumed_signal_wake_keeps_the_session_serving` — the #14102 idle rule
   on the in-memory transport: both observation paths (the wake of a blocked
   read and the flag check at the idle point) and the consumed-signal negative.
-- `crates/ripr/src/cli/interrupt.rs::tests` — isolated native signal controls,
+- `crates/ripr/src/cli/interrupt/tests.rs` — isolated native signal controls,
   concurrent installation, repeated mixed/TERM escape, terminal signal epochs
   and bounded adverse harness controls.
-- `crates/ripr/src/process_owner.rs::tests` — non-reaping cleanup ordering,
+- `crates/ripr/src/process_owner/tests.rs` — non-reaping cleanup ordering,
   successful output/status, refusal after custody loss, repeated cleanup and
   preservation of caller process groups.
-- `crates/ripr/src/process_owner.rs::tests::linux_group_observer_requires_terminal_single_thread_members`
+- `crates/ripr/src/process_owner/tests.rs::linux_group_observer_requires_terminal_single_thread_members`
   + `linux_group_observer_accepts_non_utf8_comm_and_refuses_missing_leader`
   — terminal-state/thread-count and byte-safe membership refusal.
-- `crates/ripr/src/process_owner.rs::tests::linux_stat_unavailable_group_is_pending_even_for_terminal_state`
+- `crates/ripr/src/process_owner/tests.rs::linux_stat_unavailable_group_is_pending_even_for_terminal_state`
   + `linux_stat_unknown_group_does_not_accept_other_malformed_groups`
   — the kernel's teardown `pgid=-1` sentinel is unknown membership, not a
   quiescent or unrelated process. Observation stays pending under the original
   settlement deadline; malformed group tokens still refuse. The owned leader
   must still have a positively observed matching group. This fixture does not
   claim the missing raw stat bytes from a particular hosted failure.
-- `crates/ripr/src/process_owner.rs::tests::linux_settlement_deadline_survives_polls_and_explicit_cleanup`
+- `crates/ripr/src/process_owner/tests.rs::linux_settlement_deadline_survives_polls_and_explicit_cleanup`
   + `linux_try_wait_refuses_expired_nonterminal_settlement`
   + `linux_wait_refuses_expired_settlement_before_reaping`
   + `linux_pending_settlement_can_complete_within_original_deadline`
@@ -1069,7 +1069,7 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::malformed_catalog_cursors_preserve_protocol_validation_and_recover`
   — malformed cursor refusal retains SDK metadata/protocol precedence, bounded
   request-ID refusal, unknown-method routing and same-session recovery.
-- `crates/ripr/src/mcp/protocol.rs::tests` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
   descriptor and dispatch contracts.
 - `crates/ripr/src/mcp/server_tests.rs::unknown_argument_names_keep_bounded_explicit_diagnostics`
   + `crates/ripr/tests/mcp_stdio.rs::unknown_argument_names_stay_typed_bounded_and_recover`

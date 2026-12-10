@@ -184,7 +184,7 @@ and status surfaces, and it cannot authorize full-run gap diagnostics.
 
 - Spec registered in `docs/specs/README.md` and `policy/doc-artifacts.toml`.
 - 7 reject-list tests in
-  `crates/ripr/src/lsp/diagnostics.rs::diagnostic_policy_tests`.
+  `crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs`.
 
 ## Acceptance Examples
 

@@ -327,16 +327,16 @@ existed with no way to begin the attempt.
   `python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start`,
   `python_status_after_pilot_names_the_gap_bound_start`,
   `python_refused_variant_is_offered_no_gap_bound_start`.
-- `crates/ripr/src/app/navigation.rs`:
+- `crates/ripr/src/app/navigation/tests.rs`:
   `commit_prerequisite_commits_literal_paths_from_a_decoy_directory`;
   `crates/ripr/src/app/task_first.rs`:
   `dirty_paths_outside_surface_mirror_the_start_premise_check`,
   `commit_hint_paths_are_relative_to_the_analyzed_root`;
-  `crates/ripr/src/app/agent_status.rs`:
+  `crates/ripr/src/app/agent_status/tests.rs`:
   `pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree`;
-  `crates/ripr/src/output/human.rs`:
+  `crates/ripr/src/output/human/tests.rs`:
   `gap_bound_start_names_the_commit_first_on_a_dirty_tree`.
-- `crates/ripr/src/app/gap_bound_repair.rs` unit tests
+- `crates/ripr/src/app/gap_bound_repair/tests.rs` unit tests
   `python_gap_subjects_need_a_printable_tail` and
   `a_python_lookup_fails_closed_without_one_validated_record`,
   `a_python_record_the_shared_validator_refuses_is_not_a_start`,
@@ -345,7 +345,7 @@ existed with no way to begin the attempt.
   `crates/ripr/src/app/agent_status.rs` and
   `crates/ripr/src/output/agent_seam_packets.rs` unit tests named in the
   traceability entry.
-- #13571 (item 13): `crates/ripr/src/app/task_first.rs`
+- #13571 (item 13): `crates/ripr/src/app/task_first/tests.rs`
   (`disabled_python_scope_languages_requires_all_routed_python_and_disabled`)
   and `crates/ripr/tests/cli_smoke/agent_seam_preview_route.rs`
   (`python_disabled_flat_layout_brief_names_the_enable_step`), listed in

@@ -89,7 +89,7 @@ the warning.
 
 ## Required Evidence
 
-- Red-then-green regression coverage in `doctor_binary.rs` tests:
+- Red-then-green regression coverage in `crates/ripr/src/output/doctor_binary/tests.rs` tests:
   `cargo_build_output_running_binary_suppresses_path_mismatch_warning`
   failed before the gate (warning present with
   `executable_is_cargo_build_output: true`) and passes after, asserting
@@ -136,7 +136,7 @@ No new metric; the behavior is pinned by the unit tests above.
 
 ## Test Mapping
 
-`crates/ripr/src/output/doctor_binary.rs` tests
+`crates/ripr/src/output/doctor_binary/tests.rs` tests
 `cargo_build_output_running_binary_suppresses_path_mismatch_warning` and
 `different_installed_ripr_on_path_warns_without_build_output_claim`.
 

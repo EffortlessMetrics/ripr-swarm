@@ -163,13 +163,13 @@ labels, and join behavior are unchanged.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/mutation_calibration.rs::tests::calibration_provenance_verdict_covers_all_head_combinations`
-- `crates/ripr/src/output/mutation_calibration.rs::tests::calibration_provenance_disclosure_sentence_is_nonempty_and_names_verdict_facts`
-- `crates/ripr/src/output/mutation_calibration.rs::tests::calibration_provenance_json_shape_mirrors_verdict`
-- `crates/ripr/src/output/mutation_calibration.rs::tests::agreement_how_to_read_is_present_on_md_and_json_surfaces`
-- `crates/ripr/src/output/mutation_calibration.rs::tests::mutation_calibration_summarizes_static_runtime_agreement`
+- `crates/ripr/src/output/mutation_calibration/tests.rs::calibration_provenance_verdict_covers_all_head_combinations`
+- `crates/ripr/src/output/mutation_calibration/tests.rs::calibration_provenance_disclosure_sentence_is_nonempty_and_names_verdict_facts`
+- `crates/ripr/src/output/mutation_calibration/tests.rs::calibration_provenance_json_shape_mirrors_verdict`
+- `crates/ripr/src/output/mutation_calibration/tests.rs::agreement_how_to_read_is_present_on_md_and_json_surfaces`
+- `crates/ripr/src/output/mutation_calibration/tests.rs::mutation_calibration_summarizes_static_runtime_agreement`
   (schema version pin, now `0.3`)
-- `crates/ripr/src/output/mutation_calibration.rs::tests::span_join_reads_cargo_mutants_columns_end_to_end`
+- `crates/ripr/src/output/mutation_calibration/tests.rs::span_join_reads_cargo_mutants_columns_end_to_end`
   (schema version pin, now `0.3`)
 - `crates/ripr/tests/cli_smoke.rs::calibration_runtime_fixture_matches_checked_reports`
 - `crates/ripr/tests/cli_smoke.rs::calibration_runtime_fixture_v2_matches_checked_reports`

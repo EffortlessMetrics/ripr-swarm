@@ -239,12 +239,12 @@ and without execution authority (ADR 0022):
 
 ## Test Mapping
 
-- `crates/ripr/src/mcp/repair_card.rs::tests` — resource id parsing,
+- `crates/ripr/src/mcp/repair_card/tests.rs` — resource id parsing,
   fail-closed producer facts, the witness-bound shared card projection,
   refusal wire spellings, the shared-join binding rule (producer-shaped
   binds, witnessless binds, unambiguous-claim retention), and the
   owner-discrimination binding rule.
-- `crates/ripr/src/mcp/protocol.rs::tests` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
   descriptors, output schema, instructions, status surface lists, failure
   vocabulary, dispatch-edge rejections, and pre-refresh typed failures.
 - `crates/ripr/tests/mcp_sdk.rs`, `crates/ripr/tests/mcp_stdio.rs` —

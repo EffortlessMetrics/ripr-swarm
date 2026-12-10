@@ -398,10 +398,10 @@ that untracked source was analyzed.
   - an unreadable but valid index gets no delete-and-reset advice.
 - `crates/ripr/tests/cli_smoke.rs::check_worktree_base_head_analyzes_uncommitted_tracked_edit`
 - `crates/ripr/tests/cli_smoke.rs::check_worktree_drill_in_commands_reach_the_uncommitted_finding`
-- `crates/ripr/src/app/navigation.rs::tests::finding_navigation_carries_worktree_scope_after_the_base`
+- `crates/ripr/src/app/navigation/tests.rs::finding_navigation_carries_worktree_scope_after_the_base`
   - dirty tracked edit produces findings and no unanalyzed-worktree disclosure.
-- `crates/ripr/src/app/navigation.rs::tests::finding_navigation_binds_a_relative_root_for_every_drill_in`
-- `crates/ripr/src/app/navigation.rs::tests::finding_navigation_binds_relative_input_files_and_keeps_the_stdin_sentinel`
+- `crates/ripr/src/app/navigation/tests.rs::finding_navigation_binds_a_relative_root_for_every_drill_in`
+- `crates/ripr/src/app/navigation/tests.rs::finding_navigation_binds_relative_input_files_and_keeps_the_stdin_sentinel`
   - drill-ins name the resolved root and bound input files (#3948).
 - `crates/ripr/tests/cli_smoke.rs::check_worktree_base_head_clean_worktree_has_no_scope_or_unanalyzed_disclosure`
   - clean worktree produces no findings and no scope/unanalyzed-worktree
@@ -418,19 +418,19 @@ that untracked source was analyzed.
     runs without git.
 - `crates/ripr/tests/cli_smoke.rs::check_without_git_omitted_base_names_path_not_unresolvable_base`
   - a gitless `check` with no `--base` names PATH, not `Pass --base`.
-- `crates/ripr/src/analysis/diff/load.rs::tests::git_root_probe_prefers_missing_git_over_unresolved_base`
+- `crates/ripr/src/analysis/diff/load/tests.rs::git_root_probe_prefers_missing_git_over_unresolved_base`
   - the git-root probe maps a missing-git spawn to PATH, not default-base text.
-- `crates/ripr/src/analysis/diff/load.rs::tests::git_root_probe_names_a_non_repo_after_git_ran`
+- `crates/ripr/src/analysis/diff/load/tests.rs::git_root_probe_names_a_non_repo_after_git_ran`
   - a git that ran outside a work tree keeps the non-repo diagnosis.
-- `crates/ripr/src/analysis/diff/load.rs::tests::git_root_probe_does_not_invent_a_cause_when_git_ran_inside_a_work_tree`
-- `crates/ripr/src/analysis/diff/load.rs::tests::git_root_probe_does_not_invent_a_cause_on_timeout`
+- `crates/ripr/src/analysis/diff/load/tests.rs::git_root_probe_does_not_invent_a_cause_when_git_ran_inside_a_work_tree`
+- `crates/ripr/src/analysis/diff/load/tests.rs::git_root_probe_does_not_invent_a_cause_on_timeout`
 - `crates/ripr/src/cli/commands.rs::tests::check_rejects_diff_file_plus_worktree_mode`
   - `--diff` and `--worktree` remain mutually exclusive.
-- `crates/ripr/src/analysis/diff/load.rs::tests::tracked_change_detector_ignores_untracked_only_files`
+- `crates/ripr/src/analysis/diff/load/tests.rs::tracked_change_detector_ignores_untracked_only_files`
   - untracked-only files do not trigger tracked-worktree guidance.
-- `crates/ripr/src/analysis/diff/load.rs::tests::tracked_change_detector_detects_tracked_edit`
+- `crates/ripr/src/analysis/diff/load/tests.rs::tracked_change_detector_detects_tracked_edit`
   - staged or unstaged tracked edits still trigger tracked-worktree guidance.
-- `crates/ripr/src/analysis/diff/load.rs::tests::tracked_change_detector_ignores_parent_repo_changes_outside_root`
+- `crates/ripr/src/analysis/diff/load/tests.rs::tracked_change_detector_ignores_parent_repo_changes_outside_root`
   - parent-repo tracked edits outside the requested root do not trigger
     tracked-worktree guidance for nested roots.
 - Existing RIPR-SPEC-0112 tests continue to prove committed-history compatibility.
@@ -469,21 +469,21 @@ that untracked source was analyzed.
     `main...HEAD`.
     The untracked-only human header carries the `untracked:` line directly
     after `head:`; the working-tree reads do not (#11159).
-- `crates/ripr/src/output/human.rs::tests::header_names_untracked_files_left_out_of_a_committed_history_run`
+- `crates/ripr/src/output/human/tests.rs::header_names_untracked_files_left_out_of_a_committed_history_run`
   - renders the `untracked:` header line (plural, singular, capped listing)
     and omits it when nothing was left out or on a working-tree read.
-- `crates/ripr/src/output/human.rs::tests::empty_working_tree_read_describes_the_working_tree_and_names_untracked_files`
-- `crates/ripr/src/output/human.rs::tests::candidate_tree_header_names_base_and_candidate_trees`
-- `crates/ripr/src/output/github.rs::tests::render_leads_with_analyzed_base_and_head_notice`
-- `crates/ripr/src/output/github.rs::tests::working_tree_read_warns_on_untracked_files_and_describes_its_range`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_run_properties_name_analyzed_base_and_head`
-- `crates/ripr/src/app/analysis_outcome_artifact.rs::tests::validates_working_tree_head_source_against_the_working_tree_diff`
+- `crates/ripr/src/output/human/tests.rs::empty_working_tree_read_describes_the_working_tree_and_names_untracked_files`
+- `crates/ripr/src/output/human/tests.rs::candidate_tree_header_names_base_and_candidate_trees`
+- `crates/ripr/src/output/github/tests.rs::render_leads_with_analyzed_base_and_head_notice`
+- `crates/ripr/src/output/github/tests.rs::working_tree_read_warns_on_untracked_files_and_describes_its_range`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_run_properties_name_analyzed_base_and_head`
+- `crates/ripr/src/app/analysis_outcome_artifact/tests.rs::validates_working_tree_head_source_against_the_working_tree_diff`
 - `crates/ripr/tests/cli_smoke.rs::check_committed_rejects_conflicting_diff_sources`
-- `crates/ripr/src/app/diff_source.rs::tests::default_reads_the_working_tree_only_when_it_is_dirty`
-- `crates/ripr/src/app/diff_source.rs::tests::forced_sources_win_without_running_the_probe`
-- `crates/ripr/src/analysis/diff/load.rs::tests::uncommitted_change_detector_counts_tracked_edits_not_untracked_files`
-- `crates/ripr/src/output/analyzed_revisions.rs::tests::labels_name_ref_short_commits_and_the_head_source`
-- `crates/ripr/src/output/analyzed_revisions.rs::tests::labels_disclose_a_distinct_merge_base_and_unresolved_commits`
+- `crates/ripr/src/app/diff_source/tests.rs::default_reads_the_working_tree_only_when_it_is_dirty`
+- `crates/ripr/src/app/diff_source/tests.rs::forced_sources_win_without_running_the_probe`
+- `crates/ripr/src/analysis/diff/load/tests.rs::uncommitted_change_detector_counts_tracked_edits_not_untracked_files`
+- `crates/ripr/src/output/analyzed_revisions/tests.rs::labels_name_ref_short_commits_and_the_head_source`
+- `crates/ripr/src/output/analyzed_revisions/tests.rs::labels_disclose_a_distinct_merge_base_and_unresolved_commits`
 - `crates/ripr/tests/pre_commit_hook_manifest.rs::manifest_lists_the_commit_and_push_hooks_on_separate_stages_without_filenames`
 - `crates/ripr/tests/pre_commit_hook_manifest.rs::commit_hook_entry_runs_quietly_and_sees_the_staged_change`
 - `crates/ripr/tests/pre_commit_hook_manifest.rs::push_hook_entry_runs_quietly_and_sees_the_committed_change`

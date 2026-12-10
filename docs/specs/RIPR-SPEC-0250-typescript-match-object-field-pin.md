@@ -299,7 +299,7 @@ documented decisions and proceed"). Recorded on #6654.
 - `match_object_with_a_scalar_literal_reads_unknown_while_containers_keep_their_grade`
   and `match_object_scalar_names_its_own_limitation_and_withholds_the_packet`
   pin example 7 (rule 4); `match_object_scalar_limitation_withholds_the_start_with_its_own_wording`
-  in `crates/ripr/src/output/typescript_packet_projection.rs` pins its wording.
+  in `crates/ripr/src/output/typescript_packet_projection/tests.rs` pins its wording.
 - `crates/ripr/src/analysis/language/typescript/tests/getter_matcher_key_tests.rs`
   (`literal_key_of_to_match_object_on_the_receiver_credits_the_getter`,
   `keys_that_do_not_name_the_getter_literally_earn_no_credit`,

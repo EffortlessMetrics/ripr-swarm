@@ -99,7 +99,7 @@ Comment and string text is masked before this reading.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/probes/diff.rs` tests:
+- `crates/ripr/src/analysis/probes/diff/tests.rs` tests:
   `probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound`,
   `probes_for_file_groups_changed_wrapped_signature_lines_into_one_probe`,
   `probes_for_file_keeps_body_probe_beside_changed_wrapped_signature`,
