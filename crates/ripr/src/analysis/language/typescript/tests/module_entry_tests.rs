@@ -695,15 +695,34 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
 /// no owner-call relation and no ready packet.
 #[test]
 fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
-    let finding = pick_finding(
-        "ts-18650-multi-line-local",
-        "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
-    )?;
+    for (label, body) in [
+        (
+            "ts-18650-multi-line-type-arguments",
+            "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
+        ),
+        // A break between the type arguments and `(`, or inside the
+        // argument list, leaves the argument off the initializer line too.
+        (
+            "ts-18650-break-before-paren",
+            "const r = pick<number>\n  (2);\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-18650-break-inside-arguments",
+            "const r = pick<number>(\n    2\n  );\n  expect(r).toBe(0);",
+        ),
+    ] {
+        assert_multi_line_starts_no_repair(label, body)?;
+    }
+    Ok(())
+}
+
+fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), String> {
+    let finding = pick_finding(label, body)?;
     assert!(
         !finding.related_tests.iter().any(|test| {
             test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
         }),
-        "related: {:?}",
+        "{label}: related: {:?}",
         finding.related_tests
     );
     assert!(
@@ -711,7 +730,7 @@ fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), Str
             .evidence
             .iter()
             .any(|line| line.contains("repair_packet_ready: true")),
-        "a pinned boundary is no repair: {:?}",
+        "{label}: a pinned boundary is no repair: {:?}",
         finding.evidence
     );
     Ok(())

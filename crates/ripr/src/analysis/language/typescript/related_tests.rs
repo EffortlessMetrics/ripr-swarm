@@ -6915,7 +6915,16 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        if body_text[idx..end].contains('\n') || !body_text[end..].trim_start().starts_with('(') {
+        // The whole call, name through the argument list's `)`, must sit on
+        // one line: the local-binding reader reads one initializer line, so
+        // a break before `(` or inside the arguments would relate a call
+        // whose arguments stay unread (#18650 review).
+        let rest = &body_text[end..];
+        let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        if body_text[idx..end].contains('\n')
+            || !rest[gap..].starts_with('(')
+            || !argument_list_closes_on_line(&rest[gap..])
+        {
             return false;
         }
         let candidate = format!("{}()", &body_text[idx..end]);
@@ -6929,6 +6938,28 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         call.type_arguments.is_some()
             && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
     })
+}
+
+/// Whether the argument list opening `text` closes before the line ends.
+fn argument_list_closes_on_line(text: &str) -> bool {
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+                if depth == 0 {
+                    return true;
+                }
+            }
+            '\n' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Byte length of the leading `<...>` list in `text` (through its closing
