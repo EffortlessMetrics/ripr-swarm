@@ -18,51 +18,58 @@ pub(super) fn compare(args: &[String]) -> Result<(), String> {
     }
     let swarm = inventory(Path::new(swarm_repo), swarm_sha)?;
     let source = inventory(Path::new(source_repo), source_sha)?;
+    let empty = Family::new();
     let mut needs_review = false;
     for (id, expected) in &swarm {
-        let actual = &source[id];
-        let docs = expected
-            .keys()
-            .filter(|p| p.starts_with("docs/specs/"))
-            .count();
-        let primary_count = |kind: &str| {
-            expected
-                .get(kind)
-                .into_iter()
-                .flatten()
-                .filter(|r| r.get("id").and_then(toml::Value::as_str) == Some(id))
-                .count()
-        };
-        if docs != 1
-            || primary_count("behavior") != 1
-            || primary_count("artifact") != 1
-            || !expected.contains_key(&format!("docs/spec-index.d/{id}.md"))
-            || !expected.contains_key(&format!("policy/doc-artifacts.d/{id}.toml"))
-        {
-            println!("{id}: incomplete or duplicate swarm registration");
-            needs_review = true;
-        } else if actual.is_empty() && phase == "inventory" {
-            println!("{id}: swarm only");
-        } else if expected == actual {
-            println!("{id}: matching copy");
-        } else {
-            let differences: BTreeSet<_> = expected
-                .keys()
-                .chain(actual.keys())
-                .filter(|key| expected.get(*key) != actual.get(*key))
-                .map(String::as_str)
-                .collect();
-            println!(
-                "{id}: review required: {}",
-                differences.into_iter().collect::<Vec<_>>().join(", ")
-            );
-            needs_review = true;
-        }
+        let actual = source.get(id).unwrap_or(&empty);
+        let (line, review) = family_status(id, expected, actual, phase == "inventory");
+        println!("{line}");
+        needs_review |= review;
     }
     if needs_review {
         Err("review the named families in the resolution manifest".into())
     } else {
         Ok(())
+    }
+}
+
+/// Renders one family's comparison line and whether it needs controller review.
+fn family_status(id: &str, expected: &Family, actual: &Family, inventory: bool) -> (String, bool) {
+    let docs = expected
+        .keys()
+        .filter(|p| p.starts_with("docs/specs/"))
+        .count();
+    let primary_count = |kind: &str| {
+        expected
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .filter(|r| r.get("id").and_then(toml::Value::as_str) == Some(id))
+            .count()
+    };
+    if docs != 1
+        || primary_count("behavior") != 1
+        || primary_count("artifact") != 1
+        || !expected.contains_key(&format!("docs/spec-index.d/{id}.md"))
+        || !expected.contains_key(&format!("policy/doc-artifacts.d/{id}.toml"))
+    {
+        (
+            format!("{id}: incomplete or duplicate swarm registration"),
+            true,
+        )
+    } else if actual.is_empty() && inventory {
+        (format!("{id}: swarm only"), false)
+    } else if expected == actual {
+        (format!("{id}: matching copy"), false)
+    } else {
+        let differences: BTreeSet<_> = expected
+            .keys()
+            .chain(actual.keys())
+            .filter(|key| expected.get(*key) != actual.get(*key))
+            .map(String::as_str)
+            .collect();
+        let named = differences.into_iter().collect::<Vec<_>>().join(", ");
+        (format!("{id}: review required: {named}"), true)
     }
 }
 
@@ -209,4 +216,98 @@ fn inventory(repo: &Path, sha: &str) -> Result<BTreeMap<String, Family>, String>
         }
     }
     Ok(families)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Family, family_status};
+
+    const ID: &str = "RIPR-SPEC-0391";
+
+    fn row(id: &str) -> toml::Value {
+        let mut table = toml::Table::new();
+        table.insert("id".into(), toml::Value::String(id.into()));
+        toml::Value::Table(table)
+    }
+
+    fn complete_family(spec_blob: &str) -> Family {
+        let blob = |s: &str| vec![toml::Value::String(s.into())];
+        let mut family = Family::new();
+        family.insert(format!("docs/specs/{ID}-ruby.md"), blob(spec_blob));
+        family.insert(format!("docs/spec-index.d/{ID}.md"), blob("index"));
+        family.insert(
+            format!("policy/doc-artifacts.d/{ID}.toml"),
+            blob("artifact"),
+        );
+        family.insert("behavior".into(), vec![row(ID)]);
+        family.insert("artifact".into(), vec![row(ID)]);
+        family
+    }
+
+    #[test]
+    fn inventory_phase_accepts_an_absent_public_family() {
+        let swarm = complete_family("a");
+        let status = family_status(ID, &swarm, &Family::new(), true);
+        assert_eq!(status, (format!("{ID}: swarm only"), false));
+    }
+
+    #[test]
+    fn integrated_phase_requires_review_for_an_absent_family() {
+        let swarm = complete_family("a");
+        let (line, review) = family_status(ID, &swarm, &Family::new(), false);
+        assert!(review, "{line}");
+        assert!(
+            line.starts_with(&format!("{ID}: review required: ")),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn matching_copy_passes_in_both_phases() {
+        let swarm = complete_family("a");
+        for inventory in [true, false] {
+            let status = family_status(ID, &swarm, &swarm.clone(), inventory);
+            assert_eq!(status, (format!("{ID}: matching copy"), false));
+        }
+    }
+
+    #[test]
+    fn differing_copy_names_only_the_changed_artifact() {
+        let swarm = complete_family("a");
+        let source = complete_family("b");
+        let status = family_status(ID, &swarm, &source, true);
+        assert_eq!(
+            status,
+            (
+                format!("{ID}: review required: docs/specs/{ID}-ruby.md"),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn duplicate_swarm_behavior_is_refused_before_comparison() {
+        let mut swarm = complete_family("a");
+        swarm.insert("behavior".into(), vec![row(ID), row(ID)]);
+        let status = family_status(ID, &swarm, &swarm.clone(), true);
+        assert_eq!(
+            status,
+            (
+                format!("{ID}: incomplete or duplicate swarm registration"),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn missing_swarm_index_fragment_is_refused() {
+        let mut swarm = complete_family("a");
+        swarm.remove(&format!("docs/spec-index.d/{ID}.md"));
+        let (line, review) = family_status(ID, &swarm, &Family::new(), true);
+        assert!(review, "{line}");
+        assert!(
+            line.ends_with("incomplete or duplicate swarm registration"),
+            "{line}"
+        );
+    }
 }
