@@ -2154,12 +2154,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
+    // #11058/#17852: `python_adversarial_method_owner_imported_unbound_receiver`
+    // and `python_adversarial_same_method_other_class` each lost their one
+    // orthogonal card. Their only related test calls the method on a receiver
+    // of another class, so no runnable repair target names it; both findings
+    // stay `weakly_exposed` with their relation rows, two fewer orthogonal cards.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 47, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
