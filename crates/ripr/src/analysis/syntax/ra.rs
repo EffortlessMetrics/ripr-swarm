@@ -2917,11 +2917,23 @@ fn call_is_err_payload(call: &ast::CallExpr) -> bool {
     else {
         return false;
     };
-    callee
-        .path()
-        .and_then(|path| path.segment())
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let names_err = path
+        .segment()
         .and_then(|segment| segment.name_ref())
-        .is_some_and(|name| name.text() == "Err")
+        .is_some_and(|name| name.text() == "Err");
+    // Bare `Err` or a `..Result::Err` path; `Other::Err(..)` names another
+    // enum's variant and is not the error exit.
+    let result_qualified = match path.qualifier() {
+        None => true,
+        Some(qualifier) => qualifier
+            .segment()
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "Result"),
+    };
+    names_err && result_qualified
 }
 
 fn is_tail_return_value_text(text: &str) -> bool {

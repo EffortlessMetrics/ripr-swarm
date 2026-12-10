@@ -306,7 +306,8 @@ text contained `Error::` got that shape, so a multi-line
 same source now classifies the same way under every name: an exact pin that
 goes red on the edit reads `exposed`, and `is_err()` or a sibling-variant pin
 stays below it. An `Ok(..)` payload, a second argument and a callee merely
-ending in `Err` (`MyErr(..)`) get no such shape.
+ending in `Err` (`MyErr(..)`) and another enum's `Err` variant
+(`Outcome::Err(..)`) get no such shape.
 
 ## Non-Goals
 

@@ -1,4 +1,6 @@
 //! Frozen nine-walk oracle from main 14afcde1c; do not optimize this oracle.
+//! Behavior changes follow production: #18664 added the `Err(..)` payload
+//! error-path shape (`call_is_err_payload`).
 use super::*;
 
 #[test]
@@ -620,9 +622,10 @@ fn err_payload_call_gets_an_error_path_shape_whatever_its_type_name() -> Result<
 
 #[test]
 fn a_call_outside_an_err_construction_gets_no_payload_shape() -> Result<(), String> {
-    // Controls: an `Ok(..)` payload, a second argument and a non-`Err` callee
-    // ending in `Err` stay without an error-path shape of their own.
-    let text = "pub enum E { Code(u32) }\nfn ok(x: u32) -> Result<E, u32> {\n    Ok(E::Code(x))\n}\nfn two(x: u32) -> (u32, E) {\n    pair(x, E::Code(x))\n}\nfn wrap(x: u32) -> E {\n    MyErr(E::Code(x))\n}\n";
+    // Controls: an `Ok(..)` payload, a second argument, a non-`Err` callee
+    // ending in `Err` and another enum's `Err` variant stay without an
+    // error-path shape of their own.
+    let text = "pub enum E { Code(u32) }\nfn ok(x: u32) -> Result<E, u32> {\n    Ok(E::Code(x))\n}\nfn two(x: u32) -> (u32, E) {\n    pair(x, E::Code(x))\n}\nfn wrap(x: u32) -> E {\n    MyErr(E::Code(x))\n}\nfn other(x: u32) -> Outcome {\n    Outcome::Err(E::Code(x))\n}\n";
     let facts = equivalent_file_facts(text)?;
     assert!(
         !facts
