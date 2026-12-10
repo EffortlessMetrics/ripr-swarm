@@ -497,6 +497,7 @@ pub(crate) struct PythonAdapter;
 /// Python producers. A helper can compare a result to itself, so check derived
 /// expectations after recognizing library equality and boolean calls.
 fn credit_extracted_oracles<'a, 'b, 'o>(
+    root: &Path,
     tests: &mut [PythonTest],
     owners: impl IntoIterator<Item = &'o PythonOwner, IntoIter: Clone>,
     read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
@@ -504,7 +505,11 @@ fn credit_extracted_oracles<'a, 'b, 'o>(
 ) {
     let owners = owners.into_iter();
     bool_oracle::credit_bare_bool_asserts(tests, owners.clone(), &read_source);
-    known_equality_helpers::credit_known_equality_helpers(tests, &read_source);
+    known_equality_helpers::credit_known_equality_helpers(
+        tests,
+        &read_source,
+        known_equality_helpers::workspace_libraries(root),
+    );
     derived_expectation::demote_derived_expectations(tests, owners, read_source, stored_bindings);
 }
 
@@ -1784,6 +1789,7 @@ impl PythonAdapter {
             &|file| star_facts_by_file.get(file),
         );
         credit_extracted_oracles(
+            &options.root,
             &mut all_tests,
             &all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),

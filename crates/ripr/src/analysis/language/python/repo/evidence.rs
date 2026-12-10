@@ -561,6 +561,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                 .map(|(path, file)| (path, file.source.as_str()))
                 .collect();
             super::super::credit_extracted_oracles(
+                root,
                 &mut all_tests,
                 files.flat_map(|(_, file)| &file.owners),
                 |path| {

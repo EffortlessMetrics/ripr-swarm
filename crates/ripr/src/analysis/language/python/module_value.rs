@@ -1349,7 +1349,7 @@ pub(super) fn compiled_package_shadow(
 
 /// Whether `directory` is a directory holding a package initializer of any
 /// kind; a path that is not a directory holds none.
-fn initializer_in_package(directory: &Path) -> bool {
+pub(super) fn initializer_in_package(directory: &Path) -> bool {
     is_dir_exactly(directory) && initializer_in(directory)
 }
 

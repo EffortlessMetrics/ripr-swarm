@@ -10,7 +10,11 @@ const OWNER: &str = "def parse(text):\n    return [int(text) + 2]\n";
 
 fn read_tests(tests_source: &str) -> Vec<PythonTest> {
     let mut tests = extract_tests(Path::new("tests/test_arrays.py"), tests_source);
-    known_equality_helpers::credit_known_equality_helpers(&mut tests, |_| Some(tests_source));
+    known_equality_helpers::credit_known_equality_helpers(
+        &mut tests,
+        |_| Some(tests_source),
+        |_, _| true,
+    );
     tests
 }
 
