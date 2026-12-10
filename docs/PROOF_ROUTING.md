@@ -60,6 +60,20 @@ are forbidden by this model.
    The dry-run artifact phase compares routed proof against actually-run
    proof before any lane is skipped for real.
 
+Before running the routed commands, `cargo xtask proof preflight` checks
+the evidence reports on the clean Git composition of the selected base and
+the committed local head. A base written as `REMOTE/BRANCH`, including the default `origin/main`,
+selects the branch tip advertised by that remote and fetches the commit if
+needed. For an offline snapshot, pass a full commit ID or a fully qualified
+local ref such as `refs/remotes/origin/main` with `--base`.
+
+The command prints the base, head and composed tree. A conflict, unavailable
+remote target or stale unpinned report stops preflight before a proof pack
+runs. Recapture a named report on the current generation and commit it before
+trying again. A successful scan covers every committed report and historical
+pin in that composition. The routed receipt records the checked tree. The
+published-PR check and the full queue gate still verify their own subjects.
+
 ## What CI must not be used for
 
 ```text

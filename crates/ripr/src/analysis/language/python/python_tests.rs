@@ -1055,6 +1055,59 @@ fn verify_command_quotes_shell_metacharacters_and_leaves_plain_paths_raw() -> Re
 }
 
 #[test]
+fn excinfo_value_field_read_uses_exception_assertion_shape() -> Result<(), String> {
+    let source = r#"
+import pytest
+
+from src.app import parse
+
+
+def test_parse_error():
+    with pytest.raises(ValueError) as excinfo:
+        parse("")
+    assert excinfo.value.args[0] == "empty"
+"#;
+    let shapes: BTreeSet<_> = assertion_shapes(source).into_iter().collect();
+    if !shapes.contains(&PythonOracleShape::ExceptionAssertion)
+        || shapes.contains(&PythonOracleShape::FieldAssertion)
+    {
+        return Err(format!(
+            "excinfo.value assertion must be exception-shaped, not field-shaped: {:?}",
+            shapes
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_return_and_excinfo_compare_stays_non_exception_shaped() -> Result<(), String> {
+    let source = r#"
+import pytest
+
+from src.app import scale
+
+
+def test_mixed():
+    with pytest.raises(ValueError) as excinfo:
+        scale(-1)
+    assert scale(2) == excinfo.value.args[0]
+"#;
+    let tests = extract_tests(Path::new("tests/test_inline.py"), source);
+    let mixed = tests
+        .iter()
+        .flat_map(|test| test.assertions.iter())
+        .find(|assertion| assertion.text.contains("scale(2)"))
+        .ok_or_else(|| "missing mixed compare assertion".to_string())?;
+    if mixed.oracle_shape == PythonOracleShape::ExceptionAssertion {
+        return Err(format!(
+            "mixed return/excinfo compare must not be exception-only shaped: {:?}",
+            mixed.oracle_shape
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn unittest_oracle_shapes_use_assertion_arguments() -> Result<(), String> {
     let source = r#"
 import unittest
@@ -1485,6 +1538,49 @@ fn is_unittest_class_accepts_bare_and_dotted_test_case_bases() -> Result<(), Str
     Ok(())
 }
 
+/// #17441: Django's test case classes are `unittest.TestCase` subclasses that
+/// Django's runner and plain unittest collect; a project base whose name only
+/// ends with one is not one of them.
+#[test]
+fn is_unittest_class_accepts_django_test_case_bases() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "tests/test_simple.py",
+            "from django.test import SimpleTestCase\nclass A(SimpleTestCase):\n    def test_a(self):\n        pass\n",
+        ),
+        (
+            "tests/test_dotted.py",
+            "import django.test\nclass B(django.test.TransactionTestCase):\n    def test_b(self):\n        pass\n",
+        ),
+        (
+            "tests/test_live.py",
+            "from django.test import LiveServerTestCase\nclass C(LiveServerTestCase):\n    def test_c(self):\n        pass\n",
+        ),
+        (
+            "tests/test_static.py",
+            "from django.contrib.staticfiles.testing import StaticLiveServerTestCase\nclass D(StaticLiveServerTestCase):\n    def test_d(self):\n        pass\n",
+        ),
+    ] {
+        let tests = extract_tests(Path::new(file), source);
+        if tests.first().map(|t| t.framework) != Some(PythonFramework::Unittest) {
+            return Err(format!(
+                "{file}: a Django test case base should mark unittest"
+            ));
+        }
+    }
+    let lookalike = extract_tests(
+        Path::new("tests/test_lookalike.py"),
+        "from helpers import MySimpleTestCase\nclass E(MySimpleTestCase):\n    def test_e(self):\n        pass\n",
+    );
+    if lookalike
+        .iter()
+        .any(|t| t.framework == PythonFramework::Unittest)
+    {
+        return Err("`MySimpleTestCase` must not read as a unittest base".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn is_unittest_class_accepts_isolated_asyncio_test_case_bases_only_by_name() -> Result<(), String> {
     for (file, source) in [
@@ -1657,7 +1753,7 @@ fn source_fact_extraction_stays_linear_on_a_large_module() {
     // (quadratic: 15s at 5k lines, 62s at 10k) and the indexed path about
     // 1.3s (#4495). Compare 2,500 with 5,000 functions on the same runner
     // instead of bounding seconds, so runner speed cancels out.
-    crate::testing::scale::assert_growth_within(
+    crate::testing::scale::Retry::Paired.assert_growth_within(
         "python extraction",
         2_500,
         5_000,

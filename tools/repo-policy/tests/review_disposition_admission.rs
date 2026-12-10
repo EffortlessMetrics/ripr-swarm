@@ -3,6 +3,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+#[path = "review_disposition_admission/queue_preflight.rs"]
+mod queue_preflight;
+
 const SCRIPT: &str = ".github/actions/pr-candidate-admission/review_disposition.py";
 const REFUSED: &str = "source review attestation refused";
 

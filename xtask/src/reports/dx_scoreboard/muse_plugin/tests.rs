@@ -183,8 +183,7 @@ fn native_muse_sparse_record_retains_context_without_measurements() -> Result<()
     assert!(samples.iter().all(|sample| {
         sample.outcome == SampleOutcome::NotMeasured
             && sample
-                .repo
-                .as_deref()
+                .repo_name()
                 .is_some_and(|id| id.starts_with("muse-document:"))
             && !sample.detail.contains("run_id=")
     }));

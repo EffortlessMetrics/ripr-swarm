@@ -35,6 +35,10 @@ pub struct Summary {
     /// whose adapter produced none (#10719). Sorted by language wire string for
     /// deterministic serialization.
     pub changed_files_by_language: Vec<LanguageFileCount>,
+    /// Among the TS/JS repo adapter's discovered inputs, files excluded as
+    /// declaration files, docs-site files or tool configs. The shared family
+    /// reports this once. Missing for an unmeasured or truncated discovery.
+    pub typescript_repo_scope_excluded_files: Option<usize>,
     /// Probe count. The analysis sets it from the finding list, one finding
     /// per probe, so it starts equal to `findings`.
     pub probes: usize,

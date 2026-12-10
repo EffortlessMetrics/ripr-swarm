@@ -1368,6 +1368,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
     })
@@ -1474,6 +1475,7 @@ fn bridge_confidence_basis(
         &verdict.exposure_class(),
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: true,
+            has_heuristic_related_test: false,
             strong_oracle_present: verdict == TypeScriptBunBridgeVerdict::TsDiscriminated,
             boundary_input_matched: true,
         },

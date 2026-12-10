@@ -122,8 +122,9 @@ example `42`, `true` or an array) is also an InvalidParams error naming
 `gap_id`; it never falls back to the top packet. An absent, `null`, empty or
 blank `gap_id` asks for the top packet. When neither `target/ripr/reports/actionable-gaps.json` nor
 `target/ripr/reports/gap-decision-ledger.json` holds a packet, the result is a
-`not_actionable_or_incomplete` packet whose `reason` names both files and the
-CLI route for the current change: `ripr check --root .` to list its gaps, then
+`not_actionable_or_incomplete` packet whose `reason` names both files, says
+that `ripr check` writes neither (rerunning this command after it still finds
+no packet), and names the CLI route for the current change instead: `ripr check --root .` to list its gaps, then
 the repair start `check` prints for one (`ripr repair <id> --root .` for Rust;
 Python and TypeScript gaps use the gap-bound start `check` prints). The result is `null` only when the server
 cannot read its own workspace-root state after an internal failure; restart
