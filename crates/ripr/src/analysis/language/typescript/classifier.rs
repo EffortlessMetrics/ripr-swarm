@@ -11586,6 +11586,7 @@ pub(crate) fn classify_resolved_owner(
         static_limit.as_ref(),
         has_owner_call_evidence,
         &missing_discriminators,
+        missing_discriminators.first().filter(|_| fallback_unknown),
         observed_evidence_label(&related),
         private_member_unknown,
     );

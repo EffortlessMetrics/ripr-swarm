@@ -95,6 +95,7 @@ pub(crate) fn typescript_actionability_for(
     static_limit: Option<&TypeScriptStaticLimit>,
     has_owner_call_evidence: bool,
     missing_discriminators: &[MissingDiscriminatorFact],
+    unexercised_fallback: Option<&MissingDiscriminatorFact>,
     observed_evidence_label: &'static str,
     private_member_unknown: bool,
 ) -> TypeScriptActionability {
@@ -180,19 +181,18 @@ pub(crate) fn typescript_actionability_for(
         };
     }
 
-    if missing_discriminators.is_empty() || *class == ExposureClass::InfectionUnknown {
-        let input = missing_discriminators.first();
+    if missing_discriminators.is_empty() || unexercised_fallback.is_some() {
         return TypeScriptActionability {
             gap_state: EvidenceState::Unknown.as_str(),
             category: "missing_target_shape",
-            why_not_actionable: if input.is_some() {
+            why_not_actionable: if unexercised_fallback.is_some() {
                 "The asserted inputs skip the fallback and the effect on other calls is unknown"
                     .to_string()
             } else {
                 "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
                     .to_string()
             },
-            repair_route: input.map_or_else(
+            repair_route: unexercised_fallback.map_or_else(
                 || "add probe-specific discriminator extraction for this expression before repair packet projection".to_string(),
                 |input| format!("To exercise the changed fallback, {}.", input.value),
             ),
