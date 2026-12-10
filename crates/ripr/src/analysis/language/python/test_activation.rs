@@ -315,8 +315,8 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
 
 /// Whether a fixture or setup hook `body` skips on every run before the test
 /// body could start (#17964): a direct statement of the body, ahead of any
-/// `yield`, `return` or `raise` (including one nested in an earlier compound
-/// statement), that calls `pytest.skip`, `self.skipTest`
+/// `yield`, `return` or `raise`, and after no earlier compound statement that
+/// can `return` or `yield`, that calls `pytest.skip`, `self.skipTest`
 /// or `pytest.importorskip` of a module the interpreter may lack (bare,
 /// bound or returned), or raises `unittest.SkipTest`.
 pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]) -> bool {
@@ -378,9 +378,10 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
                     )
                 });
             }
-            // #17964 review: a compound statement that can return, yield or
-            // raise may leave the hook before a later skip, so the skip is
-            // conditional on that branch not being taken.
+            // #17964 review: a compound statement that can return or yield
+            // may hand control to the test before a later skip, so the skip is
+            // conditional on that branch not being taken. A `raise` there
+            // errors the test instead, so the test body still never runs.
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
             compound => {
                 if super::admission::nested_blocks(compound)
@@ -395,11 +396,12 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
     false
 }
 
-/// Whether a nested block can end the enclosing function: a `return`,
-/// `raise` or `yield` anywhere inside it, outside nested definitions.
+/// Whether a nested block can hand control to the test: a `return` or
+/// `yield` anywhere inside it, outside nested definitions. A `raise` cannot:
+/// a raising fixture or setup hook errors the test before its body runs.
 fn block_may_leave(block: &[Stmt]) -> bool {
     block.iter().any(|stmt| match stmt {
-        Stmt::Return(_) | Stmt::Raise(_) => true,
+        Stmt::Return(_) => true,
         Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => false,
         Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Yield(_) | Expr::YieldFrom(_)),
         Stmt::Assign(assign) => {

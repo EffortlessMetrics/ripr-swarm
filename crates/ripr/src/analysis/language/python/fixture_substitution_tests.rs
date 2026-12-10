@@ -327,6 +327,8 @@ fn a_requested_fixture_that_skips_controls_the_test() -> Result<(), String> {
         // nested definition whose return is not the hook's.
         "    if DEBUG:\n        print('gate')\n    pytest.skip('no backend')\n",
         "    def helper():\n        return 1\n    pytest.skip('no backend')\n",
+        // A branch that raises errors the test instead of running it.
+        "    for item in ITEMS:\n        if item:\n            raise ValueError(item)\n    pytest.skip('no backend')\n",
     ] {
         assert_setup_skip(
             &[
@@ -348,12 +350,11 @@ fn a_fixture_that_may_not_skip_keeps_the_credit() -> Result<(), String> {
         "    return 1\n    pytest.skip('dead')\n",
         "    return pytest.importorskip('json')\n",
         "    try:\n        import backend\n    except ImportError:\n        pytest.skip('no backend')\n    return 1\n",
-        // An earlier branch that yields, returns or raises leaves the hook
+        // An earlier branch that yields or returns hands control to the test
         // before the skip (#17964 review).
         "    if HAS:\n        yield 1\n        return\n    pytest.skip('no backend')\n",
         "    if HAS:\n        return 1\n    pytest.skip('no backend')\n",
         "    with ctx():\n        yield 1\n    pytest.skip('teardown')\n",
-        "    for item in ITEMS:\n        if item:\n            raise ValueError(item)\n    pytest.skip('no backend')\n",
         "    try:\n        x = yield\n    finally:\n        pass\n    pytest.skip('teardown')\n",
         // A helper named like a skip is not the runner's skip.
         "    helpers.skip('no backend')\n    return 1\n",
