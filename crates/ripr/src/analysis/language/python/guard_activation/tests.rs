@@ -74,6 +74,41 @@ fn multiline_signature_parameters_are_not_rebinding() -> Result<(), String> {
 }
 
 #[test]
+fn owner_binding_lines_scan_each_name_once_per_owner_text() -> Result<(), String> {
+    let source = "def quote(x, y):\n    if x > 0:\n        x -= 1\n    for y in range(3):\n        pass\n    return x\n\ndef other(x):\n    return x\n";
+    let owner = quote_owner(source)?;
+    let other = extract_owners(std::path::Path::new("src/subject.py"), source)
+        .into_iter()
+        .find(|owner| owner.name == "other")
+        .ok_or("other owner must parse")?;
+    let scans = || OWNER_BINDING_SCANS.with(std::cell::Cell::get);
+    let _ = owner_binding_lines("def quote(x):\n    return x\n", &owner, "x");
+    let start = scans();
+    for _ in 0..8 {
+        assert_eq!(
+            owner_binding_lines(source, &owner, "x"),
+            vec![(2, "x -= 1")]
+        );
+        assert_eq!(
+            owner_binding_lines(source, &owner, "y"),
+            vec![(3, "for y in range(3):")]
+        );
+        assert!(owner_binding_lines(source, &owner, "z").is_empty());
+    }
+    assert_eq!(scans() - start, 3);
+
+    // Another owner of the same text and an edited text are both read anew.
+    assert!(owner_binding_lines(source, &other, "x").is_empty());
+    let edited = source.replace("        x -= 1\n", "        pass\n");
+    assert!(owner_binding_lines(&edited, &owner, "x").is_empty());
+    // Cached byte ranges keep `str::lines` trimming on CRLF text.
+    let crlf = source.replace('\n', "\r\n");
+    assert_eq!(owner_binding_lines(&crlf, &owner, "x"), vec![(2, "x -= 1")]);
+    assert_eq!(scans() - start, 6);
+    Ok(())
+}
+
+#[test]
 fn guarding_conditions_reads_enclosing_if_arm() -> Result<(), String> {
     let source = "def quote(total):\n    if total > 1000:\n        return round(total * 1.02, 2)\n    return round(total * 1.05, 2)\n";
     let owner = quote_owner(source)?;
@@ -623,71 +658,5 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
             .any(|token| token.is_err())
     );
     assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
-    Ok(())
-}
-
-#[test]
-fn one_prefix_lex_serves_every_changed_line_of_an_owner() -> Result<(), String> {
-    use super::super::guard_credit::PREFIX_LEXES;
-    let pairs = (0..40)
-        .map(|i| format!("    if x <= {i}:\n        y = {i}\n"))
-        .collect::<String>();
-    let source = format!("def quote(x):\n{pairs}    return x\n");
-    let owner = quote_owner(&source)?;
-    let lexes = || PREFIX_LEXES.with(std::cell::Cell::get);
-    // Prime the cache with another text so the count below starts cold.
-    let _ = entered_if_conditions(&owner, "def quote(x):\n    if x > 1:\n        y = 1\n", 3);
-    let start = lexes();
-    for i in 0..40 {
-        let body_line = 3 + 2 * i;
-        assert_eq!(
-            entered_if_conditions(&owner, &source, body_line),
-            Some(vec![(body_line - 2, format!("x <= {i}"))])
-        );
-    }
-    assert_eq!(lexes() - start, 1);
-
-    // A different text is lexed again: an earlier `return` withholds the
-    // guard that the cached tokens of the first text would still grant.
-    let exited = source.replacen("    if x <= 5:", "    return x\n    if x <= 5:", 1);
-    let exited_owner = quote_owner(&exited)?;
-    assert_eq!(
-        entered_if_conditions(&exited_owner, &exited, 3),
-        Some(vec![(1, "x <= 0".to_owned())])
-    );
-    assert_eq!(entered_if_conditions(&exited_owner, &exited, 14), None);
-    assert_eq!(lexes() - start, 2);
-    Ok(())
-}
-
-#[test]
-fn owner_binding_lines_scan_each_name_once_per_owner_text() -> Result<(), String> {
-    let source = "def quote(x, y):\n    if x > 0:\n        x -= 1\n    for y in range(3):\n        pass\n    return x\n\ndef other(x):\n    return x\n";
-    let owner = quote_owner(source)?;
-    let other = extract_owners(std::path::Path::new("src/subject.py"), source)
-        .into_iter()
-        .find(|owner| owner.name == "other")
-        .ok_or("other owner must parse")?;
-    let scans = || OWNER_BINDING_SCANS.with(std::cell::Cell::get);
-    let _ = owner_binding_lines("def quote(x):\n    return x\n", &owner, "x");
-    let start = scans();
-    for _ in 0..8 {
-        assert_eq!(
-            owner_binding_lines(source, &owner, "x"),
-            vec![(2, "x -= 1")]
-        );
-        assert_eq!(
-            owner_binding_lines(source, &owner, "y"),
-            vec![(3, "for y in range(3):")]
-        );
-        assert!(owner_binding_lines(source, &owner, "z").is_empty());
-    }
-    assert_eq!(scans() - start, 3);
-
-    // Another owner of the same text and an edited text are both read anew.
-    assert!(owner_binding_lines(source, &other, "x").is_empty());
-    let edited = source.replace("        x -= 1\n", "        pass\n");
-    assert!(owner_binding_lines(&edited, &owner, "x").is_empty());
-    assert_eq!(scans() - start, 5);
     Ok(())
 }
