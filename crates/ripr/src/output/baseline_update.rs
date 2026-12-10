@@ -1,3 +1,4 @@
+use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,6 +132,16 @@ pub(crate) fn build_baseline_update_remove_resolved(
         &input.current_gate_decision_json,
         "",
     )?;
+    // #17842: a gate run that stopped on a configuration error evaluated no
+    // candidates, so its empty decisions list says nothing about which
+    // reviewed entries are resolved. Shrinking against it could drop every
+    // reviewed entry; refuse before touching the ledger.
+    if current.get("status").and_then(Value::as_str) == Some(GATE_STATUS_CONFIG_ERROR) {
+        return Err(format!(
+            "refusing to update {} from {}: its gate decision has status `config_error`, so the gate did not complete and evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then rerun `ripr baseline update` with the new decision",
+            input.baseline_path, input.current_gate_decision_path
+        ));
+    }
     let absence_scope =
         crate::output::baseline_delta::PreparedAnalysisScope::new(current.get("analysis_scope"));
     let baseline_entries = baseline
