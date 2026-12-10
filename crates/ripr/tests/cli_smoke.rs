@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/advisory_write_safety.rs"]
 mod advisory_write_safety;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/agent_brief_scoped_inventory.rs"]
+mod agent_brief_scoped_inventory;
+
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
 #[cfg(feature = "lang-rust")]
@@ -76,6 +79,13 @@ mod discarded_matches;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/doctest_selected_package.rs"]
 mod doctest_selected_package;
+#[cfg(any(
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-python"
+))]
+#[path = "cli_smoke/parse_work_budget.rs"]
+mod parse_work_budget;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names

@@ -15,6 +15,11 @@ import {
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
 import { configurationChangeRequiresRestart } from '../../src/extension';
+import {
+  SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
+  WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
+  withheldFindingsCodeActions
+} from '../../src/withheldFindingsAction';
 import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
@@ -2887,6 +2892,39 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('the withheld-findings hint offers one quick fix that opens ripr.diagnosticProfile (#17414)', () => {
+    const range = new vscode.Range(2, 0, 2, 10);
+    const hint = new vscode.Diagnostic(range, 'ripr: 1 finding not shown', vscode.DiagnosticSeverity.Hint);
+    hint.source = 'ripr';
+    hint.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    const [action, ...rest] = withheldFindingsCodeActions([hint]);
+    assert.ok(action, 'the hint must offer an action');
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(action.title, SHOW_WITHHELD_FINDINGS_ACTION_TITLE);
+    assert.ok(action.kind?.contains(vscode.CodeActionKind.QuickFix), String(action.kind?.value));
+    assert.deepStrictEqual(action.diagnostics, [hint]);
+    assert.strictEqual(action.command?.command, 'workbench.action.openSettings');
+    assert.deepStrictEqual(action.command?.arguments, ['ripr.diagnosticProfile']);
+    assert.ok(action.title.includes('ripr.diagnosticProfile'), action.title);
+
+    // The code arrives as `{ value, target }` when the server links it.
+    const linked = new vscode.Diagnostic(range, 'linked', vscode.DiagnosticSeverity.Hint);
+    linked.source = 'ripr';
+    linked.code = { value: WITHHELD_FINDINGS_DIAGNOSTIC_CODE, target: vscode.Uri.parse('https://example.invalid/code') };
+    assert.strictEqual(withheldFindingsCodeActions([linked]).length, 1);
+
+    // Controls: a ripr finding, a foreign source with the same code, and an
+    // empty context offer nothing.
+    const finding = new vscode.Diagnostic(range, 'weak', vscode.DiagnosticSeverity.Information);
+    finding.source = 'ripr';
+    finding.code = 'weakly_exposed';
+    const foreign = new vscode.Diagnostic(range, 'other', vscode.DiagnosticSeverity.Hint);
+    foreign.source = 'rust-analyzer';
+    foreign.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    assert.deepStrictEqual(withheldFindingsCodeActions([finding, foreign]), []);
+    assert.deepStrictEqual(withheldFindingsCodeActions([]), []);
+  });
+
   test('limited status with every component complete names the static limit, not a retry', async () => {
     const context = createControllerTestContext({});
     try {
@@ -3492,7 +3530,10 @@ suite('Extension Smoke', () => {
       'yarn ava tests/math.test.ts',
       'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
-      'npm test -- tests/math.test.ts'
+      'npm test -- tests/math.test.ts',
+      // The one option a producer emits (#17346).
+      'npx --no-install jest --coverage=false tests/discount.test.ts',
+      'pnpm exec jest --coverage=false tests/token.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -3504,6 +3545,9 @@ suite('Extension Smoke', () => {
       'npx --no-install jest ../outside/discount.test.ts',
       'python -m pytest ../outside/test_pricing.py',
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',
       'node --test /tmp/outside.test.js',
