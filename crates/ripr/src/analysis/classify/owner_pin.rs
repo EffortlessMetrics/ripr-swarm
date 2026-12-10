@@ -10715,36 +10715,47 @@ fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex
     if names.is_empty() {
         return false;
     }
-    let sites = owner_macro_binding_sites(index);
-    let mut relevant = sites
+    let mut relevant = owner_macro_binding_sites(index)
         .iter()
-        .filter(|(_, name, _)| names.contains(name.as_str()))
+        .filter(|site| names.contains(site.name.as_str()))
         .peekable();
     if relevant.peek().is_none() {
         return false;
     }
-    let owner_roots = index
-        .execution_context(&owner.file)
-        .map(|context| context.roots);
-    relevant.any(|(file, _, site)| match site.scope {
+    let owner_roots = OnceCell::new();
+    relevant.any(|site| match site.site.scope {
         Some((first, last)) => {
-            file == &owner.file && first <= owner.end_line && owner.start_line <= last
+            site.file == owner.file && first <= owner.end_line && owner.start_line <= last
         }
         None => {
-            let site_roots = index.execution_context(file).map(|context| context.roots);
-            match (&owner_roots, site_roots) {
-                (Some(owner_roots), Some(site_roots)) => !owner_roots.is_disjoint(&site_roots),
+            let owner_roots = owner_roots.get_or_init(|| {
+                index
+                    .execution_context(&owner.file)
+                    .map(|context| context.roots)
+            });
+            match (owner_roots, &site.roots) {
+                (Some(owner_roots), Some(roots)) => !roots.is_disjoint(owner_roots),
                 _ => true,
             }
         }
     })
 }
 
+/// One workspace binding site of a trusted non-returning macro name, with
+/// the crate roots of its file's module context (`None` when the context is
+/// not established), resolved once per index.
+pub(super) struct OwnerMacroBindingSite {
+    file: PathBuf,
+    name: String,
+    site: MacroBindingSite,
+    roots: Option<BTreeSet<PathBuf>>,
+}
+
 /// Every workspace binding site of a trusted non-returning macro name, with
 /// its file and name. Memoized per index. Module declarations resolve
 /// through the composition's approved parents, so a `#[macro_use] mod m;`
 /// adds no unseen binding; an unresolved one stays ambiguous for every name.
-fn owner_macro_binding_sites(index: &RustIndex) -> &[(PathBuf, String, MacroBindingSite)] {
+fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
     index
         .call_identity_memos
         .owner_macro_binding_sites
@@ -10778,7 +10789,16 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[(PathBuf, String, MacroBind
                     &|_| false,
                 )
                 .into_iter()
-                .map(|(name, site)| ((*file).clone(), name, site))
+                .map(|(name, site)| OwnerMacroBindingSite {
+                    file: (*file).clone(),
+                    name,
+                    roots: site
+                        .scope
+                        .is_none()
+                        .then(|| index.execution_context(file).map(|context| context.roots))
+                        .flatten(),
+                    site,
+                })
                 .collect::<Vec<_>>()
             })
             .into_iter()

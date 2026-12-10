@@ -3058,7 +3058,8 @@ a binding site where the owner is compiled. The sites are the ones the
 assertion-side scan already reports for those names: a `macro_rules!` or
 `macro` definition, an import, a non-crate glob, a `#[macro_use]` that does
 not resolve to an indexed module, `#![no_implicit_prelude]`, an opaque macro
-argument and an unparsed file. A site counts for the owner when:
+argument and an unparsed file. Unlike the assertion side, a drop-in import
+is never verified here, so it always counts. A site counts for the owner when:
 
 - it is scoped to an inline module, function or block of the owner's file
   whose lines overlap the owner's; or
