@@ -710,9 +710,11 @@ identity gates when the candidate is built (#5523):
 `candidate_observes_owner_call` is a projection of the disposition, not a
 second gate run. The disposition is not serialized and promotes no relation.
 Its only effect is that projection: a rejected disposition stops counting the
-test's assertion as owner-call evidence, which can only withhold credit. Since
-#6940 this covers an enclosing `describe`-scope shadow, so that test's
-assertion is no longer read as an oracle for the changed owner.
+test's assertion as owner-call oracle evidence. That can lower the class (for
+example `exposed` to `weakly_exposed`) and the actionability derived from it,
+but it never raises credit or promotes a relation. Since #6940 this covers an
+enclosing `describe`-scope shadow, so that test's assertion is no longer read
+as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 

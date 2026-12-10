@@ -6723,9 +6723,9 @@ fn related_candidate<'a>(
 /// found POSITIVE evidence that the name does not reach the owner: a
 /// body-local or enclosing-`describe` declaration (#6940), an unrelated
 /// import/destructure shadow, an owner-module mock, or a spy fabrication all
-/// make the assertion observe a different function or a fabricated value. Affirmative rejections win over
-/// an unresolved binding, which stays unknown: the resolver could not place
-/// the import or `require` specifier at all. A missing declaration anchor
+/// make the assertion observe a different function or a fabricated value.
+/// Affirmative rejections win over an unresolved binding, which stays unknown:
+/// the resolver could not place the import or `require` specifier at all. A missing declaration anchor
 /// alone is unproven rather than disproven — the test really calls a
 /// function of the owner's name — so its assertion shape stays readable
 /// while the finding discloses the uncertain relation and withholds exposure
