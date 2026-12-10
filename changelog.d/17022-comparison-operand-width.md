@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- The both-versions value fold no longer answers from exact arithmetic inside a comparison whose operands have a narrower type than the return value. `if a + 250 > 5` with `a: u8` overflows `u8` at `a = 10` (a debug panic, a release wrap), so ripr no longer reads it as true there and claims a test separates or cannot tell the versions apart. Owners whose parameters and return share one integer type fold as before (#17022).
