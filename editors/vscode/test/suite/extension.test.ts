@@ -2274,7 +2274,7 @@ suite('Extension Smoke', () => {
       assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
       // The editor setting wins over ripr.toml, so the TOML route is
       // qualified, and no hover route is promised.
-      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is inherit or not set'), tooltip);
       assert.ok(!tooltip.includes('hover a changed line'), tooltip);
     } finally {
       await context.dispose();
