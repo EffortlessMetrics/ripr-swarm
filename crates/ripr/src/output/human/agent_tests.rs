@@ -645,7 +645,9 @@ fn trace_limited_infection_unknown_surfaces_share_the_limitation_action() {
     let limited = trace_limited_infection_unknown("probe:trace", 2);
     let action = crate::output::next_step::reconcile_next_step(&limited);
     assert!(
-        action.starts_with("Tests cannot close this static-analysis limitation:"),
+        action.starts_with(
+            "Tests through the public API cannot close this static-analysis limitation:"
+        ),
         "{action}"
     );
     let check_output = output(vec![limited.clone()]);
