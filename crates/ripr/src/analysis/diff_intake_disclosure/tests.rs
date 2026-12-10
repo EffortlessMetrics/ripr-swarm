@@ -1,6 +1,6 @@
 use super::{
     binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
-    deletion_only_scope_sentence,
+    deletion_only_scope_sentence, is_lfs_pointer_line, is_lfs_pointer_source,
 };
 use std::path::{Path, PathBuf};
 
@@ -114,4 +114,71 @@ fn the_binary_source_detail_counts_and_escapes_the_paths() {
         "1 changed source file(s) were rendered by git as binary, so their changes were not \
              analyzed: src/\\u{1b}x.rs"
     );
+}
+
+/// #17383: only the exact LFS spec `version` line and a full lowercase
+/// sha256 `oid` line count; source that merely mentions them does not.
+#[test]
+fn lfs_pointer_lines_are_recognized_exactly() {
+    let oid = format!("oid sha256:{}", "a0".repeat(32));
+    for line in [
+        "version https://git-lfs.github.com/spec/v1",
+        "version https://git-lfs.github.com/spec/v1\r",
+        oid.as_str(),
+    ] {
+        assert!(is_lfs_pointer_line(line), "{line:?}");
+    }
+    for line in [
+        "size 183",
+        "// version https://git-lfs.github.com/spec/v1",
+        "    oid sha256:a0a0",
+        &format!("oid sha256:{}", "A0".repeat(32)),
+        &format!("oid sha256:{}", "a0".repeat(31)),
+        &format!("oid sha256:{}0", "a0".repeat(32)),
+        &format!("let oid = \"oid sha256:{}\";", "a0".repeat(32)),
+    ] {
+        assert!(!is_lfs_pointer_line(line), "{line:?}");
+    }
+}
+
+#[test]
+fn only_routed_source_files_with_pointer_lines_are_lfs_pointer_sources() {
+    use crate::analysis::diff::{ChangedFile, ChangedLine};
+    let file = |path: &str, texts: &[&str]| ChangedFile {
+        path: PathBuf::from(path),
+        added_lines: texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| ChangedLine {
+                line: index + 1,
+                text: (*text).to_string(),
+                new_side_line: index + 1,
+            })
+            .collect(),
+        removed_lines: Vec::new(),
+    };
+    let oid = format!("oid sha256:{}", "a0".repeat(32));
+    let ext = format!("ext-0-foo sha256:{}", "b1".repeat(32));
+    let whole = [
+        "version https://git-lfs.github.com/spec/v1",
+        ext.as_str(),
+        oid.as_str(),
+        "size 183",
+    ];
+    assert!(is_lfs_pointer_source(&file("src/lib.rs", &whole)));
+    assert!(is_lfs_pointer_source(&file(
+        "src/lib.rs",
+        &[&oid, "size 12\r"]
+    )));
+    assert!(is_lfs_pointer_source(&file("pkg/mod.py", &[&oid])));
+    assert!(!is_lfs_pointer_source(&file("model.bin", &[&oid])));
+    assert!(!is_lfs_pointer_source(&file("src/lib.rs", &["    x + 1"])));
+    // A size line alone is not a pointer change.
+    assert!(!is_lfs_pointer_source(&file("src/lib.rs", &["size 183"])));
+    // A source file that quotes a pointer in a raw string also changes code,
+    // so it stays analyzed.
+    assert!(!is_lfs_pointer_source(&file(
+        "src/lfs_tests.rs",
+        &["const POINTER: &str = r#\"", &oid, "\"#;"]
+    )));
 }
