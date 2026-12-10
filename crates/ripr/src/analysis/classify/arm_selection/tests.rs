@@ -954,6 +954,39 @@ fn char_literal_arms_compare_by_value() -> Result<(), String> {
 }
 
 #[test]
+fn byte_literal_arms_compare_as_their_integer_values() -> Result<(), String> {
+    // shlex's `double_quoted_ok` shape (#18957): before, `b'…'` read as
+    // opaque on both sides, so no test could confirm the arm.
+    let body = "fn double_quoted_ok(c: u8) -> bool {\n    match c {\n        b'$' | b'`' | b'\"' | b'\\\\' => false,\n        _ => true,\n    }\n}\n";
+    let selector = ArmSelector::establish(
+        &arm_probe("b'$' | b'`' | b'\"' | b'\\\\' => false,", 3),
+        &owner(body, "double_quoted_ok"),
+    )
+    .ok_or_else(|| "premise: the byte arm reads its scrutinee from c".to_string())?;
+    assert!(selector.assertion_selects("assert_eq!(double_quoted_ok(b'\\\\'), false);"));
+    assert!(selector.assertion_selects("assert_eq!(double_quoted_ok(b'\"'), false);"));
+    // A byte literal is its `u8` value.
+    assert!(selector.assertion_selects("assert_eq!(double_quoted_ok(36), false);"));
+    assert!(!selector.assertion_selects("assert_eq!(double_quoted_ok(b'a'), true);"));
+
+    assert_eq!(literal_value("b'a'"), Some(LiteralValue::Int(97)));
+    assert_eq!(literal_value("b'\\n'"), Some(LiteralValue::Int(10)));
+    assert_eq!(literal_value("b'\\x7f'"), Some(LiteralValue::Int(127)));
+    // A non-ASCII escape, a unicode escape and a byte string stay unknown.
+    for text in ["b'\\xff'", "b'\\u{41}'", "b\"a\"", "b'ab'"] {
+        assert_eq!(literal_value(text), None, "{text}");
+    }
+    assert_eq!(
+        integer_range("b'a'..=b'z'"),
+        Some(PatternHead::IntRange {
+            start: Some(97),
+            end: Some(122)
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn escaped_char_literal_arms_match_decoded_inputs() -> Result<(), String> {
     let cases = [
         ("'\\n' => 1,", "'\\n'", 1),
