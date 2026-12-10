@@ -99,6 +99,9 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
                     .any(|segment| segment == "*" || segment.is_empty())
                 || !binds_only_through(&visible, bound)
                 || first_segment_is_captured(&visible[..depth], module)
+                // A glob in a scope inside the import's own may bind the
+                // alias or the path's first segment first.
+                || visible[..depth].iter().any(|inner| !inner.globs.is_empty())
             {
                 continue;
             }

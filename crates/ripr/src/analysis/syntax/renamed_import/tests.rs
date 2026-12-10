@@ -215,3 +215,15 @@ fn a_body_read_differently_from_the_pin_is_refused_not_credited() {
     // An assertion keyed by the unrewritten text is no assertion of the pin.
     assert!(key(&rewritten, "assert_eq!(dt(100), 90);").is_some());
 }
+
+#[test]
+fn a_glob_in_a_scope_inside_the_import_refuses_the_alias() -> Result<(), String> {
+    let shadowing = "mod tests {\n    use crate::pricing::owner as dt;\n    fn t() {\n        use crate::other::*;\n        dt(1);\n    }\n}\n";
+    assert!(aliases_at(shadowing, 3, "t")?.is_empty(), "{shadowing}");
+    let capturing = "use pricing::owner as dt;\nfn t() {\n    use super::*;\n    dt(1);\n}\n";
+    assert!(aliases_at(capturing, 2, "t")?.is_empty(), "{capturing}");
+    // A glob beside the import in the same module loses to the explicit import.
+    let beside = "mod tests {\n    use crate::other::*;\n    use crate::pricing::owner as dt;\n    fn t() {\n        dt(1);\n    }\n}\n";
+    assert_eq!(aliases_at(beside, 4, "t")?, ["dt=crate::pricing::owner"]);
+    Ok(())
+}
