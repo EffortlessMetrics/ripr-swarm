@@ -1,0 +1,25 @@
+{
+  "id": "javascript_assert_throws_duplicate_message",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_assert_throws_duplicate_message",
+  "vector": "object_message_payload_also_thrown_by_another_owner_line",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

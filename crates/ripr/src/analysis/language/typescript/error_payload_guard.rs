@@ -16,6 +16,10 @@
 
 use super::*;
 
+mod other_throw_sites;
+
+use other_throw_sites::OtherSiteMessages;
+
 /// One lexical token of a changed line, as far as rule 4 needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LineToken {
@@ -478,6 +482,9 @@ pub(crate) struct ErrorChangeFacts {
     /// The old line calls something that may throw its own error: any call
     /// but a pure `Math` method or a built-in construction (#13827).
     old_line_calls_unknown: bool,
+    /// The messages the owner's other lines can throw (#18868); `None` when
+    /// the owner source is unread.
+    other_site_messages: Option<OtherSiteMessages>,
 }
 
 impl ErrorChangeFacts {
@@ -588,7 +595,17 @@ impl ErrorChangeFacts {
                 let masked = ts_mask_literals_and_comments(line);
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
+            other_site_messages: None,
         }
+    }
+
+    /// Whether another line of the owner may throw `message` (#18868), so a
+    /// payload pinning it can pass there on both versions of the change.
+    /// `false` when the owner source is unread, as before this guard.
+    fn other_site_may_throw(&self, message: &str) -> bool {
+        self.other_site_messages
+            .as_ref()
+            .is_some_and(|messages| messages.may_produce(message))
     }
 
     /// The literal message a `toThrow('<message>')` repair may pin for this
@@ -665,6 +682,8 @@ impl ErrorChangeFacts {
         changed_line: &str,
     ) -> Self {
         let mut pure_math_sole = false;
+        self.other_site_messages =
+            owner_source.map(|source| OtherSiteMessages::read(source, changed_line));
         self.sole_throw_site = owner_source.is_some_and(|source| {
             let masked = ts_mask_literals_and_comments(source);
             // The one throw site must be the changed line itself: another
@@ -1145,6 +1164,11 @@ pub(crate) fn error_payload_credits(
             let Some(message) = object_message_value(&payload.expected) else {
                 return false;
             };
+            // #18868: another line of the owner throwing the pinned message
+            // can satisfy the payload on both versions.
+            if facts.other_site_may_throw(&message) {
+                return false;
+            }
             facts.separates(|candidate| candidate == message)
         }
         Kind::AssertThrowsContainsRegex | Kind::AssertRejectsContainsRegex => {

@@ -856,6 +856,19 @@ class may set any `name`, so it does not credit. Otherwise each reads
 class argument, an unanchored regex, an identifier and a template literal
 stay `broad_error` / weak, as do `doesNotThrow` and `doesNotReject`.
 
+An object `message` (`node:assert` or AVA) also reads `broad_error` / weak
+when another line of the owner can throw the pinned message (amended
+2026-12-10, #18868): a string literal, a joined `+` message or an
+interpolated template there can equal it, or a line ripr cannot tokenize
+contains its text. `assert.throws(() => parse(''), { message: 'invalid
+media type' })` may then be satisfied by an unchanged
+`throw new TypeError('invalid media type')` on both versions, so the edited
+line is not shown to be the one the test reaches. The changed line itself
+is skipped once; a second identical copy counts as another line. Only the
+owner's own source is read: a helper the owner calls that throws the same
+message is not, and an owner whose source is unread keeps the rule 4
+reading.
+
 **Rule 20. A plain substring regex in `assert.throws` / `assert.rejects`
 pins the error only when the change separates it (2026-10-22, #9496).** A
 regex literal with no flags but `u` and no metacharacter or escape
