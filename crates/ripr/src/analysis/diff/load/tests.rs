@@ -1948,6 +1948,15 @@ fn default_base_failure_example_prefers_the_remote_default_branch() -> std::io::
         "a main branch is the example ahead of earlier-sorting names, got: {err}"
     );
 
+    // A local branch that only ends in `/main` is not a default branch: Git
+    // lists local refs first, so a suffix match would make it the example.
+    run_git_checked(&dir, &["branch", "-q", "feature/main", "upstream/main"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`") && err.contains("`feature/main`"),
+        "`feature/main` is listed but never leads, got: {err}"
+    );
+
     ignore_remove_dir_all(&dir);
     ignore_remove_dir_all(&origin);
     Ok(())
