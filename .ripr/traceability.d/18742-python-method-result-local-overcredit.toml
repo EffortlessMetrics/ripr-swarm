@@ -5,6 +5,9 @@ fixtures = [
   "fixtures/python_method_result_local_rebound_value_weak",
   "fixtures/python_method_result_local_overwritten_branch_weak",
   "fixtures/python_method_result_local_match_guard_weak",
+  "fixtures/python_method_result_local_nested_get_clear_weak",
+  "fixtures/python_method_result_local_read_alias_changed_weak",
+  "fixtures/python_method_result_local_read_alias_read_exposed",
 ]
 
 [[extend]]
@@ -13,4 +16,7 @@ fixtures = [
   "fixtures/python_method_result_local_rebound_value_weak",
   "fixtures/python_method_result_local_overwritten_branch_weak",
   "fixtures/python_method_result_local_match_guard_weak",
+  "fixtures/python_method_result_local_nested_get_clear_weak",
+  "fixtures/python_method_result_local_read_alias_changed_weak",
+  "fixtures/python_method_result_local_read_alias_read_exposed",
 ]

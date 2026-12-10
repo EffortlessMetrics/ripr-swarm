@@ -1178,7 +1178,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r`, a use
    inside a lambda, comprehension or nested scope, and any `match` with a
    case guard withhold, and a body that does not parse withholds, #18730,
-   #18742; and the assertion must follow the bind at the same
+   #18742; a value read out of `r` is part of `r`, so a mutating method or
+   store through a read chain (`r.get("a").clear()`) withholds, and a name
+   bound to such a read (`inner = r["a"]`) must itself only be read under
+   these rules, followed three bindings deep; any other target for such a
+   read, and a use of `r` the expression walk does not reach (a lambda
+   default), withholds, #18742 (a read value passed to another call is
+   not traced); and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
    body, #17865), through
    `changed_sink_token` as today, or
