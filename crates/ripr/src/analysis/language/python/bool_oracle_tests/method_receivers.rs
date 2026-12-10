@@ -478,6 +478,9 @@ fn given_a_receiver_local_used_beyond_direct_asserts_then_the_assert_stays_smoke
         "x = p.is_dir()",
         "print(f\"{p}\")",
         "assert p.is_dir() and p.is_dir()",
+        // An assert on another method runs that method on the receiver first.
+        "assert p.name()",
+        "assert not p.name()",
     ] {
         let source = tests_in(&["p = P(\"\")", extra, "assert p.is_dir()"]);
         let strengths = credited_strengths(PATH_OWNER, &source);
@@ -502,6 +505,9 @@ fn given_a_class_attribute_write_then_the_assert_stays_smoke() {
         format!("from src.rules import P\n\nQ = P\nQ.at = prop\n\n\n{assert_dir}"),
         format!("from src.rules import P\nimport src\n\nsrc.rules.P.at = prop\n\n\n{assert_dir}"),
         "from src.rules import P as R\n\nR.at = prop\n\n\ndef test_dir():\n    assert R(\"\").is_dir()\n".to_string(),
+        // A second import alias and an annotated alias of the class.
+        format!("from src.rules import P\nfrom src.rules import P as Q2\n\n\n{assert_dir}    Q2.at = prop\n"),
+        format!("from src.rules import P\n\nQ: type = P\nQ.at = prop\n\n\n{assert_dir}"),
     ] {
         let strengths = credited_strengths(PATH_OWNER, &source);
         assert_eq!(strengths, vec![OracleStrength::Smoke], "{source}");

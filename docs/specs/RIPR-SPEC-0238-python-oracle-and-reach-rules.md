@@ -1285,8 +1285,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     the undecorated method `m`: an inline `Cls(..)`, or a local bound exactly
     once, at the test's top level before the assertion, to `Cls(..)` and
     used nowhere else in the test function but as the receiver of such
-    assertions (no alias, container, argument, attribute read or write, or
-    other call on it). Every constructor argument must be a
+    assertions on the same method (no alias, container, argument, attribute
+    read or write, or call of another method on it, asserted or not). Every constructor argument must be a
     literal; no fixture, parameter, attribute or factory receiver qualifies.
     The class is imported from its owner module and has no keyword, base other
     than `object`, `__new__` or `__getattribute__`, and the owner module does
@@ -1295,7 +1295,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     `self.<name>`: a call, control flow or `super()` there refuses. Any
     attribute write named like the method or a dunder (`X.__new__ = ..`,
     `X.__init__ = ..`), any attribute write whose target path starts at the
-    class or an alias of it (`X.at = ..`, `X.a.b = ..`), and the text
+    class or an alias of it (`X.at = ..`, `X.a.b = ..`; an alias is a plain
+    or annotated `A = X` or an import `as A` of it), and the text
     `__class__`, `setattr(`, `__setattr__` or `__dict__` refuse when found
     anywhere in the owner module, the whole test file or a package
     `__init__.py` above the owner file. A
@@ -1303,7 +1304,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     on a plain operand except one rooted at `self` in a method. Residual, not
     established: a custom `__eq__` returning a non-bool, a lying `-> bool`
     annotation, a custom string-like predicate on a module global read by a
-    function or method, and rewrites from a module other than those three.
+    function or method, rewrites from a module other than those three, and
+    writes through an expression that only evaluates to the class
+    (`[X][0].at = ..`, `type(x).at = ..`).
     Native Python repo analysis uses this same bare-call
     rule when the selected inventory is complete and the source identifies
     the callee. A capped or incomplete inventory cannot establish uniqueness

@@ -13,8 +13,9 @@
 //!   `name = Cls(..)` before the assertion (no rebinding, loop, `with`, walrus,
 //!   `del`, augmented assignment, nested scope, parameter, `__class__` write or
 //!   attribute write on the local), and whose name appears nowhere else in the
-//!   function but as the receiver of such bare-bool assertions: an alias,
-//!   container, argument, attribute read or other call on it refuses.
+//!   function but as the receiver of bare-bool assertions on the same method:
+//!   an alias, container, argument, attribute read or a call (asserted or not)
+//!   of another method on it refuses.
 //!
 //! Every constructor argument must be a literal (`str`, number, bool, `None`; no
 //! `*args`/`**kwargs`): a fake or fixture argument could make the receiver's
@@ -35,7 +36,9 @@
 //! Rewrites from outside the class body refuse, in the owner module, in the
 //! whole test file and in every package `__init__.py` above the owner file: an
 //! attribute write whose name is the method or any dunder (`P.is_dir = ..`,
-//! `P.__new__ = ..`, `P.__init__ = ..`, `del P.is_dir`), and the text
+//! `P.__new__ = ..`, `P.__init__ = ..`, `del P.is_dir`), an attribute write
+//! spelled through the class name or an alias of it (`P.at = ..`, `Q2.at = ..`
+//! after `from rules import P as Q2`, `pkg.P.at = ..`), and the text
 //! `__class__`, `setattr(`, `__setattr__` or `__dict__`. A dotted constructor
 //! (`mod.Cls(..)`) is not resolved and stays smoke.
 //!
@@ -43,7 +46,8 @@
 //! compared operand, a `-> bool` annotation that lies, a custom string-like
 //! `startswith` on a module global read by a function or method, and rewrites made
 //! from a module other than the owner module, the test file and the owner's
-//! package `__init__.py` files.
+//! package `__init__.py` files, or through an expression that only evaluates
+//! to the class (`[P][0].at = ..`, `type(p).at = ..`).
 
 use super::super::module_constants::visit_statements;
 use super::super::oracles::is_literal_constructor_call;
@@ -85,22 +89,46 @@ fn rewrites_class(source: &str, body: &[Stmt], method: &str, classes: &[&str]) -
 }
 
 /// `classes` plus every name the module binds to one of them with a plain
-/// `Alias = Cls` (repeated until no new alias appears).
+/// `Alias = Cls`, `Alias: T = Cls` or `from m import Cls as Alias` (repeated
+/// until no new alias appears).
 fn class_names_with_aliases(body: &[Stmt], classes: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = classes.iter().map(|name| (*name).to_string()).collect();
     loop {
         let before = names.len();
         visit_statements(body, &mut |stmt| {
-            let Stmt::Assign(assign) = stmt else {
-                return;
+            let pairs: Vec<(&str, &Expr)> = match stmt {
+                Stmt::Assign(assign) => assign
+                    .targets
+                    .iter()
+                    .filter_map(|target| match assign.value.as_ref() {
+                        Expr::Name(value) => Some((value.id.as_str(), target)),
+                        _ => None,
+                    })
+                    .collect(),
+                Stmt::AnnAssign(assign) => match assign.value.as_deref() {
+                    Some(Expr::Name(value)) => vec![(value.id.as_str(), assign.target.as_ref())],
+                    _ => Vec::new(),
+                },
+                // Every import of a class name under another alias
+                // (`from rules import P as Q2`), from any module: over-refusing
+                // a same-named class elsewhere is the fail-closed side.
+                Stmt::ImportFrom(import) => {
+                    for alias in &import.names {
+                        if let Some(asname) = &alias.asname
+                            && names.iter().any(|name| name == alias.name.as_str())
+                            && !names.iter().any(|name| name == asname.as_str())
+                        {
+                            names.push(asname.to_string());
+                        }
+                    }
+                    Vec::new()
+                }
+                _ => Vec::new(),
             };
-            let Expr::Name(value) = assign.value.as_ref() else {
-                return;
-            };
-            if !names.iter().any(|name| name == value.id.as_str()) {
-                return;
-            }
-            for target in &assign.targets {
+            for (value, target) in pairs {
+                if !names.iter().any(|name| name == value) {
+                    continue;
+                }
                 if let Expr::Name(target) = target
                     && !names.iter().any(|name| name == target.id.as_str())
                 {
@@ -173,14 +201,12 @@ pub(in super::super) fn settle_method_receivers(
     function_range: TextRange,
     function_text: &str,
 ) {
-    let receiver_locals: Vec<Option<String>> = assertions
+    let receiver_locals: Vec<Option<(String, String)>> = assertions
         .iter()
         .map(|assertion| {
-            assertion
-                .bare_bool_call
-                .as_ref()
-                .and_then(|call| call.receiver.as_ref())
-                .and_then(|receiver| receiver.local.clone())
+            let call = assertion.bare_bool_call.as_ref()?;
+            let local = call.receiver.as_ref()?.local.clone()?;
+            Some((local, call.callee.clone()))
         })
         .collect();
     for assertion in assertions {
@@ -193,11 +219,20 @@ pub(in super::super) fn settle_method_receivers(
         let Some(local) = receiver.local.clone() else {
             continue;
         };
+        let callee = call.callee.clone();
         let class = assertion.source_range.and_then(|range| {
-            let receiver_uses = receiver_locals
-                .iter()
-                .filter(|other| other.as_deref() == Some(local.as_str()))
-                .count();
+            let same_local = || {
+                receiver_locals
+                    .iter()
+                    .flatten()
+                    .filter(|(other, _)| *other == local)
+            };
+            // An assert on another method of the same local runs that
+            // method's code on the receiver first, which can change its state.
+            if same_local().any(|(_, other)| *other != callee) {
+                return None;
+            }
+            let receiver_uses = same_local().count();
             constructed_once(
                 &local,
                 receiver_uses,
