@@ -495,12 +495,14 @@ error: could not compile `ripr` (test \"cli_smoke\") due to 1 previous error\n";
         assert!(problems.is_empty(), "{problems:?}");
     }
 
-    /// The step observes four lib unit tests, so it builds lib test targets
-    /// only, with the same package selection as the workspace runs: an
-    /// integration target that does not compile on Windows must not delete
-    /// the real-ACL observation (#17202).
+    /// The step observes three `ripr` lib unit tests and one unit test of the
+    /// `xtask` binary, so it builds lib and bin test targets only, a subset
+    /// of the workspace runs' selection: an integration target that does not
+    /// compile on Windows must not delete the real-ACL observation (#17202).
+    /// `--lib` alone would silently skip the sweep test, because `xtask` has
+    /// no lib target and `--workspace --lib` drops packages without one.
     #[test]
-    fn the_step_builds_lib_test_targets_only() {
+    fn the_step_builds_lib_and_bin_test_targets_only() {
         let workflow = include_str!("../../.github/workflows/windows-advisory.yml");
         let commands: Vec<&str> = workflow
             .lines()
@@ -521,7 +523,19 @@ error: could not compile `ripr` (test \"cli_smoke\") due to 1 previous error\n";
             flags.contains(&"--workspace") && flags.contains(&"--lib"),
             "the step must select the workspace's lib test targets: {selection}"
         );
-        for widening in ["--tests", "--all-targets", "--test", "--bins", "--examples"] {
+        assert!(
+            SWEEP.starts_with("reports::") && flags.contains(&"--bins"),
+            "the sweep test lives in the xtask binary's unit tests, which only --bins selects: {selection}"
+        );
+        let xtask_manifest = include_str!("../Cargo.toml");
+        assert!(
+            !xtask_manifest.contains("[lib]")
+                && !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/lib.rs")
+                    .exists(),
+            "xtask gained a lib target; revisit whether the step still needs --bins"
+        );
+        for widening in ["--tests", "--all-targets", "--test", "--examples"] {
             assert!(
                 !flags.contains(&widening),
                 "{widening} compiles targets that hold no real-ACL test: {selection}"
