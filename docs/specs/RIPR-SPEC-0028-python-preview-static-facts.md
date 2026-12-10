@@ -1380,6 +1380,14 @@ values defined in RIPR-SPEC-0026:
   `as` alias, `import hypothesis.stateful as m` or `from hypothesis import
   stateful`), with no decorator, keyword or class-body `TestCase`; the
   registration, machine and import names are each bound once at module level.
+  The registration name starts with `Test` (pytest's default class pattern;
+  another name keeps the prior reading even where a unittest runner would
+  collect it), and no top-level statement or the class body writes
+  `__test__` on the registration or the machine. The owner is matched by the
+  name the machine class spells, so a renamed import (`import increment as
+  inc`) keeps the prior reading. Collection settings (`collect_ignore`,
+  `python_files`, `python_classes`) are not read (accepted: the limit only
+  withdraws a confident claim).
   The generated test runs rules ripr does not analyze, so the limit grants no
   relation, oracle credit or repair card and names no rule, invariant, input
   or pytest node id. Any other shape, a comment or string mention, a machine

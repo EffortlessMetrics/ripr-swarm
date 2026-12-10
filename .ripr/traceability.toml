@@ -4407,6 +4407,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::import_forms_resolve_the_machine_base",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::unregistered_machine_keeps_no_static_path",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registration_of_a_non_machine_class_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registration_pytest_does_not_collect_keeps_no_static_path",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::locally_defined_or_foreign_base_keeps_no_static_path",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::rebound_base_name_keeps_no_static_path",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::rebound_registration_or_machine_keeps_no_static_path",

@@ -171,16 +171,40 @@ fn unregistered_machine_keeps_no_static_path() -> Check {
 fn registration_of_a_non_machine_class_keeps_no_static_path() -> Check {
     let plain = "class Other:\n    TestCase = object\n\n\nTestCounter = Other.TestCase\n";
     expect_unchanged(&machine_file(IMPORTS, MACHINE, plain), 0)?;
+    // A `unittest.TestCase` subclass is not a machine. Its own test method
+    // relates the owner, so only the registration count is read here.
     let unittest_like = "import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_a(self):\n        increment(1)\n\n\nTestCounter = Base.TestCase\n";
-    expect_unchanged(&machine_file(IMPORTS, "", unittest_like), 0).or_else(|_| {
-        // `Base.test_a` calls the owner, so it relates: not this limit.
-        let (finding, collected) = run(&machine_file(IMPORTS, "", unittest_like))?;
-        if collected == 0 && finding.static_limit_kind != Some(StaticLimitKind::PropertyBasedTest) {
-            Ok(())
-        } else {
-            Err("unittest.TestCase registration must not record a machine".to_string())
-        }
-    })
+    let (finding, collected) = run(&machine_file(IMPORTS, "", unittest_like))?;
+    if collected != 0 || finding.static_limit_kind == Some(StaticLimitKind::PropertyBasedTest) {
+        return Err("a unittest.TestCase registration must not record a machine".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn registration_pytest_does_not_collect_keeps_no_static_path() -> Check {
+    // Not a `Test` name: pytest's default class pattern skips it.
+    for name in ["Counter", "_TestCounter", "M2"] {
+        let register = format!("{name} = CounterMachine.TestCase\n");
+        expect_unchanged(&machine_file(IMPORTS, MACHINE, &register), 0)?;
+    }
+    // `__test__` written on the registration or on the machine class.
+    for tail in [
+        "TestCounter.__test__ = False\n",
+        "CounterMachine.__test__ = False\n",
+        "TestCounter.__test__: bool = False\n",
+    ] {
+        let register = format!("{REGISTER}{tail}");
+        expect_unchanged(&machine_file(IMPORTS, MACHINE, &register), 0)?;
+    }
+    let flagged = MACHINE.replace(
+        "(RuleBasedStateMachine):\n",
+        "(RuleBasedStateMachine):\n    __test__ = False\n\n",
+    );
+    expect_unchanged(&machine_file(IMPORTS, &flagged, REGISTER), 0)?;
+    // Positive control: another attribute write keeps the registration.
+    let settings = format!("{REGISTER}TestCounter.settings = None\n");
+    expect_registered(&machine_file(IMPORTS, MACHINE, &settings))
 }
 
 #[test]

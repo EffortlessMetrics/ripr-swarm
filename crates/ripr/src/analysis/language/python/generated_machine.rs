@@ -88,7 +88,11 @@ pub(super) fn collect_generated_machines(
         .into_iter()
         .filter_map(|(registration, machine, range)| {
             let class = classes.get(machine)?;
-            (bindings.bound_once(registration)
+            // pytest collects a class only under a `Test` name (its default
+            // `python_classes`) and skips one whose `__test__` is written.
+            (registration.starts_with("Test")
+                && !writes_collection_flag(statements, &[registration, machine])
+                && bindings.bound_once(registration)
                 && bindings.bound_once(machine)
                 && is_state_machine(class, &aliases, &bindings))
             .then(|| PythonGeneratedMachine {
@@ -100,6 +104,24 @@ pub(super) fn collect_generated_machines(
             })
         })
         .collect()
+}
+
+/// Whether a top-level statement assigns `<name>.__test__` for one of `names`
+/// (`TestCounter.__test__ = False`), which takes the class out of collection.
+/// Any assignment form and any value counts; the value is not read.
+fn writes_collection_flag(statements: &[Stmt], names: &[&str]) -> bool {
+    let is_flag = |target: &Expr| {
+        matches!(target, Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "__test__"
+                && matches!(attribute.value.as_ref(), Expr::Name(name)
+                    if names.contains(&name.id.as_str())))
+    };
+    statements.iter().any(|stmt| match stmt {
+        Stmt::Assign(assign) => assign.targets.iter().any(is_flag),
+        Stmt::AnnAssign(assign) => is_flag(&assign.target),
+        Stmt::AugAssign(assign) => is_flag(&assign.target),
+        _ => false,
+    })
 }
 
 /// `Name = Machine.TestCase` as a top-level single-target assignment.
@@ -198,7 +220,7 @@ fn is_state_machine(
         && class.keywords.is_empty()
         && class.decorator_list.is_empty()
         && class_scope_names(&class.body)
-            .is_some_and(|names| !names.iter().any(|n| n == "TestCase"))
+            .is_some_and(|names| !names.iter().any(|n| n == "TestCase" || n == "__test__"))
 }
 
 /// Attaches each registration to the changed owners its machine class names.
