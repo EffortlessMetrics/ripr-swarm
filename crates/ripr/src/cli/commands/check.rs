@@ -519,10 +519,11 @@ const CHECK_VALUE_OPTIONS: &[&str] = &[
     "--write-artifact",
     "--git-timeout",
     "--timeout",
+    "--color",
 ];
 
 /// Value-taking options whose values are enumerated names (never flag-shaped).
-const CHECK_ENUM_OPTIONS: &[&str] = &["--mode", "--format"];
+const CHECK_ENUM_OPTIONS: &[&str] = &["--mode", "--format", "--color"];
 
 /// `Some(all)` when `--help`/`-h` is a real flag among `args` (not an option's
 /// value). Help wins over every other argument, so it never fails on a later

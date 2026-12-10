@@ -1,9 +1,12 @@
-//! ADR 0028 (#7441): `ripr` emits no terminal styling, and the color
+//! ADR 0029 (supersedes ADR 0028, #7441): off a terminal, and without an
+//! explicit `always`, `ripr` emits no terminal styling, and the generic color
 //! environment variables are inert on human routes.
 //!
 //! `help --json` already has this pin in `cli_smoke.rs`. This file pins the
-//! human routes: the same stdout bytes with and without the variables, and no
-//! escape byte on either stream.
+//! human routes captured through a pipe (where `auto` is off): the same stdout
+//! bytes with and without the variables, and no escape byte on either stream.
+//! It also pins that an explicit `always` styles the human report and never a
+//! machine format.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -167,4 +170,41 @@ fn check_human_report_is_unstyled_and_ignores_color_variables() -> Result<(), St
         &["check", "--diff", "sample.diff", "--legend"],
         "Start here:",
     )
+}
+
+/// `RIPR_COLOR=always` is the explicit opt-in that styles redirected human
+/// output (ADR 0029); the JSON report stays unstyled under it. The human run
+/// is the positive control: without it a styling layer that never paints
+/// would pass the JSON half for the wrong reason.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn always_styles_the_human_report_but_never_the_json_report() -> Result<(), String> {
+    let sample = Sample::new("always")?;
+    let always = [("RIPR_COLOR", "always")];
+    let human = run(
+        &sample.root,
+        &["check", "--diff", "sample.diff", "--legend"],
+        &always,
+    )?;
+    if !String::from_utf8_lossy(&human.stdout).contains("Start here:") {
+        return Err("human report under RIPR_COLOR=always did not render".to_string());
+    }
+    if !has_escape(&human.stdout) {
+        return Err("RIPR_COLOR=always left the redirected human report unstyled".to_string());
+    }
+    let json = run(
+        &sample.root,
+        &["check", "--diff", "sample.diff", "--format", "json"],
+        &always,
+    )?;
+    let text = String::from_utf8_lossy(&json.stdout);
+    if !text.trim_start().starts_with('{') {
+        return Err(format!(
+            "JSON report under RIPR_COLOR=always did not render:\n{text}"
+        ));
+    }
+    if has_escape(&json.stdout) || has_escape(&json.stderr) {
+        return Err("RIPR_COLOR=always wrote an escape byte into the JSON report".to_string());
+    }
+    Ok(())
 }

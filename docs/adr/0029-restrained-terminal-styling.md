@@ -32,13 +32,28 @@ policy (`crates/ripr/src/output/style.rs`):
   report remains byte-comprehensible without it.
 - Styling is applied after the report's terminal escaping, to
   ripr-owned structural tokens at line starts (section headings and the
-  severity word on the owned `Static exposure:` line) only. Repository
+  severity word on the owned `Static exposure:` line) only. `ripr doctor`
+  applies the same policy, read from `RIPR_COLOR` and `NO_COLOR`, to its
+  own status marks at line starts (`✓`, `!`, `~`). Repository
   text is never painted, so styling cannot resurrect escaped terminal
   control from analyzed code.
 - Machine formats (`json`, `sarif`, `github`, badge formats,
   `help --json`) are never styled, including under `RIPR_COLOR=always`.
   Goldens and captured output are unaffected unless a user explicitly
   opts into `always` on a human run.
+
+## Alternatives Considered
+
+- Keep ADR 0028 (no styling ever). Every surface stays byte-identical, but
+  an interactive reader gets no visual hierarchy, which the approved DX
+  scope asked for; the `NO_COLOR` convention already covers users who want
+  none.
+- Always style human output. Simplest to implement, but it changes the
+  bytes of piped output, CI logs, goldens and agent captures by default,
+  which breaks the ADR 0028 contract for every non-terminal reader.
+- Style only on a terminal, with an explicit `auto`/`always`/`never`
+  choice (chosen). Off-terminal bytes stay unchanged by default, the user
+  can opt in or out explicitly, and `NO_COLOR` keeps working.
 
 ## Consequences
 

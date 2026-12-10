@@ -78,7 +78,7 @@ pub(crate) fn paint(enabled: bool, style: Style, token: &str) -> String {
 
 /// Style the ripr-owned structural tokens at line starts of a finished,
 /// terminal-escaped human report: section headings (`Finding N:`, the
-/// triage `Check`/`Summary` headers) and the severity word on a finding's
+/// `Summary:` header) and the severity word on a finding's
 /// `Static exposure:` line. Repository text is indented under those lines
 /// and is never matched here.
 pub(crate) fn style_human_report(report: &str, enabled: bool) -> String {
@@ -98,7 +98,7 @@ pub(crate) fn style_human_report(report: &str, enabled: bool) -> String {
 }
 
 fn style_line(line: &str) -> String {
-    for prefix in ["Finding ", "Check:", "Summary:", "  Evidence terms:"] {
+    for prefix in ["Finding ", "Summary:", "  Evidence terms:"] {
         if let Some(rest) = line.strip_prefix(prefix) {
             return format!("{}{}", paint(true, Style::Heading, prefix), rest);
         }
@@ -127,7 +127,6 @@ fn style_line(line: &str) -> String {
         let (word, rest) = after.split_at(word_end);
         let style = match word {
             "warning" => Style::Warning,
-            "error" => Style::Error,
             "note" | "info" => Style::Dim,
             _ => return line.to_string(),
         };
