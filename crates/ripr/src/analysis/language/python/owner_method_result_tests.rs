@@ -19,7 +19,14 @@ const OLD_LINE: &str = "        if token == \"\":";
 const REASON: &str = "strong_oracle_observes_owner_method_result";
 
 fn classify(body: &str) -> Result<Finding, String> {
-    classify_in(SOURCE, "Version, Other", CHANGED_LINE, NEW_LINE, OLD_LINE, body)
+    classify_in(
+        SOURCE,
+        "Version, Other",
+        CHANGED_LINE,
+        NEW_LINE,
+        OLD_LINE,
+        body,
+    )
 }
 
 fn classify_in(
