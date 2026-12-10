@@ -1,0 +1,176 @@
+name: Clean install scratch (never merged)
+
+# Scratch verification for the "Recheck install and first run on fresh
+# machines" thread. Runs on push to its own branch only. Read-only: it builds,
+# installs and runs ripr on hosted runners and publishes nothing.
+
+on:
+  push:
+    branches: [claude/project-thread-t2derj-install-scratch]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  REHEARSAL_RUN: "48618884282"
+  VERSION: "0.11.0"
+  CARGO_TERM_COLOR: never
+  # Rehearsal archives/packages are walked only once the rehearsal finishes.
+  WALK_REHEARSAL: "false"
+
+jobs:
+  git-route:
+    # QUICKSTART "Development build": the verbatim cargo install --git line,
+    # then the how-to, the two language examples and a newcomer walk.
+    name: git install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/clean-install-scratch
+            examples
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Runner toolchain
+        run: |
+          rustc --version; cargo --version; git --version; command -v ripr || echo "no ambient ripr"
+          python -m pip install --quiet pytest
+      - name: cargo install --locked --git (verbatim, timed)
+        id: verbatim
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          start=$SECONDS
+          cd "$RUNNER_TEMP"
+          cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr 2>&1 | tail -n 40
+          echo "install_seconds=$((SECONDS-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Documented Windows long-path step, then retry
+        if: steps.verbatim.outcome == 'failure'
+        run: |
+          set -o pipefail
+          echo "verbatim_install=failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          git config --global core.longpaths true
+          cd "$RUNNER_TEMP"
+          start=$SECONDS
+          cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr 2>&1 | tail -n 40
+          echo "retry_install_seconds=$((SECONDS-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bash how-to walk
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/out/howto
+        run: bash .github/clean-install-scratch/walk.sh git
+      - name: PowerShell 7 how-to walk
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/clean-install-scratch/walk.ps1 -Route git
+      - name: Windows PowerShell 5.1 how-to walk
+        if: always() && runner.os == 'Windows'
+        shell: powershell
+        run: ./.github/clean-install-scratch/walk.ps1 -Route git
+      - name: Examples walk
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/out/examples
+        run: bash .github/clean-install-scratch/examples.sh git "$GITHUB_WORKSPACE/examples"
+      - name: Newcomer walk
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/out/newcomer
+        run: bash .github/clean-install-scratch/newcomer.sh git
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: walk-git-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/out
+            ${{ runner.temp }}/ps-walk-*
+
+  package:
+    name: publish-dry-run (packaged crates)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: main
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: |
+          set -o pipefail
+          cargo xtask publish-dry-run 2>&1 | tail -n 80
+      - name: Collect the packaged crates
+        run: |
+          mkdir -p "$RUNNER_TEMP/crates"
+          find . -path '*/target/package/*.crate' -print -exec cp {} "$RUNNER_TEMP/crates/" \;
+          ls -la "$RUNNER_TEMP/crates"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packaged-crates
+          path: ${{ runner.temp }}/crates/*.crate
+          if-no-files-found: error
+
+  crate-route:
+    name: packaged crate install (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packaged-crates
+          path: ${{ runner.temp }}/crates
+      - name: Unpack and install
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/crates"
+          for c in *.crate; do tar xzf "$c"; done
+          ls
+          contract=$(ls -d ripr-contract-*/ | head -n1); contract=${contract%/}
+          ripr=$(ls -d ripr-[0-9]*/ | head -n1); ripr=${ripr%/}
+          contract_path=$(cd "$contract" && pwd -W 2>/dev/null || pwd)
+          contract_path=${contract_path//\\//}
+          start=$SECONDS
+          cargo install --locked --path "$ripr" --config "patch.crates-io.ripr-contract.path=\"$contract_path\"" 2>&1 | tail -n 40
+          echo "install_seconds=$((SECONDS-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bash how-to walk
+        env:
+          OUT: ${{ runner.temp }}/out/howto
+        run: bash .github/clean-install-scratch/walk.sh crate
+      - name: PowerShell 7 how-to walk
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/clean-install-scratch/walk.ps1 -Route crate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: walk-crate-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/out
+            ${{ runner.temp }}/ps-walk-*
