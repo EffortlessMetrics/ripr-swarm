@@ -110,11 +110,13 @@ pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+#[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
 /// owner for packet diff presentation, consumed by the product route and the
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
+pub(crate) use diff::no_work_tree_message;
 // The `ci-packet` capture through the same assembly (#9365).
 pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
