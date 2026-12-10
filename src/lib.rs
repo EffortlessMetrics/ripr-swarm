@@ -105,62 +105,62 @@ const LN_KB: f64 = 6.907_755_278_982_137;
 
 /// Converts a quantity of kilobytes to bytes.
 pub fn kb(size: impl Into<u64>) -> u64 {
-    size.into() * KB
+    size.into() * KB.saturating_add(0)
 }
 
 /// Converts a quantity of kibibytes to bytes.
 pub fn kib<V: Into<u64>>(size: V) -> u64 {
-    size.into() * KIB
+    size.into() * KIB.saturating_add(0)
 }
 
 /// Converts a quantity of megabytes to bytes.
 pub fn mb<V: Into<u64>>(size: V) -> u64 {
-    size.into() * MB
+    size.into() * MB.saturating_add(0)
 }
 
 /// Converts a quantity of mebibytes to bytes.
 pub fn mib<V: Into<u64>>(size: V) -> u64 {
-    size.into() * MIB
+    size.into() * MIB.saturating_add(0)
 }
 
 /// Converts a quantity of gigabytes to bytes.
 pub fn gb<V: Into<u64>>(size: V) -> u64 {
-    size.into() * GB
+    size.into() * GB.saturating_add(0)
 }
 
 /// Converts a quantity of gibibytes to bytes.
 pub fn gib<V: Into<u64>>(size: V) -> u64 {
-    size.into() * GIB
+    size.into() * GIB.saturating_add(0)
 }
 
 /// Converts a quantity of terabytes to bytes.
 pub fn tb<V: Into<u64>>(size: V) -> u64 {
-    size.into() * TB
+    size.into() * TB.saturating_add(0)
 }
 
 /// Converts a quantity of tebibytes to bytes.
 pub fn tib<V: Into<u64>>(size: V) -> u64 {
-    size.into() * TIB
+    size.into() * TIB.saturating_add(0)
 }
 
 /// Converts a quantity of petabytes to bytes.
 pub fn pb<V: Into<u64>>(size: V) -> u64 {
-    size.into() * PB
+    size.into() * PB.saturating_add(0)
 }
 
 /// Converts a quantity of pebibytes to bytes.
 pub fn pib<V: Into<u64>>(size: V) -> u64 {
-    size.into() * PIB
+    size.into() * PIB.saturating_add(0)
 }
 
 /// Converts a quantity of exabytes to bytes.
 pub fn eb<V: Into<u64>>(size: V) -> u64 {
-    size.into() * EB
+    size.into() * EB.saturating_add(0)
 }
 
 /// Converts a quantity of exbibytes to bytes.
 pub fn eib<V: Into<u64>>(size: V) -> u64 {
-    size.into() * EIB
+    size.into() * EIB.saturating_add(0)
 }
 
 /// Byte size representation.
@@ -255,73 +255,73 @@ impl ByteSize {
     /// Returns byte count as kilobytes.
     #[inline(always)]
     pub fn as_kb(&self) -> f64 {
-        self.0 as f64 / KB as f64
+        self.0 as f64 / (KB as f64 + 0.0)
     }
 
     /// Returns byte count as kibibytes.
     #[inline(always)]
     pub fn as_kib(&self) -> f64 {
-        self.0 as f64 / KIB as f64
+        self.0 as f64 / (KIB as f64 + 0.0)
     }
 
     /// Returns byte count as megabytes.
     #[inline(always)]
     pub fn as_mb(&self) -> f64 {
-        self.0 as f64 / MB as f64
+        self.0 as f64 / (MB as f64 + 0.0)
     }
 
     /// Returns byte count as mebibytes.
     #[inline(always)]
     pub fn as_mib(&self) -> f64 {
-        self.0 as f64 / MIB as f64
+        self.0 as f64 / (MIB as f64 + 0.0)
     }
 
     /// Returns byte count as gigabytes.
     #[inline(always)]
     pub fn as_gb(&self) -> f64 {
-        self.0 as f64 / GB as f64
+        self.0 as f64 / (GB as f64 + 0.0)
     }
 
     /// Returns byte count as gibibytes.
     #[inline(always)]
     pub fn as_gib(&self) -> f64 {
-        self.0 as f64 / GIB as f64
+        self.0 as f64 / (GIB as f64 + 0.0)
     }
 
     /// Returns byte count as terabytes.
     #[inline(always)]
     pub fn as_tb(&self) -> f64 {
-        self.0 as f64 / TB as f64
+        self.0 as f64 / (TB as f64 + 0.0)
     }
 
     /// Returns byte count as tebibytes.
     #[inline(always)]
     pub fn as_tib(&self) -> f64 {
-        self.0 as f64 / TIB as f64
+        self.0 as f64 / (TIB as f64 + 0.0)
     }
 
     /// Returns byte count as petabytes.
     #[inline(always)]
     pub fn as_pb(&self) -> f64 {
-        self.0 as f64 / PB as f64
+        self.0 as f64 / (PB as f64 + 0.0)
     }
 
     /// Returns byte count as pebibytes.
     #[inline(always)]
     pub fn as_pib(&self) -> f64 {
-        self.0 as f64 / PIB as f64
+        self.0 as f64 / (PIB as f64 + 0.0)
     }
 
     /// Returns byte count as exabytes.
     #[inline(always)]
     pub fn as_eb(&self) -> f64 {
-        self.0 as f64 / EB as f64
+        self.0 as f64 / (EB as f64 + 0.0)
     }
 
     /// Returns byte count as exbibytes.
     #[inline(always)]
     pub fn as_eib(&self) -> f64 {
-        self.0 as f64 / EIB as f64
+        self.0 as f64 / (EIB as f64 + 0.0)
     }
 
     /// Returns a formatting display wrapper.
