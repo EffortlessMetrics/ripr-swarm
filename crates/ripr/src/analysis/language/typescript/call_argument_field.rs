@@ -286,9 +286,10 @@ fn expect_subject(before: &str) -> Option<String> {
 /// path: the path itself, optionally behind `global.`, `globalThis.` or
 /// `window.`; `jest.mocked(path)` / `vi.mocked(path)`; or a name the test
 /// body binds to it with `vi.stubGlobal("<path>", name)`, `<prefix>.<path> =
-/// name` or `name = jest.spyOn(<object>, "<method>")` / `vi.spyOn(..)`. Any
-/// other subject (another mock, a binding made outside the body) does not
-/// count, so the call-argument reading stays.
+/// name` or `name = jest.spyOn(<object>, "<method>")` / `vi.spyOn(..)`, and
+/// that the body gives no other value (see [`bound_once`]). Any other subject
+/// (another mock, a binding made outside the body, a rebound or shadowed
+/// name) does not count, so the call-argument reading stays.
 fn subject_is_callee_mock(body_text: &str, subject: &str, callee: &str) -> bool {
     if callee.is_empty() {
         return false;
@@ -336,7 +337,111 @@ fn subject_is_callee_mock(body_text: &str, subject: &str, callee: &str) -> bool 
                 .any(|prefix| spy_binds(&body, subject, &format!("{prefix}{object}"), method))
         },
     );
-    stubbed || assigned || spied
+    (stubbed || assigned || spied) && bound_once(body_text, subject)
+}
+
+/// Whether the test body gives plain `name` exactly one value (#17659
+/// review): one `const`/`let`/`var` declaration with an initializer, or one
+/// assignment to a name declared without one or outside the body. A second
+/// declaration (a shadow in an inner block), a reassignment
+/// (`spy = vi.spyOn(console, "warn")`), a compound write or `++`/`--`, or any
+/// use that may bind the name (an arrow or function parameter, a catch
+/// parameter, a destructuring pattern, an object key or type annotation)
+/// makes the binding the assertion reads unresolved, so this is `false` and
+/// the call-argument reading stays. The scan is lexical and fail-closed: an
+/// occurrence it cannot place counts as a possible rebinding.
+fn bound_once(body_text: &str, name: &str) -> bool {
+    let bytes = body_text.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut values = 0usize;
+    let mut declarations = 0usize;
+    let mut from = 0usize;
+    while let Some(offset) = body_text.get(from..).and_then(|rest| rest.find(name)) {
+        let start = from + offset;
+        let end = start + name.len();
+        from = end;
+        if (start > 0 && is_ident(bytes[start - 1])) || bytes.get(end).is_some_and(|b| is_ident(*b))
+        {
+            continue;
+        }
+        let before = body_text[..start].trim_end();
+        let after = body_text[end..].trim_start();
+        if before.ends_with('.') && !before.ends_with("...") {
+            // A property read such as `mock.calls`, not the binding.
+            continue;
+        }
+        let declared = ["const", "let", "var"].iter().any(|keyword| {
+            before
+                .strip_suffix(keyword)
+                .is_some_and(|head| !head.as_bytes().last().is_some_and(|b| is_ident(*b)))
+        });
+        let writes =
+            (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+                || [
+                    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**=", "<<=", ">>=", "||=",
+                    "&&=", "??=", "++", "--",
+                ]
+                .iter()
+                .any(|op| after.starts_with(op))
+                || before.ends_with("++")
+                || before.ends_with("--");
+        if declared {
+            declarations += 1;
+            if writes {
+                values += 1;
+            } else if !after.starts_with(';') && !after.is_empty() {
+                // `let spy: Mock;`, `for (const spy of ..)`: not a plain
+                // declaration without a value.
+                return false;
+            }
+            continue;
+        }
+        if writes {
+            values += 1;
+            continue;
+        }
+        let pattern_or_key = after.starts_with(':')
+            || after.starts_with("=>")
+            || after.starts_with('}')
+            || after.starts_with(']')
+            || before.ends_with('{')
+            || before.ends_with('[')
+            || before.ends_with("...");
+        if pattern_or_key || in_parameter_list(body_text, start) {
+            return false;
+        }
+    }
+    declarations <= 1 && values == 1
+}
+
+/// Whether byte `at` of `text` sits directly in a parenthesized list that is
+/// a parameter list: its closing `)` is followed by `=>` or `{` (an arrow,
+/// `function f(..) {`, `catch (..) {`).
+fn in_parameter_list(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut open = None;
+    for index in (0..at).rev() {
+        match bytes[index] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' if depth == 0 => {
+                open = Some(index);
+                break;
+            }
+            b'[' | b'{' if depth == 0 => return false,
+            b'(' | b'[' | b'{' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(open) = open else {
+        return false;
+    };
+    let Some(arguments) = balanced_arguments(text, open + 1) else {
+        return true;
+    };
+    let close = open + 1 + arguments.len();
+    let rest = text.get(close + 1..).unwrap_or_default().trim_start();
+    rest.starts_with("=>") || rest.starts_with('{') || rest.starts_with(':')
 }
 
 /// Whether normalized `body` binds `name` to `jest.spyOn(object, "method")`

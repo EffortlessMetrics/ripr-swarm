@@ -275,6 +275,81 @@ fn a_called_with_on_another_mock_or_a_sibling_key_does_not_observe_the_argument(
 }
 
 #[test]
+fn a_rebound_or_shadowed_mock_name_does_not_observe_the_argument() {
+    // #17659 review: the same assertion and payload, with and without a
+    // later reassignment or a shadowing binding of the spy name.
+    use super::call_argument_field::called_with_spells_changed_property as observes;
+    let (old, new) = ("    id: 1,", "    id: 2,");
+    let assertion = "expect(spy).toHaveBeenCalledWith({ id: 2 });";
+    let bound = format!("let spy = vi.spyOn(console, \"log\");\n{assertion}\n");
+    assert!(observes(&bound, "console.log", old, new));
+    let declared_then_assigned =
+        format!("let spy;\nspy = vi.spyOn(console, \"log\");\n{assertion}\n");
+    assert!(observes(&declared_then_assigned, "console.log", old, new));
+    for (label, body) in [
+        (
+            "reassigned",
+            format!(
+                "let spy = vi.spyOn(console, \"log\");\nspy = vi.spyOn(console, \"warn\");\n{assertion}\n"
+            ),
+        ),
+        (
+            "compound-write",
+            format!("let spy = vi.spyOn(console, \"log\");\nspy ??= other;\n{assertion}\n"),
+        ),
+        (
+            "inner-block-shadow",
+            format!(
+                "const spy = vi.spyOn(console, \"log\");\n{{\n  const spy = vi.spyOn(console, \"warn\");\n  {assertion}\n}}\n"
+            ),
+        ),
+        (
+            "arrow-parameter",
+            format!(
+                "const spy = vi.spyOn(console, \"log\");\n[other].forEach((spy) => {{\n  {assertion}\n}});\n"
+            ),
+        ),
+        (
+            "bare-arrow-parameter",
+            format!(
+                "const spy = vi.spyOn(console, \"log\");\n[other].forEach(spy => {assertion});\n"
+            ),
+        ),
+        (
+            "destructured",
+            format!(
+                "const spy = vi.spyOn(console, \"log\");\n{{\n  const {{ spy }} = mocks;\n  {assertion}\n}}\n"
+            ),
+        ),
+        (
+            "function-parameter",
+            format!(
+                "const spy = vi.spyOn(console, \"log\");\nfunction check(spy) {{\n  {assertion}\n}}\ncheck(other);\n"
+            ),
+        ),
+    ] {
+        assert!(!observes(&body, "console.log", old, new), "{label}");
+    }
+    // The stubbed-global form: reassigning the stub's name after the stub.
+    let stub = "const fetchMock = vi.fn();\nvi.stubGlobal(\"fetch\", fetchMock);\n";
+    let fetch_assertion = "expect(fetchMock).toHaveBeenCalledWith(\"/api\", { id: 2 });\n";
+    assert!(observes(
+        &format!("{stub}{fetch_assertion}"),
+        "fetch",
+        old,
+        new
+    ));
+    assert!(!observes(
+        &format!(
+            "let fetchMock = vi.fn();\nvi.stubGlobal(\"fetch\", fetchMock);\nfetchMock = vi.fn();\n{fetch_assertion}"
+        ),
+        "fetch",
+        old,
+        new
+    ));
+}
+
+#[test]
 fn an_effect_global_name_the_file_binds_keeps_the_old_reading() {
     // `fetch` is on the effect list, so only the bound-name check keeps these.
     let declared = "function fetch(u: string, o: { h: string }) {
