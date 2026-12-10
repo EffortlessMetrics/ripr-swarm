@@ -27,6 +27,10 @@ It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
 
+Use a commit SHA of `EffortlessMetrics/ripr` for now: no published release tag
+contains the Action yet (the v0.10.0 tag predates it), so a tag does not
+resolve (#18041).
+
 ## 1. Generate the workflow
 
 Preview the workflow first; this prints it without writing anything:
