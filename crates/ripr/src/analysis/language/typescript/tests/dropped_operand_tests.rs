@@ -142,11 +142,29 @@ fn collapsed_condition_reads_condition_positions_in_both_directions() {
             "return n + (true && n > 2 ? 1 : 0);",
             Some(("flag", true)),
         ),
+        ("if (a || b.ok) {", "if (a || true) {", Some(("b.ok", true))),
         (
-            "return a || b.ok;",
-            "return a || true;",
-            Some(("b.ok", true)),
+            "return (a && b) ? 1 : 2;",
+            "return (a && true) ? 1 : 2;",
+            Some(("b", true)),
         ),
+        (
+            "return !(a && b);",
+            "return !(a && false);",
+            Some(("b", false)),
+        ),
+        // An `&&` / `||` chain in a value position returns the operand's
+        // value, not its truth (#18632 review): not a condition.
+        ("return a || b.ok;", "return a || true;", None),
+        (
+            "return name || fallback.label;",
+            "return name || true;",
+            None,
+        ),
+        ("return user && user.name;", "return user && true;", None),
+        ("const v = a && b;", "const v = a && true;", None),
+        ("return c ? x && y : z;", "return c ? x && true : z;", None),
+        ("f(a || b);", "f(a || true);", None),
         (
             "return !user.admin;",
             "return !false;",

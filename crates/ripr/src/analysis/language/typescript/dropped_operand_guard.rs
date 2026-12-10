@@ -193,7 +193,7 @@ fn collapsed_condition_one_way(
             let condition = span.trim();
             if !is_single_operand(condition)
                 || !names_something(condition)
-                || !condition_position(before, after)
+                || !condition_position(&masked_literal_line, at, end)
             {
                 continue;
             }
@@ -206,17 +206,25 @@ fn collapsed_condition_one_way(
     None
 }
 
-/// `true` when the operand between `before` and `after` is evaluated for its
-/// truth value: the test of a conditional, of an `if` or a `while`, or an
-/// operand of `&&`, `||` or `!`.
-fn condition_position(before: &str, after: &str) -> bool {
+/// `true` when the operand at `start..end` of `line` (literals and comments
+/// masked) is evaluated only for its truth value: the test of a conditional,
+/// of an `if` or a `while`, the operand of `!`, or an operand of an `&&` /
+/// `||` chain (or a parenthesized group) that is itself in one of those
+/// positions. A chain in a value position (`return name || fallback.label`)
+/// returns the operand's value, not its truth, so replacing it with `true`
+/// changes the result for any input where it is not exactly `true`; it is not
+/// read (#18632 review).
+fn condition_position(line: &str, start: usize, end: usize) -> bool {
+    let (Some(before), Some(after)) = (line.get(..start), line.get(end..)) else {
+        return false;
+    };
     let head = before.trim_end();
     let rest = after.trim_start();
     // `c ? a : b`, not `c?.x` or `c ?? d`.
     let conditional_test = rest.starts_with('?')
         && !rest.starts_with("??")
         && !(rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()));
-    if conditional_test && opens_operand(before) && !head.ends_with('!') {
+    if conditional_test && opens_operand(before) {
         return true;
     }
     let statement_test = head.strip_suffix('(').is_some_and(|keyword| {
@@ -233,11 +241,122 @@ fn condition_position(before: &str, after: &str) -> bool {
     if statement_test {
         return true;
     }
-    let logical_before = head.ends_with("&&")
-        || head.ends_with("||")
-        || (head.ends_with('!') && !head.ends_with("!!"));
+    if head.ends_with('!') && !head.ends_with("!!") && closes_operand(after) {
+        return true;
+    }
+    // A parenthesized operand takes the position of its group.
+    if head.ends_with('(') && rest.starts_with(')') {
+        let open = head.len() - 1;
+        let close = line.len() - rest.len() + 1;
+        return condition_position(line, open, close);
+    }
+    let logical_before = head.ends_with("&&") || head.ends_with("||");
     let logical_after = rest.starts_with("&&") || rest.starts_with("||");
-    (logical_before && closes_operand(after)) || (logical_after && opens_operand(before))
+    if !(logical_before && closes_operand(after) || logical_after && opens_operand(before)) {
+        return false;
+    }
+    let (chain_start, chain_end) = logical_chain_span(line, start, end);
+    (chain_start < start || chain_end > end) && condition_position(line, chain_start, chain_end)
+}
+
+/// The span of the `&&` / `||` chain holding the operand at `start..end`:
+/// outward at bracket depth zero until an unmatched bracket, a conditional
+/// `?` or `:`, a `,` or `;`, an assignment or arrow, or an operand keyword
+/// such as `return`. The span is trimmed of surrounding whitespace.
+fn logical_chain_span(line: &str, start: usize, end: usize) -> (usize, usize) {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut chain_start = 0;
+    let mut index = start;
+    while index > 0 {
+        let at = index - 1;
+        let c = bytes[at];
+        match c {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' => {
+                if depth == 0 {
+                    chain_start = index;
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            b'?' | b':' | b',' | b';' => {
+                chain_start = index;
+                break;
+            }
+            b'=' => {
+                let previous = at.checked_sub(1).map(|p| bytes[p]);
+                let next = bytes.get(at + 1).copied();
+                let compares = matches!(previous, Some(b'=' | b'!' | b'<' | b'>'))
+                    || matches!(next, Some(b'=' | b'>'));
+                if !compares {
+                    chain_start = index;
+                    break;
+                }
+            }
+            _ if !c.is_ascii_alphanumeric()
+                && line.is_char_boundary(index)
+                && ends_with_keyword(line[..index].trim_end()) =>
+            {
+                chain_start = index;
+                break;
+            }
+            _ => {}
+        }
+        index = at;
+    }
+    let mut depth = 0usize;
+    let mut chain_end = line.len();
+    let mut index = end;
+    while index < bytes.len() {
+        let c = bytes[index];
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    chain_end = index;
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            b'?' => {
+                let dotted = bytes.get(index + 1) == Some(&b'.')
+                    && !bytes.get(index + 2).is_some_and(u8::is_ascii_digit);
+                if !dotted {
+                    chain_end = index;
+                    break;
+                }
+            }
+            b':' | b',' | b';' => {
+                chain_end = index;
+                break;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    while chain_start < start && bytes[chain_start].is_ascii_whitespace() {
+        chain_start += 1;
+    }
+    while chain_end > end && bytes[chain_end - 1].is_ascii_whitespace() {
+        chain_end -= 1;
+    }
+    // A leading keyword (`return a || b`) belongs outside the chain.
+    let leading = &line[chain_start..start];
+    for keyword in OPERAND_KEYWORDS {
+        if let Some(rest) = leading.strip_prefix(keyword)
+            && rest.starts_with(|c: char| c.is_whitespace())
+        {
+            chain_start += keyword.len();
+            while chain_start < start && bytes[chain_start].is_ascii_whitespace() {
+                chain_start += 1;
+            }
+            break;
+        }
+    }
+    (chain_start, chain_end)
 }
 
 /// `left && operand` with ` && operand` removed.

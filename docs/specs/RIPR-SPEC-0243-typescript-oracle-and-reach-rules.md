@@ -1937,7 +1937,9 @@ with control flow stays `no_static_path` exactly as before.
 side (#13726).** When the only difference between the old and new changed line
 is a condition replaced by a bare `true` or `false`, in either direction (the
 test of a conditional `c ? a : b`, the parenthesized test of an `if` or
-`while`, or one operand of `&&`, `||` or `!`), an `exposed` result of any probe
+`while`, the operand of `!`, or an operand of an `&&` / `||` chain or
+parenthesized group that is itself in one of those positions), an `exposed`
+result of any probe
 family reads `weakly_exposed`, and the missing evidence names the condition
 and the value an input must give it, unless a related test supplies the same
 witness the dropped-operand rule below reads: a strong value assertion of an
@@ -1951,8 +1953,11 @@ read, not only value seams, because the input side is needed however the
 result is observed; a side-effect or field seam therefore never shows the
 witness and always reads `weakly_exposed`. The condition must be one balanced
 operand that names something; a literal condition, a span that cuts a string
-or comment, a comparison operand (`x === true`) and an operand of a tighter
-operator (`a + true ? ...`) are not read.
+or comment, a comparison operand (`x === true`), an operand of a tighter
+operator (`a + true ? ...`) and an `&&` / `||` operand in a value position
+(`return name || fallback.label`, which returns the operand's value rather
+than its truth, so `name || true` changes the result for any input where the
+operand is not exactly `true`) are not read (#18632 review).
 
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`
@@ -3918,13 +3923,15 @@ keys); do not take the next number.
 - #13726 (collapsed condition):
   `crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs`
   pins the condition reader (both directions, conditional, `if`, `while`,
-  `&&`, `||` and `!` positions, and the argument, assignment, return,
-  comparison, tighter-operator, literal and string refusals);
+  `!` and boolean-position `&&` / `||` operands, and the argument,
+  assignment, return, comparison, tighter-operator, literal, string and
+  value-position `&&` / `||` refusals);
   `crates/ripr/tests/typescript_collapsed_condition.rs` runs `ripr check` on
   the ufo shape on a side-effect seam (`weakly_exposed`, naming the condition,
   beside a non-collapsed control that stays `exposed`) and on a returned
   conditional that reads `exposed` under a deciding literal input and
-  `weakly_exposed` under an undeciding twin.
+  `weakly_exposed` under an undeciding twin, and keeps `exposed` for
+  value-position `name || fallback.label` and `user && user.name` edits.
 
 - #13750 (residual second bindings):
   `crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls`

@@ -207,3 +207,36 @@ fn a_collapsed_condition_keeps_credit_only_with_a_deciding_literal_input() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn a_logical_operand_in_a_value_position_keeps_its_credit() -> Result<(), String> {
+    // #18632 review: `name || fallback.label` returns the operand's value,
+    // so `name || true` changes the result for `label('', { label: 'x' })`
+    // ('x' before, `true` after). The test notices; the finding stays
+    // `exposed` and carries no collapsed-condition guidance.
+    for (label, owner, old, name, test) in [
+        (
+            "value-or",
+            "export function label(name: string, fallback: { label: string }): string | boolean {\n  return name || true;\n}\n",
+            "  return name || fallback.label;",
+            "label",
+            "import { expect, test } from 'vitest';\nimport { label } from '../src/lib';\ntest('falls back', () => {\n  expect(label('', { label: 'x' })).toBe('x');\n});\n",
+        ),
+        (
+            "value-and",
+            "export function getName(user: { name: string }): string | boolean {\n  return user && true;\n}\n",
+            "  return user && user.name;",
+            "getName",
+            "import { expect, test } from 'vitest';\nimport { getName } from '../src/lib';\ntest('name', () => {\n  expect(getName({ name: 'bob' })).toBe('bob');\n});\n",
+        ),
+    ] {
+        let found = owner_finding(label, owner, (2, old), name, test)?;
+        if found.class != "exposed" || found.text.contains("replaces the condition") {
+            return Err(format!(
+                "{label}: a value-position operand was read as a condition: {}",
+                found.text
+            ));
+        }
+    }
+    Ok(())
+}
