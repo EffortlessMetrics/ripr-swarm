@@ -277,6 +277,23 @@ fn an_exported_wrapper_imported_inside_the_inline_test_module_names_the_limit() 
 }
 
 #[test]
+fn a_large_inline_test_module_still_names_the_limit() -> Result<(), String> {
+    // Many bare wrapper calls in one inline module: the module's own imports
+    // are collected once, not rescanned for every call (#17499 review).
+    let extra = (0..1500)
+        .map(|index| format!("#[test]\nfn extra_{index}() {{\n    check_eq!(gauge(), 4);\n}}\n"))
+        .collect::<String>();
+    let (class, limit) = judge(&Case {
+        route: Route::ExportAndInlineUse,
+        prelude: &extra,
+        ..Case::default()
+    })?;
+    assert_eq!(class, "static_unknown");
+    assert_eq!(limit.as_deref(), Some(LIMIT));
+    Ok(())
+}
+
+#[test]
 fn an_inline_module_import_that_ignores_its_operands_or_the_receiver_keeps_the_gap()
 -> Result<(), String> {
     assert_gap(&Case {

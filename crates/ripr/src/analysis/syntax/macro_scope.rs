@@ -209,6 +209,11 @@ pub(crate) fn generator_calls(
 ) -> Option<std::collections::BTreeMap<String, GeneratorCalls>> {
     let parse = parse_clean_source_file(source)?;
     let mut calls = std::collections::BTreeMap::<String, GeneratorCalls>::new();
+    // `use crate::name;` names held directly by each inline module, keyed by
+    // the module's start offset and collected once per module, so a module
+    // with many bare calls is scanned once rather than once per call.
+    let mut module_imports =
+        std::collections::BTreeMap::<usize, std::collections::BTreeSet<String>>::new();
     for call in parse
         .syntax_node()
         .descendants()
@@ -238,19 +243,19 @@ pub(crate) fn generator_calls(
                     .syntax()
                     .ancestors()
                     .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
-                let imported_by_own_module = call
-                    .syntax()
-                    .ancestors()
-                    .find_map(ast::Module::cast)
-                    .and_then(|module| module.item_list())
-                    .is_some_and(|items| {
-                        items.items().any(|item| {
-                            matches!(item, ast::Item::Use(item)
-                                if crate_path_import(&item)
-                                    .is_some_and(|(names, _)| names.contains(&name)))
-                        })
-                    });
-                entry.module_unimported |= !imported_by_own_module;
+                if !entry.module_unimported {
+                    let imported_by_own_module = call
+                        .syntax()
+                        .ancestors()
+                        .find_map(ast::Module::cast)
+                        .is_some_and(|module| {
+                            module_imports
+                                .entry(usize::from(module.syntax().text_range().start()))
+                                .or_insert_with(|| crate_path_imported_names(&module))
+                                .contains(&name)
+                        });
+                    entry.module_unimported = !imported_by_own_module;
+                }
             }
             Some(qualifier) if top_level && qualifier.qualifier().is_none() => {
                 let head: String = qualifier
@@ -280,6 +285,20 @@ pub(crate) fn generator_calls(
 /// The plain names a `use crate::..` item imports, with each member's byte
 /// span.
 type CratePathImport = (Vec<String>, Vec<(String, usize, usize)>);
+
+/// Every name a `use crate::name;` item written directly in `module` imports.
+fn crate_path_imported_names(module: &ast::Module) -> std::collections::BTreeSet<String> {
+    module
+        .item_list()
+        .into_iter()
+        .flat_map(|items| items.items())
+        .filter_map(|item| match item {
+            ast::Item::Use(item) => crate_path_import(&item).map(|(names, _)| names),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
 
 /// The names of an attribute-free `use crate::name;` or `use crate::{a, b};`,
 /// and for the group form each member's byte range.
