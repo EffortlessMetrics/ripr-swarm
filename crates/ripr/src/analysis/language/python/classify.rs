@@ -19,6 +19,7 @@ use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
 };
 use super::dunder_truthiness;
+use super::effect_alignment;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::imported_call_operator::imported_call_credits;
@@ -967,6 +968,9 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_unread_effect = owner_source.is_some_and(|source| {
+        effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -984,6 +988,7 @@ fn classify_change_for_owner_inner<'a>(
         &related,
         alignment_prep,
         guard_entered,
+        result_unread_effect,
         literal_pair.as_ref(),
     );
     // The credit retains the original assertion and its parsed context;
@@ -2394,6 +2399,7 @@ fn classify_change_for_owner_inner<'a>(
             &strength_only_related,
             alignment_prep,
             guard_entered,
+            result_unread_effect,
             literal_pair.as_ref(),
         );
         let reason = strength_only.alignment_reason;
@@ -2997,6 +3003,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             guard_entered,
+            result_unread_effect,
             literal_pair: literal_pair.as_ref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(

@@ -947,7 +947,7 @@ fn build_behavior_item(
     let related = related_tests_for_candidates(candidates, Some(&focus));
     let related = related.as_slice();
     let alignment =
-        classify_sink_alignment_with_old(owner, text, None, related, all_tests, false, None);
+        classify_sink_alignment_with_old(owner, text, None, related, all_tests, false, false, None);
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is
     // exposed (#10354).

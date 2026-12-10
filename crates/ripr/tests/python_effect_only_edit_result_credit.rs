@@ -1,0 +1,297 @@
+//! #17962: an edit that changes only what a function writes (a `print`, a
+//! stream write, a file write, a call on a passed-in collaborator) cannot
+//! change what it returns, so an exact assertion on the call's result does
+//! not notice it. Each such edit reads `weakly_exposed`, while a test that
+//! reads the written channel, or an owner that returns what it wrote, keeps
+//! `exposed`. Every case below was checked against real pytest runs on the
+//! old and new source: the weak cases pass on both, the exposed ones fail on
+//! the new source.
+
+#![cfg(feature = "lang-python")]
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct Repo(PathBuf);
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+impl Repo {
+    /// `old` as `src/m.py` and `test` committed, then `new` committed on top.
+    fn create(old: &str, new: &str, test: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-python-effect-only-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        if root.exists() {
+            return Err(format!("scratch path already exists: {}", root.display()));
+        }
+        let repo = Self(root);
+        repo.write(".gitignore", "__pycache__/\n")?;
+        repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+        repo.write(
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
+        )?;
+        repo.write("src/m.py", old)?;
+        repo.write("tests/test_m.py", test)?;
+        let root = &repo.0;
+        fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+        fixture_git_ok(root, &["config", "core.autocrlf", "false"])?;
+        fixture_git_ok(root, &["config", "commit.gpgsign", "false"])?;
+        fixture_git_ok(root, &["config", "user.name", "fixture"])?;
+        fixture_git_ok(root, &["config", "user.email", "fixture@example.invalid"])?;
+        fixture_git_ok(root, &["add", "-A"])?;
+        fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
+        repo.write("src/m.py", new)?;
+        fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
+        Ok(repo)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        let path = self.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|error| error.to_string())
+    }
+
+    /// The one finding on `src/m.py:line`.
+    fn finding(&self, line: u64) -> Result<serde_json::Value, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(["check", "--base", "HEAD~1", "--format", "json"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        let report = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| format!("{error}: {report}"))?;
+        let matching: Vec<&serde_json::Value> = value
+            .get("findings")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|finding| {
+                finding
+                    .pointer("/probe/line")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(line)
+            })
+            .collect();
+        match matching.as_slice() {
+            [finding] => Ok((*finding).clone()),
+            _ => Err(format!("expected one finding at line {line}: {report}")),
+        }
+    }
+}
+
+fn str_at<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(serde_json::Value::as_str)
+}
+
+/// The fixture reads as intended: the one related test is strong (its exact
+/// assertion is in place), so a class change comes from the credit gate.
+fn expect(
+    old: &str,
+    new: &str,
+    test: &str,
+    line: u64,
+    classification: &str,
+) -> Result<serde_json::Value, String> {
+    let repo = Repo::create(old, new, test)?;
+    let finding = repo.finding(line)?;
+    let strong = finding
+        .get("related_tests")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|rows| {
+            rows.len() == 1
+                && rows[0]
+                    .get("oracle_strength")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("strong")
+        });
+    if !strong {
+        return Err(format!("precondition, one strong related test: {finding}"));
+    }
+    if str_at(&finding, "classification") != Some(classification) {
+        return Err(format!("expected {classification}: {finding}"));
+    }
+    Ok(finding)
+}
+
+const PRINT_OLD: &str = "def run(n):\n    print(\"ran\", n)\n    return n\n";
+const PRINT_NEW: &str = "def run(n):\n    print(\"done\", n)\n    return n\n";
+const RESULT_TEST: &str = "from m import run\n\n\ndef test_p():\n    assert run(2) == 2\n";
+
+#[test]
+fn a_changed_print_is_not_credited_through_the_return_value() -> Result<(), String> {
+    let finding = expect(PRINT_OLD, PRINT_NEW, RESULT_TEST, 2, "weakly_exposed")?;
+    // The card asks for the output the edit changes, not another result pin.
+    let missing = finding
+        .pointer("/python_repair_card/missing_discriminator")
+        .and_then(serde_json::Value::as_str);
+    if missing != Some("output contains \"done\"") {
+        return Err(format!("the card names the changed output: {finding}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_reads_captured_output_keeps_exposed() -> Result<(), String> {
+    expect(
+        PRINT_OLD,
+        PRINT_NEW,
+        "from m import run\n\n\ndef test_p(capsys):\n    assert run(2) == 2\n    assert capsys.readouterr().out == \"ran 2\\n\"\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_print_under_redirect_returned_by_the_owner_keeps_exposed() -> Result<(), String> {
+    let old = "import contextlib\nimport io\n\n\ndef run(n):\n    buf = io.StringIO()\n    with contextlib.redirect_stdout(buf):\n        print(\"ran\", n)\n    return buf.getvalue()\n";
+    expect(
+        old,
+        &old.replace("\"ran\"", "\"done\""),
+        "from m import run\n\n\ndef test_p():\n    assert run(2) == \"ran 2\\n\"\n",
+        8,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_print_whose_argument_runs_code_keeps_exposed() -> Result<(), String> {
+    // `d.pop(...)` changes the returned dict, so the edit is not effect-only.
+    let old = "def run(d):\n    print(\"ran\", d.pop(\"a\"))\n    return d\n";
+    expect(
+        old,
+        &old.replace("\"a\"", "\"b\""),
+        "from m import run\n\n\ndef test_p():\n    assert run({\"a\": 1, \"b\": 2}) == {\"b\": 2}\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_changed_stderr_write_is_not_credited_through_the_return_value() -> Result<(), String> {
+    let old = "import sys\n\n\ndef run(n):\n    sys.stderr.write(\"ran\\n\")\n    return n\n";
+    expect(
+        old,
+        &old.replace("\"ran", "\"done"),
+        RESULT_TEST,
+        5,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_changed_file_write_is_not_credited_through_the_return_value() -> Result<(), String> {
+    let old = "def run(path, n):\n    path.write_text(\"v1 %d\" % n)\n    return n\n";
+    expect(
+        old,
+        &old.replace("v1", "v2"),
+        "from m import run\n\n\ndef test_p(tmp_path):\n    assert run(tmp_path / \"o.txt\", 2) == 2\n",
+        2,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_file_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
+    let old =
+        "def run(path, n):\n    path.write_text(\"v1 %d\" % n)\n    return path.read_text()\n";
+    expect(
+        old,
+        &old.replace("v1", "v2"),
+        "from m import run\n\n\ndef test_p(tmp_path):\n    assert run(tmp_path / \"o.txt\", 2) == \"v1 2\"\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+const SINK_OLD: &str = "def run(sink, n):\n    sink.send(\"ran\", n)\n    return n\n";
+
+#[test]
+fn a_changed_collaborator_call_is_not_credited_through_the_return_value() -> Result<(), String> {
+    expect(
+        SINK_OLD,
+        &SINK_OLD.replace("\"ran\"", "\"done\""),
+        "from unittest.mock import Mock\n\nfrom m import run\n\n\ndef test_p():\n    assert run(Mock(), 2) == 2\n",
+        2,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_mock_that_pins_the_collaborator_call_keeps_exposed() -> Result<(), String> {
+    expect(
+        SINK_OLD,
+        &SINK_OLD.replace("\"ran\"", "\"done\""),
+        "from unittest.mock import Mock\n\nfrom m import run\n\n\ndef test_p():\n    s = Mock()\n    assert run(s, 2) == 2\n    s.send.assert_called_once_with(\"ran\", 2)\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_collaborator_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
+    let old = "def run(sink, n):\n    sink.send(\"ran\", n)\n    return sink.sent\n";
+    expect(
+        old,
+        &old.replace("\"ran\"", "\"done\""),
+        "from m import run\n\n\nclass Sink:\n    def send(self, *args):\n        self.sent = args\n\n\ndef test_p():\n    assert run(Sink(), 2) == (\"ran\", 2)\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_method_print_is_not_credited_through_the_return_value() -> Result<(), String> {
+    let old = "class C:\n    def run(self, n):\n        print(\"ran\", n)\n        return n * 2\n";
+    expect(
+        old,
+        &old.replace("\"ran\"", "\"done\""),
+        "from m import C\n\n\ndef test_p():\n    assert C().run(2) == 4\n",
+        3,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_print_that_replaces_a_rebinding_keeps_exposed() -> Result<(), String> {
+    // The old line changed the returned value; the edit removes that.
+    expect(
+        "def run(n):\n    n = n + 1\n    return n\n",
+        "def run(n):\n    print(n + 1)\n    return n\n",
+        "from m import run\n\n\ndef test_p():\n    assert run(2) == 3\n",
+        2,
+        "exposed",
+    )
+    .map(drop)
+}

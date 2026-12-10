@@ -198,7 +198,9 @@ pub(super) fn classify_sink_alignment(
     related: &[RelatedTest],
     all_tests: &[PythonTest],
 ) -> SinkAlignment {
-    classify_sink_alignment_with_old(owner, line_text, None, related, all_tests, false, None)
+    classify_sink_alignment_with_old(
+        owner, line_text, None, related, all_tests, false, false, None,
+    )
 }
 
 /// Whether a strong related-test oracle actually observes the changed behavior's
@@ -850,6 +852,7 @@ pub(super) fn classify_sink_alignment_with_old(
     related: &[RelatedTest],
     all_tests: &[PythonTest],
     guard_entered: bool,
+    result_unread_effect: bool,
     literal_pair: Option<&(String, String)>,
 ) -> SinkAlignment {
     let prep = AlignmentPrep::new(owner, all_tests);
@@ -860,6 +863,7 @@ pub(super) fn classify_sink_alignment_with_old(
         related,
         &prep,
         guard_entered,
+        result_unread_effect,
         literal_pair,
     )
 }
@@ -872,6 +876,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
+    result_unread_effect: bool,
     literal_pair: Option<&(String, String)>,
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
@@ -881,6 +886,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         related,
         prep,
         guard_entered,
+        result_unread_effect,
         literal_pair,
     )
     .1
@@ -1107,6 +1113,7 @@ pub(super) fn classify_sink_alignment_prepared(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
+    result_unread_effect: bool,
     literal_pair: Option<&(String, String)>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
@@ -1116,6 +1123,7 @@ pub(super) fn classify_sink_alignment_prepared(
         related,
         prep,
         guard_entered,
+        result_unread_effect,
         literal_pair,
     )
     .0
@@ -1128,6 +1136,7 @@ pub(super) fn sink_alignment_and_rows(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
+    result_unread_effect: bool,
     literal_pair: Option<&(String, String)>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     // Whether the changed line is genuinely a control-flow construct gates the
@@ -1635,11 +1644,15 @@ pub(super) fn sink_alignment_and_rows(
     // field it read, in whatever order. Only the effect branch, which reads the
     // field after the completed call, may credit (#10178). Dunder owners keep
     // their protocol reading (`__enter__` hands back its own result).
-    let result_cannot_observe_write = matches!(
+    // A changed print, stream write, file write or collaborator call whose
+    // channel the owner never reads back cannot change the call's result at
+    // all, whatever the owner returns (#17962, `result_cannot_read_effect`).
+    let result_cannot_observe_write = (matches!(
         effect,
         Some(ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. })
     ) && owner.term_facts.returns_no_value()
-        && !(owner.name.starts_with("__") && owner.name.ends_with("__"));
+        && !(owner.name.starts_with("__") && owner.name.ends_with("__")))
+        || result_unread_effect;
     let gates_ok = |unit: &AlignmentUnit<'_>| !unit.effect_only && gates_ok(unit);
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
@@ -1771,6 +1784,9 @@ pub(super) fn sink_alignment_and_rows(
             &|unit| {
                 observes_body_scoped(unit, &delta_tokens)
                     && change_only_credit_ok(unit)
+                    // A changed token in an assertion reads the channel only
+                    // through the effect branch below (#17962).
+                    && !result_unread_effect
                     && gates_ok(unit)
                     && (method_owner_identity(unit) || free_fn_module_identity(unit))
             },

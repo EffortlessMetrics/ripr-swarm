@@ -182,6 +182,147 @@ impl ChangedEffect {
             }
         )
     }
+
+    /// The same channel: both lines print to one stream, or call or write
+    /// through one parameter.
+    fn same_channel(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Stdout, Self::Stdout) | (Self::Stderr, Self::Stderr) => true,
+            (Self::FileWrite { receiver: a }, Self::FileWrite { receiver: b }) => a == b,
+            (
+                Self::CallOnParameter {
+                    receiver: a,
+                    method: ma,
+                    ..
+                },
+                Self::CallOnParameter {
+                    receiver: b,
+                    method: mb,
+                    ..
+                },
+            ) => a == b && ma == mb,
+            _ => false,
+        }
+    }
+}
+
+/// Whether the owner's return value cannot carry a changed effect statement
+/// (#17962): `print("ran", n)` -> `print("done", n)` in `def run(n): ...;
+/// return n` changes what the call writes, never what it returns, so an
+/// exact assertion on `run(2)` cannot tell the versions apart.
+///
+/// Proved only for a one-line call statement written directly in the body
+/// (it runs once, under no `with redirect_stdout(...)`) whose old line made
+/// a call on the same channel, whose arguments run no code of their own (no
+/// call, f-string field, walrus, `await` or `yield`), and whose channel no
+/// other line of the owner mentions: no `stdout` / `stderr` read or rebind
+/// for a stream, no other use of the parameter for a call or file write
+/// (`return sink.sent` reads it back) and no file read after a write.
+/// `self` and module-object field writes keep their own rule (#10178).
+/// Unknown source, span or shape reads `false`, which keeps the existing
+/// credit.
+pub(super) fn result_cannot_read_effect(
+    owner: &PythonOwner,
+    source: &str,
+    changed_line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> bool {
+    let Some(old_line_text) = old_line_text else {
+        return false;
+    };
+    let line = line_text.trim();
+    if owner.start_line == 0 || changed_line <= owner.start_line || changed_line > owner.end_line {
+        return false;
+    }
+    if !owner
+        .class_facts
+        .direct_statements
+        .iter()
+        .any(|statement| statement == line)
+    {
+        return false;
+    }
+    let Some(effect) = ChangedEffect::of(line_text, Some(old_line_text), owner, false) else {
+        return false;
+    };
+    let Some(old_effect) = ChangedEffect::of(old_line_text, None, owner, false) else {
+        return false;
+    };
+    if !effect.same_channel(&old_effect)
+        || matches!(
+            effect,
+            ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. }
+        )
+        || !arguments_run_no_code(line)
+        || !arguments_run_no_code(old_line_text.trim())
+    {
+        return false;
+    }
+    // The owner's other lines; the changed line is the one statement that
+    // spells it (a second copy may sit under a guard the body reads).
+    let mut copies = 0;
+    let mut rest = String::new();
+    for (index, text) in source
+        .lines()
+        .enumerate()
+        .take(owner.end_line)
+        .skip(owner.start_line.saturating_sub(1))
+    {
+        if text.trim() == line {
+            copies += 1;
+        }
+        if index + 1 != changed_line {
+            rest.push_str(text);
+            rest.push('\n');
+        }
+    }
+    if copies != 1 {
+        return false;
+    }
+    let mentions = super::term_activation::code_mention_count;
+    match &effect {
+        ChangedEffect::Stdout | ChangedEffect::Stderr => {
+            mentions(&rest, "stdout") == 0 && mentions(&rest, "stderr") == 0
+        }
+        // The signature spells the parameter once; any other mention may
+        // read back what the call or write left on it.
+        ChangedEffect::FileWrite { receiver } => {
+            mentions(&rest, receiver) <= 1
+                && ["open", "read_text", "read_bytes"]
+                    .iter()
+                    .all(|reader| mentions(&rest, reader) == 0)
+        }
+        ChangedEffect::CallOnParameter { receiver, .. } => mentions(&rest, receiver) <= 1,
+        ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. } => false,
+    }
+}
+
+/// Whether a call statement's argument text runs no code beyond reading
+/// names and literals: no nested call, f-string, walrus, `await`, `yield` or
+/// `lambda`.
+fn arguments_run_no_code(line: &str) -> bool {
+    let Some((_, args)) = statement_call(line) else {
+        return false;
+    };
+    let blanked = super::sink_alignment::blank_quoted_strings(args);
+    // String contents are blanked, so a letter right before a quote is a
+    // prefix (`f"`, `rf'`), never the end of a string.
+    let f_string = blanked.char_indices().any(|(at, ch)| {
+        matches!(ch, '"' | '\'')
+            && blanked[..at]
+                .chars()
+                .rev()
+                .take_while(char::is_ascii_alphabetic)
+                .any(|prefix| prefix.eq_ignore_ascii_case(&'f'))
+    });
+    let mentions = super::term_activation::code_mention_count;
+    !f_string
+        && !blanked.contains('(')
+        && !blanked.contains(":=")
+        && ["await", "yield", "lambda"]
+            .iter()
+            .all(|word| mentions(&blanked, word) == 0)
 }
 
 /// What one test can read of a changed effect: the compared operands that

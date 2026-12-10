@@ -80,6 +80,8 @@ pub(super) struct RowMissChange<'a> {
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run, as the finding read it.
     pub(super) guard_entered: bool,
+    /// The owner's result cannot carry the changed effect (#17962).
+    pub(super) result_unread_effect: bool,
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
@@ -223,6 +225,7 @@ fn strong_row_miss(
         std::slice::from_ref(row),
         prep,
         change.guard_entered,
+        change.result_unread_effect,
         change.literal_pair,
     );
     if alignment.observes() {
@@ -247,6 +250,7 @@ fn strong_row_miss(
         std::slice::from_ref(row),
         prep,
         change.guard_entered,
+        change.result_unread_effect,
         change.literal_pair,
     );
     match row_states.first().map(|state| state.state) {
