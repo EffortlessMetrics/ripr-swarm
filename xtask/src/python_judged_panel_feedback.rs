@@ -63,7 +63,8 @@ pub(crate) fn run_feedback(args: &[String]) -> Result<(), String> {
     if check {
         verify_staged(out_path, &staged)?;
         println!(
-            "python-judged-panel feedback --check: staged proposals match (confirmed_over_credits={})",
+            "python-judged-panel feedback --check: {} staged proposal(s) match (confirmed_over_credits={})",
+            staged.proposal_files.len(),
             staged.confirmed_over_credits
         );
         return Ok(());
@@ -247,10 +248,10 @@ fn derive_staging(report: &Value) -> Result<StagedFeedback, String> {
         // The report anchors currentness and requires two independently agreed
         // roles. A partial reconstruction cannot confirm an operational failure.
         if case["adjudication"]["state"] != "adjudicated"
-            || !case["anchor"]["file"]
+            || case["anchor"]["file"]
                 .as_str()
-                .is_some_and(|file| !file.trim().is_empty())
-            || !case["anchor"]["line"].as_u64().is_some_and(|line| line > 0)
+                .is_none_or(|file| file.trim().is_empty())
+            || case["anchor"]["line"].as_u64().unwrap_or(0) == 0
             || case["replay"]["identity_current"] != true
             || case["replay"]["outcome"] != "complete"
         {
