@@ -102,7 +102,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr continue`](#continue) | After the test edit, check whether it closed the gap. | public |
 | [`ripr coverage-grip`](#coverage-grip) | Show the coverage-grip surface. | public |
 | [`ripr coverage-grip frontier`](#coverage-grip) | Project the coverage-grip frontier from ledger, delta, and zero-status artifacts. | public |
-| [`ripr diff`](#diff) | Analyze the diff between two revisions and write the JSON result to stdout. | public |
+| [`ripr diff`](#diff) | Print the same changed-code analysis as check as a smaller report; prefer check. | public |
 | [`ripr doctor`](#doctor) | Check the local ripr setup and show what to fix. | public |
 | [`ripr evidence-health`](#evidence-health) | Summarize how strong the current static evidence looks. | public |
 | [`ripr explain`](#explain) | Show why ripr flagged one change. | public |
@@ -2012,7 +2012,7 @@ The advanced spelling `ripr agent repair --attempt ID --phase after` runs the
 same step.
 
 Examples:
-  ripr continue [--attempt ID] --root .
+  ripr continue --root .
 ```
 
 ### coverage-grip
@@ -2046,7 +2046,12 @@ Examples:
 `ripr help diff`
 
 ```text
-Analyze the changed surface first and report full-repo context as an explicit bounded state.
+Print the same changed-code analysis as `ripr check` as a smaller report.
+
+For everyday use run `ripr check` (or `ripr check --json` for scripts): it
+selects one finding to start from and prints the explain, context and repair
+commands. `ripr diff` lists every changed file and finding without that
+selection, in its own `ripr_diff` JSON schema.
 
 Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
 
@@ -2065,8 +2070,9 @@ Options:
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context
-status, and a receipt path hint. It does not run mutation testing, edit files,
-or turn the full-repo limitation into a success state.
+status, and a receipt status (`ripr diff` writes no receipt file). It does not
+run mutation testing, edit files, or turn the full-repo limitation into a
+success state.
 
 Exit status:
   Complete and partial_with_limitations reports exit 0, regardless of findings.
@@ -2179,7 +2185,6 @@ Start-here next step (analysis profile; not printed for --profile source-build):
   - to compose or refresh the packet, run
     `ripr first-pr --root . --base <ref> --head HEAD`
     or `ripr start-here --root . --base <ref> --head HEAD`
-    or this repo's `cargo xtask first-pr` wrapper
   - safe next action means repair one named gap, regenerate missing or malformed
     evidence, refresh stale evidence, fix wrong-root setup, or stop on no-action
   - treat missing artifact, stale evidence, wrong root, malformed artifact,
@@ -2744,9 +2749,11 @@ Options:
                    `ripr` entry is kept unless --force; a symlink or a file
                    that is not a JSON object is refused. The file is rewritten
                    with sorted keys. Like --ci, --mcp keeps an existing
-                   ripr.toml and --force does not reset it. Codex config is
-                   user-global and is never written: init prints the
-                   `codex mcp add` command.
+                   ripr.toml and --force does not reset it. With codex,
+                   --mcp also writes .codex/config.toml, which Codex loads
+                   in a trusted project; an existing file is only appended
+                   to, and an existing `ripr` server is kept, even with
+                   --force.
   --agents TARGET  Also add a short ripr loop (find a gap, write a test, verify,
                    explicit done and stop rules) for your coding agent: claude
                    -> CLAUDE.md, codex -> AGENTS.md, cursor ->
@@ -4082,8 +4089,8 @@ default CI blocking.
 The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
 run_id, artifact_sha256, source_files, context and selected_harnesses.
 See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
-field shapes, digest rules and replay command. Its one-file binding example
-is docs/verification/kani-binding-v1.example.json.
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -4284,8 +4291,8 @@ Kani result options:
 The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
 run_id, artifact_sha256, source_files, context and selected_harnesses.
 See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
-field shapes, digest rules and replay command. Its one-file binding example
-is docs/verification/kani-binding-v1.example.json.
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
