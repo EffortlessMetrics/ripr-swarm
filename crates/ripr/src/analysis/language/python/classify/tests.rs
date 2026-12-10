@@ -4784,6 +4784,28 @@ fn same_message_sibling_pattern_without_raise_reach_is_weakly_exposed() -> Resul
 }
 
 #[test]
+fn chained_same_message_sibling_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    // #17016 review: `from None` only changes the traceback; the unchanged
+    // sibling still raises `ValueError` with the old message.
+    let source = SAME_MESSAGE_SIBLING_SOURCE.replace(
+        "raise ValueError(\"negative value: must be at least zero\")",
+        "raise ValueError(\"negative value: must be at least zero\") from None",
+    );
+    if !source.contains("from None") {
+        return Err("fixture rewrite did not apply".to_string());
+    }
+    let finding = classify_message_change(
+        &source,
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    assert!(reason.contains("unchanged sibling raise"), "{reason}");
+    Ok(())
+}
+
+#[test]
 fn same_message_sibling_pattern_reaching_the_changed_raise_stays_exposed() -> Result<(), String> {
     // `check(-1)` provably enters the edited `x < 0` arm, so the stale pattern
     // really does discriminate the message edit even though the sibling exists.

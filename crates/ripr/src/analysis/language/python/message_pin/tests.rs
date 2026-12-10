@@ -337,6 +337,41 @@ if sys.version_info >= (3, 0):
 }
 
 #[test]
+fn same_message_sibling_reads_a_chained_sibling_raise() {
+    // `from None` / `from err` leave the raised type and message unchanged, so
+    // a chained sibling still satisfies a stale `match=` pattern.
+    for sibling in [
+        "raise ValueError(\"negative value: must be at least zero\") from None",
+        "raise ValueError(\"negative value: must be at least zero\") from err",
+    ] {
+        let source = format!(
+            "def check(x, err=None):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        {sibling}\n"
+        );
+        let owner = owner_from(&source);
+        assert!(
+            owner_has_same_message_sibling(
+                &owner,
+                Some(&source),
+                3,
+                "ValueError",
+                "negative value: must be at least zero"
+            ),
+            "{source}"
+        );
+    }
+    // A chained sibling with a different message is still no sibling.
+    let source = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"too large\") from None\n";
+    let owner = owner_from(source);
+    assert!(!owner_has_same_message_sibling(
+        &owner,
+        Some(source),
+        3,
+        "ValueError",
+        "negative value: must be at least zero"
+    ));
+}
+
+#[test]
 fn owner_bound_to_local_reads_plain_owner_object_assignment() {
     let owner = owner_from("def check(x):\n    return x\n");
     assert!(owner_bound_to_local(

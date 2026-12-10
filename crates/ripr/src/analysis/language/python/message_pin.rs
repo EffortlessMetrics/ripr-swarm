@@ -506,14 +506,16 @@ fn owner_has_same_message_sibling(
     false
 }
 
-/// The exception expression and literal message of an AST `raise Exc("...")`.
+/// The exception expression and literal message of an AST `raise Exc("...")`,
+/// with or without a `from` clause. Chaining (`from None`, `from err`) only
+/// changes `__cause__` and the printed traceback; the raised exception and its
+/// message, which a `match=` pattern reads, are the same (#17016 review). This
+/// reader only finds siblings that withhold credit, so reading more of them
+/// can only keep a finding weaker.
 fn literal_raise_message(stmt: &Stmt) -> Option<(String, String)> {
     let Stmt::Raise(raise) = stmt else {
         return None;
     };
-    if raise.cause.is_some() {
-        return None;
-    }
     let Expr::Call(call) = raise.exc.as_deref()? else {
         return None;
     };
