@@ -1,0 +1,16 @@
+# Registers the loaded-module prototype patch proof (#18873) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_loaded_module_prototype_write.rs::an_unpatched_method_is_exposed",
+  "crates/ripr/tests/typescript_loaded_module_prototype_write.rs::a_patch_in_a_loaded_module_withholds_the_relation",
+  "crates/ripr/tests/typescript_loaded_module_prototype_write.rs::each_literal_prototype_write_form_withholds_the_relation",
+  "crates/ripr/tests/typescript_loaded_module_prototype_write.rs::a_patch_that_cannot_reach_the_call_keeps_the_relation",
+]
+fixtures = [
+  "fixtures/typescript_loaded_module_prototype_patch",
+  "fixtures/evidence-promotion-honesty-corpus/cases/18873-ts-loaded-module-prototype-patch.json",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/loaded_module_prototype_writes.rs::apply_loaded_module_prototype_writes",
+]

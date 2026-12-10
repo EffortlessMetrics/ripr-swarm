@@ -537,7 +537,7 @@ fn json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// The workspace file a module path names: itself, with a module extension,
 /// or its `index` module. A source the run already read wins; otherwise the
 /// file must exist on disk.
-fn resolve_module_file(
+pub(super) fn resolve_module_file(
     root: &Path,
     sources: &HashMap<String, &String>,
     path: &str,
@@ -568,7 +568,7 @@ fn resolve_module_file(
 
 /// The directory part of a normalized workspace-relative path (`""` at the
 /// root).
-fn parent_dir(path: &str) -> &str {
+pub(super) fn parent_dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
@@ -582,7 +582,7 @@ fn dir_contains(dir: &str, file: &str) -> bool {
 
 /// `dir/relative` with `.` and `..` folded. `None` when the path leaves the
 /// workspace.
-fn join_normalized(dir: &str, relative: &str) -> Option<String> {
+pub(super) fn join_normalized(dir: &str, relative: &str) -> Option<String> {
     let mut parts: Vec<String> = dir
         .split('/')
         .filter(|part| !part.is_empty())

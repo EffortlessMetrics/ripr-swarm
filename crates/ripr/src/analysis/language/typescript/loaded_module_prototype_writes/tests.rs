@@ -1,0 +1,41 @@
+use super::module_facts;
+
+fn writes(source: &str) -> Vec<String> {
+    module_facts("src/plugin.ts", source)
+        .prototype_writes
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn writes_are_counted_on_imported_prototypes_only() {
+    assert_eq!(
+        writes("import { Cart } from './cart';\nCart.prototype.first = () => 1;\n"),
+        ["first"]
+    );
+    assert_eq!(
+        writes("const lib = require('./lib');\nlib.Cart.prototype['total'] = () => 1;\n"),
+        ["total"]
+    );
+    // A constructor the file declares is the owner-side rule's subject.
+    assert!(
+        writes("import './cart';\nfunction Cart() {}\nCart.prototype.first = () => 1;\n")
+            .is_empty()
+    );
+    // A read, a static member and a computed key name no prototype member.
+    assert!(
+        writes(
+            "import { Cart } from './cart';\nconst f = Cart.prototype.first;\nCart.first = f;\nCart.prototype[f.name] = f;\n"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn loads_keep_relative_literal_specifiers_at_any_depth() {
+    let facts = module_facts(
+        "tests/a.test.ts",
+        "import a from './a';\nimport type { T } from './types';\nimport 'vitest';\nexport * from '../b';\nfunction f(name: string) {\n  require('./c');\n  require(name);\n  return import('./d');\n}\n",
+    );
+    assert_eq!(facts.loads, ["./a", "../b", "./c", "./d"]);
+}
