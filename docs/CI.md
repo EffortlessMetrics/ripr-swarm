@@ -1368,6 +1368,10 @@ restore errors remain infrastructure failures.
 Required Rust qualification runs `cargo xtask ci-policy` before product proof.
 It owns dependency, process and network checks once, retaining their original
 diagnostics and failure propagation; the summary reports the grouped outcome.
+Its other policy gates run before `check-file-policy`, whose
+test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
+(about 11 minutes hosted), so a cheap gate failure ejects a queue entry before
+that build (#17438). Local `precommit` keeps file policy first.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
