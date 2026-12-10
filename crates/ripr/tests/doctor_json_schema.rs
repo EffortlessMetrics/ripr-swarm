@@ -1,8 +1,7 @@
 //! The published `ripr doctor --json` schema, checked against bytes the real
 //! command wrote (#5214).
 //!
-//! `schemas/ripr/doctor.schema.json` describes a document no committed
-//! fixture can carry: doctor writes per-run bytes to stdout. A hand-written
+//! `schemas/ripr/doctor.schema.json` describes per-run bytes written to stdout. A hand-written
 //! `tests/fixtures/verification/ripr/doctor.valid.json` therefore lets the
 //! schema confirm itself while the producer drifts, which is exactly what the
 //! repair-attempt contract row records for the same situation. This target is
@@ -11,7 +10,11 @@
 //! experiment that proves the checker rejects drift rather than accepting
 //! everything.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
+
+#[path = "common/published_schema.rs"]
+mod published_schema;
+use published_schema::check;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,10 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn published_schema() -> Result<Value, String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/ripr/doctor.schema.json");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    serde_json::from_str(&text).map_err(|error| format!("parse {}: {error}", path.display()))
+    published_schema::read("schemas/ripr/doctor.schema.json")
 }
 
 fn fixture_root(label: &str) -> Result<PathBuf, String> {
@@ -202,233 +202,67 @@ fn doctor_json_is_byte_stable_across_runs_and_timings_opts_in() -> Result<(), St
     Ok(())
 }
 
-/// Check one emitted value against one subschema.
-///
-/// The keyword set mirrors what the doctor schema actually uses. A schema that
-/// grows a keyword this checker ignores is reported by
-/// `the_checker_covers_every_keyword_the_published_schema_uses`, so the
-/// narrower authority cannot silently under-check the schema it claims to
-/// enforce.
-fn check(value: &Value, schema: &Value, root: &Value, location: &str) -> Result<(), String> {
-    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-        let pointer = reference.strip_prefix('#').unwrap_or(reference);
-        let resolved = root
-            .pointer(pointer)
-            .ok_or_else(|| format!("{location}: unresolved schema reference {reference}"))?;
-        check(value, resolved, root, location)?;
-        // A `$ref` with no sibling keyword carries nothing else to enforce.
-        // Re-running the object walk against it would demand a `properties`
-        // map that lives on the referenced subschema instead.
-        if schema.as_object().is_some_and(|object| object.len() == 1) {
-            return Ok(());
-        }
-    }
-    if let Some(expected) = schema.get("const")
-        && value != expected
-    {
-        return Err(format!(
-            "{location}: expected const {expected}, got {value}"
-        ));
-    }
-    if let Some(allowed) = schema.get("enum").and_then(Value::as_array)
-        && !allowed.iter().any(|candidate| candidate == value)
-    {
-        return Err(format!(
-            "{location}: {value} is not one of the {} allowed values",
-            allowed.len()
-        ));
-    }
-    if let Some(expected) = schema.get("type") {
-        check_type(value, expected, location)?;
-    }
-    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
-        let mut matched = 0usize;
-        for (index, branch) in branches.iter().enumerate() {
-            if check(value, branch, root, location).is_ok() {
-                matched += 1;
-            } else {
-                println!("oneOf branch {index} rejected the value");
-            }
-        }
-        if matched != 1 {
-            return Err(format!(
-                "{location}: matched {matched} of {} oneOf branches, expected exactly 1",
-                branches.len()
-            ));
-        }
-    }
-    if let Some(object) = value.as_object()
-        && schema.get("properties").is_some()
-    {
-        check_object(object, schema, root, location)?;
-    }
-    if let Some(items) = value.as_array() {
-        for (index, item) in items.iter().enumerate() {
-            if let Some(item_schema) = schema.get("items") {
-                check(item, item_schema, root, &format!("{location}[{index}]"))?;
-            }
-        }
-    }
-    if let Some(text) = value.as_str()
-        && let Some(minimum) = schema.get("minLength").and_then(Value::as_u64)
-        && (text.chars().count() as u64) < minimum
-    {
-        return Err(format!("{location}: shorter than minLength {minimum}"));
-    }
-    if let Some(number) = value.as_i64()
-        && let Some(minimum) = schema.get("minimum").and_then(Value::as_i64)
-        && number < minimum
-    {
-        return Err(format!("{location}: {number} is below minimum {minimum}"));
-    }
-    Ok(())
-}
-
-fn check_type(value: &Value, expected: &Value, location: &str) -> Result<(), String> {
-    let names: Vec<&str> = match expected {
-        Value::String(name) => vec![name.as_str()],
-        Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
-        _ => {
-            return Err(format!(
-                "{location}: unsupported `type` declaration {expected}"
-            ));
-        }
-    };
-    let mut matched = false;
-    for name in &names {
-        matched = match *name {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "boolean" => value.is_boolean(),
-            "null" => value.is_null(),
-            "integer" => value.is_i64() || value.is_u64(),
-            "number" => value.is_number(),
-            other => {
-                return Err(format!("{location}: unsupported `type` value `{other}`"));
-            }
-        };
-        if matched {
-            break;
-        }
-    }
-    if matched {
-        Ok(())
-    } else {
-        Err(format!(
-            "{location}: {value} is not of type {}",
-            names.join(" or ")
-        ))
-    }
-}
-
-fn check_object(
-    object: &Map<String, Value>,
-    schema: &Value,
-    root: &Value,
-    location: &str,
-) -> Result<(), String> {
-    let properties = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("{location}: schema declares no properties"))?;
-    for required in schema
-        .get("required")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{location}: schema declares no required list"))?
-    {
-        let field = required
-            .as_str()
-            .ok_or_else(|| format!("{location}: schema required entries must be strings"))?;
-        if !object.contains_key(field) {
-            return Err(format!("{location}: missing required field `{field}`"));
-        }
-    }
-    if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
-        for field in object.keys() {
-            if !properties.contains_key(field) {
-                return Err(format!(
-                    "{location}: emitted `{field}`, which the published schema does not declare"
-                ));
-            }
-        }
-    }
-    for (field, declared) in properties {
-        if let Some(emitted) = object.get(field) {
-            check(emitted, declared, root, &format!("{location}.{field}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// Every keyword the published doctor schema uses, so a future keyword cannot
-/// slip past `check` unnoticed.
-const SUPPORTED_KEYWORDS: &[&str] = &[
-    "$id",
-    "$ref",
-    "$schema",
-    "additionalProperties",
-    "const",
-    "description",
-    "enum",
-    "items",
-    "minLength",
-    "minimum",
-    "oneOf",
-    "properties",
-    "required",
-    "title",
-    "type",
-];
-
-fn unsupported_keywords(schema: &Value, found: &mut Vec<String>) {
-    // Only schema positions are walked. A `properties` map holds property
-    // *names* alongside schemas, so recursing into it blindly would report
-    // every field name as an unhandled keyword.
-    for keyword in ["properties", "$defs"] {
-        if let Some(named) = schema.get(keyword).and_then(Value::as_object) {
-            for nested in named.values() {
-                unsupported_keywords(nested, found);
-            }
-        }
-    }
-    for keyword in ["items", "additionalProperties"] {
-        if let Some(nested) = schema.get(keyword) {
-            unsupported_keywords(nested, found);
-        }
-    }
-    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
-        for nested in branches {
-            unsupported_keywords(nested, found);
-        }
-    }
-    for keyword in schema
-        .as_object()
-        .map(|object| object.keys())
-        .into_iter()
-        .flatten()
-    {
-        if matches!(
-            keyword.as_str(),
-            "properties" | "$defs" | "items" | "additionalProperties"
-        ) {
-            continue;
-        }
-        if !SUPPORTED_KEYWORDS.contains(&keyword.as_str()) {
-            found.push(keyword.clone());
-        }
-    }
-}
-
 #[test]
 fn the_checker_covers_every_keyword_the_published_schema_uses() -> Result<(), String> {
     let schema = published_schema()?;
-    let mut found = Vec::new();
-    unsupported_keywords(&schema, &mut found);
+    let found = published_schema::unsupported_keywords(&schema);
     if !found.is_empty() {
         return Err(format!(
             "the conformance checker ignores these published keywords, so it would under-check the schema: {found:?}"
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_empty_root_requires_a_failed_root_directory_check() -> Result<(), String> {
+    let schema = published_schema()?;
+    let cwd = tempfile::tempdir().map_err(|error| error.to_string())?;
+    for profile in ["analysis", "source-build"] {
+        let out =
+            doctor_json_output_with_environment(Path::new(""), &["--profile", profile], |cmd| {
+                cmd.current_dir(cwd.path());
+            })?;
+        assert_eq!(out.status.code(), Some(3));
+        let report: Value =
+            serde_json::from_slice(&out.stdout).map_err(|error| error.to_string())?;
+        assert_eq!(report["root"], "");
+        assert_eq!(report["status"], "fail");
+        assert_eq!(report["profile"], profile);
+        let checks = report["checks"].as_array().ok_or("missing doctor checks")?;
+        let index = checks
+            .iter()
+            .position(|row| row["name"] == "root_directory")
+            .ok_or("missing root_directory check")?;
+        assert_eq!(checks[index]["status"], "fail");
+        check(&report, &schema, &schema, "doctor")?;
+
+        for (field, value) in [("status", Value::from("pass")), ("root", Value::Null)] {
+            let mut invalid = report.clone();
+            invalid[field] = value;
+            assert_rejected(field, &invalid, &schema)?;
+        }
+        let mut no_root = report.clone();
+        no_root
+            .as_object_mut()
+            .ok_or("expected doctor object")?
+            .remove("root");
+        assert_rejected("missing root", &no_root, &schema)?;
+
+        let mut unrelated = report.clone();
+        unrelated["checks"][index]["name"] = Value::from("tool_git");
+        assert_rejected("only an unrelated check failed", &unrelated, &schema)?;
+        let mut passing_root = report.clone();
+        passing_root["checks"][index]["status"] = Value::from("pass");
+        assert_rejected("root_directory passed", &passing_root, &schema)?;
+
+        // Check order is outside the contract.
+        let mut reordered = report;
+        reordered["checks"]
+            .as_array_mut()
+            .ok_or("missing checks")?
+            .reverse();
+        check(&reordered, &schema, &schema, "doctor")?;
     }
     Ok(())
 }

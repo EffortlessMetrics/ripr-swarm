@@ -141,6 +141,32 @@ fn sealed_ship_inputs_capture_members_without_publication_claims() -> Result<(),
     assert_eq!(members[1].1, b"abc");
     assert_eq!(members[2].0.role(), RetainedRole::RetainedControl);
     assert_eq!(members[2].1, b"retained control");
+    let payload = crate::release_github_transaction::inspect_retained_github_payload(
+        &selected, &captured, &request,
+    )?;
+    assert_eq!(payload["schema"], "ripr.release.github_payload_custody.v1");
+    assert_eq!(payload["transaction_request_id"], request_id);
+    assert_eq!(payload["body"]["sha256"], sha256_hex(b"release text"));
+    assert_eq!(payload["subjects"].as_array().map(Vec::len), Some(1));
+    assert_eq!(payload["subjects"][0]["name"], "server.tar.gz");
+    assert_eq!(payload["subjects"][0]["size"], 3);
+    assert_eq!(payload["subjects"][0]["sha256"], sha256_hex(b"abc"));
+    assert_eq!(payload["live_write_authority"], false);
+    assert_eq!(payload["qualification"], "not_evaluated");
+    let mut rebound = case.request.clone();
+    rebound["candidate_tree"] = json!(oid('f'));
+    let rebound = serde_json::to_vec(&rebound).map_err(|error| error.to_string())?;
+    let Err(_error) = crate::release_github_transaction::inspect_retained_github_payload(
+        &selected, &captured, &rebound,
+    ) else {
+        return Err("expected rebound request refusal".into());
+    };
+    assert_eq!(
+        crate::release_github_transaction::inspect_retained_github_payload(
+            &selected, &captured, &request
+        )?,
+        payload
+    );
     assert_eq!(
         api.calls
             .iter()

@@ -343,6 +343,7 @@ fn barrel_extraction_records_only_literal_relative_requires() {
             &parsed.program.body,
             None,
             Path::new("."),
+            &super::super::commonjs_reexports::ModuleUses::of_body(&parsed.program.body),
         )
     };
     let object = facts("module.exports = { parse: require('./parse'), n: require('./a').m };\n");

@@ -136,8 +136,12 @@ and without execution authority (ADR 0022):
   one refusal on every transport. Unknown tool arguments are rejected at
   the dispatch edge with `INVALID_PARAMS`.
 - The card binds the *analyzed* head and the commit-time currentness of its
-  snapshot; post-refresh edits stay invisible until the next refresh — the
-  session's existing freshness contract. Unlike the standard-LSP projection
+  snapshot. A post-refresh edit to a file the card's evidence is bound to is
+  refused at read time with `stale_snapshot`; a HEAD move or other edit stays
+  invisible until the next refresh — the session's existing freshness
+  contract. The document's `currentness.basis` states exactly this, and its
+  `limitations` carry one short entry for the cross-transport comparison
+  rules instead of repeating them on every card (#17485). Unlike the standard-LSP projection
   (RIPR-SPEC-0198), no live-head binding window exists: the MCP adapter
   never re-resolves git state per read, and the document says so.
 
@@ -175,7 +179,11 @@ and without execution authority (ADR 0022):
   identity, analyzed head, nine detail-reference families, null next action
   on a gated route); refusal kinds map onto their pinned wire spellings with
   detail and recovery; an owner-mismatched finding never credits the seam
-  with another owner's item.
+  with another owner's item; a snapshot refreshed with an explicit `base`
+  serves `ripr explain --base <base> <finding>` and
+  `ripr check --base <base> --json` detail routes (card and
+  `mcp_detail_routes`), while a default-base snapshot keeps the short
+  routes (#16981).
 - Wire controls: the SDK session discovers all eight tools and five
   templates; the stdio fail-closed control pins the typed pre-refresh
   `no_snapshot` failure for the card tool; the stdio success control

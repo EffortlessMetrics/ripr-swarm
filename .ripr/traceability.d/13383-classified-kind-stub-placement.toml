@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0287"
+tests = [
+  "crates/ripr/tests/proposal_only_repair_start.rs::printed_kind_stub_stays_inside_the_retained_repair_cage",
+  "crates/ripr/tests/agent_stub_compiles.rs::written_integration_stub_compiles_under_cargo_test_and_stops_at_its_own_todo",
+]

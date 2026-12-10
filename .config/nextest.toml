@@ -1,7 +1,19 @@
+# Required shards provide a scoped tool config; no wrapper is selected here (#14906).
+experimental = ["wrapper-scripts"]
+
 # Keep report storage workspace-relative, independent of scratch Cargo outputs.
 # rust-gates.yml retains only this profile's current XML and run identity.
 [store]
 dir = "target/nextest"
+
+# Local and agent runs use this profile. Without a timeout, a hung test blocks the
+# caller until its own tool limit with no named culprit (#12092). Here it is named
+# by a SLOW row at two minutes and ended as a TIMEOUT at ten. Failure output is
+# also repeated at the end, where `| tail` reads it. Both keys are set explicitly in
+# every CI profile below, so this does not change hosted runs.
+[profile.default]
+failure-output = "immediate-final"
+slow-timeout = { period = "120s", terminate-after = 5 }
 
 [profile.ci]
 retries = 0

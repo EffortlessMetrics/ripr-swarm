@@ -33,7 +33,7 @@ SPEC = importlib.util.spec_from_file_location(
     "native_qualification", Path(__file__).with_name("main-qualification.py"))
 NATIVE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NATIVE)
-SCHEMA = "ripr-shard-deps-v1"
+SCHEMA = "ripr-shard-deps-v2"
 SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 ARCHIVE_LIMIT = 512 * 1024 * 1024
 # The upload wraps these two fixed-name files in ZIP. Reserve a conservative
@@ -145,7 +145,7 @@ def relative_member(name):
     require(not path.is_absolute() and str(path) == name
             and all(part not in {"", ".", ".."} for part in path.parts), "unsafe_member_path")
     require(len(path.parts) >= 3 and path.parts[0] == "debug"
-            and path.parts[1] in {"deps", ".fingerprint", "build"}, "outside_dependency_roots")
+            and path.parts[1] == "build", "outside_dependency_roots")
     return path
 
 
@@ -167,8 +167,9 @@ def compatibility(root, environment=None):
     require(not any(env.get(key) for key in INDIRECT_TOOLS), "unsupported_compiler_indirection")
     rustc = command(["rustc", "-vV"], root, environment=env).decode()
     cargo = command(["cargo", "-vV"], root, environment=env).decode()
-    require("\nrelease: 1.95.0\n" in rustc and "\nhost: x86_64-unknown-linux-gnu\n" in rustc
-            and cargo.startswith("cargo 1.95.0 "), "unsupported_compiler_layout")
+    # The member selector reads Cargo 1.100's unit-directory layout only.
+    require("\nrelease: 1.100.0\n" in rustc and "\nhost: x86_64-unknown-linux-gnu\n" in rustc
+            and cargo.startswith("cargo 1.100.0 "), "unsupported_compiler_layout")
     files = command([
         "git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "rust-toolchain",
         "rust-toolchain.toml", ".cargo/config", ".cargo/config.toml",
@@ -321,6 +322,80 @@ def build_observations(paths):
     return phases
 
 
+def executable_footprint(root, paths):
+    """Stat Cargo's recorded executable paths; do not discover or qualify an archive."""
+    result = {"scope": "cargo_compiler_artifact_executable_fields", "status": "unavailable",
+              "nextest_coverage": "not_assessed", "byte_semantics": "logical_size_once_per_unique_path"}
+    try:
+        require(paths and len(paths) == 2, "missing_build_observations")
+        root = canonical_directory(root)
+        target = canonical_directory(root / "target")
+        captures, executables, seen_captures = [], {}, set()
+        for path in paths:
+            capture = Path(os.path.abspath(path))
+            before = regular(capture, capture.parent)
+            require((before.st_dev, before.st_ino) not in seen_captures, "duplicate_build_capture")
+            seen_captures.add((before.st_dev, before.st_ino))
+            require(before.st_size <= CARGO_MESSAGES_LIMIT, "cargo_messages_too_large")
+            raw = capture.read_bytes()
+            # The shard producer emits only native Cargo JSON. Mixed tool output
+            # can still support the existing counters, but not this exact census.
+            require(raw and all(line.startswith(b"{") for line in raw.splitlines() if line),
+                    "non_json_build_capture")
+            rows = cargo_messages([capture])
+            require(rows[-1].get("reason") == "build-finished", "records_after_build_finished")
+            require(all(row.get("reason") in {"compiler-artifact", "compiler-message", "build-script-executed",
+                                              "build-finished"} for row in rows), "unknown_cargo_record_kind")
+            artifacts = [row for row in rows if row.get("reason") == "compiler-artifact"]
+            require(artifacts, "empty_native_artifact_inventory")
+            executable_records = 0
+            for row in artifacts:
+                require(type(row.get("package_id")) is str and type(row.get("fresh")) is bool,
+                        "malformed_native_artifact_record")
+                require("executable" in row, "missing_executable_field")
+                name = row["executable"]
+                if name is None:
+                    continue
+                require(type(name) is str and name and Path(name).is_absolute(), "invalid_executable_path")
+                require(type(row.get("filenames")) is list and name in row["filenames"],
+                        "executable_not_in_artifact_filenames")
+                package, native_target, profile = row.get("package_id"), row.get("target"), row.get("profile")
+                require(type(package) is str and package and type(native_target) is dict
+                        and type(native_target.get("name")) is str and native_target["name"]
+                        and type(native_target.get("kind")) is list and native_target["kind"]
+                        and all(type(kind) is str and kind for kind in native_target["kind"])
+                        and type(profile) is dict and type(profile.get("test")) is bool,
+                        "incomplete_executable_identity")
+                executable = Path(name)
+                info = regular(executable, target)
+                require(info.st_size > 0 and info.st_mode & 0o111, "empty_or_nonexecutable_artifact")
+                relative = executable.relative_to(root).as_posix()
+                observed = {"path": relative, "bytes": info.st_size, "package_id": package,
+                            "target_name": native_target["name"], "target_kind": native_target["kind"],
+                            "profile": profile}
+                require(relative not in executables or executables[relative] == observed,
+                        "conflicting_executable_identity_or_size")
+                executables[relative] = observed
+                require(len(executables) <= MEMBER_LIMIT, "executable_inventory_limit")
+                executable_records += 1
+            after = regular(capture, capture.parent)
+            require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                    "build_capture_changed_during_census")
+            captures.append({"phase": path.name, "sha256": hashlib.sha256(raw).hexdigest(),
+                             "compiler_artifact_records": len(artifacts), "executable_records": executable_records})
+        require(executables, "no_recorded_executables")
+        result.update(status="measured", inventory="complete_for_recorded_executable_fields",
+                      captures=captures, executable_paths=len(executables),
+                      logical_bytes=sum(row["bytes"] for row in executables.values()),
+                      executables=sorted(executables.values(), key=lambda row: (-row["bytes"], row["path"])))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError) as error:
+        # Preserve optional counters and native build status; no partial total
+        # may masquerade as the complete observed executable path inventory.
+        result["reason"] = str(error)
+    return result
+
+
 def select_members(target, metadata, messages, cargo_home):
     target = canonical_directory(target)
     packages = registry_packages(metadata, target, canonical_directory(cargo_home))
@@ -341,11 +416,17 @@ def select_members(target, metadata, messages, cargo_home):
                 add(member, owner)
 
     def unit(path, package, owner):
-        require(path.parent == target / "debug" / "build", "outside_build_units")
-        require(re.fullmatch(re.escape(package["name"]) + r"-[0-9a-f]{16}", path.name),
-                "unsupported_build_unit")
+        # Cargo 1.100 keeps each unit's fingerprint, out and run state under
+        # debug/build/<package>/<unit hash>/; there is no deps/.fingerprint split.
+        require(path.parent == target / "debug" / "build" / package["name"], "outside_build_units")
+        require(re.fullmatch(r"[0-9a-f]{16}", path.name), "unsupported_build_unit")
         directory(path, owner)
-        directory(target / "debug" / ".fingerprint" / path.name, owner)
+        return path.name
+
+    def produced(filename):
+        path = Path(filename)
+        require(path.parent.name == "out", "unsupported_unit_output")
+        return path
 
     for row in messages:
         owner = row.get("package_id")
@@ -364,27 +445,23 @@ def select_members(target, metadata, messages, cargo_home):
                     "unknown_package_target")
             kinds = set(artifact_target["kind"])
             if kinds == {"custom-build"}:
-                files = [Path(name) for name in row["filenames"]]
-                require(files and all(path.name == "build-script-build" for path in files)
+                files = [produced(name) for name in row["filenames"]]
+                require(files and all(path.name == "build_script_build" for path in files)
                         and len({path.parent for path in files}) == 1, "unsupported_build_executable")
-                unit(files[0].parent, package, owner)
+                unit(files[0].parent.parent, package, owner)
             elif kinds <= LIB_KINDS and kinds and row.get("profile", {}).get("test") is False:
                 name = artifact_target["name"].replace("-", "_")
+                files = [produced(filename) for filename in row["filenames"]]
+                require(files and len({path.parent for path in files}) == 1, "ambiguous_library_unit")
                 hashes = set()
-                for filename in row["filenames"]:
-                    path = Path(filename)
-                    require(path.parent == target / "debug" / "deps", "outside_library_units")
+                for path in files:
                     match = re.fullmatch(r"(?:lib)?" + re.escape(name)
                                          + r"-([0-9a-f]{16})\.(?:rlib|rmeta|so|a)", path.name)
                     require(match is not None, "unsupported_library_unit")
                     hashes.add(match[1])
                 require(len(hashes) == 1, "ambiguous_library_hash")
-                hash_value = next(iter(hashes))
-                for path in (target / "debug" / "deps").iterdir():
-                    if re.fullmatch(r"(?:lib)?" + re.escape(name) + "-" + hash_value
-                                    + r"\.(?:rlib|rmeta|so|a|d)", path.name):
-                        add(path, owner)
-                directory(target / "debug" / ".fingerprint" / f"{package['name']}-{hash_value}", owner)
+                require(unit(files[0].parent.parent, package, owner) == next(iter(hashes)),
+                        "library_hash_outside_unit")
     require(selected and len(selected) <= MEMBER_LIMIT, "empty_or_oversized_member_inventory")
     return selected
 
@@ -846,6 +923,7 @@ def main():
                            phases=build_observations(args.messages))
         except (ValueError, KeyError, TypeError, OSError) as error:
             receipt.update(status="unavailable", reason=str(error))
+        receipt["executable_footprint"] = executable_footprint(args.root, args.messages)
         receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
         write_receipt(args.receipt, receipt)
         return 0

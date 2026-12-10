@@ -182,8 +182,10 @@ Options:
                    holding several changes
                    stubs the one the finding reported; two separate seams of
                    that kind on one line are refused with their seam IDs.
-                   `ripr check` prints it. Without it, --at tries only the
-                   file's reported gaps, so a seam tests pin is refused.
+                   `ripr check` prints it. Without it, --at considers only
+                   the file's reported gaps; when existing tests already pin
+                   the seam, the refusal says no reported gap is in the
+                   function. Pass --kind FAMILY or --seam-id ID instead.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -229,8 +231,9 @@ comparison, what it returns with the other bound (`>` and `>=` swap, as do
 `<` and `<=`), so you keep the intended one; ripr never writes the expected
 value itself.
 `--at --kind` still selects from that one file's seams without using
-classification to pick the seam; after selection it looks up the inventory
-grip so the stub can disclose it. A strongly_gripped seam is still a
+classification to pick the seam; after successful selection it reuses the
+matching classified entry for placement, repair-route guards and disclosure
+when available. A strongly_gripped seam is still a
 scaffold (`state: ready`, exit 0): nothing is "configured off" — the seam is
 exposed because existing tests already discriminate it, so the disclosure
 says the stub is an optional scaffold, not evidence of a missing discriminator (only a class a user severity actually
@@ -376,7 +379,7 @@ Options:
                    corrupt_or_unavailable result, never as another attempt's
                    state.
   --json           Emit the machine-readable status report. Human Markdown is the default.
-  --out PATH       Must resolve to the default workflow directory
+  --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
 
@@ -412,7 +415,7 @@ tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 pub(super) const AGENT_REPAIR_HELP: &str = r#"Run the before/edit/after repair transaction and its verification phase for one named gap.
 
 Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID --base REF --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
        ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
        ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
@@ -445,22 +448,29 @@ Options:
                        resolves to that seam. `--phase after` keeps exact seam
                        IDs. An unmapped ID refuses with the `ripr pilot`
                        recovery route.
-  --gap-id ID          Start a repair for one canonical Python or TypeScript
-                       preview gap printed by `ripr check`; exclusive with
-                       `--seam-id` and requires `--base`. The before phase
-                       re-runs the diff-scoped check, refuses unless the
+  --gap-id ID          Start a repair for one canonical gap printed by
+                       `ripr check`; exclusive with `--seam-id`. A Rust gap
+                       id is the same canonical identity `--seam-id` already
+                       resolves, so it starts the existing Rust seam repair
+                       transaction and does not require `--base`. A Python or
+                       TypeScript preview gap requires `--base`: the before
+                       phase re-runs the diff-scoped check, refuses unless the
                        finding's repair packet is ready, and records the
                        check-findings snapshot. Run
                        `--attempt ID --phase after` after committing the
-                       focused test: it re-runs the check against the recorded
-                       base commit, reports the gap closed only when it reads
-                       exposed (otherwise it refuses and the attempt stays
-                       retryable), then enforces the edit cage. It records
-                       advisory static movement and an attempt receipt without
-                       running the focused test. Run the suggested test command
-                       and keep the repair only if that test passes.
+                       focused test: a Python or TypeScript attempt re-runs
+                       the check against the recorded base commit and reports
+                       the gap closed only when it reads exposed (otherwise it
+                       refuses and the attempt stays retryable), then enforces
+                       the edit cage. It records advisory static movement and
+                       an attempt receipt without running the focused test.
+                       Run the suggested test command and keep the repair only
+                       if that test passes.
   --base REF           The Git base the diff-scoped check compares against;
-                       required with, and valid only for, `--gap-id`.
+                       valid only with `--gap-id`, and required for a Python
+                       or TypeScript gap. For a Rust gap it is optional and
+                       feeds the seam admission check for the same comparison;
+                       an unresolvable ref refuses before an attempt starts.
   --attempt ID         Select one durable repair attempt; valid for `after`
                        and `verify` (verify accepts only `--attempt`).
   --phase before|after|verify
@@ -577,39 +587,4 @@ errors exit `2`.
 "#;
 
 #[cfg(test)]
-mod tests {
-    use super::AGENT_REPAIR_HELP;
-
-    #[test]
-    fn agent_repair_help_seam_id_names_before_phase_finding_id_acceptance() -> Result<(), String> {
-        // #8686: pin the `--seam-id` entry, not AGENT_HELP.
-        let seam_id = AGENT_REPAIR_HELP
-            .split("  --seam-id ID")
-            .nth(1)
-            .and_then(|rest| rest.split("  --attempt ID").next())
-            .ok_or("AGENT_REPAIR_HELP must have a --seam-id entry before --attempt")?;
-        for needle in [
-            "`ripr check` finding ID",
-            "`probe:`",
-            "`repo-probe:`",
-            "canonical gap ID",
-            "`file:line`",
-            "`--phase before`",
-            "`--phase after` keeps exact seam",
-            "unmapped ID refuses",
-            "`ripr pilot`",
-        ] {
-            if !seam_id.contains(needle) {
-                return Err(format!(
-                    "AGENT_REPAIR_HELP --seam-id omitted {needle:?}: {seam_id}"
-                ));
-            }
-        }
-        if seam_id.contains("are not seam IDs") {
-            return Err(format!(
-                "stale pre-#8556 wording must not remain on --seam-id: {seam_id}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;

@@ -91,17 +91,52 @@ fn retained_artifact_rejects_hidden_duplicate_and_disagreeing_entries() -> Resul
     hidden[end + 8..end + 10].copy_from_slice(&1_u16.to_le_bytes());
     hidden[end + 10..end + 12].copy_from_slice(&1_u16.to_le_bytes());
     hidden[end + 12..end + 16].copy_from_slice(&(first_length as u32).to_le_bytes());
-    let mut indexed = ZipArchive::new(Cursor::new(&hidden)).map_err(|e| e.to_string())?;
+    let indexed = ZipArchive::new(Cursor::new(&hidden)).map_err(|e| e.to_string())?;
     assert_eq!(
         indexed.len(),
         1,
         "hidden-entry fixture must evade indexed inventory"
     );
-    indexed
-        .validate_header_consistency()
-        .map_err(|e| e.to_string())?;
-    let error = read(&hidden).err().unwrap_or_default();
-    assert!(error.contains("unlisted local bytes"), "{error}");
+    // The library's header check scans for unlisted local headers in the
+    // locked zip release, so `read` stops there. The parser's own byte
+    // coverage requirement is exercised directly below, independent of it.
+    let error = read(&hidden)
+        .err()
+        .ok_or("the library must refuse the unlisted local header")?;
+    assert_eq!(
+        error,
+        "retained artifact header disagreement: invalid Zip archive: header inconsistency detected: local file header missing from central directory"
+    );
+    // Listed ranges: the first entry is its local header, data and descriptor;
+    // the second ends where the inventory starts.
+    let second_local = local_name - 30;
+    let first = (0, second_local);
+    let second = (second_local, central);
+    assert_eq!(
+        refuse_unlisted_local_bytes(&mut [first, second], central),
+        Ok::<(), String>(())
+    );
+    assert_eq!(
+        refuse_unlisted_local_bytes(&mut [second, first], central),
+        Ok::<(), String>(()),
+        "inventory order need not be byte order"
+    );
+    assert_eq!(
+        refuse_unlisted_local_bytes(&mut [first], central),
+        Err("retained artifact contains unlisted local bytes before its inventory".into())
+    );
+    for mut ranges in [
+        [(0, second_local - 1), second],
+        [(1, second_local), second],
+        [first, (second_local + 1, central)],
+        [(second_local, second_local), second],
+    ] {
+        assert_eq!(
+            refuse_unlisted_local_bytes(&mut ranges, central),
+            Err("retained artifact contains unlisted or overlapping local bytes".into()),
+            "{ranges:?}"
+        );
+    }
     assert_eq!(read(&original)?.len(), 2);
     Ok(())
 }
@@ -208,8 +243,12 @@ fn fixed_zip(local_zip64: bool) -> Result<Vec<u8>, String> {
     } else {
         "504b030414000000000000002100156a2c42070000000700000005000000612e62696e7061796c6f6164504b0102140314000000000000002100156a2c420700000007000000050000000000000000000000a48100000000612e62696e504b05060000000001000100330000002a0000000000"
     };
-    hex.as_bytes()
-        .chunks_exact(2)
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err("odd-length hex fixture".to_string());
+    }
+    pairs
+        .iter()
         .map(|pair| {
             let pair = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
             u8::from_str_radix(pair, 16).map_err(|error| error.to_string())

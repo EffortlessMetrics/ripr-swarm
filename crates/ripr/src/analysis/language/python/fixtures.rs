@@ -20,7 +20,7 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, parse};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Most resolved fixture definitions attached to one test.
@@ -721,6 +721,7 @@ pub(super) fn mark_isolated_fixture_defs(
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
+    let module_files = ModuleFiles::new(side_by_file);
     // Tests of one file share a scope, so the answer is per (file, fixture).
     type Scope = (bool, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
@@ -758,6 +759,7 @@ pub(super) fn mark_isolated_fixture_defs(
                                                 import,
                                                 defs_by_file,
                                                 side_by_file,
+                                                &module_files,
                                             )
                                         })
                                         .map(|import| (file.clone(), import.clone())),
@@ -794,6 +796,7 @@ pub(super) fn mark_isolated_fixture_defs(
                                 class,
                                 defs_by_file,
                                 side_by_file,
+                                &module_files,
                             )
                         });
                     (isolated, scope_imports)
@@ -836,6 +839,53 @@ pub(super) fn is_stdlib_module(head: &str) -> bool {
         .any(|module| module == head)
 }
 
+/// The workspace files that a dotted module name can load, indexed once per
+/// run. A file answers to module `a.b` when its normalized path is, or ends
+/// in `/` followed by, `a/b.py` or `a/b/__init__.py`. The import-closure walks
+/// below resolve thousands of module names, and rescanning every workspace
+/// file for each one made a large workspace's warm check about five times
+/// slower (pandas: 3.7 s to 20 s).
+pub(super) struct ModuleFiles<'f> {
+    by_module: HashMap<String, Vec<&'f PathBuf>>,
+}
+
+impl<'f> ModuleFiles<'f> {
+    pub(super) fn new(side_by_file: &'f BTreeMap<PathBuf, FixtureSideEffects>) -> Self {
+        let mut by_module: HashMap<String, Vec<&'f PathBuf>> = HashMap::new();
+        for file in side_by_file.keys() {
+            let normalized = super::normalized_path(file);
+            // The whole path and every part after a `/`: the suffixes a
+            // module path may equal or end the file's path at.
+            let tails = std::iter::once(normalized.as_str()).chain(
+                normalized
+                    .match_indices('/')
+                    .map(|(at, _)| &normalized[at + 1..]),
+            );
+            for tail in tails {
+                let paths = [tail.strip_suffix("/__init__.py"), tail.strip_suffix(".py")];
+                // A module's dots all become `/`, so a path part holding a
+                // dot answers to no module name.
+                for path in paths
+                    .into_iter()
+                    .flatten()
+                    .filter(|path| !path.contains('.'))
+                {
+                    let files = by_module.entry(path.replace('/', ".")).or_default();
+                    if files.last() != Some(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+        Self { by_module }
+    }
+
+    /// The files `module` loads, in the workspace map's order.
+    pub(super) fn files(&self, module: &str) -> &[&'f PathBuf] {
+        self.by_module.get(module).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Most workspace modules read behind one scope import before the read gives
 /// up and leaves the import to the owner check.
 const MAX_FIXTURE_FREE_MODULES: usize = 256;
@@ -855,24 +905,13 @@ fn import_brings_no_fixture(
     import: &PythonImport,
     defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
+    module_files: &ModuleFiles<'_>,
 ) -> bool {
     let root = import.source_module.as_str();
     if root.is_empty() || root.starts_with('.') || import.imported == "*" {
         return false;
     }
-    let files_of = |module: &str| -> Vec<&PathBuf> {
-        let path = module.replace('.', "/");
-        let suffixes = [format!("{path}.py"), format!("{path}/__init__.py")];
-        side_by_file
-            .keys()
-            .filter(|file| {
-                let file = super::normalized_path(file);
-                suffixes
-                    .iter()
-                    .any(|suffix| file == *suffix || file.ends_with(&format!("/{suffix}")))
-            })
-            .collect()
-    };
+    let files_of = |module: &str| module_files.files(module);
     // A standard-library name no workspace file answers to is the standard
     // library's module, which defines no pytest fixture.
     let unshadowed_stdlib = |module: &str| {
@@ -920,7 +959,7 @@ fn import_brings_no_fixture(
             }
             parent = prefix;
         }
-        for file in files {
+        for &file in files {
             if !seen_files.insert(file) {
                 continue;
             }
@@ -948,6 +987,7 @@ fn imported_modules_may_touch_fixture(
     class: &str,
     defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
+    module_files: &ModuleFiles<'_>,
 ) -> bool {
     let mut pending: Vec<&str> = modules.iter().map(String::as_str).collect();
     let mut seen_modules = BTreeSet::new();
@@ -964,15 +1004,11 @@ fn imported_modules_may_touch_fixture(
         {
             continue;
         }
-        let path = module.replace('.', "/");
-        let names_module = |file: &Path| {
-            let file = super::normalized_path(file);
-            [format!("{path}.py"), format!("{path}/__init__.py")]
-                .iter()
-                .any(|suffix| file == *suffix || file.ends_with(&format!("/{suffix}")))
-        };
-        for (file, side) in side_by_file {
-            if !names_module(file) || !seen_files.insert(file) {
+        for &file in module_files.files(module) {
+            let Some(side) = side_by_file.get(file) else {
+                continue;
+            };
+            if !seen_files.insert(file) {
                 continue;
             }
             if side.opaque

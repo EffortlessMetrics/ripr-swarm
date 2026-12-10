@@ -437,6 +437,48 @@ fn binary_macro_boundaries_refuse_sibling_library_targets() -> Result<(), String
 }
 
 #[test]
+fn test_target_macro_boundaries_refuse_sibling_library_targets() -> Result<(), String> {
+    // #17106 review: Cargo lets `bridge` mount `demo`'s integration test as
+    // its library, which can export macros, so the test root is not confined.
+    let demo = (
+        "demo/Cargo.toml",
+        "[package]\nname='demo'\nversion='0.0.0'\n",
+    );
+    let quick = ("demo/tests/quick.rs", "#[test]\nfn q() {}\n");
+    for (bridged, expected) in [(false, true), (true, false)] {
+        let mut files = vec![
+            ("Cargo.toml", "[workspace]\nmembers=['demo','bridge']\n"),
+            demo,
+            quick,
+            ("demo/src/lib.rs", "pub fn f() {}\n"),
+            ("bridge/src/lib.rs", "pub fn g() {}\n"),
+        ];
+        files.push(if bridged {
+            (
+                "bridge/Cargo.toml",
+                "[package]\nname='bridge'\nversion='0.0.0'\n[lib]\npath='../demo/tests/quick.rs'\n",
+            )
+        } else {
+            (
+                "bridge/Cargo.toml",
+                "[package]\nname='bridge'\nversion='0.0.0'\n",
+            )
+        });
+        let root = temp_workspace("sibling-test-library", &files)?;
+        let members = MemberCrates::new(&root);
+        let discovered = members.auto_discovers_target_root(Path::new("demo/tests/quick.rs"));
+        let confined = members.is_non_importable_target_root(Path::new("demo/tests/quick.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            discovered,
+            "bridged={bridged}: fixture must autodiscover the test"
+        );
+        assert_eq!(confined, expected, "bridged={bridged}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",
@@ -967,6 +1009,34 @@ fn a_custom_lib_path_root_names_the_library() -> Result<(), String> {
 }
 
 #[test]
+fn parsed_manifest_memo_is_keyed_by_text_not_by_path() -> Result<(), String> {
+    // Identical text shares one parse; any byte difference parses afresh.
+    let first = parse_manifest(PRICING).ok_or("PRICING parses")?;
+    let again = parse_manifest(PRICING).ok_or("PRICING parses again")?;
+    assert!(Arc::ptr_eq(&first, &again));
+    let edited = format!("{PRICING}[lib]\npath = \"lib/core.rs\"\n");
+    let other = parse_manifest(&edited).ok_or("edited manifest parses")?;
+    assert!(!Arc::ptr_eq(&first, &other));
+    assert!(other.get("lib").is_some() && first.get("lib").is_none());
+    // A parse failure is answered as a failure every time.
+    assert!(parse_manifest("[package\nname = 1").is_none());
+    assert!(parse_manifest("[package\nname = 1").is_none());
+
+    // The same manifest path rewritten between analyses is read anew: the
+    // memo never answers for a path, only for the exact bytes read there.
+    let custom = format!("{PRICING}[lib]\npath = \"lib/core.rs\"\n");
+    let root = temp_workspace("manifest-memo", &[("pricing/Cargo.toml", custom.as_str())])?;
+    let file = Path::new("pricing/lib/core.rs");
+    let before = MemberCrates::new(&root).is_custom_lib_path_root(file);
+    std::fs::write(root.join("pricing/Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    let after = MemberCrates::new(&root).is_custom_lib_path_root(file);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(before, "the custom [lib] path root is recognized");
+    assert!(!after, "the rewritten manifest no longer moves the root");
+    Ok(())
+}
+
+#[test]
 fn only_a_manifest_moved_lib_path_is_a_custom_root() -> Result<(), String> {
     let custom = format!("{PRICING}[lib]\npath = \"lib/core.rs\"\n");
     let escaping = format!("{PRICING}[lib]\npath = \"../pricing2/lib.rs\"\n");
@@ -1289,5 +1359,106 @@ fn build_dependencies_and_other_packages_name_nothing() -> Result<(), String> {
         library_name(&files, "app/src/lib.rs", "wscore/src/pricing.rs")?,
         None
     );
+    Ok(())
+}
+
+/// #17451: an in-root link holding no manifest or Rust file keeps the
+/// library-root inventory closed; a link reaching Rust source, one leaving
+/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+#[cfg(unix)]
+#[test]
+fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
+    let fuzz = "[package]\nname='fuzz'\nversion='0.0.0'\n[[bin]]\nname='parse'\npath='parse.rs'\n";
+    let outside =
+        std::env::temp_dir().join(format!("ripr-member-crates-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
+    for (link, target, lib, closed) in [
+        ("HomebrewFormula", PathBuf::from("pkg/brew"), None, true),
+        ("alias", PathBuf::from("fuzz"), None, false),
+        ("pkg-alias", PathBuf::from("pkg"), None, true),
+        ("outside", outside.clone(), None, false),
+        (
+            "brew",
+            PathBuf::from("pkg/brew"),
+            Some("brew/../src/lib.rs"),
+            false,
+        ),
+        // A file link's own name decides what Cargo reads (#17720 review):
+        // a member manifest or a Rust source the walk never lists.
+        (
+            "sub/Cargo.toml",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "fuzz/extra.rs",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+    ] {
+        let manifest = match lib {
+            Some(path) => {
+                format!("[package]\nname='demo'\nversion='0.0.0'\n[lib]\npath='{path}'\n")
+            }
+            None => "[package]\nname='demo'\nversion='0.0.0'\n".to_string(),
+        };
+        let root = temp_workspace(
+            "inert-symlink-inventory",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['demo','fuzz','sub']\n"),
+                ("demo/Cargo.toml", &manifest),
+                ("demo/src/lib.rs", ""),
+                ("fuzz/Cargo.toml", fuzz),
+                ("fuzz/parse.rs", ""),
+                ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
+                (
+                    "pkg/brew/sub.toml",
+                    "[package]\nname='sub'\nversion='0.0.0'\n[lib]\npath='../fuzz/parse.rs'\n",
+                ),
+                ("pkg/brew/extra.txt", "pub fn extra() {}\n"),
+                ("sub/.keep", ""),
+            ],
+        )?;
+        let link_path = if lib.is_some() {
+            root.join("demo").join(link)
+        } else {
+            root.join(link)
+        };
+        let target = if target.is_absolute() {
+            target
+        } else {
+            root.join(target)
+        };
+        std::os::unix::fs::symlink(&target, &link_path).map_err(|error| error.to_string())?;
+        let inventory = selected_library_roots(&root);
+        let binary = MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(inventory.is_some(), closed, "{link}: {inventory:?}");
+        assert_eq!(binary, closed, "{link}");
+    }
+    let _ = std::fs::remove_dir_all(outside);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_step_is_checked_only_after_a_symlink_component() -> Result<(), String> {
+    let root = temp_workspace("parent-step-symlink", &[("real/sub/file.rs", "")])?;
+    std::os::unix::fs::symlink(root.join("real/sub"), root.join("link"))
+        .map_err(|error| error.to_string())?;
+    let crosses = [
+        "link/../x.rs",
+        "link/inner/../../x.rs",
+        "real/../link/../x.rs",
+    ]
+    .map(|path| parent_step_crosses_symlink(&root, &root.join(path)));
+    let plain = ["real/../x.rs", "real/sub/../x.rs", "link/x.rs"]
+        .map(|path| parent_step_crosses_symlink(&root, &root.join(path)));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(crosses, [true; 3]);
+    assert_eq!(plain, [false; 3]);
     Ok(())
 }

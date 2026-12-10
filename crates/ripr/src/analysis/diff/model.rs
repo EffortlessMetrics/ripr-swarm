@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-// Counts producer visits and map lookups for the focused scale test. Tree
-// comparisons are outside this counter and remain covered by the timing test.
+// Counts producer visits and indexed lookup calls for the focused work tests.
+// Comparisons inside the standard library's ordered collections are excluded.
 #[cfg(test)]
 thread_local! {
     static RUN_WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };

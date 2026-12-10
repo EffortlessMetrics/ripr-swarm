@@ -918,6 +918,56 @@ fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
     })
 }
 
+/// Class definitions execute their bodies during import, including ordinary
+/// helpers pytest never collects. Function bodies are deferred until called.
+pub(super) fn module_case_ids_unresolved(
+    file: &Path,
+    statements: &[Stmt],
+    scope: ParametrizeScope<'_>,
+) -> bool {
+    let mut imports = scope.imports.to_vec();
+    // A chosen suite shares its enclosing namespace. Visit it in source
+    // order, including imports used by later decorators in that namespace.
+    let mut pending: Vec<_> = statements.iter().rev().collect();
+    while let Some(stmt) = pending.pop() {
+        if let Stmt::If(branch) = stmt {
+            if let Expr::Constant(constant) = branch.test.as_ref()
+                && let Constant::Bool(taken) = constant.value
+            {
+                let suite = if taken { &branch.body } else { &branch.orelse };
+                pending.extend(suite.iter().rev());
+            }
+            continue;
+        }
+        apply_definition_import(file, stmt, &mut imports);
+        let current = ParametrizeScope {
+            imports: &imports,
+            ..scope
+        };
+        let decorators = match stmt {
+            Stmt::FunctionDef(function) => &function.decorator_list,
+            Stmt::AsyncFunctionDef(function) => &function.decorator_list,
+            Stmt::ClassDef(class) => &class.decorator_list,
+            _ => continue,
+        };
+        if super::parametrize::unresolved_case_id(decorators, current) {
+            return true;
+        }
+        if let Stmt::ClassDef(class) = stmt {
+            let names = super::module_constants::class_scope_names(&class.body);
+            let class_scope = ParametrizeScope {
+                class_names: names.as_deref().unwrap_or_default(),
+                class_opaque: names.is_none(),
+                ..current
+            };
+            if module_case_ids_unresolved(file, &class.body, class_scope) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Python decorators and method bodies use different binding scopes.
 #[derive(Clone, Copy)]
 pub(super) struct TestImportContext<'a> {
@@ -1766,9 +1816,10 @@ fn has_unresolved_base(statements: &[Stmt], class: &ast::StmtClassDef) -> bool {
     walk(statements, class, 0)
 }
 
-/// A class that names a unittest case base directly: `TestCase` or the
+/// A class that names a unittest case base directly: `TestCase`, the
 /// standard library's `IsolatedAsyncioTestCase` (async `test*` methods run on
-/// an event loop), bare or through a module (`unittest.`, `django.test.`).
+/// an event loop) or one of Django's test case classes, bare or through a
+/// module (`unittest.`, `django.test.`).
 fn is_unittest_class(class: &ast::StmtClassDef) -> bool {
     class.bases.iter().any(|base| {
         expr_full_name(base).is_some_and(|name| {
@@ -1793,9 +1844,19 @@ fn names_isolated_async_case(class: &ast::StmtClassDef) -> bool {
     })
 }
 
-/// The standard unittest case bases a collected class names directly; neither
-/// defines a `test*` member of its own.
-const UNITTEST_CASE_BASES: [&str; 2] = ["TestCase", "IsolatedAsyncioTestCase"];
+/// The unittest case bases a collected class names directly; none defines a
+/// `test*` member of its own. Besides the standard library's two, Django's
+/// test case classes are `unittest.TestCase` subclasses that both Django's
+/// runner and plain unittest collect (#17441); `SimpleTestCase` is the
+/// standard base for Django tests that need no database.
+const UNITTEST_CASE_BASES: [&str; 6] = [
+    "TestCase",
+    "IsolatedAsyncioTestCase",
+    "SimpleTestCase",
+    "TransactionTestCase",
+    "LiveServerTestCase",
+    "StaticLiveServerTestCase",
+];
 
 /// Which same-scope classes pytest or unittest collects (#4562).
 ///

@@ -65,10 +65,12 @@ name: PR Staleness Watchdog
 # - The one write is the conflict report (#10136). A merge-ready PR that is
 #   `dirty` and whose head has no `merge-ready conflict` failure from this
 #   repository's actions bot gets one comment per head and base plus that failing
-#   commit status, the same marker and context merge-ready-conflict-notice.yml
-#   uses at label time, so a PR labeled before that workflow existed, or one that
-#   conflicts after main moves, is told within one interval. A PR that is no
-#   longer conflicting and still carries that failure gets a success status. The
+#   commit status, preserving the marker and context of the retired label-time
+#   companion (#14500). Supplemental conflict feedback now arrives on the next
+#   healthy scheduled sweep: nominally every 30 minutes plus queue/runtime, not
+#   a maximum response time. GitHub still blocks the conflict immediately.
+#   A PR that is no longer conflicting and still carries that failure gets a
+#   success status. The
 #   job holds `pull-requests: write` and `statuses: write` only; it still never
 #   dispatches or checks out anything.
 #
@@ -147,8 +149,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           # A conflicting PR has no merge ref, so no pull_request run can exist for it (#9842, #10136).
-          # The label-event workflow tells a PR once at request time; this sweep tells the ones it
-          # could not reach and clears its own failure when the conflict is gone.
+          # This existing sweep owns supplemental conflict feedback after the label companion
+          # is retired (#14500), and clears its own failure when the conflict is gone.
           ours_state() {
             gh api "repos/$REPOSITORY/commits/$1/statuses?per_page=100" --jq '[.[] | select(.context == "merge-ready conflict" and .creator.login == "github-actions[bot]")][0].state // "none"'
           }
