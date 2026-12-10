@@ -254,6 +254,7 @@ fn unreadable_gap_ledger_writes_indeterminate_receipt_and_fails() -> Result<(), 
         repo_exposure_summary: None,
         gap_ledger: Some(repo.join("nope.json")),
         check: false,
+        ..RiprPlusOptions::default()
     };
     let result = compose_and_write_receipt(&repo, &options, "deadbeef");
     let written = fs::read_to_string(repo.join(RIPR_PLUS_JSON));
@@ -290,6 +291,7 @@ fn unrecognized_gap_ledger_fails_and_receipt_is_indeterminate() -> Result<(), St
         repo_exposure_summary: None,
         gap_ledger: Some(ledger),
         check: false,
+        ..RiprPlusOptions::default()
     };
     let result = compose_and_write_receipt(&repo, &options, "deadbeef");
     let written = fs::read_to_string(repo.join(RIPR_PLUS_JSON));
@@ -330,6 +332,7 @@ fn failed_run_keeps_the_previous_real_receipt_beside_the_indeterminate_one() -> 
         repo_exposure_summary: None,
         gap_ledger: Some(ledger),
         check: false,
+        ..RiprPlusOptions::default()
     };
 
     let first = compose_and_write_receipt(&repo, &options, "deadbeef");
@@ -808,6 +811,7 @@ fn composed_receipt_is_kept_when_a_later_run_fails() -> Result<(), String> {
             repo_exposure_summary: Some(summary),
             gap_ledger: None,
             check: false,
+            ..RiprPlusOptions::default()
         },
         "deadbeef",
     );
@@ -819,6 +823,7 @@ fn composed_receipt_is_kept_when_a_later_run_fails() -> Result<(), String> {
             repo_exposure_summary: None,
             gap_ledger: Some(repo.join("missing.json")),
             check: false,
+            ..RiprPlusOptions::default()
         },
         "deadbeef",
     );

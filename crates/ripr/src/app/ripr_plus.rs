@@ -62,6 +62,10 @@ const NO_COPY_KEPT_SENTENCE: &str =
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RiprPlusOptions {
+    /// Root the receipt is written under, resolved by the CLI adapter like
+    /// `ripr check` (#18180). Empty or `.` is the invocation directory.
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) repo_exposure_summary: Option<PathBuf>,
     pub(crate) gap_ledger: Option<PathBuf>,
     pub(crate) check: bool,
@@ -73,7 +77,11 @@ pub(crate) struct RiprPlusOptions {
 /// Argv parsing and `--help` live in the CLI adapter
 /// (`cli::commands::ripr_plus`); this takes parsed options.
 pub(crate) fn execute_ripr_plus(options: RiprPlusOptions) -> Result<(), String> {
-    let repo = invocation_repo_root_with_directory_hint()?;
+    let repo = if options.root.as_os_str().is_empty() || options.root == Path::new(".") {
+        invocation_repo_root_with_directory_hint()?
+    } else {
+        options.root.clone()
+    };
     let head = git_head(&repo);
     compose_and_write_receipt(&repo, &options, &head)
 }
@@ -89,7 +97,7 @@ fn compose_and_write_receipt(
 ) -> Result<(), String> {
     match ripr_plus_receipt_from_options(options, head).and_then(qualify_legacy_receipt) {
         Ok(receipt) => {
-            write_receipt(repo, &receipt)?;
+            write_receipt(repo, &options.root, &receipt)?;
             if options.check && receipt["zero_unresolved_established"] != true {
                 return Err("RIPR+ zero is not established; inspect the receipt's incomplete-evidence warnings".to_string());
             }
@@ -98,7 +106,7 @@ fn compose_and_write_receipt(
         Err(err) => {
             let kept = keep_last_good_receipt(repo);
             let receipt = error_ripr_plus_receipt(head, &err);
-            write_receipt(repo, &receipt)?;
+            write_receipt(repo, &options.root, &receipt)?;
             Err(format!("{err}{kept}"))
         }
     }
@@ -750,7 +758,9 @@ fn append_ripr_plus_top_files_table(body: &mut String, receipt: &Value) {
     );
 }
 
-fn write_receipt(repo: &Path, receipt: &Value) -> Result<(), String> {
+/// `shown_root` is the root as resolved for display: `Wrote` names the files
+/// under it, so a run from another directory says where they went (#18180).
+fn write_receipt(repo: &Path, shown_root: &Path, receipt: &Value) -> Result<(), String> {
     let json = serde_json::to_string_pretty(receipt)
         .map_err(|err| format!("failed to serialize ripr-plus receipt: {err}; this is a ripr bug, report it with the command you ran"))?;
     let markdown = ripr_plus_receipt_markdown(receipt);
@@ -761,8 +771,10 @@ fn write_receipt(repo: &Path, receipt: &Value) -> Result<(), String> {
         format!("{json}\n"),
     )?;
     write_parented_file(&repo.join(RIPR_PLUS_MD), RIPR_PLUS_MD, markdown)?;
-    println!("Wrote {RIPR_PLUS_JSON}");
-    println!("Wrote {RIPR_PLUS_MD}");
+    for written in [RIPR_PLUS_JSON, RIPR_PLUS_MD] {
+        let shown = output::path::anchor_under_root(shown_root, Path::new(written));
+        println!("Wrote {}", output::path::human_path(&shown));
+    }
     Ok(())
 }
 

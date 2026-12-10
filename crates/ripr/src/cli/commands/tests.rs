@@ -362,6 +362,8 @@ fn ripr_zero_status_parses_option_surface() {
             "target/ripr/reports/ripr-zero-status.md",
         ])),
         Ok(RiprZeroStatusOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             baseline: Some(PathBuf::from(".ripr/gate-baseline.json")),
             delta: PathBuf::from("target/ripr/reports/baseline-debt-delta.json"),
             gap_ledger: Some(PathBuf::from(
@@ -1710,6 +1712,8 @@ fn pr_evidence_ledger_parses_option_surface() {
             "target/ripr/reports/pr-evidence-ledger.md",
         ])),
         Ok(PrEvidenceLedgerOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             pr_number: "123".to_string(),
             base: "base".to_string(),
             head: "head".to_string(),

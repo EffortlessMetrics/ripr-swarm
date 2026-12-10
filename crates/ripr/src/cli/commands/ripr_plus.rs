@@ -11,14 +11,29 @@ pub(crate) fn ripr_plus(args: &[String]) -> Result<(), String> {
         print_help();
         return Ok(());
     }
-    execute_ripr_plus(parse_options(args)?)
+    let mut options = parse_options(args)?;
+    super::resolve_report_root(&mut options.root, options.root_explicit, "plus")?;
+    execute_ripr_plus(options)
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<RiprPlusOptions, String> {
-    let mut options = RiprPlusOptions::default();
+    let mut options = RiprPlusOptions {
+        root: PathBuf::from("."),
+        ..RiprPlusOptions::default()
+    };
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
+            "--root" => {
+                index += 1;
+                super::parse_report_root_flag(
+                    args,
+                    index,
+                    "plus",
+                    &mut options.root,
+                    &mut options.root_explicit,
+                )?;
+            }
             "--check" => options.check = true,
             "--gap-ledger" => {
                 index += 1;
