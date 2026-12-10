@@ -12,7 +12,7 @@ The silver entry changes from 5 to 6.
 
 ## Then
 
-The finding reads `static_unknown`. `5.get(...)` raises `AttributeError` in both the original and the edited code, so the test fails before and after the edit and the default is never read. This is an unsupported-operation case with a failing baseline, not a surviving-mutant result.
+The finding reads `weakly_exposed` (reach only, #16975; was `static_unknown`). `5.get(...)` raises `AttributeError` in both the original and the edited code, so the test fails before and after the edit and the default is never read. This is an unsupported-operation case with a failing baseline, not a surviving-mutant result.
 
 ## Must Not
 

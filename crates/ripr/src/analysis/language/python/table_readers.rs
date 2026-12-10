@@ -28,14 +28,16 @@
 //! the existing result untouched.
 
 use super::module_constants::{
-    ModuleBindingFacts, function_bound_names, visit_exprs_in_statements,
+    ModuleBindingFacts, function_bound_names, mentions_identifier, visit_exprs_in_statements,
 };
+use super::module_value::REFLECTIVE_SPELLINGS;
 use super::related_tests::{
     HelperOwnerCallCandidate, PythonRelatedCandidate, PythonRelationKind,
     helper_owner_is_unique_top_level_function,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
+use super::table_reads::unsafe_table_uses;
 use super::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 
@@ -46,6 +48,7 @@ pub(super) fn table_readers<'o>(
     line: usize,
     source: &str,
     owners: &'o [PythonOwner],
+    all_tests: &[PythonTest],
 ) -> Vec<&'o PythonOwner> {
     if !owner.is_module_owner() {
         return Vec::new();
@@ -62,6 +65,22 @@ pub(super) fn table_readers<'o>(
         return Vec::new();
     };
     if !ModuleBindingFacts::of(source, &module.body).bound_once(&table) {
+        return Vec::new();
+    }
+    // The same hostile-write guards the exact-value evaluator applies: another
+    // file or test that may rebind, mutate or reflectively reach the table
+    // makes any reader's view of it unknown.
+    if owner.foreign_writes.may_rebind(&table, &owner.file)
+        || owner.foreign_writes.may_mutate_table(&table, &owner.file)
+        || owner.foreign_writes.reflection_elsewhere()
+        || REFLECTIVE_SPELLINGS
+            .iter()
+            .any(|spelling| mentions_identifier(source, spelling))
+        || !unsafe_table_uses(source, &|word| word == table, Some(line)).is_empty()
+        || all_tests
+            .iter()
+            .any(|test| test.constant_rebinding.attributes.contains(&table))
+    {
         return Vec::new();
     }
     let mut readers = Vec::new();

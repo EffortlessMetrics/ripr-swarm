@@ -359,7 +359,7 @@ const IMPORT_SYSTEM: [&str; 12] = [
 ];
 
 /// Spellings that reach a module's objects without writing their names.
-const REFLECTIVE_SPELLINGS: [&str; 16] = [
+pub(super) const REFLECTIVE_SPELLINGS: [&str; 16] = [
     "exec",
     "getattr",
     "dir",

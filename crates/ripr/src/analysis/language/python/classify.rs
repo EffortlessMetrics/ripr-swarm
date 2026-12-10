@@ -702,7 +702,7 @@ fn classify_change_for_owner_inner<'a>(
     // #16975: an edit inside a module-level data table is reached through the
     // same-file functions that read the table, as reach only.
     if let Some(source) = owner_source.filter(|_| owner.is_module_owner()) {
-        let readers = super::table_readers::table_readers(owner, line, source, owners);
+        let readers = super::table_readers::table_readers(owner, line, source, owners, all_tests);
         if !readers.is_empty() {
             let reached =
                 super::table_readers::table_reader_candidates(
