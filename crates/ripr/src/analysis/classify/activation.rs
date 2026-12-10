@@ -5890,13 +5890,17 @@ pub(in crate::analysis) fn macro_names_rebound(
     key.dedup();
     index
         .call_identity_memos
-        .macro_rebound(key, || rebound_scan(index, names))
+        .macro_rebound(key, || rebound_scan(index, names, &|_, _, _| false))
 }
 
 /// The unmemoized whole-index rebound scan [`macro_names_rebound`]
 /// caches: whether any indexed file binds a requested macro name to
 /// something other than the standard macro.
-fn rebound_scan(index: &crate::analysis::rust_index::RustIndex, names: &[&str]) -> bool {
+pub(super) fn rebound_scan(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
+) -> bool {
     index.files().iter().any(|(path, file)| {
         if file
             .macro_candidates
@@ -5909,7 +5913,7 @@ fn rebound_scan(index: &crate::analysis::rust_index::RustIndex, names: &[&str]) 
             &file.source,
             index.macro_scope_crates(),
             names,
-            &|_, _| false,
+            &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
         )
         .is_empty()
