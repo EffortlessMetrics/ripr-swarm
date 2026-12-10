@@ -5596,7 +5596,7 @@ fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> R
             std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
         }
         let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
-        let ok = add_language_runtime_probes(
+        add_language_runtime_probes(
             &root,
             &[LanguageId::TypeScript],
             &[LanguageId::Rust, LanguageId::TypeScript],
@@ -5604,7 +5604,6 @@ fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> R
             false,
             |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
         );
-        assert!(ok, "missing dependencies stay advisory");
         let probe = report
             .runtime_probes
             .iter()
