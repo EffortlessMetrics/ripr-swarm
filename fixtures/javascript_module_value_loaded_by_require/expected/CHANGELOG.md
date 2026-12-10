@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_value_loaded_by_require (2)
+
+Reason:
+RIPR-SPEC-0027: keep the repository-root package and workspace root value in human-full evidence; diff.patch drops its whitespace-only trailing context line
+
+Command:
+`cargo xtask goldens bless javascript_module_value_loaded_by_require --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
