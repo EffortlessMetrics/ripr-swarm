@@ -118,6 +118,7 @@ fn write_text_file(path: &Path, rendered: &str) -> Result<(), String> {
 }
 
 fn append_jsonl_record(path: &Path, record: &str) -> Result<(), String> {
+    crate::atomic_file::ensure_relative_output_contained(path)?;
     output::file_write::append_line(path, record).map_err(|err| {
         format!(
             "append jsonl {} failed: {err}",
