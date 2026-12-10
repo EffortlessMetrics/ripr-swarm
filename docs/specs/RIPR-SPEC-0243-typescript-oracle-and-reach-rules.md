@@ -1571,6 +1571,12 @@ included), so it can only withhold. A file that merely mentions `prototype`
 (`Array.prototype.slice.call(..)`) next to `Object.assign({}, o)`,
 `const [a, b] = x` or `arr[i] = v` keeps its relation; a file that only
 reads `Array.prototype` keeps its relation.
+Only a read-only intrinsic called through its own receiver keeps a
+prototype first argument from counting as a write (`Object.create`,
+`Object.getOwnPropertyDescriptor`, `Object.hasOwn`, or `assert.equal` and its
+siblings with `assert` bound to Node's assertion module). A bare or aliased
+name (`const create = Object.assign; create(X.prototype, ..)`) or a rebound
+receiver (`const Object = ..`) withholds the relation (#18322).
 
 ### Observation guard
 

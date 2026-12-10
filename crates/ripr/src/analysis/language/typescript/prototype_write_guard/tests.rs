@@ -19,6 +19,13 @@ fn prototype_shaped_writes_are_recognised() {
         "Object.getPrototypeOf(inst)[k] = f;",
         "const q = N.prototype; const p = q; p[k] = f;",
         "const { prototype: p } = N;",
+        // #18322: a read-only name reached through an alias or a rebound
+        // receiver is the mutator it aliases.
+        "const create = Object.assign; create(N.prototype, { first: () => 42 });",
+        "const Object = { create: Reflect.set }; Object.create(N.prototype, 'first', f);",
+        "const assert = { equal: Object.assign }; assert.equal(N.prototype, { first });",
+        "import assert from './patch'; assert.equal(N.prototype, { first });",
+        "helpers.Object.create(N.prototype, { first });",
     ] {
         assert!(written(src), "{src}");
     }
@@ -34,6 +41,10 @@ fn unrelated_prototype_mentions_are_not_writes() {
         "let xs: string[] = []; arr[i] = v; Array.prototype.slice.call(xs);",
         "expect(Object.getPrototypeOf(x)).toBe(N.prototype);",
         "const o = Object.create(N.prototype, {});",
+        "const d = Object.getOwnPropertyDescriptor(N.prototype, 'first');",
+        "import assert from 'node:assert';\nassert.strictEqual(N.prototype, p);",
+        "import * as assert from 'assert/strict';\nassert.equal(N.prototype, p);",
+        "const assert = require('node:assert');\nassert.deepEqual(N.prototype, p);",
     ] {
         assert!(!written(src), "{src}");
     }

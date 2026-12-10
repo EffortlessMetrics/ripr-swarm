@@ -23,26 +23,35 @@ use super::related_tests::is_javascript_identifier_char;
 
 const MAX_ARGUMENT_BYTES: usize = 8192;
 
-/// Callees whose first argument may be a prototype without writing to it.
-const READ_ONLY_CALLEES: [&str; 12] = [
-    "create",
-    "getOwnPropertyDescriptor",
-    "getOwnPropertyDescriptors",
-    "getOwnPropertyNames",
-    "hasOwn",
-    "hasOwnProperty",
-    "isPrototypeOf",
-    "strictEqual",
-    "deepStrictEqual",
-    "equal",
-    "deepEqual",
-    "notStrictEqual",
+/// Callees whose first argument may be a prototype without writing to it,
+/// spelled with the intrinsic receiver they must be called through. A bare or
+/// aliased name is never exempt: `const create = Object.assign; create(P, ..)`
+/// writes `P` (#18322).
+const READ_ONLY_CALLEES: [&str; 13] = [
+    "Object.create",
+    "Object.getOwnPropertyDescriptor",
+    "Object.getOwnPropertyDescriptors",
+    "Object.getOwnPropertyNames",
+    "Object.hasOwn",
+    "assert.strictEqual",
+    "assert.deepStrictEqual",
+    "assert.equal",
+    "assert.deepEqual",
+    "assert.notStrictEqual",
+    "assert.strict.strictEqual",
+    "assert.strict.equal",
+    "assert.strict.deepEqual",
 ];
+
+/// Module specifiers that bind `assert` to Node's assertion module.
+const ASSERT_MODULES: [&str; 4] = ["assert", "node:assert", "assert/strict", "node:assert/strict"];
 
 /// `true` when `source` writes members through a prototype-shaped target in a
 /// form that names no member.
 pub(crate) fn prototype_written_dynamically(source: &str) -> bool {
-    if !["prototype", "__proto__", "setPrototypeOf"]
+    // `getPrototypeOf` is spelled with a capital P, so `prototype` alone
+    // would skip `Object.assign(Object.getPrototypeOf(x), ..)`.
+    if !["prototype", "__proto__", "setPrototypeOf", "getPrototypeOf"]
         .iter()
         .any(|word| source.contains(word))
     {
@@ -225,15 +234,7 @@ fn prototype_passed_to_call(source: &str, aliases: &[String]) -> bool {
         if !(is_javascript_identifier_char(last) || last == '>') {
             return false;
         }
-        let segment: String = callee
-            .chars()
-            .rev()
-            .take_while(|ch| is_javascript_identifier_char(*ch))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        if READ_ONLY_CALLEES.contains(&segment.as_str()) {
+        if read_only_intrinsic_call(source, callee) {
             return false;
         }
         let args = &source[idx + 1..];
@@ -248,6 +249,88 @@ fn prototype_passed_to_call(source: &str, aliases: &[String]) -> bool {
             None => false,
         }
     })
+}
+
+/// `true` when `callee` (the text before a call's `(`) is a qualified
+/// [`READ_ONLY_CALLEES`] path whose receiver still names the intrinsic: not
+/// reached through a member access, and not rebound in `source` (#18322).
+fn read_only_intrinsic_call(source: &str, callee: &str) -> bool {
+    let path_len: usize = callee
+        .chars()
+        .rev()
+        .take_while(|ch| is_javascript_identifier_char(*ch) || *ch == '.')
+        .map(char::len_utf8)
+        .sum();
+    let path = &callee[callee.len() - path_len..];
+    if !READ_ONLY_CALLEES.contains(&path) {
+        return false;
+    }
+    let Some((receiver, _)) = path.split_once('.') else {
+        return false;
+    };
+    !receiver_rebound(source, receiver)
+}
+
+/// `true` when `source` binds `name` locally, other than `assert` bound to
+/// Node's assertion module by `require`. An `import` keeps the intrinsic only
+/// for `assert` from one of [`ASSERT_MODULES`]; any other import of the name
+/// rebinds it.
+fn receiver_rebound(source: &str, name: &str) -> bool {
+    for keyword in ["const ", "let ", "var ", "function ", "class "] {
+        let key = format!("{keyword}{name}");
+        for (idx, _) in source.match_indices(&key) {
+            if source[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+            {
+                continue;
+            }
+            let rest = &source[idx + key.len()..];
+            if rest
+                .chars()
+                .next()
+                .is_some_and(is_javascript_identifier_char)
+            {
+                continue;
+            }
+            if name == "assert" && keyword == "const " && requires_assert_module(rest) {
+                continue;
+            }
+            return true;
+        }
+    }
+    source.match_indices("import ").any(|(idx, _)| {
+        let statement = &source[idx..];
+        let end = statement.find([';', '\n']).unwrap_or(statement.len());
+        let statement = &statement[..end];
+        let binds = statement
+            .split(|ch: char| !is_javascript_identifier_char(ch))
+            .any(|token| token == name);
+        binds && !(name == "assert" && from_assert_module(statement))
+    })
+}
+
+/// `rest` (after `const assert`) is `= require('<assert module>')`.
+fn requires_assert_module(rest: &str) -> bool {
+    let Some(value) = rest.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let Some(arg) = value.trim_start().strip_prefix("require(") else {
+        return false;
+    };
+    let arg = arg.trim_start();
+    let end = arg.find(')').unwrap_or(arg.len());
+    let module = arg[..end].trim().trim_matches(['\'', '"']);
+    ASSERT_MODULES.contains(&module)
+}
+
+/// An `import` statement whose module specifier is one of [`ASSERT_MODULES`].
+fn from_assert_module(statement: &str) -> bool {
+    let Some((_, module)) = statement.rsplit_once(" from ") else {
+        return false;
+    };
+    ASSERT_MODULES.contains(&module.trim().trim_matches(['\'', '"']))
 }
 
 /// The first top-level argument of `args`, only when a further argument

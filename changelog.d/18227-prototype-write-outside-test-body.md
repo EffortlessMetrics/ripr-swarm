@@ -7,3 +7,6 @@
   `Object.setPrototypeOf` or a `__proto__` assignment) no longer reads `exposed`; the
   relation is withheld (#18227). A file that only mentions `prototype` (`Array.prototype.slice.call`)
   alongside `Object.assign({}, o)` or `const [a, b] = x` keeps credit.
+  A read-only name bound to a mutator (`const create = Object.assign;
+  create(X.prototype, ..)`) also withholds; only `Object.create` and the other
+  read-only intrinsics called through their own receiver keep credit (#18322).

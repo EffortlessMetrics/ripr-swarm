@@ -201,6 +201,11 @@ fn a_prototype_write_outside_the_test_body_withholds_the_relation() -> Result<()
             "proto-assign-instance",
             "const i = new Negotiator(['a', 'b']); i.__proto__ = { first() { return 'a'; } };",
         ),
+        (
+            // #18322: a read-only name bound to a mutator is the mutator.
+            "aliased-object-assign",
+            "const create = Object.assign; create(Negotiator.prototype, { first() { return 'a'; } });",
+        ),
     ] {
         let class = class_of(label, prelude)?;
         if class == "exposed" || class != "no_static_path" {
@@ -221,6 +226,12 @@ fn controls_without_a_prototype_write_keep_exposed() -> Result<(), String> {
         (
             "unrelated-shapes",
             "const s = Array.prototype.slice.call([1]);\nconst [a, b] = [1, 2];\nconst o = Object.assign({}, { x: 1 });\nconst xs = [];\nxs[0] = 1;\nObject.prototype.hasOwnProperty.call(o, 'x'); // prototype",
+        ),
+        (
+            // #18322 opposite control: the genuine intrinsic only reads the
+            // prototype it derives from.
+            "genuine-object-create",
+            "const derived = Object.create(Negotiator.prototype, { extra: { value: 1 } });",
         ),
     ] {
         let class = class_of(label, prelude)?;
