@@ -19,3 +19,8 @@ def test_show_with_limit():
     gauge = Gauge(3)
     gauge.limit = 4
     assert gauge.show(9) == "[4]"
+
+
+def test_show_keyword():
+    gauge = Gauge(10)
+    assert gauge.show(value=3) == "[3]"

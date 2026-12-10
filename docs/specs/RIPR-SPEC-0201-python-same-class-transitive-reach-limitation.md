@@ -129,13 +129,17 @@ relates through that dunder (#13776, example 7):
    route helper rows that share the list) whose test body names an
    attribute the changed line reads through `self.` / `cls.` (with or without
    its leading underscores, so `self._max_table_width` matches a test that
-   sets `max_table_width`; a method call such as `self._clamp(` is not an
-   attribute read) are listed first, each group keeping its earlier order. No
-   row gains or loses a relation or an oracle. Consumers that take the first
+   sets `max_table_width`; a method call such as `self._clamp(` and a plain
+   or annotated store target such as `self.output = ...` are not attribute
+   reads) are listed first, each group keeping its earlier order. The match is
+   textual: a test whose body mentions the name in any form counts. No row
+   gains or loses a relation or an oracle. Consumers that take the first
    related row see this order: a decorator-control static limit (`skip`,
    `xfail`, an unresolved `pytest.param` id) names the first such test in it.
-   A later credit-ranked sort (module-value, module-constant or bool credit)
-   may reorder the rows again.
+   Two later sorts take precedence: a credit-ranked sort (module-value,
+   module-constant or bool credit) may reorder the rows again, and inside a
+   relation-and-strength tie a test that passes a changed parameter by
+   keyword leads (#15292); rows that tie there keep this order.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read

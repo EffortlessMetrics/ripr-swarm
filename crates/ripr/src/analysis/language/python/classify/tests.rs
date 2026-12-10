@@ -8043,6 +8043,25 @@ fn self_attribute_names_reads_self_and_cls_attributes_only() {
         super::self_attribute_names("if self.self.depth > self._clamp(x):"),
         vec!["self".to_string()]
     );
+    // #18345 review: a store target is written, not read; an augmented
+    // target and an `if` colon after a read keep the name.
+    assert_eq!(
+        super::self_attribute_names("        self.output = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        super::self_attribute_names("        self.output: int = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        super::self_attribute_names("        self.total += self.step"),
+        vec!["total".to_string(), "step".to_string()]
+    );
+    assert_eq!(
+        super::self_attribute_names("        if self.ready:"),
+        vec!["ready".to_string()]
+    );
+    assert!(super::self_attribute_names("        self.output = value").is_empty());
 }
 
 #[test]

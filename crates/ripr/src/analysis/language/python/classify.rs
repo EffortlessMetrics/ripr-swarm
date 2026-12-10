@@ -3429,9 +3429,10 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// The attribute names a line reads through `self.` / `cls.`, each also
 /// without its leading underscores (`self._max_table_width` gives
 /// `_max_table_width` and `max_table_width`), the public spelling a test
-/// sets through a property. A method call (`self._clamp(`) is not an
-/// attribute read, and a receiver must start a name (`myself.`, `a.self.`
-/// and `self.self.` inner receivers do not count).
+/// sets through a property. A method call (`self._clamp(`) and a plain or
+/// annotated store target (`self.output = ...`) are not attribute reads, and
+/// a receiver must start a name (`myself.`, `a.self.` and `self.self.` inner
+/// receivers do not count).
 fn self_attribute_names(line: &str) -> Vec<String> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut names = Vec::new();
@@ -3446,7 +3447,14 @@ fn self_attribute_names(line: &str) -> Vec<String> {
             }
             let after = &line[index + receiver.len()..];
             let name: String = after.chars().take_while(|c| is_ident(*c)).collect();
-            if after[name.len()..].trim_start().starts_with('(') {
+            let rest = after[name.len()..].trim_start();
+            // A call is not an attribute read, and a plain store target
+            // (`self.output = ...`, or an annotated `self.output: int = ...`
+            // at the start of the line) is written, not read. An augmented
+            // target (`self.total += ...`) reads too and is kept.
+            let store = (rest.starts_with('=') && !rest.starts_with("=="))
+                || (rest.starts_with(':') && line[..index].trim().is_empty());
+            if rest.starts_with('(') || store {
                 continue;
             }
             let public = name.trim_start_matches('_').to_string();
