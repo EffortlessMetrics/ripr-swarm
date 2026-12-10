@@ -25905,7 +25905,7 @@ async fn preview_withheld_marker_respects_document_quarantine() -> Result<(), St
         Range::default(),
         Some("python"),
         1,
-        "set diagnosticProfile: full or run `ripr check`",
+        super::diagnostics::WITHHELD_FINDINGS_RECOVERY,
         "src/a.rs",
     );
     workspace
@@ -37145,7 +37145,8 @@ fn untested_rust_edit_discloses_withheld_findings_and_reconciles_status() -> Res
         || !marker
             .message
             .contains(&format!("{live_count} changed-behavior finding(s)"))
-        || !marker.message.contains("diagnosticProfile: full")
+        || !marker.message.contains("set diagnosticProfile to full")
+        || !marker.message.contains("`ripr.diagnosticProfile`")
     {
         return Err(format!(
             "marker must name count and escape hatch: {marker:?}"
