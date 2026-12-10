@@ -1498,7 +1498,20 @@ fn pep758_except_clause(line: &str) -> bool {
             _ => {}
         }
     }
-    top_level_comma && !types.split_whitespace().any(|word| word == "as")
+    if !top_level_comma || types.split_whitespace().any(|word| word == "as") {
+        return false;
+    }
+    // #17710 review: a top-level comma alone also matches real syntax errors
+    // such as `except A,, B:`. Name PEP 758 only when the parenthesized
+    // rewrite the recovery suggests parses; otherwise keep the ordinary
+    // parse-failure recovery.
+    let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
+    rustpython_parser::parse(
+        &rewrite,
+        rustpython_parser::Mode::Module,
+        "<pep758-rewrite>",
+    )
+    .is_ok()
 }
 
 impl LanguageAdapter for PythonAdapter {
