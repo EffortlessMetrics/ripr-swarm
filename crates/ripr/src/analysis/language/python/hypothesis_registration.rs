@@ -8,7 +8,7 @@ use super::module_constants::PythonModuleNames;
 use super::owners_tests::collect_imports_from_statements;
 use super::source_utils::{SourceText, line_for_range_start};
 use rustpython_parser::ast::{Expr, Ranged, Stmt};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -21,7 +21,7 @@ pub(super) struct Registration {
 pub(super) struct GeneratedTests {
     pub(super) file: PathBuf,
     pub(super) registrations: Vec<Registration>,
-    modules: BTreeSet<String>,
+    modules: BTreeMap<String, dependencies::ModuleReference>,
     unresolved_import: bool,
 }
 
@@ -32,6 +32,7 @@ impl GeneratedTests {
         statements: &[Stmt],
         stable: &PythonModuleNames<'_>,
         writes: &[String],
+        module_writes: &[super::module_constants::PythonModuleAttributeWrite],
     ) -> Option<Self> {
         if !super::source_utils::is_test_file(file)
             || !source.contains("TestCase")
@@ -42,6 +43,10 @@ impl GeneratedTests {
         {
             return None;
         }
+        // A stable package binding can still point at a replaced stateful module.
+        let stable_stateful = !module_writes
+            .iter()
+            .any(|write| write.module == "hypothesis" && write.attribute == "stateful");
         let mut bases = BTreeSet::new();
         let mut machines = BTreeSet::new();
         let mut registrations = Vec::new();
@@ -55,8 +60,8 @@ impl GeneratedTests {
                             format!("{}.{}", imp.source_module, imp.imported)
                         };
                         let base_tail = match absolute.as_str() {
-                            "hypothesis" => ".stateful.RuleBasedStateMachine",
-                            "hypothesis.stateful" => ".RuleBasedStateMachine",
+                            "hypothesis" if stable_stateful => ".stateful.RuleBasedStateMachine",
+                            "hypothesis.stateful" if stable_stateful => ".RuleBasedStateMachine",
                             "hypothesis.stateful.RuleBasedStateMachine" => "",
                             _ => continue,
                         };
@@ -103,7 +108,7 @@ impl GeneratedTests {
         if registrations.is_empty() {
             return None;
         }
-        let (modules, unresolved_import) = dependencies::dependencies(file, source, statements);
+        let (modules, unresolved_import) = dependencies::dependencies(file, statements);
         Some(Self {
             file: file.to_owned(),
             registrations,
@@ -157,7 +162,7 @@ impl GeneratedTests {
     fn imports(&self, file: &Path) -> bool {
         super::related_tests::owner_module_paths(file)
             .iter()
-            .any(|module| self.modules.contains(module))
+            .any(|module| self.modules.contains_key(module))
     }
 
     pub(super) fn detail(&self, registration: &Registration) -> String {

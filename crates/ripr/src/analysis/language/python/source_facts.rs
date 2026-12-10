@@ -799,6 +799,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module.body,
         &module_values,
         snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+        &snapshot.module_attribute_writes,
     );
     collect_tests_from_statements(
         file,

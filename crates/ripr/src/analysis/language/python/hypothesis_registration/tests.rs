@@ -68,6 +68,26 @@ fn unrelated_properties_rebindings_and_unregistered_machines_have_no_framework_a
 }
 
 #[test]
+fn qualification_through_stateful_requires_the_framework_package_attribute() {
+    let file = Path::new("tests/test_counter.py");
+    let source = "import hypothesis.stateful\n\
+        from types import SimpleNamespace\n\
+        from unittest import TestCase\n\
+        class LocalBase:\n    TestCase = TestCase\n\
+        other = SimpleNamespace()\n\
+        other.stateful = SimpleNamespace(RuleBasedStateMachine=LocalBase)\n\
+        class Machine(hypothesis.stateful.RuleBasedStateMachine):\n    pass\n\
+        TestMachine = Machine.TestCase\n";
+    assert!(extract_source_facts(file, source).generated_tests.is_some());
+    let replaced = source.replace("other.stateful =", "hypothesis.stateful =");
+    assert!(
+        extract_source_facts(file, &replaced)
+            .generated_tests
+            .is_none()
+    );
+}
+
+#[test]
 fn unknown_import_relevance_is_retained() {
     let src = SIMPLE.replace(
         "    pass",
@@ -103,6 +123,40 @@ fn generated_registration_relevance_follows_local_helpers_and_preserves_unrelate
             true,
         ),
         (Some("from external_plugin import increment\n"), true, true),
+        (
+            Some("from tests.vendor_support import increment\n"),
+            true,
+            true,
+        ),
+        (Some("from tests import test_counter\n"), false, false),
+        (
+            Some(
+                "def increment(value, *, eval=False):\n    if eval:\n        return 0\n    return value + 1\n",
+            ),
+            false,
+            false,
+        ),
+        (
+            Some(
+                "from importlib import import_module as load\ndef increment(value):\n    return load(target).increment(value)\n",
+            ),
+            true,
+            true,
+        ),
+        (
+            Some(
+                "class Mode:\n    def eval(self):\n        return 1\ndef increment(value):\n    return value + Mode().eval()\n",
+            ),
+            false,
+            false,
+        ),
+        (
+            Some(
+                "import importlib as il\nload = il.import_module\ndef increment(value):\n    return load(target).increment(value)\n",
+            ),
+            true,
+            true,
+        ),
         (None, true, true),
     ] {
         let test_file = Path::new("tests/test_counter.py");
