@@ -8,7 +8,7 @@
 
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxToken,
-    ast::{self, HasArgList, HasName},
+    ast::{self, HasArgList, HasGenericArgs, HasName},
 };
 
 /// The accumulator update an owner returns through its tail.
@@ -456,17 +456,35 @@ fn parameter_is_str_lines_slice_named(param: &ast::Param, name: &str) -> bool {
     let Some(ty) = param.ty() else {
         return false;
     };
-    let ty = type_spelling_without_lifetimes(&ty);
-    let ty = ty.trim_start_matches('&');
-    let ty = ty.strip_prefix("mut").unwrap_or(ty);
-    let element = ty
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .or_else(|| {
-            ty.strip_prefix("Vec<")
-                .and_then(|rest| rest.strip_suffix('>'))
-        });
-    element == Some("&str")
+    // Read the reference and its `mut` from the syntax tree: flattened type
+    // text would let a by-value user type spelled `mutVec<&str>` pass.
+    let walked = match ty {
+        ast::Type::RefType(reference) => reference.ty(),
+        by_value => Some(by_value),
+    };
+    let element = match walked {
+        Some(ast::Type::SliceType(slice)) => slice.ty(),
+        Some(ast::Type::PathType(path)) => vec_element(&path),
+        _ => None,
+    };
+    element.is_some_and(|element| type_spelling_without_lifetimes(&element) == "&str")
+}
+
+/// The element type of an unqualified `Vec<T>`.
+fn vec_element(path: &ast::PathType) -> Option<ast::Type> {
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let segment = path.segment()?;
+    if segment.name_ref()?.text() != "Vec" {
+        return None;
+    }
+    let mut args = segment.generic_arg_list()?.generic_args();
+    let (Some(ast::GenericArg::TypeArg(arg)), None) = (args.next(), args.next()) else {
+        return None;
+    };
+    arg.ty()
 }
 
 fn type_spelling_without_lifetimes(ty: &ast::Type) -> String {
