@@ -33,6 +33,7 @@ use crate::analysis::test_grip_evidence::{
     RangeChangeVisibility, owner_change_visibility, same_wrapped_literal_count,
 };
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs};
 
 pub(in crate::analysis) enum OwnerBaseline {
     AgreeingInputs(String),
@@ -78,12 +79,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         OwnerBaseline::AgreeingInputs(baseline)
     } else if probe.family == ProbeFamily::ReturnValue
         && same_wrapped_literal_count(&owner.body, &baseline)
-        // A custom count with no implicit prelude can infer a different
-        // element type for unsuffixed endpoints.
-        && !index.files().iter().any(|(_, facts)| {
-            ["no_implicit_prelude", "no_core", "prelude_import"]
-                .iter().any(|flag| facts.source.contains(flag))
-        })
+        && owner_keeps_count_prelude(owner, changed, index)
     {
         OwnerBaseline::EquivalentRangeCount
     } else {
@@ -91,6 +87,95 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     };
     base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
         .then_some(agreement)
+}
+
+/// A custom count without the implicit prelude can select a different range
+/// element type. Read the actual owner and its module declarations: a sibling
+/// module, comment, string or unrelated attribute cannot change this scope.
+fn owner_keeps_count_prelude(
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+) -> bool {
+    // The replaced count may also accompany removal of an attribute outside
+    // the function. In that case read the base declaration at its original
+    // line. A removed comment that merely mentions a flag is harmless.
+    if changed.removed_lines.iter().any(|line| {
+        ["no_implicit_prelude", "no_core", "prelude_import"]
+            .iter()
+            .any(|flag| line.text.contains(flag))
+    }) {
+        let Some(facts) = index.files().get(&owner.file) else {
+            return false;
+        };
+        let Some(lines) =
+            crate::analysis::diff::reconstruct_old_lines_with_origins(&facts.source, changed)
+        else {
+            return false;
+        };
+        let Some(at) = lines
+            .iter()
+            .position(|(origin, _)| *origin == Some(owner.start_line))
+        else {
+            return false;
+        };
+        let source = lines
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let old_owner = FunctionSummary {
+            start_line: at + 1,
+            ..owner.clone()
+        };
+        if !crate::analysis::syntax::SourceSnapshot::new(&source)
+            .declaration(&old_owner)
+            .is_some_and(|item| scope_keeps_count_prelude(item.syntax()))
+        {
+            return false;
+        }
+    }
+    let Some(declaration) = index
+        .source_syntax
+        .get(index, &owner.file)
+        .and_then(|snapshot| snapshot.declaration(owner))
+    else {
+        return false;
+    };
+    scope_keeps_count_prelude(declaration.syntax())
+        && crate::analysis::syntax::enclosing_module_files_where(
+            &owner.file,
+            |path| index.source_syntax.get(index, path)?.tree(),
+            |root| super::call_identity::manifest_confirms_crate_root(index, root),
+            |module| scope_keeps_count_prelude(module.syntax()),
+        )
+        .is_some()
+}
+
+fn scope_keeps_count_prelude(node: &SyntaxNode) -> bool {
+    fn names_flag(meta: ast::Meta, names: &[&str]) -> bool {
+        match meta {
+            ast::Meta::PathMeta(meta) => meta
+                .path()
+                .and_then(|path| path.as_single_name_ref())
+                .is_some_and(|path| names.contains(&path.text().trim_start_matches("r#"))),
+            ast::Meta::CfgAttrMeta(cfg) => cfg.metas().any(|meta| names_flag(meta, names)),
+            _ => false,
+        }
+    }
+    node.ancestors().all(|scope| {
+        !scope
+            .children()
+            .filter_map(ast::Attr::cast)
+            .filter_map(|attr| attr.meta())
+            .any(|meta| names_flag(meta, &["no_implicit_prelude", "no_core"]))
+            && !scope.children().filter_map(ast::Use::cast).any(|import| {
+                import
+                    .attrs()
+                    .filter_map(|attr| attr.meta())
+                    .any(|meta| names_flag(meta, &["prelude_import"]))
+            })
+    })
 }
 
 /// The weak infection that replaces a credited one when every related test

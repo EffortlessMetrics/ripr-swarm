@@ -753,8 +753,15 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes) && !assertion_macros_rebound =>
+                if matches!(infect.state, StageState::Yes)
+                    && (!assertion_macros_rebound
+                        || matches!(
+                            baseline,
+                            crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
+                        )) =>
             {
+                // An identical range is independent of how a related test
+                // spells its assertion. Input-based agreement still reads it.
                 crate::analysis::classify::agreeing_inputs_infection(
                     owner,
                     baseline,

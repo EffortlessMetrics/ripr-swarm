@@ -4320,8 +4320,9 @@ Both endpoints must convert to the same values in the same fixed-width
 element type, and at least one written literal must overflow that type.
 The direct assertion then gives weak infection evidence because the range
 is identical for every call. A changed bound, inclusivity or result cast,
-a named or computed endpoint, and an alternate prelude do not establish
-this equality. The ordinary input-dependent agreement still requires a
+a named or computed endpoint, and an alternate prelude on the function's
+module chain do not establish this equality. Comments, strings and sibling
+module attributes do not affect the range comparison. The ordinary input-dependent agreement still requires a
 separating input elsewhere.
 
 #### Through one forwarding wrapper (#15034)
