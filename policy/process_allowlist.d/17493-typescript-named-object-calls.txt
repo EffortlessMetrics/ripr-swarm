@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_named_object_calls.rs|Command::new|1|typescript-analysis|#17493 named-object registration controls run the ripr binary on a temporary workspace

@@ -194,6 +194,17 @@ struct EnumBindingContext<'a> {
 }
 
 impl ReExportIndex {
+    pub(super) fn named_object_export_reaches(
+        &self,
+        module: &str,
+        object: &str,
+        owner_file: &Path,
+    ) -> bool {
+        let target = normalized_module_path(owner_file);
+        !self.ambiguous_modules.contains(&target)
+            && matches!(self.resolve_export(module, object, 0, &mut Vec::new(), &|m| self.ambiguous_modules.contains(m)), ExportResolution::Found(file, local) if file == target && local == object)
+    }
+
     /// Construct an empty index (no re-export tracing).
     /// Used by unit-test callers that do not exercise the re-export path.
     ///
