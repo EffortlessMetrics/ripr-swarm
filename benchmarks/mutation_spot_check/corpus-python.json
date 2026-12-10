@@ -1,24 +1,117 @@
 {
   "schema_version": "ripr-mutation-spot-check-python-corpus-v1",
   "status": "first_run_partial",
-  "note": "Pinned for .github/workflows/mutation-spot-check-python.yml. Run 42538508465 (#13776) confirmed that python-semver installs, passes its own tests and produces a cosmic-ray session; its 853 mutants were scored. cachetools remains unconfirmed in the recorded corpus. Revisions are the HEAD commits read with a read-only ls-remote on 2026-11-08.",
+  "note": "SCRATCH sweep corpus for the 2026-12-10 Python real-mutant accuracy sweep; not for merge.",
   "cosmic_ray": {
     "version": "8.8.0"
   },
   "packages": [
     {
-      "name": "cachetools",
-      "url": "https://github.com/tkem/cachetools",
-      "sha": "1ce79efa552d1bdda70d144d401ef9105d999184",
-      "module_path": "src/cachetools",
-      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests"
+      "name": "python-tabulate",
+      "url": "https://github.com/astanin/python-tabulate",
+      "sha": "268615a5c27dc40e5c22454c07b44d5c50410da0",
+      "module_path": "tabulate",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= test",
+      "pip_extra": "",
+      "excluded_modules": []
     },
     {
-      "name": "python-semver",
-      "url": "https://github.com/python-semver/python-semver",
-      "sha": "f3c7138120d7f49e190bd7c555c6e7eb155b482d",
-      "module_path": "src/semver",
-      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests"
+      "name": "inflection",
+      "url": "https://github.com/jpvanhal/inflection",
+      "sha": "1d1699df2a988bc3038326d1663ee2510df33a69",
+      "module_path": "inflection",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= test_inflection.py",
+      "pip_extra": "",
+      "excluded_modules": []
+    },
+    {
+      "name": "parse",
+      "url": "https://github.com/r1chardj0n3s/parse",
+      "sha": "490e86cd149d4893e21c5b8f5877adb4acf0797e",
+      "module_path": "parse",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests",
+      "pip_extra": "",
+      "excluded_modules": []
+    },
+    {
+      "name": "jmespath",
+      "url": "https://github.com/jmespath/jmespath.py",
+      "sha": "2812594e69d43098ef60f81f4efc404c071b0418",
+      "module_path": "jmespath",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests",
+      "pip_extra": "",
+      "excluded_modules": []
+    },
+    {
+      "name": "wcwidth",
+      "url": "https://github.com/jquast/wcwidth",
+      "sha": "e7bee81ff11c35fd1bf03de8dbd048a24f7b7f63",
+      "module_path": "wcwidth",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests",
+      "pip_extra": "",
+      "excluded_modules": [
+        "wcwidth/table_*.py",
+        "wcwidth/table_*/*.py",
+        "wcwidth/_clip.py",
+        "wcwidth/_width.py",
+        "wcwidth/linebreak.py",
+        "wcwidth/grapheme.py",
+        "wcwidth/sgr_state.py",
+        "wcwidth/textwrap.py",
+        "wcwidth/_constants.py"
+      ]
+    },
+    {
+      "name": "idna",
+      "url": "https://github.com/kjd/idna",
+      "sha": "e126349a7c68e9621f830a7d2504c5f7d15c9d9d",
+      "module_path": "idna",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests",
+      "pip_extra": "hypothesis",
+      "excluded_modules": [
+        "idna/idnadata.py",
+        "idna/uts46data.py",
+        "idna/package_data.py"
+      ]
+    },
+    {
+      "name": "python-pathspec",
+      "url": "https://github.com/cpburnz/python-pathspec",
+      "sha": "74b1b133598d30c10203db11d7ac50b780e769c0",
+      "module_path": "pathspec",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests",
+      "pip_extra": "",
+      "excluded_modules": [
+        "pathspec/_backends/*.py",
+        "pathspec/_backends/*/*.py"
+      ]
+    },
+    {
+      "name": "pyiso8601",
+      "url": "https://github.com/micktwomey/pyiso8601",
+      "sha": "00c9262b9ad141f287b3263be7f2244fa01988c2",
+      "module_path": "iso8601/iso8601.py",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= iso8601",
+      "pip_extra": "hypothesis pytz",
+      "excluded_modules": []
+    },
+    {
+      "name": "schema",
+      "url": "https://github.com/keleshev/schema",
+      "sha": "310a1239b62f500284ce3bd91b7dabf70467f23e",
+      "module_path": "schema",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= test_schema.py",
+      "pip_extra": "",
+      "excluded_modules": []
+    },
+    {
+      "name": "validators",
+      "url": "https://github.com/python-validators/validators",
+      "sha": "22786cc6e7283a0fa452c179797e447f798db9f0",
+      "module_path": "src/validators",
+      "test_command": "python -m pytest -x -q -p no:cacheprovider -o addopts= tests",
+      "pip_extra": "eth-hash[pycryptodome]>=0.7.0",
+      "excluded_modules": []
     }
   ]
 }

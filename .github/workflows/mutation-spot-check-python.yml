@@ -83,14 +83,15 @@ jobs:
             if [ -n "$PACKAGES" ] && ! [[ ",$PACKAGES," == *",$name,"* ]]; then continue; fi
             pkg() { jq -r --arg n "$name" ".packages[]|select(.name==\$n).$1" "$corpus"; }
             url=$(pkg url); sha=$(pkg sha); module=$(pkg module_path); tests=$(pkg test_command)
+            extra=$(pkg pip_extra); excl=$(jq -c --arg n "$name" '.packages[]|select(.name==$n).excluded_modules' "$corpus")
             dir="$RUNNER_TEMP/corpus/$name"
             rc=0
             { [[ $sha =~ ^[0-9a-f]{40}$ ]] && mkdir "$dir" && cd "$dir" \
               && git init -q && git remote add origin "$url" \
               && git fetch -q --depth 1 origin "$sha" && git checkout -q FETCH_HEAD \
               && [ "$(git rev-parse HEAD)" = "$sha" ] \
-              && python -m pip install --disable-pip-version-check -e . \
-              && printf '[cosmic-ray]\nmodule-path = "%s"\ntimeout = 30.0\nexcluded-modules = []\ntest-command = "%s"\n\n[cosmic-ray.distributor]\nname = "local"\n' "$module" "$tests" > cosmic-ray.toml \
+              && python -m pip install --disable-pip-version-check -e . $extra \
+              && printf '[cosmic-ray]\nmodule-path = "%s"\ntimeout = 30.0\nexcluded-modules = %s\ntest-command = "%s"\n\n[cosmic-ray.distributor]\nname = "local"\n' "$module" "$excl" "$tests" > cosmic-ray.toml \
               && cosmic-ray baseline cosmic-ray.toml \
               && cosmic-ray init cosmic-ray.toml session.sqlite \
               && cosmic-ray exec cosmic-ray.toml session.sqlite \
