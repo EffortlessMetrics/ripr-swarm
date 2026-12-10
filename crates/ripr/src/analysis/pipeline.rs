@@ -850,7 +850,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
         let languages = unanalyzed.into_iter().collect::<Vec<_>>().join(", ");
         return Some(format!(
             "ripr: diff changed source in languages ripr does not analyze ({languages}); \
-             no analyzable Rust, TypeScript, Python, or Perl files found. Those changes were \
+             no analyzable Rust, TypeScript/JavaScript or Python files found. Those changes were \
              not analyzed, so this empty result is not a clean pass."
         ));
     }
@@ -911,7 +911,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
     );
     Some(format!(
         "ripr: diff contained {non_source_count} non-source file(s) ({summary}); \
-         no analyzable Rust, TypeScript, Python, or Perl files found. {verdict}"
+         no analyzable Rust, TypeScript/JavaScript or Python files found. {verdict}"
     ))
 }
 
@@ -2349,6 +2349,23 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
 
     emit_submodule_disclosure(submodule_file_count, |message| disclose!("{message}"));
+    // #17816: ripr never examines a submodule's working tree (#15101), so an
+    // edit made inside one leaves a Git-backed run with nothing to analyze.
+    // Only that empty case pays for the index read that names them.
+    if findings.is_empty()
+        && options.diff_file.is_none()
+        && submodule_file_count == 0
+        && rust_changed_files == 0
+        && changed_files_by_language
+            .iter()
+            .all(|(_, count)| *count == 0)
+        && let Some(message) = crate::analysis::submodule_worktree_note::unread_submodule_note(
+            &options.root,
+            options.git_timeout,
+        )
+    {
+        disclose!("{message}");
+    }
     if let Some(message) = symlink_disclosure_message(symlink_file_count) {
         disclose!("{message}");
     }
@@ -2821,13 +2838,7 @@ fn limitations_from_language_runs(
                 .reason
                 .clone()
                 .unwrap_or_else(|| format!("{} adapter did not complete.", run.language));
-            let recovery_detail = match run.status {
-                LanguageRunStatus::Failed => {
-                    "Fix the failing Perl facts exporter named in the detail (exit status, \
-                     timeout, or spawn error) and re-run the analysis."
-                }
-                _ => "Inspect the adapter result and re-run the analysis.",
-            };
+            let recovery_detail = failed_run_recovery_detail(run, &detail);
             Ok(Some(
                 AnalysisLimitation::new(
                     kind,
@@ -2839,6 +2850,29 @@ fn limitations_from_language_runs(
         })
         .collect::<Result<Vec<_>, String>>()
         .map(|items| items.into_iter().flatten().collect())
+}
+
+/// Recovery text for a language run that did not complete (#17960).
+///
+/// The exporter wording belongs to a failed `perl` run only (#6828): it is the
+/// one language whose facts come from a configured external producer. An
+/// adapter that stopped on an internal error (#11132) is a ripr defect, not
+/// something in the user's project, and any other failed run gets neutral
+/// wording instead of advice about a language the project may not contain.
+fn failed_run_recovery_detail(run: &LanguageRun, reason: &str) -> &'static str {
+    if run.status != LanguageRunStatus::Failed {
+        return "Inspect the adapter result and re-run the analysis.";
+    }
+    if reason.starts_with(ADAPTER_PANIC_REASON_PREFIX) {
+        return "This is an internal ripr error, not a problem in your project. Re-run the \
+                analysis; if it repeats, report the `ripr: internal error` text printed on \
+                stderr. Findings for other languages are unaffected.";
+    }
+    if run.language == "perl" {
+        return "Fix the failing Perl facts exporter named in the detail (exit status, \
+                timeout, or spawn error) and re-run the analysis.";
+    }
+    "Inspect the failure named in the detail and re-run the analysis."
 }
 
 fn bounded_language_run_detail(language: &str, reason: &str) -> String {
