@@ -4,7 +4,6 @@ use super::validate_config;
 use crate::config::CONFIG_FILE_NAME;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const ALL_KEYS: &str = "[analysis]\nproduction_like_targets = [\"tests/support.rs\"]\n\n[[analysis.test_harnesses]]\nregistration_id = \"h1\"\ntarget = \"tests/harness.rs\"\nkind = \"custom_harness\"\nadapter = \"libtest_mimic_v1\"\nmarker = \"libtest_mimic\"\n\n[languages.rust]\nhandwritten_files = [\"src/gen/handwritten.rs\"]\n";
 
@@ -15,11 +14,8 @@ const DECLARED: [&str; 3] = [
 ];
 
 fn workspace(label: &str) -> Result<PathBuf, String> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-config-paths-{label}-{nonce}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-config-paths-{label}-{suffix}"));
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(root)
 }

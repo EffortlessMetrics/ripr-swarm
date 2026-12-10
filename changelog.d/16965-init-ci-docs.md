@@ -1,2 +1,0 @@
-<!-- section: Docs -->
-- The `ripr init --ci github` docs describe the workflow it actually generates (evidence packet, summary, review comments, report artifacts, optional SARIF) instead of a pilot and badge workflow, README and the CI adoption guide say to stop when the preview pins ripr 0.10.0, and `ripr help --all` lists `--ci github|gitlab` ([#16965](https://github.com/EffortlessMetrics/ripr-swarm/issues/16965)).

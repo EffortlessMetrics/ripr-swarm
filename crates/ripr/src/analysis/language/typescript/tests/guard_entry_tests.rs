@@ -1208,3 +1208,365 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
     );
     Ok(())
 }
+
+fn test_with_prelude(prelude: &str, calls: &[(&str, &str)]) -> String {
+    test_with(calls).replacen("test(\"price\"", &format!("{prelude}test(\"price\""), 1)
+}
+
+#[test]
+fn literal_test_file_constants_do_not_block_an_unentered_guard() -> Result<(), String> {
+    // #15261 follow-up: a file-level literal constant cannot change what a
+    // test passes the owner, so a skipping call still withdraws `exposed`.
+    for (label, test) in [
+        (
+            "const-empty-object",
+            test_with_prelude("const extra: any = {};\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-empty-array",
+            test_with_prelude("const seen: number[] = [];\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-primitive-read-in-body",
+            test_with_prelude("const EXPECTED = 20;\n", &[("price(2)", "EXPECTED")]),
+        ),
+        (
+            "const-primitives",
+            test_with_prelude(
+                "const LABEL = 'unused';\nconst RATE: number = -1.5;\nconst BIG = 10n;\nconst NONE = null;\nconst ON = true;\n",
+                &[("price(3, 'FULL')", "30")],
+            ),
+        ),
+    ] {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("`coupon === 'HALF'`")
+                    && line.contains("no related test call enters")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    let options = options_else_arm(
+        "const-options-skip",
+        &test_with_prelude("const extra: any = {};\n", &[("price(2)", "\"ordered2\"")]),
+    )?;
+    assert_eq!(
+        options.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        options.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), String> {
+    let cases: Vec<(&str, String)> = vec![
+        // Entering calls keep the credit beside an inert constant.
+        (
+            "const-enter",
+            test_with_prelude("const extra: any = {};\n", &[("price(3, 'HALF')", "10")]),
+        ),
+        (
+            "const-mixed",
+            test_with_prelude(
+                "const extra: any = {};\n",
+                &[("price(2)", "20"), ("price(3, 'HALF')", "10")],
+            ),
+        ),
+        // A constant argument is not read as its literal, either way.
+        (
+            "const-arg-enters",
+            test_with_prelude("const COUPON = 'HALF';\n", &[("price(3, COUPON)", "10")]),
+        ),
+        (
+            "const-arg-other",
+            test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]),
+        ),
+        // Shadowing a name the reader treats as a known literal.
+        (
+            "const-undefined-shadow",
+            test_with_prelude(
+                "const undefined = 'HALF';\n",
+                &[("price(3, undefined)", "10")],
+            ),
+        ),
+        (
+            "const-nan-shadow",
+            test_with_prelude("const NaN = 'HALF';\n", &[("price(3, NaN)", "10")]),
+        ),
+        // A mutable constant the file names again may reach the owner.
+        (
+            "const-object-mutated",
+            test_with_prelude(
+                "const extra: any = {};\n",
+                &[("(extra.c = 'HALF')", "'HALF'"), ("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-object-with-entry",
+            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
+        ),
+        // Initializers or statements that can run code, or are not read.
+        (
+            "const-template",
+            test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-call",
+            test_with_prelude("const C = String(1);\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-arrow",
+            test_with_prelude(
+                "const go = () => price(3, 'HALF');\n",
+                &[("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-function-type",
+            test_with_prelude("const f: () => void = () => {};\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-two-declarators",
+            test_with_prelude("const a = 1, b = 2;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "let-literal",
+            test_with_prelude("let K = 1;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-no-semicolon",
+            test_with_prelude("const K = 1\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-trailing-comment",
+            test_with_prelude("const K = 1; // note\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-second-statement",
+            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-hidden-statement",
+            test_with_prelude("const K = 'a'; x = 'b';\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-hex",
+            test_with_prelude("const K = 0x10;\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-string-names-owner",
+            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
+        ),
+    ];
+    for (label, test) in cases {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_binding_of_a_literal_name_keeps_exposed() -> Result<(), String> {
+    // `undefined`, `NaN` and `Infinity` bound inside the body are local values:
+    // `price(3, undefined)` then passes `'HALF'` and enters the arm, with or
+    // without a file-level constant beside the test.
+    for (label, prelude, binding, argument) in [
+        (
+            "body-undefined",
+            "",
+            "const undefined = 'HALF';",
+            "undefined",
+        ),
+        (
+            "body-undefined-beside-const",
+            "const EXPECTED = 10;\n",
+            "const undefined = 'HALF';",
+            "undefined",
+        ),
+        ("body-nan", "", "let NaN = 'HALF';", "NaN"),
+        ("body-infinity", "", "var Infinity = 'HALF';", "Infinity"),
+    ] {
+        let test = format!(
+            "import {{ price }} from \"../src/price\";\n{prelude}test(\"price\", () => {{\n  {binding}\n  expect(price(3, {argument})).toBe(10);\n}});\n"
+        );
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // Without the binding the same argument is the literal and skips the arm.
+    let skip = then_arm(
+        "body-no-binding",
+        &test_with_prelude(
+            "const EXPECTED = 30;\n",
+            &[("price(3, undefined)", "EXPECTED")],
+        ),
+    )?;
+    assert_eq!(
+        skip.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        skip.missing
+    );
+    Ok(())
+}
+
+/// The class of the changed-arm finding when the working tree holds
+/// `worktree_test` and the committed overlay serves `committed_test` for the
+/// same path, as a dirty tree under committed-history analysis does.
+fn committed_then_arm(
+    label: &str,
+    worktree_test: &str,
+    committed_test: &'static [u8],
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = PRICE.replace("total / 3", "total / 2");
+    let written = ts_write_file(&root.join("src/price.ts"), &source)
+        .and_then(|()| ts_write_file(&root.join("tests/price.test.ts"), worktree_test));
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        [("tests/price.test.ts", Some(committed_test))],
+    );
+    let changed = ChangedFile {
+        path: PathBuf::from("src/price.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 2;".to_string(),
+            new_side_line: 4,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 3;".to_string(),
+            new_side_line: 4,
+        }],
+    };
+    let result = written.and_then(|()| {
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 4)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+const COMMITTED_SHADOW_TEST: &[u8] = b"import { price } from \"../src/price\";\nconst undefined = 'HALF';\ntest(\"price\", () => {\n  expect(price(3, undefined)).toBe(15);\n});\n";
+const WORKTREE_CONSTANT_TEST: &str = "import { price } from \"../src/price\";\nconst COUPON = 'HALF';\ntest(\"price\", () => {\n  expect(price(3, undefined)).toBe(15);\n});\n";
+const COMMITTED_SKIP_TEST: &[u8] = b"import { price } from \"../src/price\";\nconst EXPECTED = 20;\ntest(\"price\", () => {\n  expect(price(2)).toBe(EXPECTED);\n});\n";
+const WORKTREE_HOOK_TEST: &str = "import { price } from \"../src/price\";\nbeforeAll(() => {});\ntest(\"price\", () => {\n  expect(price(2)).toBe(EXPECTED);\n});\n";
+
+/// Under committed-history analysis the constant gate reads HEAD's test file,
+/// the same text as the parsed bodies: HEAD's `undefined` shadow keeps the
+/// entering call `exposed` though the working tree declares a harmless
+/// constant instead, and HEAD's inert constant withholds although the
+/// working tree adds a hook.
+#[test]
+fn the_constant_gate_reads_the_committed_test_file() -> Result<(), String> {
+    assert_eq!(
+        committed_then_arm(
+            "committed-shadow",
+            WORKTREE_CONSTANT_TEST,
+            COMMITTED_SHADOW_TEST
+        )?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        committed_then_arm("committed-skip", WORKTREE_HOOK_TEST, COMMITTED_SKIP_TEST)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    Ok(())
+}
+
+const COMMITTED_RECURSIVE_PRICE: &[u8] = b"export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 2;\n  }\n  if (coupon === undefined) {\n    return price(qty, 'HALF');\n  }\n  return total;\n}\n";
+
+/// The class of the changed-arm finding when the committed overlay serves
+/// `committed_owner` for the owner module and the working tree holds the
+/// nonrecursive owner.
+fn committed_owner_then_arm(
+    label: &str,
+    committed_owner: &'static [u8],
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = PRICE.replace("total / 3", "total / 2");
+    let test = test_with_prelude("const EXPECTED = 15;\n", &[("price(3)", "EXPECTED")]);
+    let written = ts_write_file(&root.join("src/price.ts"), &source)
+        .and_then(|()| ts_write_file(&root.join("tests/price.test.ts"), &test));
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        [("src/price.ts", Some(committed_owner))],
+    );
+    let changed = ChangedFile {
+        path: PathBuf::from("src/price.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 2;".to_string(),
+            new_side_line: 4,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 4,
+            text: "    total = total / 3;".to_string(),
+            new_side_line: 4,
+        }],
+    };
+    let result = written.and_then(|()| {
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 4)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+/// The recursion check reads the owner module from the analyzed snapshot:
+/// HEAD's `price(qty, 'HALF')` re-entry keeps `price(3)` `exposed` beside an
+/// inert test constant, though the working tree owner no longer recurses.
+/// The same owner without recursion at HEAD still withholds.
+#[test]
+fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
+    assert_eq!(
+        committed_owner_then_arm("committed-recursive-owner", COMMITTED_RECURSIVE_PRICE)?,
+        ExposureClass::Exposed
+    );
+    let plain: &'static [u8] = b"export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 2;\n  }\n  return total;\n}\n";
+    assert_eq!(
+        committed_owner_then_arm("committed-plain-owner", plain)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    Ok(())
+}

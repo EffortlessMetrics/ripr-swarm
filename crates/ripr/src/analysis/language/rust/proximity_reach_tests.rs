@@ -12,15 +12,11 @@ use crate::domain::{
 };
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(label: &str, lib: &str) -> Result<Self, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
+        let stamp = crate::testing::unique_temp_suffix();
         let root = std::env::temp_dir().join(format!("ripr-proximity-reach-{label}-{stamp}"));
         fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
         fs::write(

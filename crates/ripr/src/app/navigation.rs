@@ -316,20 +316,11 @@ pub(crate) fn seam_start_premise(
             .advisory(""),
         );
     };
-    // A clean premise prints no commit step, so it takes check's own gate
-    // (`enclosing_git_top_level_above`): a plain subdirectory root withholds
-    // the start as check does, and a standalone nested Cargo project keeps it
-    // as check does (#15488; that start's disagreement with the attempt is
-    // #16428). A commit step instead promises that the start runs after it,
-    // and the attempt refuses every root that is not the exact Git top-level
-    // with no standalone exception, so a dirty premise asks the attempt's
-    // own check: no commit spelled from such a root clears it, whether the
-    // dirty files sit inside the root or outside it (`../...`, #13962).
-    let top = if files.is_empty() {
-        crate::edit_cage::enclosing_git_top_level_above(root)
-    } else {
-        crate::edit_cage::exact_git_top_level_above(root)
-    };
+    // The attempt refuses every root that is not the exact Git top-level,
+    // a standalone nested Cargo project included, so no start or commit
+    // step spelled from such a root can run: name the top-level instead,
+    // clean premise or dirty, as `ripr check` does (#15488, #16428).
+    let top = crate::edit_cage::exact_git_top_level_above(root);
     if let Some(top) = top {
         return SeamStartPremise::Withheld(
             RepairRouteRefusal::SubdirectoryRoot {
@@ -400,6 +391,15 @@ pub(crate) enum RepairRouteRefusal {
     UnbornHead {
         check: String,
     },
+    /// The root is not inside any Git repository (#17728): a copied example
+    /// or an extracted archive. A start needs a committed base, so rerunning
+    /// `ripr check` there refuses the same way; the recovery is a repository.
+    NoGitRepository,
+    /// The check read a patch (`--diff`) rather than Git revisions, and the
+    /// seam start needs uncommitted files committed first. Rerunning the same
+    /// `ripr check --diff` refuses the same way, so the recovery names the
+    /// Git-selected check that can print the start.
+    PatchHasNoRevisions,
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
     /// A TypeScript/JavaScript preview finding whose repair packet is not
@@ -498,12 +498,17 @@ impl RepairRouteRefusal {
     /// The refusal for a premise that could not be read: commit once first
     /// when `HEAD` is unborn (#16959; rerunning `ripr check` would refuse the
     /// same way, and the first-commit check cannot start a repair),
-    /// else `fallback`.
+    /// name the missing repository when the root is outside any Git
+    /// repository (#17728; a rerun there refuses the same way too), else
+    /// `fallback`.
     pub(crate) fn unreadable_premise(root: &Path, fallback: Self) -> Self {
         if !matches!(
             crate::analysis::probe_head_ref_state(root, None),
             crate::analysis::HeadRefState::Unborn
         ) {
+            if crate::analysis::root_is_outside_git(root, None) {
+                return Self::NoGitRepository;
+            }
             return fallback;
         }
         let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
@@ -530,13 +535,30 @@ impl RepairRouteRefusal {
             Self::UnbornHead { check } => format!(
                 "no repair start offered: this repository has no commits yet, and a repair start needs a committed base; commit once first (`{check}` analyzes your `git add`-ed files but cannot start a repair)"
             ),
+            Self::NoGitRepository => "no repair start offered: this root is not inside a Git \
+                 repository, and a repair start needs a committed base; commit the project \
+                 without the change first (`git init`, then commit), make the change, then run \
+                 `ripr check` there without `--diff` and use the start it prints"
+                .to_string(),
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"
             ),
+            Self::PatchHasNoRevisions => "no repair start offered: this check read a patch, \
+                 not Git revisions, so it cannot vouch for the uncommitted files a repair start \
+                 needs committed; commit them, then run `ripr check` without `--diff` and use \
+                 the start it prints"
+                .to_string(),
             Self::NoCanonicalGap => {
                 "no repair start offered: this finding has no gap ID, so there is \
                  no gap to start a repair from; follow the Next step above"
                     .to_string()
+            }
+            Self::PreviewPacketNotComplete { language, reason } if language == "Python" => {
+                format!(
+                    "no repair start offered: ripr has no complete repair packet for this \
+                     {language} finding ({reason}); follow the Safe next action above, then rerun \
+                     `ripr check`"
+                )
             }
             Self::PreviewPacketNotComplete { language, reason } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \

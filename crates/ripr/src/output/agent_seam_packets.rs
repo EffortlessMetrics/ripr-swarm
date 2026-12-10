@@ -41,7 +41,9 @@ use crate::analysis::repair_route::{
 use crate::analysis::seams::{
     ExpectedSink, OwnerCallShape, RequiredDiscriminator, SeamGripClass, SeamKind,
 };
-use crate::analysis::test_grip_evidence::{RelatedTestGrip, TestGripEvidence};
+use crate::analysis::test_grip_evidence::{
+    MATCH_ARM_START_REASON, RelatedTestGrip, TestGripEvidence,
+};
 use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome};
 pub(crate) use crate::app::AGENT_SEAM_PACKET_SCHEMA_VERSION;
 use crate::app::analysis_outcome_artifact::analysis_outcome_projection;
@@ -55,6 +57,7 @@ use crate::output::evidence_record::{
 use crate::output::first_pr::STATIC_EVIDENCE_BOUNDARY;
 use crate::output::gap_decision_ledger::{GapRecord, GapRepairRoute, projection_eligible};
 use crate::output::json::escape as json_escape;
+use crate::output::markdown::code_span;
 use crate::output::path::{display_path, display_path_text};
 use crate::output::receipt_lifecycle::{
     RECEIPT_GAP_MISMATCH, RECEIPT_MOVEMENT_IMPROVED, RECEIPT_MOVEMENT_UNCHANGED, RECEIPT_STALE,
@@ -644,7 +647,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
 /// cannot score (#7204): the rendered document discloses it and the plain
 /// summary replaces the after-edit directive with the ambiguity warning
 /// and the clean-state restart route.
-pub(crate) const TYPESCRIPT_TEST_CACHE_GUIDANCE: &str = "Some TypeScript test runners write ignored cache files that the edit cage still observes. To avoid a terminal cache-only refusal, run the focused test after continue succeeds and record its result separately; the receipt reports static evidence and does not record a test run. Vitest cache files written after continue do not make the receipt stale in agent status.";
+pub(crate) const TYPESCRIPT_TEST_CACHE_GUIDANCE: &str = "Vitest cache files under a Git-ignored node_modules (node_modules/.vite, node_modules/.vitest-cache) are not an attempt edit, so the focused test may run before continue. Other ignored output, or a node_modules that Git does not ignore, still ends the attempt: add node_modules/ to .gitignore first. Run the focused test and record its result separately; the receipt reports static evidence and does not record a test run. Vitest cache files written after continue do not make the receipt stale in agent status.";
 
 pub(crate) struct BeforePhaseAttemptContinuation {
     pub(crate) attempt_id: String,
@@ -977,9 +980,13 @@ pub(crate) fn render_gap_bound_repair_packet(
     gap_ledger_path: &str,
     record: &GapRecord,
 ) -> Result<String, String> {
-    if !matches!(record.language.as_str(), "typescript" | "python") {
+    if !matches!(
+        record.language.as_str(),
+        "typescript" | "javascript" | "python"
+    ) {
         return Err(
-            "gap-bound repair packets are rendered for TypeScript and Python gaps only".to_string(),
+            "gap-bound repair packets are rendered for TypeScript-family and Python gaps only"
+                .to_string(),
         );
     }
     let canonical = non_empty(&record.canonical_gap_id)
@@ -2081,10 +2088,13 @@ fn gap_record_action_text(
     };
     if discriminator_gate(route, discriminator).allows_targeted_test() {
         if let Some(shape) = route.assertion_shape.as_deref() {
-            return format!("{action} Put this check in the new function: `{shape}`.");
+            return format!(
+                "{action} Put this check in the new function: {}.",
+                code_span(shape)
+            );
         }
         if let Some(behavior) = route.changed_behavior.as_deref() {
-            return format!("{action} Focus the new test on `{behavior}`.");
+            return format!("{action} Focus the new test on {}.", code_span(behavior));
         }
     }
     action.to_string()
@@ -2230,7 +2240,10 @@ fn gap_record_packet_context(
         }
     }
     if let Some(changed_behavior) = route.changed_behavior.as_deref() {
-        context.push(format!("Changed behavior: `{changed_behavior}`."));
+        context.push(format!(
+            "Changed behavior: {}.",
+            code_span(changed_behavior)
+        ));
     }
     context.push(discriminator_context_line(discriminator));
     if let Some(receipt_command) = record.receipt_command.as_deref() {
@@ -2287,7 +2300,7 @@ fn gap_record_packet_context(
 
 fn discriminator_context_line(discriminator: &DiscriminatorAvailability) -> String {
     if let Some(text) = discriminator.legacy_text() {
-        return format!("Missing discriminator: `{text}`.");
+        return format!("Missing discriminator: {}.", code_span(text));
     }
     let state = discriminator.state().as_str();
     let reason = discriminator
@@ -2346,20 +2359,27 @@ fn gap_record_packet_repair(
         repair.push(RUST_INSERTION_ACTION.to_string());
         if let Some(assertion_shape) = route.assertion_shape.as_deref() {
             repair.push(format!(
-                "Put this check in the new function: `{assertion_shape}`."
+                "Put this check in the new function: {}.",
+                code_span(assertion_shape)
             ));
         }
     } else if let Some(assertion_shape) = route.assertion_shape.as_deref() {
         repair.push(format!(
-            "Add or strengthen this check: `{assertion_shape}`."
+            "Add or strengthen this check: {}.",
+            code_span(assertion_shape)
         ));
         repair.push(format!(
-            "Focused proof intent: add one focused assertion or output proof for `{assertion_shape}`."
+            "Focused proof intent: add one focused assertion or output proof for {}.",
+            code_span(assertion_shape)
         ));
     } else if let Some(changed_behavior) = route.changed_behavior.as_deref() {
-        repair.push(format!("Add a focused check for `{changed_behavior}`."));
         repair.push(format!(
-            "Focused proof intent: add one focused assertion or output proof for `{changed_behavior}`."
+            "Add a focused check for {}.",
+            code_span(changed_behavior)
+        ));
+        repair.push(format!(
+            "Focused proof intent: add one focused assertion or output proof for {}.",
+            code_span(changed_behavior)
         ));
     } else {
         repair.push(repair_text_for_gap_route(route));
@@ -2401,50 +2421,77 @@ fn gap_record_packet_focused_proof_intent(
     let target = rust_target
         .or(route.target_file.as_deref())
         .or(route.related_test.as_deref())
-        .map(|target| format!(" in `{target}`"))
+        .map(|target| format!(" in {}", code_span(target)))
         .unwrap_or_default();
     match route.route_kind.as_str() {
         "AddOutputGolden" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add or update the output proof{target} so `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add or update the output proof{target} so {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add or update the output proof{target}.")),
         "AddBoundaryAssertion" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add a focused boundary assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused boundary assertion{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused boundary assertion{target}.")),
         "StrengthenExistingTest" if rust_target.is_some() => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Put this check in a new test{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Put this check in a new test{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a new focused test{target}.")),
         "StrengthenExistingTest" => route
             .assertion_shape
             .as_deref()
             .map(|assertion| {
-                format!("Strengthen the existing related test{target}: `{assertion}`.")
+                format!(
+                    "Strengthen the existing related test{target}: {}.",
+                    code_span(assertion)
+                )
             })
             .unwrap_or_else(|| format!("Strengthen the existing related test{target}.")),
         "AddValueAssertion" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add a focused value assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused value assertion{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused value assertion{target}.")),
         "AddErrorDiscriminator" => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add a focused error-path assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused error-path assertion{target}: {}.",
+                    code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused error-path assertion{target}.")),
         _ => route
             .assertion_shape
             .as_deref()
-            .map(|assertion| format!("Add the focused proof{target}: `{assertion}`."))
+            .map(|assertion| format!("Add the focused proof{target}: {}.", code_span(assertion)))
             .or_else(|| {
-                route
-                    .changed_behavior
-                    .as_deref()
-                    .map(|changed| format!("Add a focused check{target} for `{changed}`."))
+                route.changed_behavior.as_deref().map(|changed| {
+                    format!("Add a focused check{target} for {}.", code_span(changed))
+                })
             })
             .unwrap_or_else(|| format!("Add the focused proof{target}.")),
     }
@@ -2961,6 +3008,7 @@ fn push_packet_json(
                 Some(seam.required_discriminator()),
                 evidence,
                 crate::analysis::field_write_read(seam),
+                seam.expression(),
             )
         } else {
             Vec::new()
@@ -3650,6 +3698,7 @@ pub(crate) fn assertion_shape_for_entry(entry: &ClassifiedSeam) -> AssertionShap
             Some(entry.seam.required_discriminator()),
             &entry.evidence,
             crate::analysis::field_write_read(&entry.seam),
+            entry.seam.expression(),
         )
     };
     assertion_shape_from_guidance(guidance)
@@ -3677,6 +3726,7 @@ fn assertion_guidance_for(
     required: Option<&RequiredDiscriminator>,
     evidence: &TestGripEvidence,
     field_write: Option<crate::analysis::FieldWriteRead>,
+    expression: &str,
 ) -> AssertionGuidance {
     let assertion_kind = assertion_kind_for(kind);
     let observer_required = match kind {
@@ -3684,16 +3734,25 @@ fn assertion_guidance_for(
         SeamKind::CallPresence => Some(ObserverKind::CallSite),
         _ => None,
     };
-    let derived_example =
-        suggested_assertions_for(kind, owner, owner_call, required, evidence, field_write)
-            .into_iter()
-            .find(|suggestion| {
-                let trimmed = suggestion.trim_start();
-                !trimmed.starts_with("//") && trimmed.contains("assert")
-            });
+    let derived_example = suggested_assertions_for(
+        kind,
+        owner,
+        owner_call,
+        required,
+        evidence,
+        field_write,
+        expression,
+    )
+    .into_iter()
+    .find(|suggestion| {
+        let trimmed = suggestion.trim_start();
+        !trimmed.starts_with("//") && trimmed.contains("assert")
+    });
     let basis = if drafted_boundary_from_evidence(evidence).is_some() {
         Some(AssertionBasis::DraftedStaticFold)
     } else if assertion_template_uses_required_discriminator(kind, required)
+        || (matches!(kind, SeamKind::MatchArm)
+            && match_arm_input_hint(required, evidence).is_some())
         || (matches!(kind, SeamKind::FieldConstruction)
             && field_write.is_some()
             && matches!(
@@ -3764,6 +3823,40 @@ fn assertion_template_uses_required_discriminator(
         }
         _ => false,
     }
+}
+
+/// The changed arm's pattern, for a match-arm template that names which arm
+/// the drafted call must select, only when the producer started a repair for
+/// this arm (its missing-discriminator fact carries the match-arm start
+/// reason). An arm no related test runs is not a started repair: its route
+/// withholds, so the packet must not present a concrete template, nor the
+/// verification signal that rides on one. The arm text is the seam's
+/// normalized head (`pattern =>`); only its final `=>` is the separator, so
+/// a string pattern holding `=>` (`"a=>b" =>`) stays whole. A head without
+/// the trailing separator, a guard, a wildcard, or text that would end the
+/// template's comment early names no selectable input, so it yields `None`.
+fn match_arm_input_hint(
+    required: Option<&RequiredDiscriminator>,
+    evidence: &TestGripEvidence,
+) -> Option<String> {
+    let Some(RequiredDiscriminator::MatchArmTaken { arm }) = required else {
+        return None;
+    };
+    if !evidence
+        .missing_discriminators
+        .iter()
+        .any(|fact| fact.reason == MATCH_ARM_START_REASON)
+    {
+        return None;
+    }
+    let pattern = arm.trim().strip_suffix("=>")?.trim();
+    let unreadable = pattern.is_empty()
+        || pattern == "_"
+        || pattern.contains(['\n', '`'])
+        || pattern.contains("/*")
+        || pattern.contains("*/")
+        || pattern.split_whitespace().any(|word| word == "if");
+    (!unreadable).then(|| pattern.to_string())
 }
 
 fn assertion_kind_for(kind: SeamKind) -> AssertionKind {
@@ -4025,6 +4118,7 @@ fn suggested_assertions_for(
     required: Option<&RequiredDiscriminator>,
     evidence: &TestGripEvidence,
     field_write: Option<crate::analysis::FieldWriteRead>,
+    expression: &str,
 ) -> Vec<String> {
     let owner_short = owner.rsplit("::").next().unwrap_or(owner);
     // #5357: the owner's parser facts decide the call syntax, so a method
@@ -4056,7 +4150,7 @@ fn suggested_assertions_for(
             )]
         }
         SeamKind::ErrorVariant => {
-            let hint = error_variant_assertion_hint(required);
+            let hint = error_variant_assertion_hint(required, expression);
             match hint.pattern_hint {
                 Some(pattern_hint) => {
                     let expected_label = hint.expected_label;
@@ -4110,10 +4204,13 @@ fn suggested_assertions_for(
             "// arrange a mock/observer; assert {} produced the expected effect",
             call("...")
         )],
-        SeamKind::MatchArm => vec![format!(
-            "assert_eq!({}, /* expected */)",
-            call("/* input selecting this arm */")
-        )],
+        SeamKind::MatchArm => {
+            let input = match match_arm_input_hint(required, evidence) {
+                Some(pattern) => format!("/* an input that selects the `{pattern}` arm */"),
+                None => "/* input selecting this arm */".to_string(),
+            };
+            vec![format!("assert_eq!({}, /* expected */)", call(&input))]
+        }
         SeamKind::CallPresence => vec![format!(
             "// assert that {owner_short} called the expected target"
         )],
@@ -4134,6 +4231,7 @@ struct ErrorVariantAssertionHint {
 
 fn error_variant_assertion_hint(
     required: Option<&RequiredDiscriminator>,
+    expression: &str,
 ) -> ErrorVariantAssertionHint {
     if let Some(RequiredDiscriminator::ErrorVariant { variant }) = required
         && !variant.trim().is_empty()
@@ -4142,7 +4240,7 @@ fn error_variant_assertion_hint(
         return ErrorVariantAssertionHint {
             trigger_hint: variant.to_string(),
             expected_label: escape_assertion_label(variant),
-            pattern_hint: error_variant_payload_pattern(variant),
+            pattern_hint: error_variant_pattern_for(variant, expression),
         };
     }
     ErrorVariantAssertionHint {
@@ -4179,7 +4277,157 @@ fn error_variant_payload_pattern(variant: &str) -> Option<String> {
     if let Some(literal) = owned_string_literal_payload(payload) {
         return Some(format!("message if message == {literal}"));
     }
+    // A variant identity that spells its own payload (`Path(expr)` or
+    // `Path { field }`) is a tuple or struct variant: the payload pattern
+    // is always spellable as `(..)` / `{ .. }`, whatever the payload
+    // expression is. Emitting the bare path would be invalid Rust for
+    // those shapes (the #17116 review defect).
+    // The constructor must occupy the whole payload: `ParseError { line
+    // }.into()` converts the value (often into a boxed error), so a pattern
+    // for the unconverted constructor would not match `expect_err`'s value.
+    if let Some(delim_at) = payload.find(['(', '{']) {
+        let path = payload[..delim_at].trim();
+        if is_nameable_variant_path(path)
+            && matching_close_delimiter(payload, delim_at)
+                .is_some_and(|close| payload[close + 1..].trim().is_empty())
+        {
+            return Some(match payload[delim_at..].chars().next() {
+                Some('{') => format!("{path} {{ .. }}"),
+                _ => format!("{path}(..)"),
+            });
+        }
+    }
     None
+}
+
+/// Byte index of the delimiter closing the `(`, `[` or `{` at `open`,
+/// skipping string literal contents. `None` when unbalanced.
+fn matching_close_delimiter(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, c) in text.char_indices().skip_while(|(index, _)| *index < open) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The `matches!` pattern for an error-variant seam, refined by the shape
+/// the changed expression actually constructs. The stored variant identity
+/// is the bare path (`CartError::TooManyItems`), which does not say whether
+/// the variant is unit, tuple or struct; the seam expression does
+/// (`Err(CartError::TooManyItems(self.items.len()))`). A bare path emitted
+/// for a tuple or struct variant is not valid Rust, so the pattern gains
+/// `(..)` or `{ .. }` from the construction shape (#17116).
+///
+/// Only a construction that is the whole argument of `Err(...)`, or the
+/// whole seam expression, counts:
+/// a same-named string payload or another enum's variant is not evidence
+/// of the shape, and a converted construction (`Err(X::A(e).into())`) is
+/// not the value `expect_err` returns, so it withholds the pattern. When
+/// no direct construction is visible (`.map_err(CartError::Wrapped)`), the
+/// shape is unknown and `Path { .. }`, valid for unit, tuple and struct
+/// variants alike, is used instead of the bare path.
+fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> {
+    let pattern = error_variant_payload_pattern(variant)?;
+    if !is_nameable_variant_path(&pattern) {
+        return Some(pattern);
+    }
+    let mut segments = pattern.rsplit("::");
+    let last_segment = segments.next().unwrap_or(&pattern);
+    let owner_segment = segments.next();
+    let is_path_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':';
+    let mut shapes = std::collections::BTreeSet::new();
+    for (at, _) in expression.match_indices(last_segment) {
+        let end = at + last_segment.len();
+        let before_ok = !expression[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after_ok = !expression[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !before_ok || !after_ok {
+            continue;
+        }
+        // The full spelled path ending at this occurrence.
+        let path_start = expression[..at]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| is_path_char(*c))
+            .last()
+            .map_or(at, |(index, _)| index);
+        let spelled = &expression[path_start..end];
+        let spelled_owner = spelled.rsplit("::").nth(1);
+        let same_owner = match (spelled_owner, owner_segment) {
+            (None, _) | (Some("Self"), _) => true,
+            (Some(spelled), Some(owner)) => spelled == owner,
+            (Some(_), None) => false,
+        };
+        // Direct: the whole argument of `Err(...)`, or the whole expression
+        // (a seam whose expression is the constructor itself).
+        let prefix = expression[..path_start].trim_end();
+        let in_err = prefix.ends_with("Err(");
+        let whole_expression = prefix.is_empty() || prefix == "return";
+        if !same_owner || !(in_err || whole_expression) {
+            continue;
+        }
+        let rest = &expression[end..];
+        let after_trimmed = rest.trim_start();
+        let (shape, construction_end) = match after_trimmed.chars().next() {
+            Some(open @ ('(' | '{')) => {
+                let open_at = end + (rest.len() - after_trimmed.len());
+                let close = matching_close_delimiter(expression, open_at)?;
+                (open, close + 1)
+            }
+            _ => (' ', end),
+        };
+        // A conversion or method call after the construction changes the
+        // value `expect_err` returns; withhold the concrete pattern.
+        let tail = expression[construction_end..].trim_start();
+        let closes = if in_err {
+            tail.starts_with(')')
+        } else {
+            tail.is_empty() || tail == ";"
+        };
+        if !closes {
+            return None;
+        }
+        shapes.insert(shape);
+    }
+    match shapes.len() {
+        0 => Some(format!("{pattern} {{ .. }}")),
+        1 => {
+            let shape = shapes.into_iter().next().unwrap_or(' ');
+            Some(match shape {
+                '(' => format!("{pattern}(..)"),
+                '{' => format!("{pattern} {{ .. }}"),
+                _ => pattern,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether the whole payload is a nameable variant path

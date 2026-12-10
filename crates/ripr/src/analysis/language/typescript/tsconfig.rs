@@ -74,6 +74,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::analysis::disk_spelling::{DirNames, DiskSpelling};
+
 use serde::Deserialize;
 
 use super::bounded_read::read_config_capped;
@@ -383,7 +385,11 @@ impl TsAliasMap {
         let mut second = std::collections::hash_map::DefaultHasher::new();
         first.write_u8(0xA7);
         second.write_u8(0x5C);
-        self.root.hash(&mut first);
+        // #17533: the root's identity, not its spelling (`.` from the root,
+        // absolute from a package directory), so the persisted per-file facts
+        // this digest guards are shared across both.
+        let root_identity = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        root_identity.hash(&mut first);
         self.base_url.hash(&mut first);
         self.base_url_absolute.hash(&mut first);
         self.tsconfig_loaded.hash(&mut first);
@@ -437,7 +443,7 @@ impl TsAliasMap {
         self.fallback_withheld.hash(&mut second);
         self.base_url_absolute.hash(&mut second);
         self.base_url.hash(&mut second);
-        self.root.hash(&mut second);
+        root_identity.hash(&mut second);
         (first.finish(), second.finish())
     }
 
@@ -806,7 +812,7 @@ impl TsAliasMap {
             // No such directory in any letter case: nothing can be in it.
             Listed::Absent => true,
             Listed::Unknown => false,
-            Listed::Names(names) => !names.lowered.keys().any(|name| {
+            Listed::Names(names) => !names.any_folded(|name| {
                 name.strip_prefix(stem)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
             }),
@@ -868,7 +874,7 @@ impl TsAliasMap {
             && self.root.join(&candidate).is_dir()
         {
             let inner = names_in(&self.root.join(&candidate))?;
-            if !inner.lowered.contains_key("package.json") {
+            if !inner.lists_folded("package.json") {
                 self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
             }
         }
@@ -1901,38 +1907,6 @@ pub(super) fn strip_jsonc(text: &str) -> Result<String, &'static str> {
     Ok(out)
 }
 
-/// How a root-relative path is spelled on disk, read from directory
-/// listings so the answer does not depend on the host's case sensitivity.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum DiskSpelling {
-    /// Every component is listed in exactly this spelling.
-    Exact,
-    /// Some component is listed only in another letter case.
-    CaseVariant,
-    /// Some component is listed in no letter case.
-    Absent,
-    /// A directory on the way could not be listed.
-    Unknown,
-}
-
-/// One directory's entry names.
-#[derive(Debug, Default)]
-pub(crate) struct DirNames {
-    exact: std::collections::HashSet<String>,
-    /// Lowercased name → how many entries fold to it.
-    lowered: HashMap<String, usize>,
-}
-
-impl DirNames {
-    /// Whether `name` is listed in exactly this spelling. `None` when an
-    /// entry differing only in letter case is listed, with or without it.
-    fn spells(&self, name: &str) -> Option<bool> {
-        let exact = self.exact.contains(name);
-        let folded = self.lowered.get(&name.to_lowercase()).copied().unwrap_or(0);
-        (folded == usize::from(exact)).then_some(exact)
-    }
-}
-
 /// What a directory holds, located by listings rather than by asking the
 /// host to open a spelling it may fold.
 enum Listed {
@@ -1952,39 +1926,14 @@ enum Listed {
 /// read it.
 fn names_in(dir: &Path) -> Option<std::sync::Arc<DirNames>> {
     super::related_tests::run_cached_directory_listing(dir, || {
-        let mut names = DirNames::default();
-        for entry in std::fs::read_dir(dir).ok()? {
-            let name = entry.ok()?.file_name().to_string_lossy().into_owned();
-            *names.lowered.entry(name.to_lowercase()).or_default() += 1;
-            names.exact.insert(name);
-        }
-        Some(std::sync::Arc::new(names))
+        DirNames::read(dir).map(std::sync::Arc::new)
     })
 }
 
+/// How `relative` is spelled under `root`, through the run's cached
+/// listings (#16385).
 fn on_disk_spelling(root: &Path, relative: &Path) -> DiskSpelling {
-    use std::path::Component;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        let name = match component {
-            Component::CurDir => continue,
-            Component::Normal(name) => name,
-            _ => return DiskSpelling::Unknown,
-        };
-        let Some(names) = names_in(&current) else {
-            return DiskSpelling::Unknown;
-        };
-        let name = name.to_string_lossy();
-        if !names.exact.contains(name.as_ref()) {
-            return if names.lowered.contains_key(&name.to_lowercase()) {
-                DiskSpelling::CaseVariant
-            } else {
-                DiskSpelling::Absent
-            };
-        }
-        current.push(name.as_ref());
-    }
-    DiskSpelling::Exact
+    crate::analysis::disk_spelling::spelling_with(root, relative, names_in)
 }
 
 fn list_exact(root: &Path, dir: &Path) -> Listed {

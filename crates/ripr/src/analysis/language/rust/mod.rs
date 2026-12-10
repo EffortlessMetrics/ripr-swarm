@@ -20,6 +20,7 @@ mod boundary_input;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
+mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
 mod proof_harness;
@@ -712,7 +713,14 @@ fn may_be_unreached(
                 ("autoexamples", "example"),
             ]
             .iter()
-            .any(|(key, section)| !workspace::discovers_targets(&manifest, key, section))
+            .any(|(key, section)| {
+                !workspace::discovers_targets(
+                    &manifest,
+                    || committed_inherited_edition(root, &manifest, package_dir),
+                    key,
+                    section,
+                )
+            })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
@@ -740,9 +748,14 @@ fn may_be_unreached(
         // With bin discovery off only declared binaries build; the walk
         // roots every declared one, so a suspect costs a parse and never
         // drops a built binary (#15877).
-        return manifest_at(package_dir)
-            .flatten()
-            .is_some_and(|manifest| !workspace::discovers_targets(&manifest, "autobins", "bin"));
+        return manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            !workspace::discovers_targets(
+                &manifest,
+                || committed_inherited_edition(root, &manifest, package_dir),
+                "autobins",
+                "bin",
+            )
+        });
     }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
@@ -750,6 +763,20 @@ fn may_be_unreached(
         _ => file_name.trim_end_matches(".rs"),
     };
     !mentioned.mentions(&owning_manifest_dir(root, path, manifests), module_name)
+}
+
+/// The `[workspace.package] edition` a target manifest inherits, read
+/// through the committed-source overlay the suspect check uses (#17260).
+fn committed_inherited_edition(
+    root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+) -> Option<u32> {
+    let package = manifest.get("package")?.as_table()?;
+    workspace::inherited_workspace_edition(package_dir, package, |dir| {
+        let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
+        String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+    })
 }
 
 pub(crate) fn diff_changed_rust_line_limit() -> Result<usize, String> {
@@ -820,7 +847,9 @@ pub(crate) const PARTIAL_DIFF_LINE_BUDGET_ENV: &str = "RIPR_PARTIAL_DIFF_LINE_BU
 /// Selection-algorithm version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps only on a contract revision of the
 /// selection algorithm.
-pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v2";
+/// `partial-diff-v3` (#17396): within a language tier, files the language
+/// adapter names test files sort after production files.
+pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v3";
 
 /// Language-tier ordering version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps if language tiers are added or
@@ -1345,6 +1374,10 @@ struct PartitionCandidate {
     normalized_path: String,
     package: String,
     language_tier: usize,
+    /// `1` for a file its language adapter names a test file (#17396): it
+    /// sorts after the tier's production files, so the budget reaches the
+    /// changed behavior first.
+    test_tier: usize,
     changed_lines: usize,
     /// Whether the language adapter for this file is enabled for the run.
     /// Disabled-language files are never selected, but still count toward the
@@ -1632,6 +1665,7 @@ fn select_admitted_partial_diff_partition(
                 return None;
             }
             let language_tier = if language == LanguageId::Rust { 0 } else { 1 };
+            let test_tier = partial_test_tier::partial_selection_test_tier(&file.path, language);
             let normalized_path = normalize_changed_path(&file.path);
             let enabled = language_adapter_enabled(enabled_languages, language);
             let (limit, limit_env) = budgets.file_line_limit(language);
@@ -1639,6 +1673,7 @@ fn select_admitted_partial_diff_partition(
                 package: workspace::package_root(&file.path).unwrap_or_default(),
                 normalized_path,
                 language_tier,
+                test_tier,
                 changed_lines,
                 enabled,
                 over_limit: enabled && changed_lines > limit,
@@ -1657,6 +1692,7 @@ fn select_admitted_partial_diff_partition(
     candidates.sort_by(|left, right| {
         left.language_tier
             .cmp(&right.language_tier)
+            .then_with(|| left.test_tier.cmp(&right.test_tier))
             .then_with(|| left.package.cmp(&right.package))
             .then_with(|| left.normalized_path.cmp(&right.normalized_path))
     });
@@ -2426,6 +2462,20 @@ fn unsearched_reach_next_step(finding: &mut Finding) {
     );
 }
 
+/// Plain-language index-scope disclosure for #5316 reach abstention.
+fn partial_index_reach_scope_note(
+    mode: AnalysisMode,
+    include_unchanged_tests: bool,
+) -> &'static str {
+    if matches!(mode, AnalysisMode::Instant) {
+        "instant mode indexes the changed diff's Rust files (plus module context), not unchanged test files"
+    } else if !include_unchanged_tests {
+        "unchanged test files are excluded from the index (--no-unchanged-tests or [analysis] include_unchanged_tests = false)"
+    } else {
+        "the diff-scoped index did not include every analyzable Rust file"
+    }
+}
+
 fn replace_unresolved_reach_advice(finding: &mut Finding, next_step: String) {
     finding.recommended_next_step = Some(next_step);
     if let Some(limit) = finding.static_limit_kind {
@@ -2537,14 +2587,25 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
         || name.ends_with(".gen.rs")
         || name.ends_with("_generated.rs")
         || name.starts_with("generated_");
+    // A `gen`, `generated` or `out` directory marks generated code only inside
+    // a source tree (below a `src` directory). The same names at other depths
+    // are ordinary hand-written layout in real workspaces: a test tree such as
+    // `regex-automata/tests/gen/`, or a tool crate at `tools/gen/` (#17527).
+    // Matching them anywhere silently dropped those tests as evidence and
+    // made a crate's verdict depend on which directory the run started from.
+    let mut below_source_tree = false;
     let generated_directory = path.components().any(|component| {
         let std::path::Component::Normal(value) = component else {
             return false;
         };
-        matches!(
-            value.to_string_lossy().as_ref(),
-            "gen" | "generated" | "out"
-        )
+        let value = value.to_string_lossy();
+        if below_source_tree && matches!(value.as_ref(), "gen" | "generated" | "out") {
+            return true;
+        }
+        if value == "src" {
+            below_source_tree = true;
+        }
+        false
     });
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
@@ -3307,6 +3368,23 @@ impl RustAdapter {
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
+        // #5316: instant (and any run with unchanged tests excluded) must not
+        // emit definite `no_static_path` without searching omitted test files.
+        // #5320 name-admitted dependent scope also leaves files unindexed on
+        // purpose; withholding there would break narrowed/full parity.
+        let partial_index_from_selection =
+            matches!(options.mode, AnalysisMode::Instant) || !options.include_unchanged_tests;
+        let unindexed_test_reach_possible =
+            dependent_scope.is_none() && partial_index_from_selection && !workspace_index_complete;
+        // An unchanged source file with an inline `#[cfg(test)]` module is the
+        // common Rust layout, so names alone cannot decide. Unindexed files
+        // are read for test attributes only when a finding would otherwise
+        // read a definite no-path. A default example or bench root whose
+        // tests `cargo test` never runs is no such file (#14972, #15262).
+        let mut unindexed_tests_present: Option<bool> = None;
+        let partial_index_reach_scope_note =
+            partial_index_reach_scope_note(options.mode, options.include_unchanged_tests);
 
         // #2972: one path-dependency edge context per classification pass,
         // consumed by the cross-crate owner-call admit in
@@ -3833,6 +3911,29 @@ impl RustAdapter {
                 // #8999: after the witness searches, so a concrete pointer
                 // they found stays; proc-macro `no_static_path` is unknown.
                 classifier::withhold_proc_macro_no_path_as_unknown(&mut finding, &index);
+                if unindexed_test_reach_possible
+                    && finding.class == ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && *unindexed_tests_present.get_or_insert_with(|| {
+                        let holders: Vec<&PathBuf> = analyzable_rust_files
+                            .iter()
+                            .filter(|path| !index_file_set.contains(path))
+                            .filter(|path| {
+                                rust_index::unindexed_file_may_hold_rust_tests(&options.root, path)
+                            })
+                            .collect();
+                        let skipped = crate::analysis::facts::unindexed_files_in_skipped_targets(
+                            &options.root,
+                            holders.iter().copied(),
+                        );
+                        holders.iter().any(|path| !skipped.contains(*path))
+                    })
+                {
+                    classifier::withhold_unindexed_test_reach_as_unknown(
+                        &mut finding,
+                        partial_index_reach_scope_note,
+                    );
+                }
                 // Name unresolved custom assertion macros only after reach has
                 // already been established and no recognized oracle observes
                 // the seam. This is an oracle limitation, not macro expansion

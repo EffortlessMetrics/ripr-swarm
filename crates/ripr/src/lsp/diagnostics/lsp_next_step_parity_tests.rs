@@ -66,6 +66,7 @@ fn complete_ts_finding() -> Finding {
             "typescript_package_confidence: high".to_string(),
             "typescript_verify_command: jest tests/discount.test.ts".to_string(),
             "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+            "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
             "typescript_oracle_expected: 50".to_string(),
             "typescript_oracle_confidence: high".to_string(),
             "typescript_oracle_evidence_ref: tests/discount.test.ts:3".to_string(),
@@ -236,4 +237,29 @@ fn lsp_diagnostic_blocked_packet_preserves_disclosure() {
         !message.contains("the repair packet is complete (advisory"),
         "LSP diagnostic must NOT say actionable for blocked packet; got: {message}"
     );
+}
+
+/// #16708: the same complete evidence without the producer's declaration
+/// witness, or with a witness for another call, is not a complete packet.
+#[test]
+fn lsp_diagnostic_withholds_complete_step_without_repair_witness() {
+    for witness in [
+        None,
+        Some("typescript_repair_witness: applyDiscount = applyDiscount(90, 100)"),
+    ] {
+        let mut finding = complete_ts_finding();
+        finding
+            .evidence
+            .retain(|line| !line.starts_with("typescript_repair_witness: "));
+        finding.evidence.extend(witness.map(str::to_string));
+        let message = lsp_message(&finding);
+        assert!(
+            !message.contains("the repair packet is complete (advisory"),
+            "{witness:?}: {message}"
+        );
+        assert!(
+            message.contains("no actionable repair packet is emitted"),
+            "{witness:?}: {message}"
+        );
+    }
 }

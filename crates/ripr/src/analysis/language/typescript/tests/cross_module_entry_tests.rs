@@ -795,7 +795,7 @@ fn assert_fan_in_limited(label: &str, finding: &Finding) {
             .recommended_next_step
             .as_deref()
             .is_some_and(|step| step.contains("reach through them was not checked")
-                && step.contains("no repair packet is emitted")),
+                && step.contains("No repair packet is emitted")),
         "{label}: {:?}",
         finding.recommended_next_step
     );
