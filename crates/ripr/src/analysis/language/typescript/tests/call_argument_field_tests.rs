@@ -135,6 +135,13 @@ fn a_called_with_payload_spelling_the_new_property_observes_the_argument() {
     ));
     // `expect.anything()` is not a literal payload; an argument that names
     // the old value, another value or only the key does not observe it.
+    // A sibling key whose text ends with the changed property.
+    assert!(!spells("    id: 1,", "    id: 2,", "{ valid: 2 }"));
+    assert!(spells(
+        "    id: 1,",
+        "    id: 2,",
+        "\"/api\", { valid: 1, id: 2 }"
+    ));
     for payload in [
         "\"/api/a\", { headers: { accept: \"text/plain\" } }",
         "\"/api/a\", { headers: { accept: \"text/html\" } }",
@@ -167,6 +174,7 @@ fn a_literal_called_with_in_a_test_body_observes_the_argument() {
         &body(
             "expect(fetchMock).toHaveBeenCalledWith(\"/api/a\", {\n  headers: { accept: \"application/json\" },\n});"
         ),
+        "fetch",
         old,
         new
     ));
@@ -174,6 +182,7 @@ fn a_literal_called_with_in_a_test_body_observes_the_argument() {
         &body(
             "expect(fetchMock).toHaveBeenLastCalledWith(`/api/a`, { headers: { accept: 'application/json' } });"
         ),
+        "fetch",
         old,
         new
     ));
@@ -186,8 +195,83 @@ fn a_literal_called_with_in_a_test_body_observes_the_argument() {
         "expect(fetchMock).toHaveBeenCalled();",
         "expect(fetchMock).toHaveBeenCalledWith(\"/api/a\", { headers: { accept: \"application/json\" }",
     ] {
-        assert!(!observes(&body(assertion), old, new), "{assertion}");
+        assert!(
+            !observes(&body(assertion), "fetch", old, new),
+            "{assertion}"
+        );
     }
+}
+
+#[test]
+fn a_called_with_on_another_mock_or_a_sibling_key_does_not_observe_the_argument() {
+    use super::call_argument_field::called_with_spells_changed_property as observes;
+    let (old, new) = ("    id: 1,", "    id: 2,");
+    let assertion = "expect(fetchMock).toHaveBeenCalledWith(\"/api\", { id: 2 });";
+    let stubbed = |rest: &str| {
+        format!("const fetchMock = vi.fn();\nvi.stubGlobal(\"fetch\", fetchMock);\n{rest}\n")
+    };
+    // The callee's own mock with the exact property observes it.
+    assert!(observes(&stubbed(assertion), "fetch", old, new));
+    for (label, body) in [
+        // #17659 review: `valid: 2` ends with the text `id: 2`, and `audit` is
+        // not the mock that receives the changed object.
+        (
+            "sibling-key-other-mock",
+            stubbed("expect(audit).toHaveBeenCalledWith({ valid: 2 });"),
+        ),
+        (
+            "sibling-key-callee-mock",
+            stubbed("expect(fetchMock).toHaveBeenCalledWith(\"/api\", { valid: 2 });"),
+        ),
+        (
+            "exact-property-other-mock",
+            stubbed("expect(audit).toHaveBeenCalledWith({ id: 2 });"),
+        ),
+        (
+            "unbound-name",
+            format!("{assertion}\n"),
+        ),
+        (
+            "stubbed-other-global",
+            "const fetchMock = vi.fn();\nvi.stubGlobal(\"WebSocket\", fetchMock);\nexpect(fetchMock).toHaveBeenCalledWith(\"/api\", { id: 2 });\n".to_string(),
+        ),
+    ] {
+        assert!(!observes(&body, "fetch", old, new), "{label}");
+    }
+    for (label, body) in [
+        ("bare-global", "expect(fetch).toHaveBeenCalledWith(\"/api\", { id: 2 });\n".to_string()),
+        (
+            "global-prefix",
+            "expect(globalThis.fetch).toHaveBeenCalledWith(\"/api\", { id: 2 });\n".to_string(),
+        ),
+        (
+            "mocked",
+            "expect(vi.mocked(fetch)).toHaveBeenCalledWith(\"/api\", { id: 2 });\n".to_string(),
+        ),
+        (
+            "assigned",
+            "const fetchMock = jest.fn();\nglobal.fetch = fetchMock;\nexpect(fetchMock).toHaveBeenCalledWith(\"/api\", { id: 2 });\n".to_string(),
+        ),
+        (
+            "spied",
+            "const spy = jest.spyOn(global, 'fetch');\nexpect(spy).toHaveBeenCalledWith(\"/api\", { id: 2 });\n".to_string(),
+        ),
+    ] {
+        assert!(observes(&body, "fetch", old, new), "{label}");
+    }
+    // A member callee: `console.log` spied through its object.
+    assert!(observes(
+        "const log = vi.spyOn(console, \"log\");\nexpect(log).toHaveBeenCalledWith({ id: 2 });\n",
+        "console.log",
+        old,
+        new
+    ));
+    assert!(!observes(
+        "const log = vi.spyOn(console, \"warn\");\nexpect(log).toHaveBeenCalledWith({ id: 2 });\n",
+        "console.log",
+        old,
+        new
+    ));
 }
 
 #[test]
@@ -248,4 +332,20 @@ fn a_line_whose_properties_disagree_keeps_the_old_reading() {
 }
 ";
     assert!(!reads(source, 2));
+}
+
+#[test]
+fn the_call_argument_reading_names_the_effect_global_callee() {
+    use super::call_argument_field::changed_field_call_callee as callee;
+    let path = Path::new("src/a.ts");
+    assert_eq!(callee(path, FETCH, 3).as_deref(), Some("fetch"));
+    let logged = "export function note(id: number) {
+  console.log({
+    id: id,
+  });
+  return id;
+}
+";
+    assert_eq!(callee(path, logged, 3).as_deref(), Some("console.log"));
+    assert_eq!(callee(path, logged, 1), None);
 }

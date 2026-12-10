@@ -28,10 +28,11 @@ use super::parse::parse_on_worker;
 use super::source_type_for;
 use oxc_ast::ast::{
     ArrayExpression, ArrowFunctionExpression, BindingIdentifier, CallExpression, Expression,
-    Function, NewExpression, ObjectExpression, ObjectProperty,
+    Function, NewExpression, ObjectExpression, ObjectProperty, PropertyKey,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
+use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -39,10 +40,18 @@ use std::path::Path;
 /// Whether the object property starting on 1-based `line` of `source` sits in
 /// a literal that is a direct call or `new` argument. `false` when the source
 /// does not parse or no property starts on the line.
+#[cfg(test)]
 pub(crate) fn changed_field_is_call_argument(file: &Path, source: &str, line: usize) -> bool {
-    let Some(line_start) = line_start_offset(source, line) else {
-        return false;
-    };
+    changed_field_call_callee(file, source, line).is_some()
+}
+
+/// The callee path (`fetch`, `console.log`, `navigator.sendBeacon`) of the
+/// effect-global call whose literal argument holds the object property
+/// starting on 1-based `line` of `source`. `None` when the source does not
+/// parse, no property starts on the line, or the line's properties do not all
+/// go to the same effect-global callee.
+pub(crate) fn changed_field_call_callee(file: &Path, source: &str, line: usize) -> Option<String> {
+    let line_start = line_start_offset(source, line)?;
     let line_end = source
         .get(line_start..)
         .and_then(|rest| rest.find('\n'))
@@ -50,7 +59,7 @@ pub(crate) fn changed_field_is_call_argument(file: &Path, source: &str, line: us
     parse_on_worker(file, source, move |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if !ret.errors.is_empty() {
-            return false;
+            return None;
         }
         let mut names = WorkspaceNames::default();
         names.visit_program(&ret.program);
@@ -62,33 +71,38 @@ pub(crate) fn changed_field_is_call_argument(file: &Path, source: &str, line: us
             found: None,
         };
         finder.visit_program(&ret.program);
-        finder.found.unwrap_or(false)
+        finder.found.flatten()
     })
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 /// Whether a test body holds a non-negated `toHaveBeenCalledWith` /
-/// `toHaveBeenLastCalledWith` whose arguments are all literals (strings,
-/// numbers, booleans, `null`, plain template strings, and object or array
-/// literals of those) and spell the changed property with its new value
-/// (#17554 review: following the call-argument advice must clear it). Any
-/// argument that is not a literal (`expect.anything()`, a variable) makes
-/// that assertion not count.
+/// `toHaveBeenLastCalledWith` on the mock of `callee` whose arguments are all
+/// literals (strings, numbers, booleans, `null`, plain template strings, and
+/// object or array literals of those) and spell the changed property with its
+/// new value (#17554 review: following the call-argument advice must clear
+/// it). Any argument that is not a literal (`expect.anything()`, a variable)
+/// makes that assertion not count, and so does an assertion on any other
+/// mock (see [`subject_is_callee_mock`]).
 pub(crate) fn called_with_spells_changed_property(
     body_text: &str,
+    callee: &str,
     old_line: &str,
     new_line: &str,
 ) -> bool {
     const MATCHERS: [&str; 2] = [".toHaveBeenCalledWith(", ".toHaveBeenLastCalledWith("];
     MATCHERS.iter().any(|matcher| {
         body_text.match_indices(matcher).any(|(index, _)| {
-            let negated = body_text
-                .get(..index)
-                .is_some_and(|before| before.trim_end().ends_with(".not"));
+            let before = body_text.get(..index).unwrap_or_default().trim_end();
+            if before.ends_with(".not") {
+                return false;
+            }
             let Some(arguments) = balanced_arguments(body_text, index + matcher.len()) else {
                 return false;
             };
-            !negated
+            expect_subject(before)
+                .is_some_and(|subject| subject_is_callee_mock(body_text, &subject, callee))
                 && literal_arguments(arguments)
                 && payload_spells_changed_property(old_line, new_line, arguments)
         })
@@ -165,27 +179,188 @@ fn literal_expression(expression: &Expression<'_>) -> bool {
 
 /// Whether a `toHaveBeenCalledWith` payload (its literal arguments as
 /// written) spells the changed property with its new value and not its old
-/// one, so the assertion fails on the old version (#17554 review). Text is
-/// compared with whitespace removed and quotes unified; a line that is not a
-/// single `key: value` property never matches.
+/// one, so the assertion fails on the old version (#17554 review). The
+/// payload is parsed: some object property must have exactly the changed key
+/// and exactly the new value, and none may have the key with the old value,
+/// so a sibling key that ends with the same text (`valid: 2` for `id: 2`)
+/// does not count. Values are compared with whitespace removed and quotes
+/// unified; a line that is not a single `key: value` property never matches.
 pub(crate) fn payload_spells_changed_property(
     old_line: &str,
     new_line: &str,
     payload: &str,
 ) -> bool {
-    let (Some(old), Some(new)) = (property_text(old_line), property_text(new_line)) else {
+    let (Some((old_key, old_value)), Some((new_key, new_value))) =
+        (property_text(old_line), property_text(new_line))
+    else {
         return false;
     };
-    if old == new {
+    if old_key != new_key || old_value == new_value {
         return false;
     }
-    let payload = normalized(payload);
-    payload.contains(&new) && !payload.contains(&old)
+    let Some(pairs) = payload_properties(payload) else {
+        return false;
+    };
+    let has = |value: &str| {
+        pairs
+            .iter()
+            .any(|(key, written)| *key == new_key && written == value)
+    };
+    has(&new_value) && !has(&old_value)
 }
 
-/// `key: value` of a one-property line, without a trailing comma or line
-/// comment, normalized; `None` when the line is not shaped like a property.
-fn property_text(line: &str) -> Option<String> {
+/// Every `key: value` property of the object literals in `payload` (a comma
+/// list of call arguments), at any depth, as (key, normalized value text).
+/// `None` when the payload does not parse as an argument list.
+fn payload_properties(payload: &str) -> Option<Vec<(String, String)>> {
+    let allocator = oxc_allocator::Allocator::default();
+    let wrapped = format!("[{payload}];");
+    let ret = Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if !ret.errors.is_empty() {
+        return None;
+    }
+    let mut collector = PropertyCollector {
+        source: &wrapped,
+        pairs: Vec::new(),
+    };
+    collector.visit_program(&ret.program);
+    Some(collector.pairs)
+}
+
+struct PropertyCollector<'s> {
+    source: &'s str,
+    pairs: Vec<(String, String)>,
+}
+
+impl<'a> Visit<'a> for PropertyCollector<'_> {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.to_string()),
+            PropertyKey::StringLiteral(literal) => Some(literal.value.to_string()),
+            _ => None,
+        };
+        let span = property.value.span();
+        if let (false, Some(key), Some(value)) = (
+            property.computed,
+            key,
+            self.source.get(span.start as usize..span.end as usize),
+        ) {
+            self.pairs.push((key, normalized(value)));
+        }
+        walk::walk_object_property(self, property);
+    }
+}
+
+/// The subject of the `expect(..)` call that `before` (the text in front of a
+/// matcher's `.`) ends with, whitespace removed; `None` when `before` does
+/// not end with a plain `expect(..)`.
+fn expect_subject(before: &str) -> Option<String> {
+    let inner_end = before.len().checked_sub(1)?;
+    if !before.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut open = None;
+    for (index, ch) in before[..inner_end].char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth == 0 => {
+                open = (ch == '(').then_some(index);
+                break;
+            }
+            '(' | '[' | '{' => depth -= 1,
+            _ => {}
+        }
+    }
+    let open = open?;
+    let head = &before[..open];
+    let named_expect = head.ends_with("expect")
+        && !head[..head.len() - "expect".len()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.');
+    named_expect.then(|| normalized(&before[open + 1..inner_end]))
+}
+
+/// Whether an `expect` subject is the mock of the effect-global `callee`
+/// path: the path itself, optionally behind `global.`, `globalThis.` or
+/// `window.`; `jest.mocked(path)` / `vi.mocked(path)`; or a name the test
+/// body binds to it with `vi.stubGlobal("<path>", name)`, `<prefix>.<path> =
+/// name` or `name = jest.spyOn(<object>, "<method>")` / `vi.spyOn(..)`. Any
+/// other subject (another mock, a binding made outside the body) does not
+/// count, so the call-argument reading stays.
+fn subject_is_callee_mock(body_text: &str, subject: &str, callee: &str) -> bool {
+    if callee.is_empty() {
+        return false;
+    }
+    let names_callee = |text: &str| {
+        ["", "global.", "globalThis.", "window."]
+            .iter()
+            .any(|prefix| text.strip_prefix(prefix) == Some(callee))
+    };
+    if names_callee(subject)
+        || ["jest.mocked(", "vi.mocked("].iter().any(|wrapper| {
+            subject
+                .strip_prefix(wrapper)
+                .and_then(|rest| rest.strip_suffix(')'))
+                .is_some_and(names_callee)
+        })
+    {
+        return true;
+    }
+    let plain_name = !subject.is_empty()
+        && subject
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if !plain_name {
+        return false;
+    }
+    let body = normalized(body_text);
+    let quoted = format!("\"{callee}\"");
+    let stubbed = !callee.contains('.')
+        && ["vi.stubGlobal(", "jest.stubGlobal("]
+            .iter()
+            .any(|call| body.contains(&format!("{call}{quoted},{subject})")));
+    let assigned = ["global.", "globalThis.", "window."]
+        .iter()
+        .any(|prefix| body.contains(&format!("{prefix}{callee}={subject};")));
+    let spied = callee.rsplit_once('.').map_or_else(
+        || {
+            ["global", "globalThis", "window"]
+                .iter()
+                .any(|object| spy_binds(&body, subject, object, callee))
+        },
+        |(object, method)| {
+            ["", "global.", "globalThis.", "window."]
+                .iter()
+                .any(|prefix| spy_binds(&body, subject, &format!("{prefix}{object}"), method))
+        },
+    );
+    stubbed || assigned || spied
+}
+
+/// Whether normalized `body` binds `name` to `jest.spyOn(object, "method")`
+/// or `vi.spyOn(..)`, with `const`, `let` or a bare assignment.
+fn spy_binds(body: &str, name: &str, object: &str, method: &str) -> bool {
+    ["jest.spyOn(", "vi.spyOn("].iter().any(|spy| {
+        let call = format!("{spy}{object},\"{method}\")");
+        body.match_indices(&format!("{name}={call}"))
+            .any(|(index, _)| {
+                let head = &body[..index];
+                head.is_empty()
+                    || head.ends_with("const")
+                    || head.ends_with("let")
+                    || head.ends_with(';')
+                    || head.ends_with('{')
+                    || head.ends_with('}')
+            })
+    })
+}
+
+/// The key and normalized value of a one-property `key: value` line, without
+/// a trailing comma or line comment; `None` when the line is not shaped like
+/// a property.
+fn property_text(line: &str) -> Option<(String, String)> {
     let code = strip_line_comment(line).trim().trim_end_matches(',').trim();
     let (key, value) = code.split_once(':')?;
     let key = key.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -193,7 +368,7 @@ fn property_text(line: &str) -> Option<String> {
         && key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-');
-    (simple_key && !value.trim().is_empty()).then(|| normalized(&format!("{key}:{value}")))
+    (simple_key && !value.trim().is_empty()).then(|| (key.to_string(), normalized(value)))
 }
 
 fn strip_line_comment(line: &str) -> &str {
@@ -232,13 +407,14 @@ fn line_start_offset(source: &str, line: usize) -> Option<usize> {
         .map(|(offset, _)| offset + 1)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Frame {
     /// A literal that passes its value outward unchanged.
     Literal,
-    /// An argument position of a call or `new`; `true` when the callee is
-    /// outside the workspace.
-    CallArgument(bool),
+    /// An argument position of a call or `new`; `Some(path)` when the callee
+    /// is an effect global, with its dotted path (empty when the callee is
+    /// not a plain dotted path, which no assertion subject names).
+    CallArgument(Option<String>),
     /// Anything else: a function body, a callee, ...
     Other,
 }
@@ -248,31 +424,32 @@ struct Finder {
     line_start: usize,
     line_end: usize,
     frames: Vec<Frame>,
-    /// `Some(true)` while every property that starts on the line is a call
-    /// argument of an effect global; `Some(false)` once one is not. A line
-    /// whose properties answer differently (`fetch(u, { h }).then(r => ({
-    /// ...r, mode }))`) cannot say which one changed, so it keeps the old
-    /// reading.
-    found: Option<bool>,
+    /// `Some(Some(path))` while every property that starts on the line is a
+    /// call argument of the same effect-global callee; `Some(None)` once one
+    /// is not. A line whose properties answer differently (`fetch(u, { h
+    /// }).then(r => ({ ...r, mode }))`) cannot say which one changed, so it
+    /// keeps the old reading.
+    found: Option<Option<String>>,
 }
 
 impl Finder {
     /// Whether a callee's root name is an unbound global in
     /// [`EFFECT_GLOBALS`]. `this`, `super` and any callee without a plain
     /// root name do not count.
-    fn external_callee(&self, callee: &Expression<'_>) -> bool {
+    fn external_callee(&self, callee: &Expression<'_>) -> Option<String> {
         let mut current = callee;
         loop {
             match current {
                 Expression::Identifier(identifier) => {
                     let name = identifier.name.as_str();
-                    return !self.local_names.contains(name) && EFFECT_GLOBALS.contains(&name);
+                    return (!self.local_names.contains(name) && EFFECT_GLOBALS.contains(&name))
+                        .then(|| callee_path(callee).unwrap_or_default());
                 }
                 Expression::StaticMemberExpression(member) => current = &member.object,
                 Expression::ComputedMemberExpression(member) => current = &member.object,
                 Expression::ParenthesizedExpression(inner) => current = &inner.expression,
                 Expression::AwaitExpression(inner) => current = &inner.argument,
-                _ => return false,
+                _ => return None,
             }
         }
     }
@@ -289,7 +466,7 @@ impl<'a> Visit<'a> for Finder {
         self.with(Frame::Other, |this| this.visit_expression(&call.callee));
         let external = self.external_callee(&call.callee);
         for argument in &call.arguments {
-            self.with(Frame::CallArgument(external), |this| {
+            self.with(Frame::CallArgument(external.clone()), |this| {
                 this.visit_argument(argument);
             });
         }
@@ -299,7 +476,7 @@ impl<'a> Visit<'a> for Finder {
         self.with(Frame::Other, |this| this.visit_expression(&new.callee));
         let external = self.external_callee(&new.callee);
         for argument in &new.arguments {
-            self.with(Frame::CallArgument(external), |this| {
+            self.with(Frame::CallArgument(external.clone()), |this| {
                 this.visit_argument(argument);
             });
         }
@@ -320,13 +497,20 @@ impl<'a> Visit<'a> for Finder {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         let start = property.span.start as usize;
         if start >= self.line_start && start < self.line_end {
-            let answer = self
+            let answer = match self
                 .frames
                 .iter()
                 .rev()
                 .find(|frame| **frame != Frame::Literal)
-                .is_some_and(|frame| *frame == Frame::CallArgument(true));
-            self.found = Some(self.found.unwrap_or(true) && answer);
+            {
+                Some(Frame::CallArgument(Some(path))) => Some(path.clone()),
+                _ => None,
+            };
+            self.found = Some(match self.found.take() {
+                None => answer,
+                Some(previous) if previous == answer => previous,
+                Some(_) => None,
+            });
         }
         // The property's value is still part of the same literal.
         walk::walk_object_property(self, property);
@@ -342,6 +526,21 @@ impl<'a> Visit<'a> for Finder {
         self.with(Frame::Other, |this| {
             walk::walk_arrow_function_expression(this, arrow);
         });
+    }
+}
+
+/// The dotted path of a callee made of identifiers and static members
+/// (`fetch`, `console.log`); `None` for any other shape.
+fn callee_path(callee: &Expression<'_>) -> Option<String> {
+    match callee {
+        Expression::Identifier(identifier) => Some(identifier.name.to_string()),
+        Expression::StaticMemberExpression(member) => Some(format!(
+            "{}.{}",
+            callee_path(&member.object)?,
+            member.property.name
+        )),
+        Expression::ParenthesizedExpression(inner) => callee_path(&inner.expression),
+        _ => None,
     }
 }
 
