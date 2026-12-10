@@ -332,7 +332,9 @@ fn an_inherited_ancestor_config_admits_a_member_root_as_check_does() -> Result<(
     // top-level before writing anything, so first-pr prints no start here
     // and names the top-level instead, in `ripr check`'s words.
     let selected = &packet["selected"];
-    let withheld = selected["repair_start_withheld"].as_str().unwrap_or_default();
+    let withheld = selected["repair_start_withheld"]
+        .as_str()
+        .unwrap_or_default();
     if selected.get("recommended_repair_command").is_some()
         || !withheld.contains("not the exact Git top-level")
         || screen.contains("Recommended: start the repair")
