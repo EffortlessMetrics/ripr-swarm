@@ -2111,6 +2111,39 @@ fn seam_label(entry: &crate::analysis::ClassifiedSeam) -> String {
     )
 }
 
+/// The crate's existing out-of-line `#[cfg(test)] mod name;` file (for example
+/// `src/tests.rs`), when the crate root next to `seam_file`'s `src/` directory
+/// declares exactly one and that file exists. `None` when it cannot be found
+/// cheaply and unambiguously, so the caller falls back to generic wording.
+fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<String> {
+    let src_dir = seam_file
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
+    let crate_root = ["lib.rs", "main.rs"]
+        .iter()
+        .map(|name| src_dir.join(name))
+        .find(|path| root.join(path).is_file())?;
+    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let mut files = crate::analysis::governed_cfg_test_modules(&source)?
+        .into_iter()
+        .filter(|module| {
+            !module.is_inline && module.parent_modules.is_empty() && module.enabled_in_test_build
+        })
+        .filter_map(|module| {
+            [
+                src_dir.join(format!("{}.rs", module.name)),
+                src_dir.join(&module.name).join("mod.rs"),
+            ]
+            .into_iter()
+            .find(|candidate| root.join(candidate).is_file())
+        });
+    let only = files.next()?;
+    files
+        .next()
+        .is_none()
+        .then(|| crate::analysis::stable_path_text(&only))
+}
+
 /// The two-sentence refusal for a seam whose repair has no test file ripr can
 /// edit (#10978): where the change is, why ripr cannot pick a place for the
 /// test, and what to do next, with the stub command pre-filled. `source` is
@@ -2143,7 +2176,32 @@ pub(crate) fn no_test_route_refusal(
         })
         .unwrap_or_default();
     let is_production_rust = file.ends_with(".rs") && !crate::analysis::is_test_surface_path(&file);
+    // #15279: a file in `tests/` links the library from outside, so it cannot
+    // name a private owner. Only a crate-root `pub fn` of a library root can
+    // take the `tests/` advice; every other owner needs a test inside the crate.
+    let in_crate_only = is_production_rust
+        && !source.is_some_and(|text| {
+            crate::analysis::new_test_target::seam_owner_importable_by_integration_tests(
+                root,
+                entry.seam.file(),
+                text,
+                line,
+            )
+        });
     let (why, place) = match inline.as_slice() {
+        [] if in_crate_only && is_production_rust => (
+            format!(
+                "`{file}` has no `#[cfg(test)]` test module and its owner is not public, so a file in `tests/` cannot reach it"
+            ),
+            match crate_out_of_line_test_module_file(root, entry.seam.file()) {
+                Some(module_file) => format!(
+                    "the crate's existing test module in `{module_file}` (or a new `#[cfg(test)]` module inside the crate)"
+                ),
+                None => format!(
+                    "a `#[cfg(test)]` module inside the crate, for example a new `mod tests` in `{file}`"
+                ),
+            },
+        ),
         [] => (
             format!(
                 "it found no test in `tests/` that it can safely add to and `{file}` has no `#[cfg(test)]` test module"
@@ -2167,7 +2225,11 @@ pub(crate) fn no_test_route_refusal(
                     "`{file}` has {} test modules ({listed}) and ripr cannot tell which one to edit",
                     names.len()
                 ),
-                "one of those modules or in a file in `tests/`".to_string(),
+                if in_crate_only {
+                    "one of those modules".to_string()
+                } else {
+                    "one of those modules or in a file in `tests/`".to_string()
+                },
             )
         }
         _ => (
