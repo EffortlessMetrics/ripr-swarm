@@ -7,7 +7,14 @@
 //! `assert_eq!` must not make it an exact pin of the value: two different
 //! results that answer the test alike pass on both versions.
 //!
-//! Lexical and narrow: only a zero-argument `is_*` method called on an
+//! Lexical by intent: the reading does not consult the value fold, so it
+//! also applies where one bit does separate the two versions
+//! (`assert_eq!(pick(10).is_some(), true)` when the change moves `pick(10)`
+//! from `None` to `Some`). That equality then reads exactly as its twin
+//! `assert!(pick(10).is_some())` does, a relational check; spelling a
+//! boolean check through `assert_eq!` neither raises nor lowers it.
+//!
+//! Narrow: only a zero-argument `is_*` method called on an
 //! expression that holds the owner call. An owner that is itself the `is_*`
 //! method (`assert_eq!(v.is_stable(), true)`) is the value under test and is
 //! not touched.

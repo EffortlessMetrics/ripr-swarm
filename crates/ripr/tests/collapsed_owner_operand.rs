@@ -2,7 +2,9 @@
 //! only when that method keeps the old and the new value apart (#17872;
 //! RIPR-SPEC-0197). `size(100)` moves from 1 to 2; `.max(5)`, `* 0` and
 //! `.is_positive()` read the same for both, so those tests pass on both
-//! sides of the change. `.max(1)` and the bare call keep their credit.
+//! sides of the change. `.max(1)` and the bare call keep their credit, and
+//! so does an operand the fold cannot evaluate. An equality over a boolean
+//! `is_*()` test reads as its `assert!` twin does.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -77,7 +79,6 @@ fn an_operand_that_keeps_old_and_new_apart_is_credited() -> Result<(), String> {
     for assertion in [
         "assert_eq!(size(100), 2);",
         "assert_eq!(size(100).max(1), 2);",
-        "assert_eq!(size(100).abs(), 2);",
         "assert_eq!(size(100) * 3, 6);",
     ] {
         assert_eq!(
@@ -106,5 +107,46 @@ fn an_operand_that_collapses_old_and_new_is_not_credited() -> Result<(), String>
             "the operand is the same for both versions: {assertion}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn an_operand_the_fold_cannot_evaluate_keeps_its_credit() -> Result<(), String> {
+    // `abs` is not a method the fold evaluates, so nothing shows the two
+    // versions agree and the exact reading stands.
+    assert_eq!(
+        class_with("assert_eq!(size(100).abs(), 2);")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+const OPTION_LIBRARY: &str =
+    "pub fn pick(n: i32) -> Option<i32> {\n    if n >= 10 { Some(n) } else { None }\n}\n";
+
+const OPTION_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn pick(n: i32) -> Option<i32> {\n-    if n > 10 { Some(n) } else { None }\n+    if n >= 10 { Some(n) } else { None }\n }\n";
+
+fn option_class_with(assertion: &str) -> Result<ExposureClass, String> {
+    let test = format!("use chan::pick;\n\n#[test]\nfn picks() {{\n    {assertion}\n}}\n");
+    class_of(OPTION_LIBRARY, OPTION_DIFF, &test, ProbeFamily::Predicate)
+}
+
+#[test]
+fn an_equality_over_a_boolean_test_reads_as_its_assert_twin() -> Result<(), String> {
+    // `pick(10)` moves from `None` to `Some(10)`, so `is_some()` does tell
+    // the versions apart. The boolean-test reading is lexical: the equality
+    // spelling gets the relational reading its `assert!` twin already has,
+    // not the exact one.
+    let twin = option_class_with("assert!(pick(10).is_some());")?;
+    assert_eq!(twin, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        option_class_with("assert_eq!(pick(10).is_some(), true);")?,
+        twin
+    );
+    // Pinning the value itself is the exact reading.
+    assert_eq!(
+        option_class_with("assert_eq!(pick(10), Some(10));")?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }

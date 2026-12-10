@@ -4577,3 +4577,28 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+### An asserted operand that reads the owner's value through other code (#17872)
+
+For a changed comparison, an equality whose operand holds the owner call
+inside arithmetic or a method (`assert_eq!(size(100).max(5), 5)`) is
+checked two ways.
+
+1. Folded operand. When the owner declares a primitive integer return, the
+   call's arguments are literals and the operand folds, the operand is
+   evaluated at the owner's baseline value and at its changed value. Equal
+   results mean the assertion passes on both versions, so it is not an exact
+   observation of the change. Different results, or anything that does not
+   fold (`size(100).abs()`, a receiver, a test local in the operand), keep
+   the exact reading.
+2. Boolean test, lexical. An equality whose owner-call operand ends in a
+   zero-argument `is_*()` method (`assert_eq!(size(100).is_positive(), true)`,
+   `assert_eq!(pick(10).is_some(), true)`) is read as the relational check
+   `assert!(size(100).is_positive())` already is. This rule does not consult
+   the fold. It therefore also applies when the one bit does separate the two
+   versions, and the equality spelling reads the same as its `assert!` twin
+   in both directions. An owner that is itself the `is_*` method is the value
+   under test and is not touched.
+
+Both rules only withhold the exact reading. The tests are
+`crates/ripr/tests/collapsed_owner_operand.rs`.
