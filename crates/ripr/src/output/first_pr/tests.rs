@@ -2477,6 +2477,14 @@ fn no_repairable_gap_is_advisory_no_action() -> Result<(), String> {
     assert_eq!(packet["status"], "no_action");
     assert_eq!(packet["selected"]["state"], "no_action");
     assert_eq!(packet["selected"]["output_state"], "no_actionable_gap");
+    // #16230: no-action names the changed-line route instead of reading as
+    // "the change is tested".
+    let reason = packet["selected"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("This is not a statement that the change is tested: `ripr check --root ")
+            && reason.contains("can still list changed-line findings that have no repair start"),
+        "{packet}"
+    );
     cleanup(&repo)
 }
 
@@ -2549,7 +2557,111 @@ fn check_output_no_action_keeps_unavailable_and_source_identity_explicit() -> Re
         "foreign input must not be overwritten: {command}"
     );
 
-    for legacy in [json!(null), json!("."), json!(root.to_string_lossy())] {
+    // #17618: a `.` producer root (a check run without `--root`) stays
+    // refused, under its own reason, with a JSON recovery that writes a fresh
+    // check into first-pr's output directory and passes it back. It never
+    // names the supplied input, and it is not the human-full inspection,
+    // which cannot be passed to `--check-output`.
+    let mut dotted = input.clone();
+    dotted["input_root"] = json!(".");
+    let selected = unbound_no_action_limit(&dotted, &root, &options)
+        .ok_or("check output needs admission")?
+        .to_json();
+    assert_eq!(selected["state"], "blocked_artifact", "{selected}");
+    assert_eq!(selected["reason_code"], "check_output_relative_root");
+    let message = selected["message"].as_str().ok_or("missing message")?;
+    assert!(message.contains("records its root as `.`"), "{message}");
+    let command = selected["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?;
+    assert!(
+        command.starts_with("ripr check --root ")
+            && command.contains(" --json > ")
+            && command.contains("/target/ripr/reports/check.json && ripr first-pr --root ")
+            && command.ends_with("/target/ripr/reports/check.json"),
+        "{command}"
+    );
+    assert!(!command.contains("human-full"), "{command}");
+    assert!(!command.contains("foreign.json"), "{command}");
+    // When the supplied input already is that slot, the recovery writes a
+    // sibling so it never overwrites the file it refuses.
+    let in_slot = FirstPrOptions {
+        check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
+        ..options.clone()
+    };
+    let command = unbound_no_action_limit(&dotted, &root, &in_slot)
+        .ok_or("check output needs admission")?
+        .to_json()["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?
+        .to_string();
+    assert!(command.contains("check-rooted.json"), "{command}");
+    assert!(!command.contains("reports/check.json"), "{command}");
+    // The slot is compared as a file, not as a spelling: `..`, a symlink
+    // and a case variant of the supplied input all keep the redirect off it.
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join("target/ripr/other")).map_err(|e| e.to_string())?;
+    fs::write(reports.join("check.json"), b"{}").map_err(|e| e.to_string())?;
+    let mut spellings = vec![
+        "target/ripr/other/../reports/check.json".to_string(),
+        "target/ripr/reports/CHECK.json".to_string(),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
+            .map_err(|e| e.to_string())?;
+        spellings.push("alias.json".to_string());
+    }
+    for spelling in spellings {
+        let respelled = FirstPrOptions {
+            check_output: Some(spelling.clone()),
+            ..options.clone()
+        };
+        let command = unbound_no_action_limit(&dotted, &root, &respelled)
+            .ok_or("check output needs admission")?
+            .to_json()["next_command"]
+            .as_str()
+            .ok_or("missing recovery")?
+            .to_string();
+        assert!(
+            command.contains("check-rooted.json"),
+            "{spelling}: {command}"
+        );
+        assert!(
+            !command.contains("reports/check.json"),
+            "{spelling}: {command}"
+        );
+    }
+    // Control: a different file in the same directory keeps the default slot.
+    fs::write(reports.join("mine.json"), b"{}").map_err(|e| e.to_string())?;
+    let elsewhere = FirstPrOptions {
+        check_output: Some("target/ripr/reports/mine.json".to_string()),
+        first_action: "custom/first-action.json".to_string(),
+        receipts_dir: "custom/receipts".to_string(),
+        ..options.clone()
+    };
+    let command = unbound_no_action_limit(&dotted, &root, &elsewhere)
+        .ok_or("check output needs admission")?
+        .to_json()["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?
+        .to_string();
+    assert!(
+        command.ends_with("/target/ripr/reports/check.json"),
+        "{command}"
+    );
+    // The rerun replays the caller's own report locations.
+    assert!(
+        command.contains(" --first-action ")
+            && command.contains("custom/first-action.json")
+            && command.contains(" --receipts-dir ")
+            && command.contains("custom/receipts"),
+        "{command}"
+    );
+    assert!(!command.contains("--review-comments"), "{command}");
+
+    for legacy in [json!(null), json!(root.to_string_lossy())] {
         let mut same = input.clone();
         same["input_root"] = legacy;
         let selected = unbound_no_action_limit(&same, &root, &options)
@@ -2796,9 +2908,10 @@ fn fail_closed_typescript_packet_names_limitation_instead_of_blocked() -> Result
     )?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(packet["status"], "blocked", "{packet}");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     let reason = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -2856,9 +2969,10 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
     )?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(packet["status"], "blocked", "{packet}");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     let reason = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -2925,6 +3039,7 @@ fn review_card(seam: &str, repair_command: Option<&str>) -> Value {
         "oracle_strength": "strong",
         "owner": format!("pricing::{seam}"),
         "dedupe_key": format!("ripr:{seam}:src/pricing.rs:88"),
+        "placement": {"path": "src/pricing.rs", "line": 88, "mode": "exact_seam_line"},
         "missing_discriminator": format!("{seam} == threshold"),
         "reason": format!("Static evidence names missing discriminator `{seam} == threshold`."),
         "receipt_command": format!("ripr agent receipt --root . --seam-id {seam} --json"),
@@ -3164,6 +3279,12 @@ fn review_card_outside_the_diff_is_not_the_pr_top_gap() -> Result<(), String> {
         "{reason}"
     );
 
+    for mode in ["owner_function_changed_line", "same_file_changed_line"] {
+        let mut anchored = summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED);
+        anchored["placement"]["mode"] = json!(mode);
+        anchored["placement"]["line"] = json!(90);
+        assert_eq!(packet_for(anchored)?["status"], "no_action");
+    }
     let capped = packet_for(summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED))?;
     assert_eq!(capped["status"], "actionable", "{capped}");
     assert_eq!(capped["selected"]["repair_command"], CARD_REPAIR_COMMAND);
@@ -3395,8 +3516,9 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
     settled["gap_state"] = json!("already_observed");
     let mut unplaced = limited_card();
     unplaced["placement"] = Value::Null;
-    // Placement kept, so only the navigation-only guard can hold this.
+    // The native navigation-only producer explicitly omits the placement.
     let mut navigation_only = limited_card();
+    navigation_only["placement"] = Value::Null;
     navigation_only["summary_reason"] = json!(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE);
     for (name, card, options) in [
         (
@@ -3425,12 +3547,76 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
         ),
     ] {
         let control = no_action_for(name, card, &options)?;
+        if name == "first-pr-limited-navigation" {
+            assert_eq!(control["status"], "no_action");
+        } else if name == "first-pr-limited-unplaced" {
+            assert_eq!(control["status"], "blocked");
+        }
         assert_ne!(
             control["selected"]["reason_code"], "changed_gaps_without_repair_start",
             "{name}: {control}"
         );
     }
     Ok(())
+}
+
+#[test]
+fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result<(), String> {
+    let repo = temp_repo("first-pr-withheld-line")?;
+    write_no_top_gap_ledger(&repo)?;
+    let mut report = review_comments_report(vec![]);
+    report["suppressed"] = json!([{"reason":"static_limitation","on_changed_line":true,
+        "file":"src/pricing.rs", "line":88, "message":"no_static_path for discount"}]);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(
+        packet["selected"]["reason_code"],
+        "changed_gaps_without_repair_start"
+    );
+    assert!(
+        packet["selected"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("no_static_path for discount"))
+    );
+    assert!(
+        packet["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    report["suppressed"][0]
+        .as_object_mut()
+        .ok_or("expected suppression")?
+        .remove("on_changed_line");
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let legacy = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(legacy["selected"]["state"], "blocked_artifact");
+    assert!(
+        legacy["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|cmd| cmd.contains("review-comments"))
+    );
+    report["suppressed"][0]["on_changed_line"] = json!(false);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+    let context = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(context["status"], "no_action");
+    for partial in [
+        json!({"summary": {"summary_only": 2}}),
+        json!({"analysis_outcome": {"analysis_complete": false}}),
+        json!({"analysis_scope": {"cap_omitted_seams": 1}}),
+    ] {
+        let mut report = review_comments_report(vec![]);
+        report.as_object_mut().ok_or("expected report")?.extend(
+            partial
+                .as_object()
+                .ok_or("expected partial fields")?
+                .clone(),
+        );
+        write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+        let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+        assert_eq!(packet["status"], "blocked");
+        assert!(packet["selected"]["next_command"].is_string());
+    }
+    cleanup(&repo)
 }
 
 /// #7374: when the review cards were rendered from an empty `base..head`
@@ -4113,10 +4299,18 @@ fn stale_supplied_check_output_routes_to_a_check_rerun() -> Result<(), String> {
     run_git_setup(&repo, &["add", "app/pricing.py"])?;
     run_git_setup(&repo, &["commit", "-m", "change pricing"])?;
     let check_output = repo.join(DEFAULT_CHECK_OUTPUT);
-    write_json(&check_output, check_output_with_python_repair_card(&repo))?;
+    write_json(
+        &check_output,
+        current_check_output_with_python_repair_card(&repo)?,
+    )?;
     let written = fs::metadata(&check_output)
         .and_then(|metadata| metadata.modified())
         .map_err(|err| format!("check output mtime: {err}"))?;
+    fs::write(
+        &source,
+        "def calculate_discount(amount, threshold):\n    return amount > threshold\n",
+    )
+    .map_err(|err| format!("edit app/pricing.py: {err}"))?;
     fs::File::options()
         .write(true)
         .open(&source)
@@ -4149,28 +4343,23 @@ fn stale_supplied_check_output_routes_to_a_check_rerun() -> Result<(), String> {
 #[test]
 fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> {
     let repo = temp_python_repo("first-pr-python-static-recheck")?;
-    fs::create_dir_all(repo.join("app")).map_err(|err| format!("mkdir app: {err}"))?;
-    fs::write(
-        repo.join("app/pricing.py"),
-        "def calculate_discount(amount, threshold):\n    return amount >= threshold\n",
-    )
-    .map_err(|err| format!("write app/pricing.py: {err}"))?;
-    run_git_setup(&repo, &["add", "app/pricing.py"])?;
-    run_git_setup(&repo, &["commit", "-m", "change pricing"])?;
+    let check = boundary_check_output(&repo)?;
     let options = FirstPrOptions::default();
-
-    let mut ledger = ledger_with_python_repairable_gap();
-    ledger["records"][0]["receipt_command"] = json!(
-        "ripr receipt write --gap g --verify-command 'pytest tests/test_pricing.py' --status not_run --out target/ripr/receipts/g.json"
-    );
-    ledger["inputs"] = json!({
-        "source_kind": "check_output",
-        "records": DEFAULT_CHECK_OUTPUT,
-    });
-    ledger["input_root"] = json!(repo);
+    let check_path = repo.join(DEFAULT_CHECK_OUTPUT);
+    write_json(&check_path, check.clone())?;
+    materialize_check_output_gap_ledger(
+        &repo,
+        &FirstPrOptions {
+            root: repo.to_str().ok_or("non-UTF8 fixture root")?.to_string(),
+            check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
+            ..FirstPrOptions::default()
+        },
+        None,
+    )?;
+    let ledger = read_packet(&repo.join(DEFAULT_GAP_LEDGER))?;
+    fs::remove_file(&check_path).map_err(|err| format!("remove check: {err}"))?;
 
     // No check report on disk: nothing to compare against.
-    write_json(&repo.join(DEFAULT_GAP_LEDGER), ledger.clone())?;
     write_first_pr(&repo, &options)?;
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
     assert_eq!(packet["selected"]["state"], "top_gap");
@@ -4180,14 +4369,11 @@ fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> 
     );
 
     // A `ripr outcome` receipt compares snapshots itself: no re-check.
-    write_json(
-        &repo.join(DEFAULT_CHECK_OUTPUT),
-        check_output_with_python_repair_card(&repo),
-    )?;
-    write_json(
-        &repo.join(DEFAULT_GAP_LEDGER),
-        ledger_with_python_repairable_gap(),
-    )?;
+    write_json(&check_path, check.clone())?;
+    let mut outcome_ledger = ledger.clone();
+    outcome_ledger["records"][0]["receipt_command"] =
+        json!("ripr outcome --before .ripr/before.json --after .ripr/after.json --format json");
+    write_json(&repo.join(DEFAULT_GAP_LEDGER), outcome_ledger)?;
     write_first_pr(&repo, &options)?;
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
     assert_eq!(packet["selected"]["state"], "top_gap");
@@ -4251,6 +4437,15 @@ fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> 
     );
     check_first_pr(&repo, &options)?;
 
+    let mut unstamped = ledger.clone();
+    unstamped["check_output_provenance"]["source_subject"] = Value::Null;
+    write_json(&repo.join(DEFAULT_GAP_LEDGER), unstamped)?;
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_eq!(packet["selected"]["state"], "blocked_artifact");
+    assert!(packet["commands"]["verify"].is_null());
+    check_blocked_packet_is_current(&repo, &options)?;
+
     // Provenance: the before report is the one the ledger was built from,
     // never the default path merely because it exists.
     let recheck_for = |ledger: &Value, options: &FirstPrOptions| -> Result<Value, String> {
@@ -4261,14 +4456,12 @@ fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> 
         Ok(packet["selected"]["static_recheck_command"].clone())
     };
     let mut unnamed = ledger.clone();
-    unnamed
-        .as_object_mut()
-        .ok_or("ledger fixture must be an object")?
-        .remove("inputs");
+    let fields = unnamed.as_object_mut().ok_or("ledger object")?;
+    fields.remove("check_output_provenance");
+    fields.remove("inputs");
     assert_eq!(recheck_for(&unnamed, &options)?, Value::Null);
-    let mut records_source = ledger.clone();
-    records_source["inputs"]["source_kind"] = json!("records");
-    assert_eq!(recheck_for(&records_source, &options)?, Value::Null);
+    unnamed["inputs"] = json!({"source_kind": "records", "records": DEFAULT_CHECK_OUTPUT});
+    assert_eq!(recheck_for(&unnamed, &options)?, Value::Null);
     let mut saved = ledger.clone();
     saved["inputs"]["records"] = json!("saved/check.json");
     assert_eq!(
@@ -4276,10 +4469,7 @@ fn python_top_gap_names_the_static_recheck_after_verify() -> Result<(), String> 
         Value::Null,
         "an absent named report must not fall back to the default check.json"
     );
-    write_json(
-        &repo.join("saved/check.json"),
-        check_output_with_python_repair_card(&repo),
-    )?;
+    write_json(&repo.join("saved/check.json"), check)?;
     let saved_before = options.anchored_arg("saved/check.json");
     let saved_after = options.anchored_arg("saved/check.after.json");
     assert_eq!(
@@ -4305,7 +4495,7 @@ fn python_check_output_materializes_gap_ledger_for_start_here() -> Result<(), St
     run_git_setup(&repo, &["commit", "-m", "change pricing"])?;
     write_json(
         &repo.join(DEFAULT_CHECK_OUTPUT),
-        check_output_with_python_repair_card(&repo),
+        current_check_output_with_python_repair_card(&repo)?,
     )?;
 
     let options = FirstPrOptions {
@@ -4447,9 +4637,10 @@ fn python_wrong_owner_check_output_is_not_selected_for_start_here() -> Result<()
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
     assert_eq!(packet["status"], "blocked");
     assert_eq!(packet["selected"]["state"], "blocked_artifact");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     assert!(packet["selected"]["gap_id"].is_null());
     assert!(packet["selected"]["receipt_command"].is_null());
@@ -4476,12 +4667,10 @@ fn python_wrong_owner_check_output_is_not_selected_for_start_here() -> Result<()
 #[test]
 fn python_no_strong_oracle_check_output_is_selected_for_start_here() -> Result<(), String> {
     let repo = temp_python_repo("first-pr-python-no-strong-oracle")?;
-    let mut check: Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/python_boundary_gap/expected/check.json"
-    ))
-    .map_err(|error| format!("parse boundary Python fixture: {error}"))?;
-    check["root"] = json!(repo);
-    write_json(&repo.join(DEFAULT_CHECK_OUTPUT), check)?;
+    write_json(
+        &repo.join(DEFAULT_CHECK_OUTPUT),
+        boundary_check_output(&repo)?,
+    )?;
     let options = FirstPrOptions {
         check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
         ..FirstPrOptions::default()
@@ -4931,7 +5120,6 @@ fn ledger_with_repairable_gap() -> Value {
     })
 }
 
-#[cfg(feature = "lang-typescript")]
 fn ledger_with_typescript_repairable_gap() -> Value {
     json!({
         "schema_version": "0.1",
@@ -5322,9 +5510,79 @@ fn ledger_with_python_repairable_gap() -> Value {
     })
 }
 
+/// Keep the boundary report's producer-stamped files together and bind the
+/// saved revisions to this fixture's checkout.
+fn boundary_check_output(repo: &Path) -> Result<Value, String> {
+    let input = fixture_repo_root()?.join("fixtures/python_boundary_gap/input");
+    for path in ["src/discount.py", "tests/test_discount.py"] {
+        let dest = repo.join(path);
+        fs::create_dir_all(dest.parent().ok_or("fixture parent")?)
+            .map_err(|err| err.to_string())?;
+        fs::copy(input.join(path), dest).map_err(|err| format!("copy {path}: {err}"))?;
+    }
+    run_git_setup(repo, &["add", "src/discount.py", "tests/test_discount.py"])?;
+    run_git_setup(repo, &["commit", "-m", "change discount"])?;
+    let mut check: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/python_boundary_gap/expected/check.json"
+    ))
+    .map_err(|error| format!("parse boundary Python fixture: {error}"))?;
+    check["root"] = json!(repo);
+    let revisions = check_output_revisions(repo);
+    for key in ["base", "base_commit", "head"] {
+        check[key] = revisions[key].clone();
+    }
+    Ok(check)
+}
+
+/// Commit id for `rev` in the fixture repo, read with the plain repository
+/// git runner so the fixture does not borrow the production resolver it is
+/// checked against.
+fn fixture_commit(root: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    crate::git::run_git(root, &["rev-parse", "--verify", "--quiet", &spec])
+        .ok()
+        .filter(|commit| !commit.is_empty())
+}
+
+/// The base/head identity a live `ripr check --json` run records
+/// (`output::json::report::analyzed_revisions_json`). A saved Python repair is
+/// only current when this provenance matches the requested range.
+fn check_output_revisions(root: &Path) -> Value {
+    json!({
+        "base": "origin/main",
+        "base_commit": fixture_commit(root, "origin/main"),
+        "head": {"source": "commit", "commit": fixture_commit(root, "HEAD")},
+    })
+}
+
+/// A check report `first-pr --check` can confirm: live base/head identity
+/// plus a source stamp over the changed file and its named test, as a live
+/// `ripr check --json` run records them.
+fn current_check_output_with_python_repair_card(root: &Path) -> Result<Value, String> {
+    fs::create_dir_all(root.join("tests")).map_err(|err| format!("mkdir tests: {err}"))?;
+    fs::write(
+        root.join("tests/test_pricing.py"),
+        "from app.pricing import calculate_discount\n\n\ndef test_calculate_discount():\n    assert calculate_discount(10, 5)\n",
+    )
+    .map_err(|err| format!("write tests/test_pricing.py: {err}"))?;
+    let paths = ["app/pricing.py", "tests/test_pricing.py"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let stamp = crate::output::gap_source_subject::stamp_source_subject(root, &paths)?;
+    let mut check = check_output_with_python_repair_card(root);
+    check["source_subject"] =
+        serde_json::to_value(stamp).map_err(|err| format!("source stamp: {err}"))?;
+    Ok(check)
+}
+
 fn check_output_with_python_repair_card(root: &Path) -> Value {
+    let revisions = check_output_revisions(root);
     json!({
         "root": root,
+        "base": revisions["base"],
+        "base_commit": revisions["base_commit"],
+        "head": revisions["head"],
         "schema_version": "0.1",
         "tool": "ripr",
         "findings": [

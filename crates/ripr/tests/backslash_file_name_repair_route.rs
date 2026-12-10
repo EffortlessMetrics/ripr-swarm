@@ -233,3 +233,63 @@ fn cage_observes_an_edit_to_an_unrelated_backslash_named_file() -> Result<(), St
     }
     Ok(())
 }
+
+/// #16087: `ripr agent stub --at` takes the locator `ripr check` prints, in
+/// stable path text. With a sibling file literally named `src/a%5Cb.rs`, the
+/// locator must still scope to `src/a\b.rs`, the file the finding is in.
+#[test]
+fn stub_at_the_stable_locator_scopes_to_the_backslash_named_file() -> Result<(), String> {
+    let repo = Repo::create(BACKSLASH_LIB)?;
+    // Premise: check reports the finding at the stable locator.
+    let check = repo.check()?;
+    if !check.contains(&format!("File: ./{BACKSLASH_LIB_TEXT}:2")) {
+        return Err(format!(
+            "premise: finding at {BACKSLASH_LIB_TEXT}:2\n{check}"
+        ));
+    }
+    // The decoy holds the same source, so a scope that lands on it reads the
+    // same function but cannot match the finding's file.
+    repo.write(
+        BACKSLASH_LIB_TEXT,
+        &LIB_OLD.replace("total > 100", "total >= 100"),
+    )?;
+    let at = format!("{BACKSLASH_LIB_TEXT}:2");
+    let output = repo.ripr(&[
+        "agent",
+        "stub",
+        "--root",
+        ".",
+        "--at",
+        &at,
+        "--kind",
+        "predicate",
+    ])?;
+    let screen = text(&output);
+    // The library file's stub goes to the crate's integration test file; a
+    // stub for the decoy (outside the crate) would be an inline module in it.
+    let library_placement = format!("for {TEST_PATH} ");
+    if !output.status.success() || !screen.contains(&library_placement) {
+        return Err(format!(
+            "the stub must resolve the finding in `{BACKSLASH_LIB}`:\n{screen}"
+        ));
+    }
+    // Control: the decoy's own stable locator (`%25` for its `%`) scopes to
+    // the decoy, so the two locators do not resolve to the same file.
+    let decoy = repo.ripr(&[
+        "agent",
+        "stub",
+        "--root",
+        ".",
+        "--at",
+        "src/a%255Cb.rs:2",
+        "--kind",
+        "predicate",
+    ])?;
+    let decoy = text(&decoy);
+    if decoy.contains(&library_placement) {
+        return Err(format!(
+            "the decoy locator must not resolve to the library file:\n{decoy}"
+        ));
+    }
+    Ok(())
+}

@@ -3,7 +3,6 @@ use super::{DocExample, doc_examples};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TempDir(PathBuf);
 
@@ -13,10 +12,24 @@ impl Drop for TempDir {
     }
 }
 
+/// Creates an exclusively owned fixture directory (#17292).
+///
+/// Several tests reach this helper with the same `name`, and nextest runs
+/// them as concurrent processes. A wall-clock stamp is not unique across
+/// processes (hosted runner clocks can tick coarser than a nanosecond), and
+/// `create_dir_all` would silently share a colliding directory, letting one
+/// test overwrite another's `Cargo.toml` or remove it on drop. `tempfile`
+/// picks a random suffix and creates the directory exclusively, retrying on
+/// collision.
 fn temp_dir(name: &str) -> Result<TempDir, Box<dyn Error>> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
-    fs::create_dir_all(&root)?;
+    // `.cargo/config.toml` points the temp parent at the checkout's `target/`,
+    // which may not exist yet.
+    let parent = std::env::temp_dir();
+    fs::create_dir_all(&parent)?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-{name}-"))
+        .tempdir_in(&parent)?
+        .keep();
     Ok(TempDir(root))
 }
 

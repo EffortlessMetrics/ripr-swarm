@@ -376,9 +376,6 @@ impl Drop for RemoveOnDrop {
 }
 
 fn unique_test_dir(name: &str) -> PathBuf {
-    let nanos = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos(),
-        Err(_) => 0,
-    };
-    std::env::temp_dir().join(format!("ripr-live-currentness-{name}-{nanos}"))
+    let suffix = crate::testing::unique_temp_suffix();
+    std::env::temp_dir().join(format!("ripr-live-currentness-{name}-{suffix}"))
 }

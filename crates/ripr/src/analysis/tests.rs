@@ -1,6 +1,5 @@
 use super::*;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn stable_path_text_escapes_reserved_percent_on_every_platform() {
@@ -411,10 +410,7 @@ fn scope_anchor_escape_reason_treats_windows_syntax_as_unix_filenames() {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     fs::create_dir_all(&dir).unwrap();
     dir

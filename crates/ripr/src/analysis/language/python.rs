@@ -396,9 +396,10 @@ mod value_helpers;
 use discriminators::{
     first_python_keyword_argument, is_literal_python_model_field_value,
     is_python_constructor_callee, is_simple_python_model_field_value,
-    python_keyword_argument_parts, python_output_or_call_discriminator,
-    python_return_constructor_field_parts, python_return_dict_field_parts,
-    python_route_response_field_discriminator, split_python_constructor_call, top_level_equals,
+    python_boundary_discriminator, python_keyword_argument_parts,
+    python_output_or_call_discriminator, python_return_constructor_field_parts,
+    python_return_dict_field_parts, python_route_response_field_discriminator,
+    split_python_constructor_call, top_level_equals,
 };
 use discriminators::{
     first_python_string_literal, is_python_control_predicate_line, parse_attribute_assignment,
@@ -504,17 +505,17 @@ pub(in crate::analysis::language::python) fn publish_production_finding(
 
 /// Record which related rows live in a test file the diff changed (#14027) so
 /// the one shared headline pick can prefer them. Nothing is stamped when the
-/// headline anchor (the first row of the best observation tier, #14483)
-/// already is one (the default pick already names it) or no row is.
+/// ranked anchor already is in a changed file or no eligible anchor exists.
 /// Display evidence only: row order, class and oracle strength are untouched.
 fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BTreeSet<PathBuf>) {
-    // The headline anchors on the first row of the best observation tier
-    // (#14483), not on row 0, so the skip asks whether that anchor is already
-    // in a changed file. Reading row 0 here let a changed, non-observing row 0
+    // The headline anchors on the ranked headline row (#14483 observation
+    // tier first), not on row 0, so the skip asks whether that anchor is
+    // already in a changed file. Reading row 0 here let a changed, non-observing row 0
     // suppress the marks a later changed row needed to displace an untouched
     // anchor (#14083 B5a).
     if changed_files.is_empty()
-        || crate::domain::first_observing_related_test(&finding.related_tests)
+        || finding
+            .headline_related_test()
             .is_none_or(|anchor| changed_files.contains(&anchor.file))
     {
         return;
@@ -1166,7 +1167,7 @@ fn python_unlinked_owner_next_step(
         ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => "a focused assertion",
     };
     Some(format!(
-        "Python preview: no statically linked test calls `{}(`; add a test that calls the changed owner with {action}, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+        "Python preview: no statically linked test calls `{}(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with {action}, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
         owner.name
     ))
 }
@@ -2757,6 +2758,8 @@ mod trailing_comment_tests;
 #[cfg(test)]
 mod value_helper_tests;
 
+#[cfg(test)]
+mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
 #[cfg(test)]

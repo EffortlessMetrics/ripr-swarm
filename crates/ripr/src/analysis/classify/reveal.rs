@@ -2640,6 +2640,8 @@ fn analyze_related_assertions(
     .into_iter()
     .filter(|name| !extract_identifier_tokens(name).is_empty())
     .collect();
+    // #17154: changed fields whose initializer is a record literal.
+    let nested_fields = super::nested_record_read::nested_record_fields(probe);
     let override_owner = probe
         .owner
         .as_ref()
@@ -3301,6 +3303,75 @@ fn analyze_related_assertions(
                     owner_bound,
                 )
                 .1;
+            }
+            // #17154: a changed field whose initializer is a record literal
+            // (`inner: Inner { x: dx, lift: 1 }`) is not observed by a read
+            // that goes on past it to a sub-field the diff left alone
+            // (`p.inner.x`). Drop the tokens that name only that unchanged
+            // part, keeping the narrowings above, and ask again. Such an
+            // assertion's message text never confirms: a remaining token
+            // must name something in its compared operands.
+            let past_tokens: Vec<&String> = if has_token_match {
+                nested_fields
+                    .iter()
+                    .filter(|nested| {
+                        super::nested_record_read::reads_only_past(&assertion.text, nested)
+                    })
+                    .flat_map(|nested| &nested.past_tokens)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !past_tokens.is_empty() {
+                let narrowed_tokens: Vec<String> = probe_tokens
+                    .iter()
+                    .filter(|token| {
+                        !past_tokens.contains(token)
+                            && !foreign_field_reads.contains(token)
+                            && !overridden.contains(token)
+                    })
+                    .cloned()
+                    .collect();
+                let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
+                    .map(|text| mask_comments_and_strings(&text))
+                    .unwrap_or_default();
+                let narrowed = RevealMatchContext {
+                    probe_tokens: &narrowed_tokens,
+                    ..assertion_context
+                };
+                has_token_match = narrowed_tokens
+                    .iter()
+                    .any(|token| contains_as_whole_word(&operands, token))
+                    && assertion_matches_probe_detail_with_literals(
+                        &narrowed,
+                        assertion,
+                        assertion_count,
+                        import_defeats_owner,
+                        cross_package_defeats_owner,
+                        owner_pinned,
+                        owner_bound,
+                    )
+                    .1;
+            }
+            // #17327: in a test that calls the owner itself, a shared name
+            // confirms a value probe only in an assertion that names a call
+            // of the owner or a local that may hold its value there
+            // (`let _ = v.is_stable(); assert_eq!(v.major, 1)` does not).
+            if has_token_match
+                && super::discarded_owner_value::token_match_misses_owner_value(
+                    &probe.family,
+                    *reason,
+                    test,
+                    &assertion.text,
+                    match_context.owner_callee.map(|name| {
+                        super::discarded_owner_value::OwnerName {
+                            name,
+                            impl_type: override_owner.as_ref().and_then(|owner| owner.impl_type()),
+                        }
+                    }),
+                )
+            {
+                has_token_match = false;
             }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
@@ -6316,9 +6387,32 @@ fn finalize_related_tests_with_direct_rows(
     };
     // The near key clones a row identity, so it is computed once per row;
     // `sort_by_cached_key` is stable like `sort_by_key`.
+    // #8387: when no related test has an established relation (every row is
+    // linked only by file, module or name), a test the diff adds or changes
+    // leads the whole list instead of only its own tier. Its own link is no
+    // weaker evidence than a same-file or doctest neighbour, and the author
+    // wrote it for this change. Ranking only: confidences, rows and credit
+    // are unchanged, and a list with any reach-bearing row keeps today's order.
+    let link_only = |test: &RelatedTest| {
+        test.relation_reason
+            .is_some_and(|reason| is_proximity_only(reason) || is_name_only_relation(reason))
+    };
+    let all_link_only = related.iter().all(link_only);
+    let top_link_rank = if all_link_only {
+        related.iter().map(related_test_rank).max().unwrap_or(0)
+    } else {
+        0
+    };
+    let effective_rank = |test: &RelatedTest| {
+        if all_link_only && touched(test) {
+            top_link_rank
+        } else {
+            related_test_rank(test)
+        }
+    };
     related.sort_by_cached_key(|test| {
         (
-            std::cmp::Reverse(related_test_rank(test)),
+            std::cmp::Reverse(effective_rank(test)),
             !touched(test),
             !near(test),
         )
@@ -6490,7 +6584,7 @@ pub(in crate::analysis) fn oracle_crediting_relations(
 
 /// A relation made only by the test's name or path (a changed token, the
 /// owner's name), with no captured call, helper chain or assertion affinity.
-fn is_name_only_relation(reason: RelationReason) -> bool {
+pub(super) fn is_name_only_relation(reason: RelationReason) -> bool {
     matches!(
         reason,
         RelationReason::WeakTokenSubstring | RelationReason::OwnerNamedTest
@@ -6510,6 +6604,11 @@ pub(in crate::analysis) const NO_OBSERVING_ASSERTION_SUMMARY: &str = "Related te
 /// The discriminate summary when no related test has any oracle.
 pub(in crate::analysis) const NO_ASSERTION_DISCRIMINATE_SUMMARY: &str =
     "No assertion found on related tests";
+
+/// The discriminate summary when retained related-test rows carry assertion
+/// text but none is established as observing the change (#16609).
+pub(in crate::analysis) const ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY: &str =
+    "Related tests contain assertions, but none is established as observing the changed behavior";
 
 fn build_observe_evidence(matched_any: bool, refused_context: bool) -> StageEvidence {
     if matched_any {

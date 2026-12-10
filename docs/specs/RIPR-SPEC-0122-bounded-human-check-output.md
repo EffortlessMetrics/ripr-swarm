@@ -237,6 +237,12 @@ workspace-relative path. Outside-root paths, parent-traversal remainders and
 unrooted relative paths retain the shared renderer's fallback spelling and
 encoding. This presentation rule also applies when no finding is selected;
 it does not re-coordinate base-side findings or change their currentness.
+A hidden finding that carries `base_line` (a finding on a removed line,
+RIPR-SPEC-0151) names that old-file line as `./path (old line N)`, the same
+wording as the `Removed code` rows, instead of `./path:N` with the head
+anchor, and it is never folded into a grouped multi-line row; rows for
+different old lines therefore stay separate (#17421). A finding without
+`base_line` keeps `./path:N`.
 
 When `ripr check` runs from a directory strictly below an absolute analysis
 root, the human location rows (the `File:` digest row, the arm-head note,
@@ -313,6 +319,17 @@ decisive stages behind a remainder count (#4324):
 
 ```text
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+```
+
+The digest keeps that one `Terms:` pointer beside the compact line on every run,
+so the finding, its missing evidence and its next step stay adjacent. On a
+first run the full legend prints once, after the top finding and its routes
+(`Next:` drill-down and any repair or stub start), under an `Evidence terms:`
+heading (#10481):
+
+```text
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -326,8 +343,8 @@ decisive stages behind a remainder count (#4324):
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 ```
 
-The ten-line legend immediately follows the compact line, once for the selected
-digest, including an exposed finding when selected. It explains static evidence,
+The legend prints once for the selected digest, including an exposed finding when
+selected. It explains static evidence,
 not execution or test adequacy. `weak` means partial evidence across the stages,
 and `no` means evidence was not found, never that a behavior is impossible.
 The `Summary terms` lines define the words the `Summary:` count line prints
@@ -335,14 +352,16 @@ The `Summary terms` lines define the words the `Summary:` count line prints
 no test path) in the same static vocabulary (#9244 item 4); its last lines also define
 `found`, `suppressed by your settings`, the `unclear` bucket, `base-side`
 and the Counts line's `candidate line` (#9244 item 4 leftovers, #10691). They claim no runtime mutation outcome.
-The CLI prints the legend on the first standalone human run in a build tree that
+The CLI prints the legend block on the first standalone human run in a build tree that
 selects a digest (a `--output-dir` fanout member always carries it and does not
-count) and records that in `target/ripr/legend-seen`; later runs replace the eleven lines with one
-`Terms: ` pointer to `--legend`, which prints them again. Library
+count) and records that in `target/ripr/legend-seen` only when the block actually
+rendered; later runs omit the block and keep only the `Terms:` pointer to
+`--legend`, which prints it again. Library
 callers and an unwritable output tree always get the full legend (#10481).
-No legend renders when there is no selected digest (empty, all-suppressed,
-base-side-only, or unresolved-currentness-only findings). The legend adds a fixed
-eleven lines; it does not expand the per-stage detail window. Full human and
+No legend block renders when there is no selected digest (empty, all-suppressed,
+base-side-only, or unresolved-currentness-only findings). The block adds a fixed
+twelve lines (the `Evidence terms:` heading and eleven legend lines) after the
+routes; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
 and 3 are unchanged.

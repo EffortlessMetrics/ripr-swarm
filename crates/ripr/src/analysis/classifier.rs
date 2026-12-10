@@ -13,8 +13,8 @@ use self::owner::resolve_owner_function;
 use super::classify::{
     DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
-    TransitiveReachIndex, ambiguous_helper_entry_called_by_tests, associated_const_binding,
-    confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
+    TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests,
+    associated_const_binding, confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
     find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
     same_file_binding_helpers, same_file_const_readers, shares_module_scope,
 };
@@ -287,6 +287,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             &|name| facts.functions.iter().filter(|f| f.name == name).count(),
             &import_sources,
             &index.package_names,
+            changed_file.map(|changed_file| TupleFlowContext {
+                file_source: &facts.source,
+                changed_file,
+            }),
         );
     }
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
@@ -354,6 +358,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                     &owner.name,
                     owner.start_line,
                     owner.end_line,
+                    || index.member_crates.features_possibly_enabled(&owner.file),
                 )
             })
     });
@@ -432,14 +437,14 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             candidate_index.owner_pin_syntax(),
         )
     });
-    context.bare_name_tail_unpaired = bare_name_tail
-        && context.owner_sole_change.is_none()
+    context.owner_removes_unpaired = context.owner_sole_change.is_none()
         && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
             changed
                 .removed_lines
                 .iter()
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
+    context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,
