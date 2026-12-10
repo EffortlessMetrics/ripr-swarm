@@ -1084,6 +1084,7 @@ fn render_finding_block(
         let (description, next) = [
             crate::domain::PYTHON_CALL_ARGUMENT_LIMIT,
             crate::domain::PYTHON_CASE_ID_LIMIT,
+            crate::domain::PYTHON_PYTEST_COLLECTION_LIMIT,
         ]
         .into_iter()
         .find(|(cause, _)| finding.missing.iter().any(|line| line.starts_with(cause)))
