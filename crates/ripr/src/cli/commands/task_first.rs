@@ -492,9 +492,9 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
         None => {
             // #15616: with no readable change the selector classifies the
             // whole repository (minutes on a large workspace), so its
-            // inventory reports the shared progress stages on stderr. The run
-            // ends here: the decision below is a result, not a failure, so a
-            // menu or refusal still reads as a completed analysis.
+            // inventory reports the shared progress stages on stderr. The
+            // progress run covers the inventory only and ends here, so a
+            // start, menu or refusal below prints after `completed`.
             let progress = repair_start_progress_sink(options.quiet, options.json);
             let resolved = resolve_repair_start_with_progress(
                 &options.root,
