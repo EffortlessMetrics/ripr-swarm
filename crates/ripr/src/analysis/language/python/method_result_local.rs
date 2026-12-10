@@ -614,18 +614,30 @@ fn call_argument_may_change(
     local: &str,
     builtin_shadowed: &dyn Fn(&str) -> bool,
 ) -> Option<bool> {
+    local_may_change(body, local, builtin_shadowed, 0)
+}
+
+/// How many names bound from a read of the local ([`call_argument_may_change`])
+/// are followed before the reader gives up and counts the local as changed.
+const READ_ALIAS_DEPTH: usize = 3;
+
+fn local_may_change(
+    body: &str,
+    local: &str,
+    builtin_shadowed: &dyn Fn(&str) -> bool,
+    depth: usize,
+) -> Option<bool> {
     use rustpython_parser::ast::{Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp};
     use rustpython_parser::text_size::TextRange;
     use rustpython_parser::{Mode, parse};
-    let module = parse(body, Mode::Module, "<python-test-body>")
-        .or_else(|_| {
-            parse(
-                &format!("if True:\n{body}"),
-                Mode::Module,
-                "<python-test-body>",
-            )
-        })
-        .ok()?;
+    let wrapped = format!("if True:\n{body}");
+    let (module, parsed_text) = match parse(body, Mode::Module, "<python-test-body>") {
+        Ok(module) => (module, body),
+        Err(_) => (
+            parse(&wrapped, Mode::Module, "<python-test-body>").ok()?,
+            wrapped.as_str(),
+        ),
+    };
     let Mod::Module(module) = module else {
         return None;
     };
@@ -640,6 +652,9 @@ fn call_argument_may_change(
     let mut uses: Vec<TextRange> = Vec::new();
     let mut bindings = 0usize;
     let mut changes = false;
+    // Names bound to a value read out of the local (`inner = r["a"]`); each
+    // must itself be only read, or the nested value may change (#18742).
+    let mut read_aliases: Vec<String> = Vec::new();
 
     fn truth_test(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool, safe: &mut Vec<TextRange>) {
         match expr {
@@ -655,11 +670,37 @@ fn call_argument_may_change(
             _ => {}
         }
     }
+    // A subscript, attribute or call chain that starts at the local:
+    // `r["a"]`, `r.items`, and `r.get("a")` (through the called method, so
+    // `r.get("a").clear()` changes `r`, #18742).
     fn roots_at_local(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool) -> bool {
         match expr {
             Expr::Subscript(subscript) => roots_at_local(&subscript.value, is_local),
             Expr::Attribute(attribute) => roots_at_local(&attribute.value, is_local),
+            Expr::Call(call) => roots_at_local(&call.func, is_local),
+            Expr::NamedExpr(named) => roots_at_local(&named.value, is_local),
             other => is_local(other),
+        }
+    }
+    // A value read out of the local, not the local itself.
+    fn read_of_local(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool) -> bool {
+        !is_local(expr) && roots_at_local(expr, is_local)
+    }
+    // Record `name = <read of local>`; any other target shape counts as a
+    // change, since this reader does not follow it.
+    fn bind_read(
+        target: &Expr,
+        value: &Expr,
+        is_local: &dyn Fn(&Expr) -> bool,
+        aliases: &mut Vec<String>,
+        changes: &mut bool,
+    ) {
+        if !read_of_local(value, is_local) {
+            return;
+        }
+        match target {
+            Expr::Name(name) => aliases.push(name.id.to_string()),
+            _ => *changes = true,
         }
     }
 
@@ -671,6 +712,30 @@ fn call_argument_may_change(
         Stmt::If(stmt) => truth_test(&stmt.test, &is_local, &mut safe),
         Stmt::While(stmt) => truth_test(&stmt.test, &is_local, &mut safe),
         Stmt::AugAssign(assign) if is_local(&assign.target) => changes = true,
+        Stmt::Assign(assign) => {
+            if let [target] = assign.targets.as_slice() {
+                bind_read(
+                    target,
+                    &assign.value,
+                    &is_local,
+                    &mut read_aliases,
+                    &mut changes,
+                );
+            } else if read_of_local(&assign.value, &is_local) {
+                changes = true;
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let Some(value) = &assign.value {
+                bind_read(
+                    &assign.target,
+                    value,
+                    &is_local,
+                    &mut read_aliases,
+                    &mut changes,
+                );
+            }
+        }
         Stmt::For(stmt) if is_local(&stmt.iter) => safe.push(stmt.iter.range()),
         Stmt::Expr(stmt) if is_local(&stmt.value) => safe.push(stmt.value.range()),
         // #18742: the expression visitor does not walk `case ... if guard`,
@@ -692,6 +757,15 @@ fn call_argument_may_change(
         | Expr::DictComp(_)
         | Expr::GeneratorExp(_) => scopes.push(expr.range()),
         Expr::IfExp(if_exp) => truth_test(&if_exp.test, &is_local, &mut safe),
+        Expr::NamedExpr(named) => {
+            bind_read(
+                &named.target,
+                &named.value,
+                &is_local,
+                &mut read_aliases,
+                &mut changes,
+            );
+        }
         Expr::Compare(compare) => {
             for operand in std::iter::once(compare.left.as_ref()).chain(&compare.comparators) {
                 if is_local(operand) {
@@ -744,13 +818,48 @@ fn call_argument_may_change(
     let inside = |ranges: &[TextRange], range: TextRange| {
         ranges.iter().any(|outer| outer.contains_range(range))
     };
-    Some(
-        changes
-            || bindings > 1
-            || uses
-                .iter()
-                .any(|&range| inside(&scopes, range) || !safe.contains(&range)),
-    )
+    // A load the AST walk never reached (a lambda default, an `except` type
+    // or a `match` pattern) could hide any use, so every identifier token of
+    // the local in the body text must be a visited name (#18730 review).
+    let token_count = local_name_tokens(parsed_text, local)?;
+    if changes
+        || bindings > 1
+        || token_count > uses.len() + bindings
+        || uses
+            .iter()
+            .any(|&range| inside(&scopes, range) || !safe.contains(&range))
+    {
+        return Some(true);
+    }
+    for alias in read_aliases {
+        if alias == local
+            || depth >= READ_ALIAS_DEPTH
+            || local_may_change(body, &alias, builtin_shadowed, depth + 1) != Some(false)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// How many name tokens of `body` spell `local`, not counting attribute
+/// names after a `.`. Strings and comments are separate tokens, so text in
+/// them does not count. `None` when the body does not lex.
+fn local_name_tokens(body: &str, local: &str) -> Option<usize> {
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    let mut count = 0usize;
+    let mut after_dot = false;
+    for token in lex(body, Mode::Module) {
+        let (tok, _) = token.ok()?;
+        if let Tok::Name { name } = &tok
+            && name.as_str() == local
+            && !after_dot
+        {
+            count += 1;
+        }
+        after_dot = matches!(tok, Tok::Dot);
+    }
+    Some(count)
 }
 
 /// A bare read-only builtin or a unittest `self.assertX` method.

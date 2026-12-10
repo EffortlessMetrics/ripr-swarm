@@ -290,6 +290,21 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    return response\n",
         // #18742: the visitor does not walk match guards.
         "    match 0:\n        case _ if normalize_result(response):\n            pass\n",
+        // #18742: a value read out of the local and then changed changes the
+        // local's nested value.
+        "    response.get(\"k\").clear()\n",
+        "    response.get(\"k\")[\"x\"] = 1\n",
+        "    response.items()[0].append(1)\n",
+        "    inner = response[\"k\"]\n    inner.clear()\n",
+        "    inner = response.get(\"k\")\n    normalize(inner)\n",
+        "    inner: list = response[\"k\"]\n    inner[0] = 1\n",
+        "    inner = response[\"k\"]\n    deeper = inner[0]\n    deeper.append(1)\n",
+        "    (inner := response[\"k\"]).clear()\n",
+        "    first, second = response[\"k\"]\n",
+        "    a = b = response[\"k\"]\n",
+        // #18730 review: a use the expression walk does not reach (a lambda
+        // default) still counts.
+        "    callback = lambda value=normalize(response): value\n",
     ] {
         assert!(result_local_mutated(body, "response", &|_| false), "{body}");
     }
@@ -315,6 +330,9 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    for key in response:\n        pass\n",
         "    log(f\"{response}\")\n",
         "    value = response.get(\"k\", 1) if response else None\n",
+        // #18742: a value read out of the local that is itself only read.
+        "    status = response[\"status\"]\n    assert status == 200\n",
+        "    items = response.get(\"items\")\n    assert len(items) == 2\n",
     ] {
         assert!(
             !result_local_mutated(body, "response", &|_| false),
