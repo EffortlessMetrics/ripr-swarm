@@ -773,7 +773,10 @@ fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), 
         "export function extend() { require('./utils').default.merge = () => ({}); }\nexport default { merge, extend };",
     );
     let node = "import { createRequire as load } from 'node:module';";
-    let owner_load = "load(import.meta.url)('../src/utils').default.extend();";
+    // A bare load: current main already withholds every relation in a file
+    // that calls `.default.extend()` on the loaded module, so that spelling
+    // could not tell this rule's withhold from the existing one.
+    let owner_load = "load(import.meta.url)('../src/utils');";
     for (name, factory, invoke, withheld) in [
         ("node-alias", node, owner_load, true),
         (
@@ -783,21 +786,23 @@ fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), 
             true,
         ),
         (
-            "sibling-hook",
+            // A hook or sibling test that loads the owner module is already
+            // withheld for every owner, so the nested load sits in a suite body.
+            "suite-body",
             node,
-            "beforeEach(() => load(import.meta.url)('../src/utils').default.extend());",
+            "describe('setup', () => { load(import.meta.url)('../src/utils'); });",
             true,
         ),
         (
             "different-path",
             node,
-            "load(import.meta.url)('../src/other').default.extend();",
+            "load(import.meta.url)('../src/other');",
             false,
         ),
         (
             "different-base",
             node,
-            "load('/some/other/file.js')('../src/utils').default.extend();",
+            "load('/some/other/file.js')('../src/utils');",
             false,
         ),
         (
@@ -812,23 +817,27 @@ fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), 
             owner_load,
             false,
         ),
+        // #18624 review: a loop header binds `load` for its body. Other
+        // shadowing shapes are asserted at extraction in
+        // `inline_node_loader_records_only_the_imported_factory_binding`:
+        // their source text is already withheld for every owner here.
         (
-            "parameter-shadow",
+            "for-of-shadow",
             node,
-            "((load) => load(import.meta.url)('../src/utils'))(localFactory);",
+            "for (const load of [localFactory]) { load(import.meta.url)('../src/utils'); }",
             false,
         ),
         (
-            "block-shadow",
+            "for-in-shadow",
             node,
-            "{ const load = localFactory; load(import.meta.url)('../src/utils'); }",
+            "for (const load in { localFactory }) { load(import.meta.url)('../src/utils'); }",
             false,
         ),
         (
-            "nonliteral",
+            "loop-without-shadow",
             node,
-            "const path = '../src/utils'; load(import.meta.url)(path);",
-            false,
+            "for (const other of [1]) { load(import.meta.url)('../src/utils'); }",
+            true,
         ),
     ] {
         let source = format!(
