@@ -85,6 +85,7 @@ fn parse_module_uncached(path: &Path, source: &str) -> Result<Mod, String> {
     if let Some(reason) = nesting_budget_reason(source) {
         return Err(reason);
     }
+    crate::analysis::work_counts::record_python_module_parse();
     #[cfg(test)]
     UNCACHED_PARSES.with(|count| count.set(count.get() + 1));
     let source_path = path.to_string_lossy();
