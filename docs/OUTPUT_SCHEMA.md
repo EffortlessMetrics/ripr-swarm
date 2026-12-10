@@ -2422,7 +2422,10 @@ Field contract:
 - `finding_alignment.items[].primary_anchor` - nullable preferred placement
   hint for downstream surfaces that need one inline location. Supported
   declaration-backed items point at the declaration or owner line and include
-  the source ID plus a placement reason.
+  the source ID plus a placement reason. Its `file`, and each `raw_spans[]`
+  and `raw_findings[]` `file`, use the same root-relative spelling as the
+  finding's `probe.file`; the item's class never reads the checkout's
+  location or the `--root` spelling (#14230).
 - `finding_alignment.items[].raw_spans[]` - source-span summary for every raw
   finding attached to the canonical item. These spans preserve line-local
   evidence for expansion/detail views; they do not become separate user
@@ -3282,7 +3285,7 @@ The evidence-first fields are additive in schema `0.2`:
     when at least one of `framework_hint` or `runner_hint` is resolved. When
     emitted, `typescript_preview_card.verify.command` reflects the same value.
     Command forms (RIPR-SPEC-0085 PR 3):
-    `<launch> jest <file>`, `<launch> vitest run <file>`, `bun test <file>`,
+    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
     `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
@@ -3310,6 +3313,12 @@ The evidence-first fields are additive in schema `0.2`:
       4) when an oracle-eligible related test calls `toMatchObject` with a
       scalar literal; Vitest reads it as plain equality and Jest rejects it, so
       the row reads `unknown` and no repair start is offered.
+    - `typescript_match_object_listed_field_unresolved` — fired (RIPR-SPEC-0250,
+      #17553) on a `field_construction` change when an oracle-eligible related
+      test's `toMatchObject` (or AVA `t.like`) object lists a key the changed
+      line writes but rule 1 did not credit the pin (for example a one-line
+      returned literal); the test may already compare the changed field, so no
+      repair start is offered.
     - `typescript_boundary_operand_derived_unresolved` — fired (RIPR-SPEC-0027)
       when a changed predicate compares a literal with a local the owner binds
       only from a call that names no owner parameter, so no test call can set
@@ -5207,7 +5216,11 @@ minified: parsed values are identical to `sarif`/`repo-sarif`, including the
 bytes; `0` removes the cap; unsuppressed results are kept before suppressed
 ones, then by level, errors then warnings then notes; an unparseable value fails the run) and its in-band disclosure (`limited_results_bound`, `document_complete: false`,
 `results_rendered`/`results_total`/`results_omitted`). A bounded document
-stays valid SARIF 2.1.0 and is incomplete, never a clean run.
+stays valid SARIF 2.1.0 and is incomplete, never a clean run: where the run
+would otherwise report `run_status: "complete"`, a bounded `sarif` document
+reports `"incomplete"` and a bounded `repo-sarif` document reports
+`"limited_results_bound"` (#17458), while `analysis_complete` keeps the
+analysis verdict.
 The pretty `sarif` and `repo-sarif` bytes are unchanged.
 
 `sarif` is the diff-scoped Finding SARIF surface. `repo-sarif` is the
@@ -5257,6 +5270,22 @@ so review and refresh old baselines rather than silently treating them as
 equivalent. Repo seam fingerprints retain their prior trailing line: their
 native IDs also include normalized byte offsets, so seam line moves are not
 stable. No universal collision freedom or live viewer migration is established.
+
+`riprFingerprintV1` is ripr's own identity for baselines and other SARIF
+consumers. GitHub's SARIF documentation says code scanning only uses
+`partialFingerprints.primaryLocationLineHash` to track alerts across runs,
+and ripr does not emit that key. Upload with
+`github/codeql-action/upload-sarif`, which computes the line hash from the
+checked-out source and adds it next to `riprFingerprintV1`. GitHub documents
+that a direct `POST /repos/{owner}/{repo}/code-scanning/sarifs` upload without
+fingerprint data may show duplicate alerts. Give `sarif` and `repo-sarif`
+uploads different `category` inputs, as the `ripr init --ci github` workflow
+does (`ripr-findings` and `ripr-seams`): both runs name the driver `ripr`,
+and `upload-sarif` aborts a second upload in the same job for the same tool
+and category ("only one run ... is allowed per job per tool/category").
+ripr does not set `runs[].automationDetails`, because `upload-sarif` keeps a
+SARIF file's own `automationDetails.id` and then ignores its `category`
+input.
 
 Finding and repo-seam runs declare `columnKind: "unicodeCodePoints"`, matching
 the producers' 1-based Unicode scalar-value columns. A non-BMP character counts
