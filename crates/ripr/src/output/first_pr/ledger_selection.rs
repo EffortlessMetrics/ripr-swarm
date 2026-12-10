@@ -16,6 +16,7 @@ use super::{
 };
 use crate::agent::command_specs::report_regeneration_command_spec_from_display;
 use crate::agent::loop_commands::{display_path, shell_arg};
+use crate::domain::EvidenceState;
 use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path};
@@ -629,7 +630,8 @@ fn ledger_reports_empty_diff(value: &Value) -> bool {
 /// own fields; nothing here makes the record delegatable.
 fn static_limitation_note(record: &Value) -> Option<String> {
     if string_path(record, &["scope"]).as_deref() != Some("pr_local")
-        || string_path(record, &["gap_state"]).as_deref() != Some("static_limitation")
+        || string_path(record, &["gap_state"]).as_deref()
+            != Some(EvidenceState::StaticLimitation.as_str())
     {
         return None;
     }
