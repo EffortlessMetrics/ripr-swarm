@@ -18,7 +18,7 @@ surfaces where a developer would feel ripr in the inner loop.
 | Muse | Guided setup and one bounded test repair | [Native package guide](../plugins/muse/ripr/README.md): two skills and an explicitly approved MCP server; requires an MCP-capable RIPR build |
 | pre-commit framework | Catches the gap before the push | Commit and push hooks ship in `.pre-commit-hooks.yaml`; local form below |
 | lefthook, husky, plain Git hooks | Teams that do not use pre-commit | Snippets below |
-| GitLab CI and other hosted CI | Not everyone is on GitHub | Snippet below; no generator |
+| GitLab CI and other hosted CI | Not everyone is on GitHub | `ripr init --ci gitlab` writes an advisory merge-request job ([guide](ADOPTING_IN_CI.md#gitlab-merge-requests)); hand-written snippet below |
 | cargo-nextest | The standard Rust test runner | Ordering guidance below; ripr never runs tests |
 | cargo-mutants | The runtime authority ripr is the cheap pre-filter for | Advisory import of existing results; external execution |
 | Dev containers and Docker | Reproducible onboarding | Snippet below |
@@ -60,14 +60,28 @@ The hooks use `language: system`: `ripr` must already be on `PATH` (see
 [Install channels](INSTALL_CHANNELS.md)). It deliberately does not use
 `language: rust`, which would compile the whole crate in every consumer's hook
 environment. The manifest is new in 0.11.0: no tag before `v0.11.0` contains
-it, and `rev` must name a release tag that does. The hook runs
-`ripr check --worktree --base HEAD --quiet` when a Rust file is selected, with
+it, and `rev` must name a release tag that does. Until `v0.11.0` is
+published, the `rev: v0.11.0` snippet above does not resolve; use the local
+form below in the meantime. The hook runs
+`ripr check --worktree --base HEAD --quiet` when a Rust, Python, JavaScript or
+TypeScript file is selected, with
 `pass_filenames: false` and `verbose: true` so findings show even when the hook
 passes; `--quiet` keeps stderr progress lines out of the hook log. On a
 `git commit` (or a plain `pre-commit run`), pre-commit stashes unstaged edits
 before running hooks, so ripr checks exactly the change being committed;
 `pre-commit run --all-files` does not stash, so unstaged edits are included.
 New files stay out of the diff until they are staged.
+In a new repository the first `git commit` has no `HEAD` yet: with
+`--worktree --base HEAD` ripr compares the staged content against the empty
+tree, so the first commit is analyzed like any other change instead of the hook
+failing with "base HEAD does not resolve". Only that literal base gets this;
+`--base <other>` on an unborn branch still exits 2. A commit large enough to
+exceed the diff guard (2000 changed Rust lines, for example one generated
+file) still exits 2, because ripr did not analyze it and does not call it
+clean. The refusal names the ways through: `SKIP=ripr git commit ...` skips the
+hook for that one commit, and `args: [--exclude, "src/generated/**"]` (or
+`--path`) on the hook analyzes a subset and reports the left-out files as not
+analyzed.
 Output is the default human rendering. For a much smaller terminal (about 570
 bytes against about 3,400 for the same one-finding run), add arguments, which
 pre-commit appends to the entry:
@@ -77,12 +91,12 @@ pre-commit appends to the entry:
         args: [--format, agent]
 ```
 
-The alternative below defines the same hook locally so nothing is fetched from
-this repository. `ripr check` exits 0 with or without findings and exits 2 only
+The alternative below defines the same two hooks locally so nothing is fetched
+from this repository. `ripr check` exits 0 with or without findings and exits 2 only
 when analysis could not run, so either form is advisory unless the analysis
 fails.
 
-Local form, equivalent to the shipped hook:
+Local form of the shipped hooks:
 
 ```yaml
 repos:
@@ -92,31 +106,45 @@ repos:
         name: ripr (static test-gap check)
         entry: ripr check --worktree --base HEAD --quiet
         language: system
-        types_or: [rust]
+        types_or: [rust, python, javascript, jsx, ts, tsx]
         pass_filenames: false
         verbose: true   # show findings even when the hook passes
-```
-
-`types_or: [rust]` runs the hook when a Rust file is selected. To include
-enabled Python and TypeScript/JavaScript preview adapters, replace that line
-(for the shipped hook, set `types_or:` on the hook entry in your own config,
-which pre-commit lets you override) with:
-
-```yaml
+        stages: [pre-commit, pre-merge-commit, manual]
+      - id: ripr-push   # optional; needs `pre-commit install --hook-type pre-push`
+        name: ripr (static test-gap check of the branch against its base)
+        entry: ripr check --committed --quiet
+        language: system
         types_or: [rust, python, javascript, jsx, ts, tsx]
+        pass_filenames: false
+        verbose: true
+        stages: [pre-push]
 ```
 
-[pre-commit's file filters](https://pre-commit.com/#filtering-files-with-types)
-match any listed `types_or` tag, while `types` requires every listed tag.
-Use the replacement above without a separate `types: [rust]` line, which
-would still exclude the other languages. These tags select when the hook
-runs; they do not enable ripr's language adapters.
+Keep the `stages:` lines. A local entry without them runs at every installed
+hook type, so the worktree check would also run at push time against a clean
+tree instead of the committed check `ripr-push` performs.
+
+The shipped hooks select every pre-commit file tag ripr can analyze, so a Python or
+TypeScript repository that copies the first snippet is not silently skipped
+(before this, `types_or: [rust]` reported "(no files to check) Skipped" on
+every commit there). [pre-commit's file filters](https://pre-commit.com/#filtering-files-with-types)
+match any listed `types_or` tag, while `types` requires every listed tag, so
+keep one `types_or` list and no separate `types:` line. pre-commit's file
+identification gives `.mts` and `.cts` files no language tag, so a commit touching
+only those files still skips the hook; set `types_or: [file]` on the hook
+entry to run it on every commit if that matters. These tags select when
+the hook runs; they do not enable ripr's language adapters. ripr still reads
+the languages it detects or `ripr.toml` enables, and the run is advisory
+(exit 0) and quick (about 0.1 to 0.3 s on small repositories), so the broader
+selection costs a short advisory run, not a failure. To run only on
+Rust files, set `types_or: [rust]` on the hook entry in your own config, which
+pre-commit lets you override.
 
 `--worktree` needs a 0.11 build. On 0.10 use `ripr check` after committing.
 Run locally against an uncommitted edit: exit 0, "no changed line is behavior
 ripr checks" for a comment-only change. File selection was checked with
-pre-commit 4.7.0 on Linux using a recording entry: the default selected only
-`.rs`; the expanded list selected `.rs`, `.py`, `.js`, `.jsx`, `.ts`, and
+pre-commit 4.7.0 on Linux using a recording entry: the Rust-only list selected
+only `.rs`; the list above selected `.rs`, `.py`, `.js`, `.jsx`, `.ts`, and
 `.tsx`; both skipped Markdown. That check verifies the filter and
 `pass_filenames: false`, not an installed Git hook running ripr.
 
@@ -227,6 +255,8 @@ mode so the branch gets the fuller check before it leaves your machine.
 
 ## GitLab CI and other hosted CI
 
+`ripr init --ci gitlab` generates an advisory `.gitlab-ci.yml` job for merge
+requests. The hand-written alternative below also keeps a SARIF file.
 Install the prebuilt archive, verify its checksum, run, keep the report.
 Replace `0.11.0` with the release you pin. The archive name is the one the
 release workflow publishes; 0.11.0 assets must exist first (see

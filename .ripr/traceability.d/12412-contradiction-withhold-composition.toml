@@ -5,7 +5,7 @@
 [[extend]]
 id = "RIPR-SPEC-0108"
 tests = [
-  "crates/ripr/src/analysis/classifier/evidence.rs::tests::file_mate_composition_cannot_restore_infection_credit_beside_a_withheld_test",
+  "crates/ripr/src/analysis/classifier/evidence/tests.rs::file_mate_composition_cannot_restore_infection_credit_beside_a_withheld_test",
 ]
 fixtures = [
   "fixtures/rust_contradiction_composed_file_mates",

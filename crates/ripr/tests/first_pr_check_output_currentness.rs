@@ -8,15 +8,19 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const WEAK: &str = "import unittest\nfrom calculator import discount\n\nclass DiscountTests(unittest.TestCase):\n    def test_boundary(self):\n        self.assertIsInstance(discount(100), (int, float))\n";
 const STRONG: &str = "import unittest\nfrom calculator import discount\n\nclass DiscountTests(unittest.TestCase):\n    def test_boundary(self):\n        self.assertIsInstance(discount(100), (int, float))\n        self.assertEqual(discount(100), 100)\n";
 
+fn fixture_command(root: &Path, bin: &str) -> Command {
+    let mut command = Command::new(bin);
+    command.current_dir(root);
+    command
+}
+
 fn cmd(root: &Path, bin: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new(bin)
-        .current_dir(root)
+    let out = fixture_command(root, bin)
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
@@ -85,12 +89,15 @@ fn first_pr(root: &Path, input: &Path, output: &Path, ledger: &Path) -> Result<V
         .map_err(|e| e.to_string())
 }
 fn fixture() -> Result<PathBuf, String> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!(
-        "ripr-10983-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
+    Ok(owned_fixture()?.keep())
+}
+
+fn owned_fixture() -> Result<tempfile::TempDir, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("ripr-10983-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let p = dir.path().to_owned();
     fs::create_dir_all(p.join("tests")).map_err(|e| e.to_string())?;
     fs::write(p.join(".gitignore"), "/target/\n").map_err(|e| e.to_string())?;
     fs::write(p.join("calculator.py"), "def discount(total):\n    if total >= 100:\n        return total * 0.9\n    return total\n").map_err(|e| e.to_string())?;
@@ -108,7 +115,7 @@ fn fixture() -> Result<PathBuf, String> {
     .map_err(|e| e.to_string())?;
     git(&p, &["add", "calculator.py"])?;
     git(&p, &["commit", "-qm", "change"])?;
-    Ok(p)
+    Ok(dir)
 }
 
 fn unknown_root_cases(
@@ -189,8 +196,15 @@ fn unknown_root_cases(
             Some(expected_records),
             "{state}: {ledger}"
         );
+        // #17618: a relative producer root (what `ripr check` without
+        // `--root` records) keeps the refusal under its own reason code.
+        let expected_reason = if state == "relative" {
+            "check_output_relative_root"
+        } else {
+            "source_currentness_unavailable"
+        };
         assert_eq!(
-            packet["selected"]["reason_code"], "source_currentness_unavailable",
+            packet["selected"]["reason_code"], expected_reason,
             "{state}: {packet}"
         );
         assert!(
@@ -214,10 +228,24 @@ fn unknown_root_cases(
             let command = packet["selected"]["next_command"]
                 .as_str()
                 .ok_or("missing inspection")?;
-            assert!(
-                !command.contains('>'),
-                "inspection must not redirect: {command}"
-            );
+            let out_dir = root
+                .join("target")
+                .join(format!("unknown-{expected_records}-{state}"));
+            if state == "relative" {
+                // The recovery writes a fresh JSON into first-pr's own output
+                // directory and passes it back; it never names the input.
+                assert!(
+                    command.contains(&format!("> {}", printed(&out_dir.join("check.json"))?))
+                        && command.contains("--check-output")
+                        && !command.contains(text(&input_path)?),
+                    "{command}"
+                );
+            } else {
+                assert!(
+                    !command.contains('>'),
+                    "inspection must not redirect: {command}"
+                );
+            }
             let bin_dir = Path::new(env!("CARGO_BIN_EXE_ripr"))
                 .parent()
                 .ok_or("binary directory")?;
@@ -239,6 +267,47 @@ fn unknown_root_cases(
                 "{state}: {}",
                 String::from_utf8_lossy(&result.stderr)
             );
+            if state == "relative" {
+                // Following the printed recovery leaves the relative-root
+                // refusal: the fresh JSON binds an absolute root.
+                let fresh: Value = serde_json::from_slice(
+                    &fs::read(out_dir.join("check.json")).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+                assert!(
+                    fresh["root"]
+                        .as_str()
+                        .is_some_and(|root| Path::new(root).is_absolute()),
+                    "{fresh}"
+                );
+                let rerun: Value = serde_json::from_slice(
+                    &fs::read(out_dir.join("start-here.json")).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+                // The fresh JSON binds its root, so the rerun passes root
+                // admission (no relative- or wrong-root reason) and reaches
+                // the ledger. A fixture whose check projects a record reaches
+                // the no-action currentness boundary; one whose findings
+                // project none reports that.
+                if expected_records == 0 {
+                    assert_eq!(rerun["selected"]["reason_code"], Value::Null, "{rerun}");
+                    assert_eq!(
+                        rerun["selected"]["output_state"], "missing_artifacts",
+                        "{rerun}"
+                    );
+                    assert!(
+                        rerun["selected"]["message"]
+                            .as_str()
+                            .is_some_and(|message| message.contains("projected no records")),
+                        "{rerun}"
+                    );
+                } else {
+                    assert_eq!(
+                        rerun["selected"]["reason_code"], "source_currentness_unavailable",
+                        "{rerun}"
+                    );
+                }
+            }
         }
         assert_eq!(
             fs::read(&input_path).map_err(|e| e.to_string())?,
@@ -707,6 +776,11 @@ fn no_action_does_not_promote_unbound_or_stale_preview_check() -> Result<(), Str
         String::from_utf8_lossy(&checked.stderr)
     );
     assert!(String::from_utf8_lossy(&checked.stderr).contains("source_currentness_unavailable"));
+    assert!(
+        String::from_utf8_lossy(&checked.stderr).contains("run `ripr first-pr` again with"),
+        "the refusal must name the command that recomposes the packet: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
     let direct_ledger = a.join("target/same-ledger.json");
     let retained_ledger = fs::read(&direct_ledger).map_err(|e| e.to_string())?;
     historical["inputs"]
@@ -760,6 +834,16 @@ fn no_action_does_not_promote_unbound_or_stale_preview_check() -> Result<(), Str
             "{}",
             String::from_utf8_lossy(&checked.stderr)
         );
+        if kind != "unclassifiable" {
+            // Recomposing alone cannot rebuild a standalone ledger, so the
+            // refusal names both routes that restore it.
+            let stderr = String::from_utf8_lossy(&checked.stderr);
+            assert!(
+                stderr.contains("regenerate or restore that file, then rerun --check")
+                    && stderr.contains("`ripr reports gap-ledger`"),
+                "{stderr}"
+            );
+        }
     }
     fs::write(&direct_ledger, retained_ledger).map_err(|e| e.to_string())?;
     // A ledger-to-ledger projection must carry the original check producer's
@@ -1043,3 +1127,6 @@ fn legacy_unknown_empty_diff_is_limited_but_explicit_repo_exposure_is_no_action(
     fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[path = "first_pr_check_output_currentness/python_first_action.rs"]
+mod python_first_action;

@@ -53,7 +53,7 @@ Options:
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --out PATH       Workflow output directory (relative to --root). Defaults to target/ripr/workflow.
+  --out PATH       Workflow output directory (relative to --root; must stay inside it). Defaults to target/ripr/workflow.
   --json           Emit one machine-readable JSON document instead of the
                    `Wrote <path>` / `Next: <cmd>` prose lines:
                      {"schema_version": "0.1", "workflow": {"workflow_manifest": <path>,
@@ -73,7 +73,7 @@ with the cause on stderr.
 "#;
 pub(super) const AGENT_BRIEF_HELP: &str = r#"Write a bounded brief for a coding agent over the current diff or change.
 
-Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N]
+Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N] [--line-ranges]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -89,6 +89,9 @@ Options:
   --seam-id ID     Select one visible seam by ID.
   --json           Required until a human brief surface exists.
   --max-seams N    Requested seam cap. Defaults to 3 and cannot exceed 10.
+  --line-ranges    JSON-only lossless grouped inclusive changed-line ranges.
+                   Minifies output; requires --json. May grow for many files.
+                   Does not truncate locations or change the seam cap.
 
 When --files or --base produces a working set that matches no seams, the brief
 falls back to all repo-actionable seams. This scope-widening is disclosed in
@@ -123,7 +126,9 @@ mutation testing, generate tests, edit files, change cache behavior, or touch
 LSP/MCP surfaces.
 
 A refusal (for example, an unknown seam or gap) exits `3` with the cause on
-stderr and empty stdout.
+stderr and, with `--json`, a refusal document on stdout (an
+agent-seam-packets-json envelope with no findings and the cause in
+`run_limitations`).
 "#;
 pub(super) const AGENT_CARD_HELP: &str = r#"Hand off one seam as the compact default repair card.
 
@@ -171,12 +176,16 @@ Options:
   --seam-id ID     Select one visible seam by ID.
   --at FILE:LINE   Select the gap at a `ripr check` finding location.
   --kind FAMILY    With --at: the finding's probe family (`predicate`,
-                   `return_value`, `error_path`, `match_arm`). Only seams of
-                   that kind are tried, so a line holding several changes
+                   `return_value`, `error_path`, `match_arm`,
+                   `call_deletion`, `field_construction`, `side_effect`).
+                   Only seams of that kind are tried, so a line
+                   holding several changes
                    stubs the one the finding reported; two separate seams of
                    that kind on one line are refused with their seam IDs.
-                   `ripr check` prints it. Without it, --at tries only the
-                   file's reported gaps, so a seam tests pin is refused.
+                   `ripr check` prints it. Without it, --at considers only
+                   the file's reported gaps; when existing tests already pin
+                   the seam, the refusal says no reported gap is in the
+                   function. Pass --kind FAMILY or --seam-id ID instead.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -205,12 +214,26 @@ available: edit the test by hand, run the native test command, then refresh
 with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
-fills a boundary input when the changed comparison names one, and stops at a
-labelled `todo!()` for the value the behavior should produce. It compiles and
-fails until that value is written; ripr never invents the expected value.
+fills a boundary input when the changed comparison names one (for a `&str`
+length boundary such as `s.len() > 3`, a string of that length), copies a
+free function's other inputs from the first call with all-literal arguments
+in an existing test of its inline test module, when the copied values do not
+steer the function away from the changed comparison, fills the input
+a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
+receiver from a constructor when the impl has one (the first literal-argument
+call an existing test in that module makes, else a no-argument `new`, `empty`
+or `default`, else a derived `Default`), and stops at a labelled `todo!()` for the value
+the behavior should produce. It compiles and
+fails until that value is written. When the written inputs decide a plain
+`if`/`match` path to a constant, the `todo!()` label names what the changed
+code returns there and, for a changed `>`, `>=`, `<` or `<=`
+comparison, what it returns with the other bound (`>` and `>=` swap, as do
+`<` and `<=`), so you keep the intended one; ripr never writes the expected
+value itself.
 `--at --kind` still selects from that one file's seams without using
-classification to pick the seam; after selection it looks up the inventory
-grip so the stub can disclose it. A strongly_gripped seam is still a
+classification to pick the seam; after successful selection it reuses the
+matching classified entry for placement, repair-route guards and disclosure
+when available. A strongly_gripped seam is still a
 scaffold (`state: ready`, exit 0): nothing is "configured off" — the seam is
 exposed because existing tests already discriminate it, so the disclosure
 says the stub is an optional scaffold, not evidence of a missing discriminator (only a class a user severity actually
@@ -300,7 +323,7 @@ owned child is terminated.
 
 Every parsed attempt, including refusals, emits typed JSON on stdout; usage
 errors stay on stderr. Exit status is 0 when a bounded observation was committed
--- including an observed command failure -- 3 for a typed refusal, and 2 when
+-- including an observed command failure -- 3 when ripr declined the request, and 2 when
 the result could not be written. It
 records process evidence only; it does not issue receipts, run mutation testing,
 prove adequacy, or grant gate or merge authority.
@@ -356,7 +379,7 @@ Options:
                    corrupt_or_unavailable result, never as another attempt's
                    state.
   --json           Emit the machine-readable status report. Human Markdown is the default.
-  --out PATH       Must resolve to the default workflow directory
+  --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
 
@@ -392,7 +415,7 @@ tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 pub(super) const AGENT_REPAIR_HELP: &str = r#"Run the before/edit/after repair transaction and its verification phase for one named gap.
 
 Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID --base REF --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
        ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
        ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
@@ -413,6 +436,10 @@ Options:
                        packet, the after-phase result, or the verification
                        receipt). Without it stdout is a short summary and the
                        documents stay in their files under target/ripr/.
+  --quiet              Drop the phase's progress narration and `wrote <path>`
+                       lines from stderr, like `ripr repair --quiet` and
+                       `RIPR_QUIET`. Results, refusal prose and the warning
+                       to write output outside the repo always print.
   --seam-id ID         Select one visible seam; required for `before` and the
                        compatibility selector for `after`. For `--phase before`,
                        a seam ID, a `ripr check` finding ID (`probe:` /
@@ -421,22 +448,29 @@ Options:
                        resolves to that seam. `--phase after` keeps exact seam
                        IDs. An unmapped ID refuses with the `ripr pilot`
                        recovery route.
-  --gap-id ID          Start a repair for one canonical Python or TypeScript
-                       preview gap printed by `ripr check`; exclusive with
-                       `--seam-id` and requires `--base`. The before phase
-                       re-runs the diff-scoped check, refuses unless the
+  --gap-id ID          Start a repair for one canonical gap printed by
+                       `ripr check`; exclusive with `--seam-id`. A Rust gap
+                       id is the same canonical identity `--seam-id` already
+                       resolves, so it starts the existing Rust seam repair
+                       transaction and does not require `--base`. A Python or
+                       TypeScript preview gap requires `--base`: the before
+                       phase re-runs the diff-scoped check, refuses unless the
                        finding's repair packet is ready, and records the
                        check-findings snapshot. Run
                        `--attempt ID --phase after` after committing the
-                       focused test: it re-runs the check against the recorded
-                       base commit, reports the gap closed only when it reads
-                       exposed (otherwise it refuses and the attempt stays
-                       retryable), then enforces the edit cage. It records
-                       advisory static movement and an attempt receipt without
-                       running the focused test. Run the suggested test command
-                       and keep the repair only if that test passes.
+                       focused test: a Python or TypeScript attempt re-runs
+                       the check against the recorded base commit and reports
+                       the gap closed only when it reads exposed (otherwise it
+                       refuses and the attempt stays retryable), then enforces
+                       the edit cage. It records advisory static movement and
+                       an attempt receipt without running the focused test.
+                       Run the suggested test command and keep the repair only
+                       if that test passes.
   --base REF           The Git base the diff-scoped check compares against;
-                       required with, and valid only for, `--gap-id`.
+                       valid only with `--gap-id`, and required for a Python
+                       or TypeScript gap. For a Rust gap it is optional and
+                       feeds the seam admission check for the same comparison;
+                       an unresolvable ref refuses before an attempt starts.
   --attempt ID         Select one durable repair attempt; valid for `after`
                        and `verify` (verify accepts only `--attempt`).
   --phase before|after|verify
@@ -473,7 +507,11 @@ Options:
                        close (every started test ends, every announced suite
                        finishes), then records the normalized result with the
                        attempt as a caller-reported claim.
-                       Optional; it does not gate finish yet. Anything else is
+                       Required to finish an attempt that follows a new-test
+                       proposal (it must count a test and fail none; for an
+                       inline proposal, a passing test must be one the file
+                       did not define when the attempt began); optional
+                       otherwise. Anything else is
                        refused and the attempt keeps waiting. Rust test files
                        only; save the file outside the checkout. A finish that
                        stops after the receipt evaluation began shows as
@@ -549,39 +587,4 @@ errors exit `2`.
 "#;
 
 #[cfg(test)]
-mod tests {
-    use super::AGENT_REPAIR_HELP;
-
-    #[test]
-    fn agent_repair_help_seam_id_names_before_phase_finding_id_acceptance() -> Result<(), String> {
-        // #8686: pin the `--seam-id` entry, not AGENT_HELP.
-        let seam_id = AGENT_REPAIR_HELP
-            .split("  --seam-id ID")
-            .nth(1)
-            .and_then(|rest| rest.split("  --attempt ID").next())
-            .ok_or("AGENT_REPAIR_HELP must have a --seam-id entry before --attempt")?;
-        for needle in [
-            "`ripr check` finding ID",
-            "`probe:`",
-            "`repo-probe:`",
-            "canonical gap ID",
-            "`file:line`",
-            "`--phase before`",
-            "`--phase after` keeps exact seam",
-            "unmapped ID refuses",
-            "`ripr pilot`",
-        ] {
-            if !seam_id.contains(needle) {
-                return Err(format!(
-                    "AGENT_REPAIR_HELP --seam-id omitted {needle:?}: {seam_id}"
-                ));
-            }
-        }
-        if seam_id.contains("are not seam IDs") {
-            return Err(format!(
-                "stale pre-#8556 wording must not remain on --seam-id: {seam_id}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;

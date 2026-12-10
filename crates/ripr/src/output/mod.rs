@@ -27,6 +27,7 @@ pub(crate) mod executed_control;
 pub(crate) mod feedback;
 pub(crate) mod file_write;
 pub(crate) mod first_pr;
+pub(crate) mod first_run_ledger;
 pub(crate) mod first_useful_action;
 pub(crate) mod flow_sink_line;
 pub(crate) mod format;
@@ -98,7 +99,10 @@ pub(crate) mod schemas;
 pub(crate) mod stage_rows;
 pub mod start_here_state;
 pub(crate) mod suppression_health;
+#[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;
+#[path = "suppressions.rs"]
+pub(crate) mod suppressions_core;
 pub(crate) mod swarm_ingest;
 pub(crate) mod test_oracle_assistant_proof;
 pub(crate) mod typescript_false_actionable;
@@ -149,20 +153,5 @@ const _: fn(
 const _: &str = crate::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use std::path::{Path, PathBuf};
-
-    pub(crate) fn repo_root() -> Result<PathBuf, String> {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest_dir
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "failed to resolve repo root".to_string())
-    }
-
-    pub(crate) fn read_file(path: &Path) -> Result<String, String> {
-        std::fs::read_to_string(path)
-            .map_err(|err| format!("read {} failed: {err}", path.display()))
-    }
-}
+#[path = "test_support_tests.rs"]
+pub(crate) mod test_support;

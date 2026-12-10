@@ -16,7 +16,8 @@ use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode};
 pub(crate) use presentation::{
     gate_decision_inline_detail, gate_decision_should_fail, gate_decision_status,
-    markdown_path_for, render_gate_decision_json, render_gate_decision_markdown,
+    gate_decision_unavailable_inputs, markdown_path_for, render_gate_decision_json,
+    render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -39,9 +40,17 @@ pub(crate) const GATE_STATUS_CONFIG_ERROR: &str = "config_error";
 /// maps this token to process exit 3 (`docs/EXIT_CODES.md`); `help --json`
 /// uses the same bytes as the `gate_evaluate` serde key.
 pub(crate) const GATE_STATUS_BLOCKED: &str = "blocked";
+/// Top-level status for a completed non-blocking run that is not a clean
+/// enforcing `pass`: advisory evidence was recorded, or the mode is
+/// visible-only (which never blocks on findings and so never reads `pass`).
+const GATE_STATUS_ADVISORY: &str = "advisory";
 /// The warning that marks a calibrated-gate block caused by a changed file the
 /// parser declined (#14485). The inline CLI detail looks for it.
 pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file was not parsed: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; make the file parse, or run in a mode that does not block on unjudged changes";
+
+/// The warning that marks a calibrated-gate block caused by a changed file
+/// missing from the working tree the analysis read (#17231).
+pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -141,12 +150,14 @@ pub(crate) fn build_gate_decision_report(
     };
     let mut gap_ledger_coverage = None;
     let mut gap_ledger_refusal: Vec<String> = Vec::new();
+    let mut gap_ledger_owner_opt_outs = None;
     let gap_ledger = read_gap_ledger(
         input,
         &mut config_errors,
         &mut consumed,
         &mut gap_ledger_coverage,
         &mut gap_ledger_refusal,
+        &mut gap_ledger_owner_opt_outs,
     );
     warn_for_optional_json(
         &input.root,
@@ -212,7 +223,7 @@ pub(crate) fn build_gate_decision_report(
             let resolved = resolve_root_path(&input.root, path);
             let display = display_path(path);
             let ledger_result = consumed
-                .read_toml_text_and_record(&resolved, &display)
+                .read_toml_text_and_record(&resolved, &display, "--exception-policy")
                 .and_then(|(text, digest)| {
                     consumed.exception_policy = Some(digest);
                     exception_policy::load_exception_ledger_from_text(&text, &display)
@@ -238,7 +249,7 @@ pub(crate) fn build_gate_decision_report(
             let resolved = resolve_root_path(&input.root, path);
             let display = display_path(path);
             let ledger_result = consumed
-                .read_toml_text_and_record(&resolved, &display)
+                .read_toml_text_and_record(&resolved, &display, "--acknowledgements")
                 .and_then(|(text, digest)| {
                     consumed.acknowledgements = Some(digest);
                     structured_acknowledgements::load_structured_acknowledgements_from_text(
@@ -284,13 +295,27 @@ pub(crate) fn build_gate_decision_report(
     // so a baseline entry elsewhere is not evidence of resolution.
     let analysis_scope = if config_errors.is_empty() {
         match gap_ledger.as_ref() {
-            Some(records) => Some(
-                crate::output::review_comments::gap_ledger_analysis_scope_json(
+            Some(records) => {
+                let mut scope = crate::output::review_comments::gap_ledger_analysis_scope_json(
                     records,
                     gap_ledger_coverage.as_ref(),
                     &gap_ledger_refusal,
-                ),
-            ),
+                    gap_ledger_owner_opt_outs.as_ref(),
+                );
+                // The ledger owns coverage; only review-comments knows which changed files
+                // its parser declined. Preserve malformed disclosures for the existing warning.
+                // #17231: the same holds for changed files absent from the
+                // working tree the review read; the ledger cannot see them either.
+                for key in ["parser_declined_files", "absent_changed_files"] {
+                    if let Some(disclosed) = pr_guidance
+                        .get("analysis_scope")
+                        .and_then(|scope| scope.get(key))
+                    {
+                        scope[key] = disclosed.clone();
+                    }
+                }
+                Some(scope)
+            }
             None => {
                 let scope = pr_guidance
                     .get("analysis_scope")
@@ -340,7 +365,22 @@ pub(crate) fn build_gate_decision_report(
             warnings.push(UNPARSED_BLOCK_WARNING.to_string());
         }
         warnings.extend(declined);
+        // #17231: a changed file absent from the working tree was not read at
+        // all, so nothing was judged for it either: the same warning, and the
+        // same calibrated-gate block, as a declined file.
+        let absent = absent_changed_scope_warning(scope);
+        if absent.is_some() && input.mode == GateMode::CalibratedGate {
+            unjudged_blocking = 1;
+            warnings.push(ABSENT_BLOCK_WARNING.to_string());
+        }
+        warnings.extend(absent);
         warnings.extend(static_limited_scope_warning(scope));
+        // #12940: a review stopped by its budget listed only changed-line and
+        // changed-owner seams; warning-only like the static limitation, since
+        // the changed lines themselves were judged. With a gap ledger the
+        // scope is the ledger's, which owns candidates and coverage, so the
+        // review's stop is deliberately not carried over.
+        warnings.extend(budget_stopped_scope_warning(scope));
     }
     let policy = GatePolicy {
         mode: input.mode,
@@ -613,8 +653,16 @@ fn read_gap_ledger(
     consumed: &mut input::ConsumedInputHashes,
     coverage: &mut Option<Value>,
     refusal: &mut Vec<String>,
+    owner_opt_outs: &mut Option<Value>,
 ) -> Option<Vec<GapRecord>> {
-    input::read_gap_ledger_impl(input, config_errors, consumed, coverage, refusal)
+    input::read_gap_ledger_impl(
+        input,
+        config_errors,
+        consumed,
+        coverage,
+        refusal,
+        owner_opt_outs,
+    )
 }
 
 fn read_recommendation_calibration(
@@ -687,20 +735,29 @@ fn guidance_item_has_changed_reaching_test(item: &Value) -> bool {
 fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) -> GateCandidate {
     let nearby_test_changed = guidance_item_has_changed_reaching_test(item);
     let route_facts = normalize_route_source(GateRouteSource::ReviewCard(item));
+    let withheld_gap_id = (suppressed
+        && item["reason"] == super::review_comments::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+        .then(|| string_field(item.get("gap_id")))
+        .flatten();
     let source_id = item
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| item.get("dedupe_key").and_then(Value::as_str))
         .or_else(|| item.get("seam_id").and_then(Value::as_str))
+        .or(withheld_gap_id.as_deref())
         .unwrap_or("unknown")
         .to_string();
     let placement = GatePlacement {
         path: string_field(item.pointer("/placement/path"))
-            .or_else(|| string_field(item.pointer("/seam/file"))),
+            .or_else(|| string_field(item.pointer("/seam/file")))
+            // Flat suppressed entries (withheld changed gaps #13892, summary-cap
+            // and nearby-test entries) carry a flat file/line.
+            .or_else(|| string_field(item.get("file"))),
         line: item
             .pointer("/placement/line")
             .and_then(Value::as_u64)
-            .or_else(|| item.pointer("/seam/line").and_then(Value::as_u64)),
+            .or_else(|| item.pointer("/seam/line").and_then(Value::as_u64))
+            .or_else(|| item.get("line").and_then(Value::as_u64)),
     };
     let recommended_file = item
         .pointer("/suggested_test/recommended_file")
@@ -726,7 +783,7 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
     GateCandidate {
         source: source.to_string(),
         source_id,
-        gap_id: None,
+        gap_id: withheld_gap_id,
         gap_kind: None,
         canonical_gap_id: route_facts.canonical_gap_id.clone(),
         seam_id: route_facts.seam_id.clone(),
@@ -1284,6 +1341,17 @@ fn gate_reason(
     context: GateReasonContext<'_>,
     configured_acknowledgement_labels: &[String],
 ) -> String {
+    if candidate.suppression_reason.as_deref() == Some("static_limitation") {
+        return "changed gap withheld from repair guidance as `static_limitation`; \
+                preserved as advisory, not resolved"
+            .to_string();
+    }
+    if candidate.suppressed
+        && candidate.suppression_reason.as_deref()
+            == Some(super::review_comments::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+    {
+        return super::review_comments::PACKAGE_ROOT_RECOVERY.to_string();
+    }
     if candidate.suppressed || candidate.configured_off {
         return format!(
             "configured-hidden or suppressed candidate preserved as `{}`",
@@ -1546,10 +1614,41 @@ fn parser_declined_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
+/// The gate warning for an analysis scope that discloses changed source files
+/// absent from the working tree the analysis read (`absent_changed_files`,
+/// #17231): sparse checkout, a local delete, a symlink or an unread patch side
+/// prefix. Nothing was read from them, so zero candidates is not a clean
+/// result. `None` when the key is absent or an empty list; a malformed value
+/// warns too, by the `parser_declined_files` rule.
+fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
+    let files = match scope.get("absent_changed_files")? {
+        Value::Array(items) if items.is_empty() => return None,
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(|file| format!("`{file}`")))
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    Some(match files {
+        Some(files) => format!(
+            "analysis_scope lists absent_changed_files (changed, but missing from the working \
+             tree the analysis read: sparse checkout, local delete or symlink): {}; nothing was \
+             read from them, so the absence of a gate candidate there is not evidence that \
+             their changes are tested; check out each file, then rerun",
+            files.join(", ")
+        ),
+        None => "analysis_scope has a malformed absent_changed_files, so which changed files \
+                 were read is not established and the absence of a gate candidate is not \
+                 evidence that the changes are tested; regenerate the gate input, then rerun"
+            .to_string(),
+    })
+}
+
 /// The gate warning for an analysis scope that discloses reviewed-scope seams
 /// withheld as static limitations (`static_limited_omitted_seams`, present
-/// only when nonzero): ripr could not judge them, so they are not gate
-/// candidates and their absence is not a clean result. A value that is not a
+/// only when nonzero): ripr could not judge them, so they are not blocking
+/// candidates (the changed-scope gap seams among them are evaluated as
+/// `suppressed`, #13892) and their absence is not a clean result. A value that is not a
 /// non-negative integer warns too.
 fn static_limited_scope_warning(scope: &Value) -> Option<String> {
     let value = scope.get("static_limited_omitted_seams")?;
@@ -1558,7 +1657,8 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
         Some(count) => format!(
             "analysis_scope lists static_limited_omitted_seams: {count} seam(s) in the reviewed \
              scope were withheld because their static evidence is opaque or unknown at a \
-             stage; they are not gate candidates, so the absence of a gate candidate for \
+             stage; they are not blocking candidates (changed-scope gap seams among them are \
+             listed as suppressed decisions), so the absence of a blocking candidate for \
              them is not evidence that the changes are tested; run `ripr check` on the same diff to \
              inspect them"
         ),
@@ -1566,6 +1666,30 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
                  seams were withheld as static limitations is not established and \
                  the absence of a gate candidate is not evidence that the changes are \
                  tested; regenerate the gate input, then rerun"
+            .to_string(),
+    })
+}
+
+/// The gate warning for a review-comments scope whose second stage stopped
+/// on its budget (`budget_stopped_seams`, present only when nonzero, #12940):
+/// related-test and same-file seams were not evaluated, so the absence of a
+/// gate candidate for them is not a clean result. A value that is not a
+/// non-negative integer warns too.
+fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
+    let value = scope.get("budget_stopped_seams")?;
+    Some(match value.as_u64() {
+        Some(0) => return None,
+        Some(count) => format!(
+            "analysis_scope lists budget_stopped_seams: {count} scoped seam(s) were not \
+             evaluated because the review budget ran out; only seams on changed lines and in \
+             changed owner functions were judged, so the absence of a gate candidate for \
+             related-test or same-file seams is not evidence that the changes are tested; \
+             rerun `ripr review-comments` with a longer `--timeout-ms` to evaluate them"
+        ),
+        None => "analysis_scope has a malformed budget_stopped_seams, so how many scoped \
+                 seams the review budget left unevaluated is not established and the \
+                 absence of a gate candidate is not evidence that the changes are tested; \
+                 regenerate the gate input, then rerun"
             .to_string(),
     })
 }
@@ -1583,16 +1707,35 @@ fn top_level_status(
         GATE_STATUS_BLOCKED
     } else if summary.acknowledged > 0 {
         "acknowledged"
-    } else if mode == GateMode::VisibleOnly
-        || summary.advisory > 0
-        || summary.suppressed > 0
-        || summary.unknown_confidence > 0
-        || !warnings.is_empty()
-    {
-        "advisory"
+    } else if mode == GateMode::VisibleOnly || has_advisory_evidence(summary, warnings) {
+        GATE_STATUS_ADVISORY
     } else {
         "pass"
     }
+}
+
+/// Evidence that reads `advisory` in every mode: an advisory, suppressed or
+/// unknown-confidence candidate, or a warning.
+fn has_advisory_evidence(summary: &GateSummary, warnings: &[String]) -> bool {
+    summary.advisory > 0
+        || summary.suppressed > 0
+        || summary.unknown_confidence > 0
+        || !warnings.is_empty()
+}
+
+/// Whether a report reads `advisory` only because visible-only mode never
+/// blocks on findings: the run recorded no advisory evidence and no
+/// exception-policy violation. `top_level_status` owns the status; this names
+/// the one case where the token says nothing about findings, so the renderer
+/// can disclose it (#7445) without changing the status vocabulary.
+pub(super) fn advisory_from_visible_only_posture_alone(report: &GateDecisionReport) -> bool {
+    report.status == GATE_STATUS_ADVISORY
+        && report.mode == GateMode::VisibleOnly
+        && !has_advisory_evidence(&report.summary, &report.warnings)
+        && report
+            .exception_policy
+            .as_ref()
+            .is_none_or(|policy| policy.violations.is_empty())
 }
 
 fn acknowledgement_labels(input: &GateEvaluateInput) -> Vec<String> {
@@ -1618,14 +1761,19 @@ fn read_json_value_and_bytes_with_display(
             format!("read {display} failed: {err}")
         }
     })?;
+    // The subject hash covers the bytes as written; the parse reads the same
+    // bytes decoded from a PowerShell 5.1 encoding when one is marked (#15936).
+    let text = crate::bounded_input::decode_artifact_text(&bytes).map_err(|err| {
+        format!("read {display} failed: {err}; save the file as UTF-8, then rerun")
+    })?;
     let value =
-        serde_json::from_slice(&bytes).map_err(|err| format!("parse {display} failed: {err}"))?;
+        serde_json::from_str(&text).map_err(|err| format!("parse {display} failed: {err}"))?;
     Ok((value, bytes))
 }
 
 fn read_json_value_with_display(path: &Path, display: &Path) -> Result<Value, String> {
     let display = display_path(display);
-    let text = crate::bounded_input::read_to_string(path).map_err(|err| {
+    let text = crate::bounded_input::read_artifact_text(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             format!("read {display} failed: not found")
         } else {
@@ -2093,6 +2241,50 @@ pub(crate) fn discloses_incomplete_analysis_outcome(value: &Value) -> bool {
         .and_then(Value::as_bool)
         == Some(false)
         || discloses_bounded_analysis_document(value)
+}
+
+/// Languages whose changed source the producer excluded from the analysis
+/// denominator, as disclosed in `analysis_scope.excluded_languages[]` (#6589).
+/// The review-guidance producer copies these rows from the same unsupported
+/// outcome `check` reports; the gate decision and baseline delta carry the
+/// scope verbatim. A consumer that certifies a clean denominator (RIPR Zero,
+/// #6591) must treat any row as an incomplete changed scope, never as zero
+/// debt. Rows without a usable `language` are reported by
+/// [`discloses_malformed_excluded_languages`] instead.
+pub(crate) fn disclosed_excluded_languages(value: &Value) -> Vec<String> {
+    value
+        .pointer("/analysis_scope/excluded_languages")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("language").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|language| !language.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a present `analysis_scope.excluded_languages` member has a shape
+/// [`disclosed_excluded_languages`] cannot read: not an array, or an entry
+/// that is not an object naming a non-blank `language`. A corrupt exclusion
+/// list must never read as "nothing excluded".
+pub(crate) fn discloses_malformed_excluded_languages(value: &Value) -> bool {
+    let Some(member) = value.pointer("/analysis_scope/excluded_languages") else {
+        return false;
+    };
+    if member.is_null() {
+        return false;
+    }
+    let Some(rows) = member.as_array() else {
+        return true;
+    };
+    rows.iter().any(|row| {
+        row.get("language")
+            .and_then(Value::as_str)
+            .is_none_or(|language| language.trim().is_empty())
+    })
 }
 
 /// Whether the check document discloses `analysis_outcome.document_complete:

@@ -1,4 +1,9 @@
+//! Language-neutral domain DTOs: findings, evidence, probes, identities,
+//! summaries and the refusal and verification records that adapters, the
+//! facade and renderers exchange.
+
 pub mod analysis_execution_identity;
+mod boundary_input_headline_row;
 pub mod candidate_relation;
 pub mod canonical_item;
 pub mod causal_delta;
@@ -14,6 +19,7 @@ pub mod feedback;
 pub mod finding_test_evidence;
 pub mod git_candidate;
 pub mod guard_refusal;
+mod headline_related_test;
 pub mod identity;
 pub mod intervention_study;
 pub mod language;
@@ -110,7 +116,8 @@ pub use intervention_study::{
 pub use language::perl_fact_packet_guidance;
 pub use language::{LanguageId, LanguageStatus, OwnerKind, StaticLimitKind};
 pub use language::{
-    PERL_FACT_EXPORTER, enablement_tip_languages, format_languages_enabled_toml, rust_markers_at,
+    PERL_FACT_EXPORTER, enablement_tip_keeps_rust, enablement_tip_languages,
+    format_languages_enabled_toml, rust_markers_at,
 };
 pub use language::{
     PYTEST_VERIFY_INTERPRETERS, PYTEST_VERIFY_PROGRAM, is_pytest_verify_command,
@@ -132,6 +139,7 @@ pub use refusal_remedy::RefusalRemedy;
 // Public so the `ripr` facade can re-export it; not part of a product API (ADR 0027).
 pub use probe::LIVE_PYTHON_TRUTHINESS_ALIGNMENT;
 pub use probe::MISSING_DISCRIMINATOR_VALUE_PREFIX;
+pub use probe::UNREFERENCED_IN_WORKSPACE;
 pub use probe::boundary_input_observed_with_weak_oracle;
 pub use probe::declared_const_name;
 pub use probe::first_observing_related_test;

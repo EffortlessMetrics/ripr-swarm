@@ -84,8 +84,10 @@ could not be verified without trusting hand-authored JSON.
    edit is still not closed when its finding evidence carries a
    `stale_raised_type_pin:` fact. The Python analyzer records that fact, as
    advisory evidence only, when the changed line replaces `raise Old(...)`
-   with `raise New(...)`, every strong related exact-error assertion expects
-   `Old` exactly (`pytest.raises(Old, ...)`), no related
+   with `raise New(...)` (either raise may also be bare, `raise Old` or `raise New`), every strong
+   related exact-error assertion expects `Old` exactly (`pytest.raises(Old, ...)`,
+   `pytest.raises(expected_exception=Old, ...)`, or a non-empty tuple whose every
+   member is the identically spelled `Old`), no related
    test names `New`, and `New` is statically known not to be `Old` or a
    subclass of it (resolved through single top-level module classes and the
    builtin exception table). Such an assertion is expected to fail wherever the test reaches the new raise. The
@@ -96,9 +98,9 @@ could not be verified without trusting hand-authored JSON.
    example 14). Raise arguments treated as not raising first (constants, plain
    names, and f-strings over those; a named value whose `__format__` raises is a documented limit, where the pin can be wrong) are read, so an f-string message still
    names its type. Any shape the analyzer cannot read exactly (a raise that is
-   not one `raise Name(...)` line, a raise with a `from` cause or keyword
+   not one `raise Name(...)` or bare `raise Name` line, a dotted raise (`raise mod.Exc(...)`, whose hierarchy cannot be resolved and could alias an ancestor of the other class), a raise with a `from` cause or keyword
    arguments, a new class derived from `OSError` (whose constructor picks the errno's subclass; its aliases `IOError` and `EnvironmentError` are not resolved) or from a builtin whose constructor validates its arguments (the Unicode errors, `SyntaxError`, exception groups), a new class name that the production module mentions other than in `raise`, `except` or its one class header (a local `TypeError = ValueError`, a parameter, an import), an argument with a call, operator or subscript, a decorated class, a class with several bases, its own `__new__` or `__init__` (or one inherited from a module class), or any class-body statement other than `pass`, a docstring or an undecorated method, a test module
-   that rebinds the expected name, an attribute, tuple or keyword expected class, an aliased or
+   that rebinds the expected name, a dotted (attribute) expected class, a tuple with any member other than `Old`, an expected class other than `Old`, such as a broad `Exception` or `BaseException` that still passes against `New`, an aliased or
    imported class, an unresolvable base) records no fact and keeps today's
    closure.
 
@@ -157,9 +159,11 @@ could not be verified without trusting hand-authored JSON.
    refuses with exit `3`, says the test pins the old raised type `ValueError`
    and is expected to fail against the new `TypeError` raise, and names
    `pytest.raises(TypeError, ...)` as the next step. The
-   corrected `pytest.raises(TypeError, ...)` test then closes the gap, as do
-   `excinfo.type is TypeError` and an old-type assertion when the new class
-   subclasses the old one.
+   corrected `pytest.raises(TypeError, ...)` test then closes the gap, as does
+   `excinfo.type is TypeError`. An old-type assertion when the new class
+   subclasses the old one, or a tuple that also names the new class or a
+   broader class, is no stale pin, but it passes against the old and the new
+   raise alike, so it does not close the gap either (#15356).
 
 ## Test Mapping
 
@@ -185,7 +189,7 @@ could not be verified without trusting hand-authored JSON.
 - `crates/ripr/tests/python_stale_raised_type_closure.rs` (#13622, behavior 7):
   `stale_old_type_test_is_not_reported_closed_and_names_both_types`,
   `new_type_forms_close_the_gap`,
-  `old_type_assertion_closes_when_the_new_type_subclasses_it`.
+  `old_type_assertion_of_a_subclass_raise_is_not_stale_and_does_not_close`.
 - `crates/ripr/src/agent/artifact.rs` tests:
   `stale_raised_type_pin_refuses_python_closure_and_names_both_types`;
   `crates/ripr/src/analysis/stale_raised_type_pin.rs`:

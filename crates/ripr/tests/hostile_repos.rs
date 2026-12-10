@@ -179,6 +179,16 @@ fn repo_with_test(
     test_source: &str,
     edit: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    init_repo_with_test(root, test_source)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "base"])?;
+    git(root, &["checkout", "-q", "-b", "feat"])?;
+    edit(root)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "change"])
+}
+
+fn init_repo_with_test(root: &Path, test_source: &str) -> Result<(), String> {
     let w = |rel: &str, body: &str| -> Result<(), String> {
         let path = root.join(rel);
         if let Some(parent) = path.parent() {
@@ -190,13 +200,7 @@ fn repo_with_test(
     git(root, &["init", "-q", "-b", "main"])?;
     w("Cargo.toml", MANIFEST)?;
     w("src/lib.rs", BASE_LIB)?;
-    w("tests/t.rs", test_source)?;
-    git(root, &["add", "-A"])?;
-    git(root, &["commit", "-q", "-m", "base"])?;
-    git(root, &["checkout", "-q", "-b", "feat"])?;
-    edit(root)?;
-    git(root, &["add", "-A"])?;
-    git(root, &["commit", "-q", "-m", "change"])
+    w("tests/t.rs", test_source)
 }
 
 fn change_lib(root: &Path) -> Result<(), String> {
@@ -409,10 +413,11 @@ fn awkward_file_names_each_produce_a_probe() -> Result<(), String> {
         reported_paths.push(path.strip_prefix("./").unwrap_or(path).to_owned());
     }
     // The renderer writes every path with forward slashes (and a leading
-    // `./`), so a literal backslash in a file name is reported as a separator.
+    // `./`). A literal backslash is a file-name byte on Unix and is spelled
+    // `%5C`, never reported as a separator (#15908).
     let mut expected_paths: Vec<String> = names
         .iter()
-        .map(|name| format!("src/{}", name.replace('\\', "/")))
+        .map(|name| format!("src/{}", name.replace('\\', "%5C")))
         .collect();
     expected_paths.sort();
     reported_paths.sort();
@@ -764,46 +769,230 @@ fn oversized_file_is_left_out_of_a_partial_scope_with_a_repair_route() -> Result
     Ok(())
 }
 
-/// A changed package larger than the 1,200-file narrowing threshold runs at
-/// default settings: that threshold bounds time, and only the higher
-/// `RIPR_MAX_DIFF_INDEX_FILES` memory guard refuses. Before the split, the
-/// same 1,200 bounded both and this run was refused. The control lowers the
-/// hard limit back to 1,200 and must refuse, so the fixture really selects
-/// more files than the threshold.
+/// #15484: a diff larger than the analysis-cost limit cannot be selected
+/// whole by any budget raise, so the partial disclosure names the route that
+/// completes (a PATH argument or a nearer base). Control: with the limit
+/// raised so the whole diff fits, only the raise is named.
+#[test]
+fn partial_scope_over_the_analysis_limit_names_the_narrowing_route() -> Result<(), String> {
+    let scratch = Scratch::new("narrow")?;
+    let root = scratch.path.join("r");
+    repo(&root, |root| {
+        change_lib(root)?;
+        let mut lib = String::from("pub fn total(a: u32) -> u32 { a + 1 }\n");
+        for name in ["a", "b", "c"] {
+            lib.push_str(&format!("pub mod {name};\n"));
+            let body = (0..60)
+                .map(|i| format!("pub fn {name}{i}(x: u32) -> u32 {{ x + {i} }}\n"))
+                .collect::<String>();
+            fs::write(root.join(format!("src/{name}.rs")), body)
+                .map_err(|e| format!("write failed: {e}"))?;
+        }
+        fs::write(root.join("src/lib.rs"), lib).map_err(|e| format!("write failed: {e}"))
+    })?;
+    let narrow = "narrow the diff with a PATH argument";
+    let over = ripr(
+        &root,
+        &["check"],
+        &[
+            ("RIPR_MAX_DIFF_CHANGED_RUST_LINES", "100"),
+            ("RIPR_PARTIAL_DIFF_LINE_BUDGET", "70"),
+        ],
+    )?;
+    assert_sane(&over, "over the analysis limit")?;
+    if over.code != Some(0)
+        || !over
+            .stdout
+            .contains("RIPR_PARTIAL_DIFF_LINE_BUDGET to at least")
+        || !over.stdout.contains(narrow)
+    {
+        return Err(format!(
+            "expected a partial scope that names the narrowing route\n{:?}\n{}\n{}",
+            over.code, over.stdout, over.stderr
+        ));
+    }
+    let fits = ripr(
+        &root,
+        &["check"],
+        &[
+            ("RIPR_MAX_DIFF_CHANGED_RUST_LINES", "1000"),
+            ("RIPR_PARTIAL_DIFF_LINE_BUDGET", "70"),
+        ],
+    )?;
+    assert_sane(&fits, "whole diff within the analysis limit")?;
+    if fits.code != Some(0)
+        || !fits.stdout.contains("to select the whole diff")
+        || fits.stdout.contains(narrow)
+    {
+        return Err(format!(
+            "expected only the budget raise when the whole diff fits\n{:?}\n{}\n{}",
+            fits.code, fits.stdout, fits.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #15484: an unresolved base that is a commit id or a version tag names the
+/// fetch that can supply it, which a branch fetch never does. Control: an
+/// ordinary branch name keeps the branch fetch advice.
+#[test]
+fn unresolved_commit_id_and_tag_bases_name_a_fetch_that_can_supply_them() -> Result<(), String> {
+    let scratch = Scratch::new("idbase")?;
+    let root = plain(&scratch, "r")?;
+    git(
+        &root,
+        &["remote", "add", "origin", "https://example.test/fork.git"],
+    )?;
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let cases = [
+        (id, format!("`git fetch origin {id}`")),
+        ("v9.9.9", "`git fetch --tags origin`".to_string()),
+        (
+            "no-such-branch",
+            "Fetch the ref (for example `git fetch origin`)".to_string(),
+        ),
+    ];
+    for (base, expected) in cases {
+        let ran = ripr(&root, &["check", "--base", base], &[])?;
+        assert_sane(&ran, base)?;
+        if ran.code != Some(2) || !ran.stderr.contains(&expected) {
+            return Err(format!(
+                "{base}: expected `{expected}`\n{:?}\n{}",
+                ran.code, ran.stderr
+            ));
+        }
+        let branch_advice = ran.stderr.contains("Fetch the ref");
+        if branch_advice != (base == "no-such-branch") {
+            return Err(format!("{base}: wrong advice family\n{}", ran.stderr));
+        }
+    }
+    // A branch that only looks like a tag keeps the fetched-branch advice
+    // once it exists as a remote-tracking ref.
+    git(&root, &["update-ref", "refs/remotes/origin/v2", "HEAD"])?;
+    let ran = ripr(&root, &["check", "--base", "v2"], &[])?;
+    assert_sane(&ran, "v2 tracking branch")?;
+    if ran.code != Some(2)
+        || !ran.stderr.contains("The fetched branch is `origin/v2`")
+        || ran.stderr.contains("git fetch --tags")
+    {
+        return Err(format!(
+            "v2: expected the fetched-branch advice\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Crossing the narrowing threshold must still analyze the changed package.
+/// Use the real CLI overrides so the fixture needs only 25 unchanged modules.
+/// The control keeps the same files and narrowing threshold, then lowers the
+/// hard limit to require a named refusal for the complete 27-file index.
 #[test]
 fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<(), String> {
     let scratch = Scratch::new("narrow")?;
     let root = scratch.path.join("r");
-    repo(&root, |root| {
-        for i in 0..1_250 {
-            fs::write(
-                root.join(format!("src/m{i}.rs")),
-                format!("pub fn m{i}(a: u32) -> u32 {{ a + {i} }}\n"),
-            )
-            .map_err(|e| format!("write failed: {e}"))?;
-        }
-        // The unchanged modules belong to the base, so only `total` changes.
-        git(root, &["add", "-A"])?;
-        git(root, &["commit", "-q", "-m", "modules"])?;
-        git(root, &["branch", "-f", "main", "HEAD"])?;
-        change_lib(root)
-    })?;
-    let ran = ripr(&root, &["check"], &[])?;
+    init_repo_with_test(&root, TEST)?;
+    for i in 0..25 {
+        fs::write(
+            root.join(format!("src/m{i}.rs")),
+            format!("pub fn m{i}(a: u32) -> u32 {{ a + {i} }}\n"),
+        )
+        .map_err(|e| format!("write failed: {e}"))?;
+    }
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    change_lib(&root)?;
+    // The unchanged modules are already in main. Stage only the changed file.
+    git(&root, &["add", "--", "src/lib.rs"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+    let narrowing = ("RIPR_DIFF_NARROW_INDEX_FILES", "20");
+    let ran = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "100")],
+    )
+    .map_err(|e| format!("above the narrowing threshold: {e}"))?;
     assert_found_change(&ran, "package over the narrowing threshold")?;
     if ran.stderr.contains("diff_scope_oversized") {
         return Err(format!("the narrowing threshold refused\n{}", ran.stderr));
     }
-    let refused = ripr(&root, &["check"], &[("RIPR_MAX_DIFF_INDEX_FILES", "1200")])?;
+    let refused = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "20")],
+    )
+    .map_err(|e| format!("above the memory guard: {e}"))?;
     assert_sane(&refused, "package over the memory guard")?;
     if refused.code != Some(2)
-        || !refused.stderr.contains("diff_scope_oversized")
-        || !refused
-            .stderr
-            .contains("RIPR_MAX_DIFF_INDEX_FILES limit (1200)")
+        || !refused.stderr.contains(
+            "diff_scope_oversized: 27 indexed Rust files exceed the RIPR_MAX_DIFF_INDEX_FILES limit (20)",
+        )
     {
         return Err(format!(
             "expected the memory guard to refuse\n{}",
             refused.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17728: a copied starter example is a plain directory, not a repository.
+/// Its patch-only check must say so: "inspect the current workspace and rerun
+/// `ripr check`" cannot be satisfied there. `GIT_CEILING_DIRECTORIES` keeps
+/// Git from finding the checkout this test runs in. The control runs the
+/// same copy without the ceiling, where the enclosing checkout is the
+/// repository and the patch-only reason applies instead.
+#[test]
+fn patch_check_outside_any_repository_names_the_missing_repository() -> Result<(), String> {
+    fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+        fs::create_dir_all(to).map_err(|e| format!("mkdir {}: {e}", to.display()))?;
+        for entry in fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let target = to.join(entry.file_name());
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    let scratch = Scratch::new("outside-git-example")?;
+    let example = scratch.path.join("example");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rust-discount-threshold"),
+        &example,
+    )?;
+    let args = ["check", "--root", "project", "--diff", "change.diff"];
+    let ceiling = scratch.path.to_string_lossy().into_owned();
+    let named = "no repair start offered: this root is not inside a Git repository";
+
+    let outside = ripr(&example, &args, &[("GIT_CEILING_DIRECTORIES", &ceiling)])?;
+    assert_found_change(&outside, "example outside any repository")?;
+    if !outside.stdout.contains(named)
+        || outside
+            .stdout
+            .contains("could not validate the prerequisites")
+        || outside.stdout.contains("rerun `ripr check`")
+    {
+        return Err(format!(
+            "expected the missing repository to be named\n{}\n{}",
+            outside.stdout, outside.stderr
+        ));
+    }
+
+    let inside = ripr(&example, &args, &[])?;
+    assert_found_change(&inside, "example inside a checkout")?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if checkout.is_some_and(|checkout| scratch.path.starts_with(checkout))
+        && inside.stdout.contains(named)
+    {
+        return Err(format!(
+            "a copy inside a checkout is inside a Git repository\n{}",
+            inside.stdout
         ));
     }
     Ok(())
@@ -846,10 +1035,13 @@ fn detached_head_worktree_and_submodule_roots_work() -> Result<(), String> {
 }
 
 #[test]
-fn dirty_submodule_is_a_skipped_pointer_not_a_non_source_file() -> Result<(), String> {
-    // A submodule with uncommitted edits diffs as `Subproject commit <sha>-dirty`
-    // with no mode header; it was reported as a non-source file whose empty
-    // result "is correct" (#10648).
+fn dirty_submodule_is_not_a_non_source_file_and_a_moved_one_is_a_skipped_pointer()
+-> Result<(), String> {
+    // A submodule with uncommitted edits once diffed as `Subproject commit
+    // <sha>-dirty` and was reported as a non-source file whose empty result
+    // "is correct" (#10648). Since #15101 ripr's git calls do not examine a
+    // submodule's working tree, so those edits are not part of the read at
+    // all; a moved submodule commit is still a disclosed pointer change.
     let scratch = Scratch::new("submodule-dirty")?;
     let inner = plain(&scratch, "inner")?;
     let outer = plain(&scratch, "outer")?;
@@ -865,14 +1057,166 @@ fn dirty_submodule_is_a_skipped_pointer_not_a_non_source_file() -> Result<(), St
     text.push_str("// edited\n");
     fs::write(&inner_lib, text).map_err(|e| e.to_string())?;
 
-    let ran = ripr(&outer, &["check"], &[])?;
-    assert_sane(&ran, "dirty submodule")?;
     let notice = "skipped 1 submodule pointer change(s); ripr does not analyze submodule contents.";
+    // #17816: the empty result names the checked-out submodule it did not
+    // look inside, and where to run the check instead.
+    let unread = "this repository has 1 checked-out submodule(s) (`vendor/dep`), and ripr does \
+                  not look inside a submodule";
+    for args in [&["check", "--worktree"][..], &["check", "--base", "main"]] {
+        let ran = ripr(&outer, args, &[])?;
+        assert_sane(&ran, "dirty submodule")?;
+        if ran.code != Some(0) || ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
+            return Err(format!(
+                "{args:?}: expected no pointer notice and no non-source claim; got {:?}\n{}\n{}",
+                ran.code, ran.stdout, ran.stderr
+            ));
+        }
+        if !ran.stderr.contains(unread) || !ran.stderr.contains("run `ripr check` from inside it") {
+            return Err(format!(
+                "{args:?}: expected the unread-submodule note; got\n{}\n{}",
+                ran.stdout, ran.stderr
+            ));
+        }
+    }
+
+    // A superproject change that ripr does analyze is not an empty result,
+    // so the note stays off even with the submodule still edited.
+    let outer_lib = outer.join("src/lib.rs");
+    let committed = fs::read_to_string(&outer_lib).map_err(|e| e.to_string())?;
+    fs::write(&outer_lib, "pub fn total(a: u32) -> u32 { a + 7 }\n").map_err(|e| e.to_string())?;
+    let ran = ripr(&outer, &["check", "--worktree"], &[])?;
+    assert_found_change(&ran, "superproject change beside a dirty submodule")?;
+    if ran.stderr.contains("checked-out submodule(s)") {
+        return Err(format!(
+            "expected no unread-submodule note beside an analyzed change; got\n{}",
+            ran.stderr
+        ));
+    }
+    fs::write(&outer_lib, committed).map_err(|e| e.to_string())?;
+
+    git(&outer.join("vendor/dep"), &["commit", "-q", "-am", "move"])?;
+    let ran = ripr(&outer, &["check", "--worktree"], &[])?;
+    assert_sane(&ran, "moved submodule")?;
     if ran.code != Some(0) || !ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
         return Err(format!(
             "expected the submodule notice and no non-source claim; got {:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
+    }
+    // The pointer notice already says submodule contents are not analyzed.
+    if ran.stderr.contains("checked-out submodule(s)") {
+        return Err(format!(
+            "expected one submodule line, not two; got\n{}",
+            ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17816 control: an empty result in a repository without a checked-out
+/// submodule carries no unread-submodule note.
+#[test]
+fn empty_result_without_a_submodule_has_no_unread_submodule_note() -> Result<(), String> {
+    let scratch = Scratch::new("no-submodule-note")?;
+    let repo = plain(&scratch, "repo")?;
+    git(&repo, &["branch", "-f", "main", "HEAD"])?;
+    let ran = ripr(&repo, &["check", "--worktree"], &[])?;
+    assert_sane(&ran, "clean repository")?;
+    if ran.code != Some(0)
+        || !ran.stdout.contains("0 changed behaviors checked")
+        || ran.stderr.contains("submodule")
+    {
+        return Err(format!(
+            "expected an empty result with no submodule line; got {:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #15101: a populated submodule's own repository configuration can name a
+/// program (here a `filter.<driver>.clean`) that git runs while it examines
+/// the submodule's working tree. ripr's pins are computed from the analyzed
+/// repository's configuration only, so its git calls must not examine a
+/// submodule's working tree at all. The control shows plain git runs the
+/// planted program on the same fixture, so the stimulus is real.
+#[cfg(unix)]
+#[test]
+fn submodule_repository_helper_does_not_run() -> Result<(), String> {
+    let scratch = Scratch::new("submodule-helper")?;
+    let inner = plain(&scratch, "inner")?;
+    let outer = plain(&scratch, "outer")?;
+    let inner_arg = inner.to_string_lossy().into_owned();
+    git(
+        &outer,
+        &["submodule", "add", "-q", &inner_arg, "vendor/dep"],
+    )?;
+    git(&outer, &["commit", "-q", "-m", "add submodule"])?;
+    // The submodule is in the base, so a worktree read must decide whether it
+    // is modified; the superproject's own uncommitted edit gives `check` a
+    // change to analyze.
+    git(&outer, &["branch", "-f", "main", "HEAD"])?;
+    fs::write(outer.join("src/lib.rs"), BASE_LIB).map_err(|e| e.to_string())?;
+
+    // Plant the driver in the submodule's own configuration and attributes,
+    // neither of which the superproject's configuration listing reads.
+    let sub = outer.join("vendor/dep");
+    let marker = scratch.path.join("submodule-helper.ran");
+    let program = format!("touch '{}'; cat", marker.display());
+    git(&sub, &["config", "filter.planted.clean", &program])?;
+    let sub_git_dir =
+        PathBuf::from(fixture_git_output(&sub, &["rev-parse", "--absolute-git-dir"])?.trim_end());
+    fs::create_dir_all(sub_git_dir.join("info")).map_err(|e| e.to_string())?;
+    fs::write(
+        sub_git_dir.join("info/attributes"),
+        "src/lib.rs filter=planted\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Rewrite the submodule file at its committed size each round, so git can
+    // only tell whether it changed by running the clean filter on it.
+    let sub_lib = sub.join("src/lib.rs");
+    let mut round = 0usize;
+    let mut restat = || -> Result<(), String> {
+        round += 1;
+        let body = if round.is_multiple_of(2) {
+            CHANGED_LIB
+        } else {
+            BASE_LIB
+        };
+        fs::write(&sub_lib, body).map_err(|e| e.to_string())
+    };
+    let take_marker = || {
+        let ran = marker.exists();
+        let _ = fs::remove_file(&marker);
+        ran
+    };
+
+    restat()?;
+    fixture_git_output(
+        &outer,
+        &["diff", "--ignore-submodules=none", "--raw", "main"],
+    )?;
+    if !take_marker() {
+        return Err("control: plain git diff did not run the submodule's filter".to_string());
+    }
+
+    for args in [
+        &["check"][..],
+        &["check", "--base", "main", "--worktree"][..],
+        &["check", "--format", "json"][..],
+        &["diff", "--base", "main"][..],
+        &["pilot", "--root", "."][..],
+    ] {
+        restat()?;
+        let ran = ripr(&outer, args, &[])?;
+        assert_sane(&ran, "submodule helper")?;
+        if take_marker() {
+            return Err(format!(
+                "ripr {args:?} ran the submodule's planted filter\n{}\n{}",
+                ran.stdout, ran.stderr
+            ));
+        }
     }
     Ok(())
 }
@@ -1179,6 +1523,95 @@ fn shallow_clone_without_merge_base_names_the_repair() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_base_distinguishes_checkout_history() -> Result<(), String> {
+    let scratch = Scratch::new("doctor-base")?;
+    let source = plain(&scratch, "source")?;
+    git(&source, &["checkout", "-q", "main"])?;
+    let url = format!("file://{}", source.display());
+    for (name, shallow) in [("full", false), ("shallow", true)] {
+        let mut args = vec!["clone", "-q", "-b", "feat"];
+        if shallow {
+            args.extend(["--depth", "1", "--no-single-branch"]);
+        }
+        args.extend([&url, name]);
+        git(&scratch.path, &args)?;
+        let root = scratch.path.join(name);
+        let verify = |key: &str, status: &str, words: &[&str]| -> Result<(), String> {
+            let ran = ripr(&root, &["doctor", "--json"], &[])?;
+            let value: serde_json::Value =
+                serde_json::from_str(&ran.stdout).map_err(|e| e.to_string())?;
+            let checks = value["checks"].as_array().ok_or("doctor omitted checks")?;
+            let base_checks = checks
+                .iter()
+                .filter(|row| matches!(row["name"].as_str(), Some("git_default_base" | "git_base")))
+                .count();
+            if base_checks != 1
+                || (status == "pass" && checks.iter().any(|row| row["name"] == "git_origin_head"))
+                || ran.code != Some(0)
+                || !checks.iter().any(|row| {
+                    row["name"] == key
+                        && row["status"] == status
+                        && row["evidence"]
+                            .as_str()
+                            .is_some_and(|text| words.iter().all(|word| text.contains(word)))
+                })
+            {
+                return Err(format!("unexpected {name} doctor {key}: {}", ran.stdout));
+            }
+            Ok(())
+        };
+        if shallow {
+            verify(
+                "git_base",
+                "advisory",
+                &[
+                    "origin/main",
+                    "no merge base",
+                    "git fetch --unshallow",
+                    "fetch-depth: 0",
+                ],
+            )?;
+        } else {
+            verify("git_base", "pass", &["origin/main", "merge base with HEAD"])?;
+            git(
+                &root,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/deleted",
+                ],
+            )?;
+            verify(
+                "git_origin_head",
+                "advisory",
+                &["missing or stale", "change the base"],
+            )?;
+            git(&root, &["remote", "set-head", "origin", "-d"])?;
+            verify(
+                "git_origin_head",
+                "advisory",
+                &["git remote set-head origin --auto"],
+            )?;
+            git(&root, &["checkout", "-q", "--orphan", "disjoint"])?;
+            git(&root, &["commit", "-q", "-m", "unrelated root"])?;
+            verify(
+                "git_base",
+                "advisory",
+                &["origin/main", "unrelated histories", "--base"],
+            )?;
+            git(&root, &["update-ref", "-d", "refs/remotes/origin/main"])?;
+            verify(
+                "git_default_base",
+                "advisory",
+                &["no default base", "--base"],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn repository_without_a_usable_base_refuses_with_a_route() -> Result<(), String> {
     let scratch = Scratch::new("nobase")?;
@@ -1274,7 +1707,7 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
         ("core.pager", "/bin/false"),
         ("log.showSignature", "true"),
         // #5325: a dangling orderfile must not abort the run; the diff
-        // invocation pins `diff.orderFile=/dev/null`.
+        // runner pins diff.orderFile to the platform's null device.
         ("diff.orderFile", "/nonexistent-ripr-orderfile"),
     ];
     for (key, value) in settings {
@@ -1357,6 +1790,56 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
             plain_run.code, ordered_run.code, plain_run.stdout, ordered_run.stdout
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn shared_diff_uses_one_platform_orderfile_pin() -> Result<(), String> {
+    let scratch = Scratch::new("orderfile-argv")?;
+    let root = plain(&scratch, "r")?;
+    git(
+        &root,
+        &["config", "--local", "diff.orderFile", "missing-orderfile"],
+    )?;
+    let Err(raw) = fixture_git_output(&root, &["diff", "main...HEAD"]) else {
+        return Err("raw git diff accepted the dangling orderfile".into());
+    };
+    assert!(raw.contains("failed to read orderfile"), "{raw}");
+
+    let trace = scratch.path.join("git-trace.jsonl");
+    let trace_path = trace.to_str().ok_or("trace path is not UTF-8")?;
+    let ran = ripr(&root, &["check"], &[("GIT_TRACE2_EVENT", trace_path)])?;
+    assert_found_change(&ran, "check with dangling diff.orderFile")?;
+
+    let expected = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut saw_shared_diff = false;
+    let trace = fs::read_to_string(trace).map_err(|err| format!("read Git trace: {err}"))?;
+    for line in trace.lines() {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|err| format!("parse Git trace: {err}"))?;
+        let Some(argv) = event["argv"]
+            .as_array()
+            .filter(|_| event["event"] == "start")
+        else {
+            continue;
+        };
+        if !argv.iter().any(|arg| arg == "diff")
+            || !argv.iter().any(|arg| arg == "--inter-hunk-context=0")
+        {
+            continue;
+        }
+        saw_shared_diff = true;
+        let pins: Vec<_> = argv
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .filter_map(|pair| pair[1].as_str()?.strip_prefix("diff.orderFile="))
+            .collect();
+        assert_eq!(pins, [expected], "shared git diff argv: {argv:?}");
+    }
+    assert!(
+        saw_shared_diff,
+        "Git trace omitted the shared analysis diff"
+    );
     Ok(())
 }
 
@@ -2445,6 +2928,84 @@ fn with_locked_rust_dir(
     result
 }
 
+/// Review guidance needs the full corpus for owner attribution.
+#[cfg(unix)]
+#[test]
+fn review_comments_discloses_incomplete_directory_evidence() -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = Scratch::new("review-unreadable")?;
+    let root = plain(&scratch, "review")?;
+    let args = [
+        "review-comments",
+        "--base",
+        "main",
+        "--head",
+        "HEAD",
+        "--out",
+    ];
+    let run = |out| {
+        let mut argv = args.to_vec();
+        argv.push(out);
+        ripr(&root, &argv, &[])
+    };
+    let control = run("target/control/comments.json")?;
+    assert_sane(&control, "readable review-comments")?;
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    assert!(root.join("target/control/comments.json").is_file());
+    let read_receipt = |path: &str| -> Result<serde_json::Value, String> {
+        let bytes = fs::read(root.join(path)).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    };
+    let clean = read_receipt("target/control/run-receipt.json")?;
+    assert_eq!(clean["status"], "complete");
+    let clean_limitations = clean["limitations"]
+        .as_array()
+        .ok_or("missing limitations")?;
+    assert!(
+        clean_limitations
+            .iter()
+            .all(|entry| entry["category"] != "language_scope_unsupported"),
+        "{clean}"
+    );
+
+    let dir = root.join("src/unchanged");
+    fs::DirBuilder::new()
+        .mode(0o000)
+        .create(&dir)
+        .map_err(|e| e.to_string())?;
+    match fs::read_dir(&dir) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(e) => return Err(format!("unexpected fixture error: {e}")),
+    }
+    let refused = run("target/limited/comments.json");
+    fs::remove_dir(&dir).map_err(|e| e.to_string())?;
+    let refused = refused?;
+    assert_sane(&refused, "review-comments with unreadable directory")?;
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("evidence is incomplete"),
+        "{}",
+        refused.stderr
+    );
+    let receipt = read_receipt("target/limited/run-receipt.json")?;
+    assert_eq!(receipt["status"], "failed");
+    let limitations = receipt["limitations"]
+        .as_array()
+        .ok_or("missing limitations")?;
+    assert!(
+        limitations
+            .iter()
+            .any(|entry| entry["category"] == "language_scope_unsupported"
+                && entry["repair_route"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("src/unchanged"))),
+        "{receipt}"
+    );
+    assert!(!root.join("target/limited/comments.json").exists());
+    Ok(())
+}
+
 /// `--format repo-exposure-json` skips the unreadable directory, keeps
 /// analyzing and reads `limited_seam_evidence`, never `complete`, naming the
 /// path through the existing `limitations[]` entry (#13624).
@@ -2643,5 +3204,127 @@ fn fifo_typescript_config_files_do_not_block_the_run() -> Result<(), String> {
         let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
         assert_sane(&ran, &format!("FIFO {name}"))?;
     }
+    Ok(())
+}
+
+/// `--committed` judges HEAD, so a staged alternate layout of a path-less
+/// `[[bin]]` under `autobins = false` (`src/bin/extra/main.rs` beside the
+/// committed `src/bin/extra.rs`) must not drop the committed binary's root
+/// (#15892 review). Without the staged file the change is checked; with it,
+/// the committed-history run still checks the same change.
+#[test]
+fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Result<(), String> {
+    let scratch = Scratch::new("staged-bin-layout")?;
+    let root = scratch.path.join("repo");
+    let manifest = "[package]\nname = \"hx\"\nversion = \"0.0.0\"\nedition = \"2021\"\nautobins = false\n\n[[bin]]\nname = \"extra\"\n\n[workspace]\n";
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(&root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    w("Cargo.toml", manifest)?;
+    w("src/lib.rs", "pub fn unrelated() {}\n")?;
+    w(
+        "src/bin/extra.rs",
+        "fn bulk(qty: u32) -> bool {\n    qty > 10\n}\n\nfn main() {\n    println!(\"{}\", bulk(3));\n}\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    w(
+        "src/bin/extra.rs",
+        "fn bulk(qty: u32) -> bool {\n    qty >= 10\n}\n\nfn main() {\n    println!(\"{}\", bulk(3));\n}\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+
+    let before = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&before, "committed bin before staging")?;
+    assert!(
+        summary_line(&before).starts_with("Summary: 2 changed behaviors checked"),
+        "premise: the committed bin change is checked\n{}",
+        before.stdout
+    );
+
+    w("src/bin/extra/main.rs", "fn main() {}\n")?;
+    git(&root, &["add", "-A"])?;
+    let after = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&after, "committed bin with a staged alternate layout")?;
+    assert_eq!(
+        summary_line(&before),
+        summary_line(&after),
+        "a staged alternate layout must not change the committed run\n{}",
+        after.stdout
+    );
+    Ok(())
+}
+
+/// #17494: a workspace member `Cargo.toml` that is a symlink to a file
+/// outside the repository is not read through the link. Before, `ripr rerun`
+/// JSON quoted that file's offending line in its package-graph detail (the
+/// TOML parse error's source excerpt), and a link to `/dev/zero` read without
+/// bound. The outside file's text must not reach any output, and an in-repo
+/// manifest that fails to parse is reported by line, not quoted.
+#[cfg(unix)]
+#[test]
+fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String> {
+    const SECRET: &str = "OUTSIDE_SECRET_TOKEN_17494";
+    let scratch = Scratch::new("manifest-link")?;
+    let outside = scratch.path.join("outside.txt");
+    fs::write(&outside, format!("{SECRET}=value not toml = = [\n"))
+        .map_err(|e| format!("write outside failed: {e}"))?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("member")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&outside, root.join("member/Cargo.toml"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        fs::create_dir_all(root.join("broken")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(
+            root.join("broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nIN_REPO_LINE = = [\n",
+        )
+        .map_err(|e| format!("write broken failed: {e}"))
+    })?;
+    // Fixture premise: the member manifest really is a link to the outside
+    // file, which really holds the secret.
+    let link = fs::symlink_metadata(root.join("member/Cargo.toml"))
+        .map_err(|e| format!("stat link failed: {e}"))?;
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&outside)
+            .map_err(|e| format!("read outside failed: {e}"))?
+            .contains(SECRET)
+    );
+
+    let rerun = ripr(
+        &root,
+        &["rerun", "--changed-test", "tests/t.rs", "--json"],
+        &[],
+    )?;
+    assert_sane(&rerun, "rerun with a linked member manifest")?;
+    let check = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+    assert_sane(&check, "check with a linked member manifest")?;
+    for (what, ran) in [("rerun", &rerun), ("check", &check)] {
+        assert!(
+            !ran.stdout.contains(SECRET) && !ran.stderr.contains(SECRET),
+            "{what} printed the outside file's text:\n{}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    // The in-repo parse failure is still disclosed, by line, without its text.
+    assert!(
+        rerun
+            .stdout
+            .contains("broken/Cargo.toml: TOML parse error at line 3"),
+        "{}",
+        rerun.stdout
+    );
+    assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }

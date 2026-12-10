@@ -8,9 +8,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod cargo_output;
 mod command_diagnostic;
+#[cfg(target_os = "linux")]
+pub(crate) mod nextest_list;
 #[cfg(all(test, target_os = "linux"))]
 mod test_session;
+pub(crate) use cargo_output::private_cargo_output_dir;
 pub(crate) use command_diagnostic::{
     CommandDiagnostic, DISCLOSURE as COMMAND_DIAGNOSTIC_DISCLOSURE,
 };
@@ -197,7 +201,7 @@ pub(crate) fn run_with_envs(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<ExitStatus, String> {
-    run_with_envs_recorded(program, args, envs, None)
+    run_with_envs_recorded(program, args, envs, None, args)
 }
 
 pub(crate) fn run_diagnostic(
@@ -205,7 +209,20 @@ pub(crate) fn run_diagnostic(
     args: &[&str],
     diagnostics: &mut Vec<CommandDiagnostic>,
 ) -> Result<ExitStatus, String> {
-    run_with_envs_recorded(program, args, &[], Some(diagnostics))
+    run_with_envs_recorded(program, args, &[], Some(diagnostics), args)
+}
+
+/// [`run_diagnostic`] that may run more arguments than it reports. `args` is
+/// what runs; `reported` is what the echo, the diagnostic and a failure name,
+/// so a caller whose arguments list hundreds of paths passes a summary.
+pub(crate) fn run_summary(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    diagnostics: Option<&mut Vec<CommandDiagnostic>>,
+    reported: &[&str],
+) -> Result<ExitStatus, String> {
+    run_with_envs_recorded(program, args, envs, diagnostics, reported)
 }
 
 fn run_with_envs_recorded(
@@ -213,6 +230,7 @@ fn run_with_envs_recorded(
     args: &[&str],
     envs: &[(&str, &str)],
     diagnostics: Option<&mut Vec<CommandDiagnostic>>,
+    reported: &[&str],
 ) -> Result<ExitStatus, String> {
     let env_text = envs
         .iter()
@@ -224,7 +242,7 @@ fn run_with_envs_recorded(
     } else {
         format!("{env_text} ")
     };
-    eprintln!("$ {env_prefix}{} {}", program, args.join(" "));
+    eprintln!("$ {env_prefix}{} {}", program, reported.join(" "));
     let started = Instant::now();
     let mut command = Command::new(program);
     command.args(args);
@@ -235,7 +253,7 @@ fn run_with_envs_recorded(
     if let Some(diagnostics) = diagnostics {
         diagnostics.push(CommandDiagnostic::inherited(
             program,
-            args,
+            reported,
             &native,
             started.elapsed(),
         ));
@@ -244,7 +262,10 @@ fn run_with_envs_recorded(
     if status.success() {
         Ok(status)
     } else {
-        Err(format!("{program} {} failed with {status}", args.join(" ")))
+        Err(format!(
+            "{program} {} failed with {status}",
+            reported.join(" ")
+        ))
     }
 }
 
@@ -927,8 +948,7 @@ pub(crate) fn capture_bytes_in_dir_with_timeout(
         program,
         args,
         (cwd, None),
-        envs,
-        env_remove,
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
         (timeout, None),
         error_context,
     )
@@ -950,8 +970,10 @@ pub(crate) fn capture_bytes_in_dir_with_input_timeout(
         program,
         args,
         (cwd, Some(input)),
-        &[],
-        env_remove,
+        ByteCaptureEnvironment::Inherited {
+            envs: &[],
+            env_remove,
+        },
         (timeout, None),
         error_context,
     )
@@ -978,8 +1000,10 @@ pub(crate) fn capture_bytes_in_dir_with_budget(
         program,
         args,
         source,
-        &[],
-        env_remove,
+        ByteCaptureEnvironment::Inherited {
+            envs: &[],
+            env_remove,
+        },
         (budget.timeout, Some(budget)),
         error_context,
     )
@@ -1000,8 +1024,7 @@ pub(crate) fn capture_bytes_in_dir_with_env_budget(
         program,
         args,
         (cwd, None),
-        envs,
-        env_remove,
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
     )
@@ -1022,19 +1045,48 @@ pub(crate) fn capture_bytes_in_dir_with_input_env_budget(
         program,
         args,
         source,
-        envs,
-        env_remove,
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
     )
+}
+
+/// Bounded byte capture with only the explicitly supplied child environment.
+/// Clearing uses `Command::env_clear`, without enumerating inherited values.
+/// The existing owned process, stdin writer and output/deadline bounds apply.
+pub(crate) fn capture_bytes_in_dir_with_input_clean_env_budget(
+    program: &Path,
+    args: &[String],
+    source: (&Path, Option<&[u8]>),
+    envs: &[(&str, &str)],
+    budget: ByteCaptureBudget,
+    error_context: &str,
+) -> Result<TimedBytesOutput, String> {
+    capture_bytes_with_input(
+        program,
+        args,
+        source,
+        ByteCaptureEnvironment::Cleared { envs },
+        (budget.timeout, Some(budget)),
+        error_context,
+    )
+}
+
+enum ByteCaptureEnvironment<'a> {
+    Inherited {
+        envs: &'a [(&'a str, &'a str)],
+        env_remove: &'a [&'a str],
+    },
+    Cleared {
+        envs: &'a [(&'a str, &'a str)],
+    },
 }
 
 fn capture_bytes_with_input(
     program: &Path,
     args: &[String],
     source: (&Path, Option<&[u8]>),
-    envs: &[(&str, &str)],
-    env_remove: &[&str],
+    environment: ByteCaptureEnvironment<'_>,
     deadline: (Duration, Option<ByteCaptureBudget>),
     error_context: &str,
 ) -> Result<TimedBytesOutput, String> {
@@ -1044,9 +1096,19 @@ fn capture_bytes_with_input(
     let mut command = Command::new(program);
     command.args(args).current_dir(cwd);
     configure_timed_child_command(&mut command);
-    for name in env_remove {
-        command.env_remove(name);
-    }
+    let envs = match environment {
+        ByteCaptureEnvironment::Inherited { envs, env_remove } => {
+            for name in env_remove {
+                command.env_remove(name);
+            }
+            envs
+        }
+        ByteCaptureEnvironment::Cleared { envs } => {
+            command.env_clear();
+            command.stdin(Stdio::null());
+            envs
+        }
+    };
     for (name, value) in envs {
         command.env(name, value);
     }
@@ -1403,6 +1465,7 @@ fn wait_for_child_sampled(
     error_context: &str,
 ) -> Result<WaitOutcome, String> {
     let mut peak_rss_bytes = None;
+    let mut next_delay = child_poll_delays(sample_rss);
     loop {
         // Sample before polling exit: once the child is reaped its /proc
         // entry is gone. VmHWM is the kernel's own high-water mark, so the
@@ -1444,7 +1507,13 @@ fn wait_for_child_sampled(
             });
         }
 
-        thread::sleep(poll_interval(sample_rss));
+        let remaining = match deadline {
+            CaptureDeadline::FromStart(Some(limit)) if !sample_rss => {
+                Some(limit.saturating_sub(started.elapsed()))
+            }
+            _ => None,
+        };
+        thread::sleep(next_delay(remaining));
     }
 }
 
@@ -1452,6 +1521,23 @@ fn wait_for_child_sampled(
 /// rounded up to the next 100 ms tick; scoreboard timings depend on it.
 pub(crate) fn poll_interval(sample_rss: bool) -> Duration {
     Duration::from_millis(if sample_rss { 10 } else { 100 })
+}
+
+/// Ordinary captures often launch millisecond Git probes. Check those children
+/// early, then return to the normal cadence for longer commands. RSS samples
+/// keep their established interval from the first observation onward.
+fn child_poll_delays(sample_rss: bool) -> impl FnMut(Option<Duration>) -> Duration {
+    let ceiling = poll_interval(sample_rss);
+    let mut next = if sample_rss {
+        ceiling
+    } else {
+        Duration::from_millis(1)
+    };
+    move |remaining| {
+        let delay = remaining.map_or(next, |left| next.min(left));
+        next = next.saturating_mul(2).min(ceiling);
+        delay
+    }
 }
 
 /// Peak resident set size of a live process from `/proc/<pid>/status`
@@ -2073,6 +2159,27 @@ mod tests {
             super::poll_interval(false),
             super::Duration::from_millis(100)
         );
+    }
+
+    #[test]
+    fn ordinary_children_poll_early_then_resume_the_steady_cadence() {
+        let mut ordinary = super::child_poll_delays(false);
+        let mut measured = super::child_poll_delays(true);
+        for millis in [1, 2, 4, 8, 16, 32, 64, 100, 100, 100] {
+            assert_eq!(ordinary(None), super::Duration::from_millis(millis));
+            assert_eq!(measured(None), super::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ordinary_poll_sleep_is_bounded_by_the_remaining_deadline() {
+        let mut next = super::child_poll_delays(false);
+        for _ in 0..6 {
+            next(None);
+        }
+        let remaining = super::Duration::from_millis(37);
+        assert_eq!(next(Some(remaining)), remaining);
+        assert_eq!(next(Some(super::Duration::ZERO)), super::Duration::ZERO);
     }
 
     #[test]

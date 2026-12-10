@@ -22,6 +22,9 @@ pub enum ConfidenceCap {
     SyntaxFirstNoTypeResolution,
     /// No related test reaches the owner, so no oracle was inspected.
     NoRelatedTest,
+    /// Related tests exist, but only through heuristic links that are not
+    /// trusted as confirmed reach to the changed owner (#16963).
+    HeuristicRelatedTestOnly,
     /// Related tests exist but none holds a strong (exact-value) oracle.
     OracleBelowStrong,
     /// A strong oracle exists, but no observed call supplies the changed
@@ -45,6 +48,11 @@ pub enum ConfidenceCap {
 pub struct ConfidenceBasisInputs {
     /// Some related test reaches the owner with an oracle-eligible relation.
     pub has_related_test: bool,
+    /// Some related test was linked to the owner, even if only heuristically
+    /// (#16963). When `has_related_test` is `false` and this is `true`, the
+    /// cap is [`ConfidenceCap::HeuristicRelatedTestOnly`] instead of
+    /// [`ConfidenceCap::NoRelatedTest`].
+    pub has_heuristic_related_test: bool,
     /// The strongest oracle matching the changed behavior family is strong
     /// (exact value or exact error variant).
     pub strong_oracle_present: bool,
@@ -60,6 +68,7 @@ impl ConfidenceCap {
             Self::PreviewStagesNotModeled => "preview_stages_not_modeled",
             Self::SyntaxFirstNoTypeResolution => "syntax_first_no_type_resolution",
             Self::NoRelatedTest => "no_related_test",
+            Self::HeuristicRelatedTestOnly => "heuristic_related_test_only",
             Self::OracleBelowStrong => "oracle_below_strong",
             Self::BoundaryInputNotMatched => "boundary_input_not_matched",
             Self::ObservationNotConfirmed => "observation_not_confirmed",
@@ -81,6 +90,7 @@ impl ConfidenceCap {
                 "syntax-first, no type or import resolution".to_string()
             }
             Self::NoRelatedTest => "no related test reaches the changed owner".to_string(),
+            Self::HeuristicRelatedTestOnly => "the related-test link is heuristic only".to_string(),
             Self::OracleBelowStrong => {
                 "related tests hold no exact-value oracle (weak or smoke assertion)".to_string()
             }
@@ -113,7 +123,7 @@ impl ConfidenceCap {
     /// nothing and never changes classification or the score.
     pub fn capped_stage(self) -> Option<&'static str> {
         match self {
-            Self::NoRelatedTest => Some("reach"),
+            Self::NoRelatedTest | Self::HeuristicRelatedTestOnly => Some("reach"),
             Self::InfectionNotEstablished => Some("infect"),
             Self::PropagationNotEstablished => Some("propagate"),
             Self::ObservationNotConfirmed => Some("observe"),
@@ -138,6 +148,9 @@ impl ConfidenceCap {
             ExposureClass::StaticUnknown => caps.push(Self::DiscriminatorNotEstablished),
             ExposureClass::InfectionUnknown => caps.push(Self::InfectionNotEstablished),
             ExposureClass::PropagationUnknown => caps.push(Self::PropagationNotEstablished),
+            _ if !inputs.has_related_test && inputs.has_heuristic_related_test => {
+                caps.push(Self::HeuristicRelatedTestOnly)
+            }
             _ if !inputs.has_related_test => caps.push(Self::NoRelatedTest),
             _ if !inputs.strong_oracle_present => caps.push(Self::OracleBelowStrong),
             ExposureClass::Exposed => {}
@@ -152,7 +165,9 @@ impl ConfidenceCap {
 /// `summary`. Shared by check, explain and context so the shape is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfidenceBasisEntry {
+    /// The stable code of the capping reason.
     pub code: &'static str,
+    /// The plain-English summary of the reason.
     pub summary: String,
 }
 
@@ -186,132 +201,4 @@ pub fn why_capped_line(caps: &[ConfidenceCap], language: Option<LanguageId>) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn inputs(related: bool, strong: bool, boundary: bool) -> ConfidenceBasisInputs {
-        ConfidenceBasisInputs {
-            has_related_test: related,
-            strong_oracle_present: strong,
-            boundary_input_matched: boundary,
-        }
-    }
-
-    #[test]
-    fn distinct_evidence_gets_distinct_basis_for_the_same_class() {
-        let weak =
-            ConfidenceCap::for_preview(&ExposureClass::WeaklyExposed, &inputs(true, false, true));
-        let off_boundary =
-            ConfidenceCap::for_preview(&ExposureClass::WeaklyExposed, &inputs(true, true, false));
-        assert_ne!(weak, off_boundary);
-        assert!(weak.contains(&ConfidenceCap::OracleBelowStrong));
-        assert!(off_boundary.contains(&ConfidenceCap::BoundaryInputNotMatched));
-    }
-
-    #[test]
-    fn exposed_with_exact_oracle_carries_only_the_adapter_caps() {
-        let caps = ConfidenceCap::for_preview(&ExposureClass::Exposed, &inputs(true, true, true));
-        assert_eq!(
-            caps,
-            vec![
-                ConfidenceCap::PreviewStagesNotModeled,
-                ConfidenceCap::SyntaxFirstNoTypeResolution
-            ]
-        );
-    }
-
-    #[test]
-    fn line_names_language_and_denies_rust_comparability() {
-        let caps =
-            ConfidenceCap::for_preview(&ExposureClass::NoStaticPath, &inputs(false, false, true));
-        let line = why_capped_line(&caps, Some(LanguageId::TypeScript)).unwrap_or_default();
-        assert!(
-            line.contains("infection/propagation not modeled (TypeScript)"),
-            "{line}"
-        );
-        assert!(line.contains("no related test"), "{line}");
-        assert!(line.contains("not on the same scale as Rust"), "{line}");
-        assert!(why_capped_line(&[], None).is_none());
-    }
-
-    #[test]
-    fn exposed_without_a_strong_oracle_is_capped_on_the_oracle() {
-        let caps = ConfidenceCap::for_preview(&ExposureClass::Exposed, &inputs(true, false, true));
-        assert!(caps.contains(&ConfidenceCap::OracleBelowStrong), "{caps:?}");
-        let strong = ConfidenceCap::for_preview(&ExposureClass::Exposed, &inputs(true, true, true));
-        assert_ne!(caps, strong);
-    }
-
-    #[test]
-    fn remaining_arms_name_their_own_reason() {
-        let unknown =
-            ConfidenceCap::for_preview(&ExposureClass::StaticUnknown, &inputs(true, true, true));
-        assert_eq!(
-            unknown.last(),
-            Some(&ConfidenceCap::DiscriminatorNotEstablished)
-        );
-        let none =
-            ConfidenceCap::for_preview(&ExposureClass::WeaklyExposed, &inputs(false, false, true));
-        assert_eq!(none.last(), Some(&ConfidenceCap::NoRelatedTest));
-        let observed =
-            ConfidenceCap::for_preview(&ExposureClass::WeaklyExposed, &inputs(true, true, true));
-        assert_eq!(
-            observed.last(),
-            Some(&ConfidenceCap::ObservationNotConfirmed)
-        );
-        for cap in unknown.iter().chain(&none).chain(&observed) {
-            assert!(!cap.as_str().is_empty() && !cap.summary(None).is_empty());
-        }
-    }
-
-    #[test]
-    fn stage_named_caps_map_to_their_ripr_stage_key() {
-        // RIPR-SPEC-0429: only the caps whose plain meaning names exactly one
-        // stage map to a stage row; the closed set must stay exhaustive.
-        let cases = [
-            (ConfidenceCap::NoRelatedTest, Some("reach")),
-            (ConfidenceCap::InfectionNotEstablished, Some("infect")),
-            (ConfidenceCap::PropagationNotEstablished, Some("propagate")),
-            (ConfidenceCap::ObservationNotConfirmed, Some("observe")),
-            (
-                ConfidenceCap::DiscriminatorNotEstablished,
-                Some("discriminate"),
-            ),
-        ];
-        for (cap, stage) in cases {
-            assert_eq!(cap.capped_stage(), stage, "{cap:?}");
-            // The mapping must agree with the cap's own plain wording.
-            assert!(
-                cap.summary(None).contains("establish")
-                    || cap.summary(None).contains("reaches")
-                    || cap.summary(None).contains("confirmed")
-            );
-        }
-        for cap in [
-            ConfidenceCap::PreviewStagesNotModeled,
-            ConfidenceCap::SyntaxFirstNoTypeResolution,
-            ConfidenceCap::OracleBelowStrong,
-            ConfidenceCap::BoundaryInputNotMatched,
-        ] {
-            assert_eq!(cap.capped_stage(), None, "{cap:?}");
-        }
-    }
-
-    #[test]
-    fn infection_and_propagation_unknown_name_their_own_reason() {
-        let infection =
-            ConfidenceCap::for_preview(&ExposureClass::InfectionUnknown, &inputs(true, true, true));
-        assert_eq!(
-            infection.last(),
-            Some(&ConfidenceCap::InfectionNotEstablished)
-        );
-        let propagation = ConfidenceCap::for_preview(
-            &ExposureClass::PropagationUnknown,
-            &inputs(false, false, true),
-        );
-        assert_eq!(
-            propagation.last(),
-            Some(&ConfidenceCap::PropagationNotEstablished)
-        );
-    }
-}
+mod tests;

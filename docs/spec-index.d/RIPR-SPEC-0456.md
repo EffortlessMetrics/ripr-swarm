@@ -1,0 +1,1 @@
+| [RIPR-SPEC-0456](../specs/RIPR-SPEC-0456-spot-check-independent-mutant-population.md) | proposed | Mutation spot-check refuses duplicate-merged, omitted or substituted calibration populations unless classified records exactly cover the independent cargo-mutants `mutants.json` names before scoring (#6894) |

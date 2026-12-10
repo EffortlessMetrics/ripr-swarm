@@ -429,6 +429,21 @@ struct Rate {
     rate: f64,
 }
 
+impl Rate {
+    fn display_percent(&self) -> String {
+        let denominator = u128::from(self.denominator);
+        // Round the exact fraction to tenths of a percent, with ties rounded
+        // up as in the canonical receipt. The receipt's decimal is already rounded.
+        let scaled = u128::from(self.numerator) * 1_000;
+        let Some(tenths) = (scaled + denominator / 2).checked_div(denominator) else {
+            // The parser rejects the canonical empty-population marker ("n/a").
+            // Preserve the legacy display for a zero denominator with a numeric rate.
+            return percent(self.rate);
+        };
+        format!("{}.{}%", tenths / 10, tenths % 10)
+    }
+}
+
 fn req_rate(value: &Value, key: &str, ctx: &str) -> Result<Rate, String> {
     let node = field(value, key);
     let numerator = field(node, "numerator")
@@ -741,7 +756,7 @@ fn derived(id: &str, r: &Receipts) -> Result<Option<Derived>, String> {
                 &format!(
                     "verdict corpus, upstream cases only; all {} cases: {}",
                     all.denominator,
-                    percent(all.rate)
+                    all.display_percent()
                 ),
             )
         }
@@ -924,6 +939,9 @@ fn scoreboard_trend(metric: &Value, baseline_rev: &str) -> String {
     if comparable {
         return match (before, delta) {
             (Some(before), Some(delta)) => comparable_trend(delta, before, &unit, baseline_rev),
+            // A regression too small to show in rounded rates carries only its
+            // exact counts; it is still a comparison, not a first measurement.
+            _ if !reason.is_empty() => format!("{reason} since {baseline_rev}"),
             _ => "no earlier measurement".to_string(),
         };
     }
@@ -1391,7 +1409,7 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         "- **Wrong gaps.** On changes from real repositories ripr reported a gap on {} of {} whose tests caught every listed mutant ({}): {}. On the authored cases, which were written to fill empty corpus cells, it did so on {} of {} ({}).",
         false_actionable.numerator,
         false_actionable.denominator,
-        percent(false_actionable.rate),
+        false_actionable.display_percent(),
         if false_cases.is_empty() {
             "no case recorded".to_string()
         } else {
@@ -1399,7 +1417,7 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         },
         authored_false_actionable.numerator,
         authored_false_actionable.denominator,
-        percent(authored_false_actionable.rate)
+        authored_false_actionable.display_percent()
     ));
 
     let abstention = origin_rate(&r.verdicts, "upstream", "abstention_rate")?;
@@ -1408,10 +1426,10 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         "- **Mostly unsure.** On real-repository changes it abstained on {} of {} cases ({}); on the authored cases, {} of {} ({}). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.",
         abstention.numerator,
         abstention.denominator,
-        percent(abstention.rate),
+        abstention.display_percent(),
         authored_abstention.numerator,
         authored_abstention.denominator,
-        percent(authored_abstention.rate)
+        authored_abstention.display_percent()
     ));
 
     let families = field(&r.mutation, "scored_families");
@@ -1447,7 +1465,7 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         )
     };
     page.line(format!(
-        "- **Real mutants disagree with \"no test would notice\".** Of {} mutants on seams ripr called ungripped, real mutation testing caught {} that ripr said nothing would catch; ripr agreed on {}. {example_note}",
+        "- **How real mutants compare.** Of {} mutants on seams ripr called ungripped, real mutation testing caught {} that ripr said nothing would catch; ripr agreed on {}. {example_note}",
         agree + false_gap,
         false_gap,
         agree,
@@ -1801,7 +1819,7 @@ fn verdict_section(page: &mut Page, verdicts: &Value) -> Result<(), String> {
             "{}/{} ({})",
             rate.numerator,
             rate.denominator,
-            percent(rate.rate)
+            rate.display_percent()
         )
     };
     let mut rate_rows = Vec::new();
@@ -2824,6 +2842,73 @@ mod tests {
     }
 
     #[test]
+    fn verdict_percentages_round_counts_once() -> Result<(), String> {
+        let mut receipts = load(&workspace_root())?;
+        receipts.verdicts["abstention_rate"] =
+            serde_json::json!({"numerator": 314, "denominator": 871, "rate": "0.3605"});
+        receipts.verdicts["by_origin"]["upstream"]["abstention_rate"] =
+            serde_json::json!({"numerator": 38, "denominator": 41, "rate": "0.9268"});
+        receipts.verdicts["by_origin"]["authored"]["abstention_rate"] =
+            serde_json::json!({"numerator": 276, "denominator": 830, "rate": "0.3325"});
+
+        let mut table = Page(String::new());
+        verdict_section(&mut table, &receipts.verdicts)?;
+        let row = table
+            .0
+            .lines()
+            .find(|line| line.starts_with("| Abstained ("))
+            .ok_or("missing verdict table abstention row")?;
+        assert!(
+            row.contains("| 314/871 (36.1%) | 38/41 (92.7%) | 276/830 (33.3%) |"),
+            "{row}"
+        );
+
+        let mut prose = Page(String::new());
+        shortfalls(&mut prose, &receipts, &bars(&receipts)?)?;
+        assert!(
+            prose
+                .0
+                .contains("on the authored cases, 276 of 830 (33.3%)"),
+            "{}",
+            prose.0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verdict_percentage_uses_canonical_half_up_ties() -> Result<(), String> {
+        let receipt =
+            serde_json::json!({"tie": {"numerator": 1, "denominator": 16, "rate": "0.0625"}});
+        assert_eq!(req_rate(&receipt, "tie", "test")?.display_percent(), "6.3%");
+        Ok(())
+    }
+
+    #[test]
+    fn verdict_zero_denominator_preserves_existing_receipt_behavior() -> Result<(), String> {
+        let mut receipts = load(&workspace_root())?;
+        receipts.verdicts["abstention_rate"] =
+            serde_json::json!({"numerator": 0, "denominator": 0, "rate": "n/a"});
+
+        let mut page = Page(String::new());
+        let result = verdict_section(&mut page, &receipts.verdicts);
+        assert_eq!(
+            result,
+            Err("verdict-corpus: `abstention_rate` has no rate".to_string())
+        );
+
+        receipts.verdicts["abstention_rate"]["rate"] = Value::from("0.0000");
+        let mut page = Page(String::new());
+        verdict_section(&mut page, &receipts.verdicts)?;
+        let row = page
+            .0
+            .lines()
+            .find(|line| line.starts_with("| Abstained ("))
+            .ok_or("missing verdict table abstention row")?;
+        assert!(row.contains("| 0/0 (0.0%) |"), "{row}");
+        Ok(())
+    }
+
+    #[test]
     fn formatting_keeps_units_readable() {
         assert_eq!(fmt_value(237_697.110_6, "ms"), "237.7 s");
         assert_eq!(fmt_value(1.0, "findings"), "1 finding");
@@ -3284,6 +3369,18 @@ mod tests {
         assert_eq!(
             scoreboard_trend(&comparable, "c6ccf9d"),
             "-767 lines since c6ccf9d (was 1154 lines)"
+        );
+        let exact_counts_only = serde_json::json!({
+            "unit": "ratio",
+            "baseline": {
+                "comparable": true,
+                "regressed": true,
+                "reason": "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
+            }
+        });
+        assert_eq!(
+            scoreboard_trend(&exact_counts_only, "c6ccf9d"),
+            "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0) since c6ccf9d"
         );
     }
 

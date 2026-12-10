@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches error variant: Result::Err(UnitError::Blank)"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach parse_unit: unknown_unit_is_rejected", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(UnitError::Blank)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches error variant: Result::Err(UnitError::Blank) (line 10)", "related test src/lib.rs:20 unknown_unit_is_rejected uses no oracle: assert_eq!(parse_unit(\"q\"), Err(UnitError::Unknown));", "source enum variant value UnitError::Unknown at line 21", "source function argument value raw = \"q\" at line 21", "missing discriminator UnitError::Blank: No exact error variant assertion for UnitError::Blank"],
+      "evidence_path": ["reach yes: Related tests appear to reach parse_unit: unknown_unit_is_rejected", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(UnitError::Blank)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches error variant: Result::Err(UnitError::Blank) (line 10)", "related test src/lib.rs:20 unknown_unit_is_rejected uses no oracle: assert_eq!(parse_unit(\"q\"), Err(UnitError::Unknown));", "source enum variant value UnitError::Unknown at line 21", "source function argument value raw = \"q\" at line 21", "missing discriminator UnitError::Blank: No exact error variant assertion for UnitError::Blank"],
       "flow_sinks": [
         {"kind":"error_variant","text":"Result::Err(UnitError::Blank)","line":10}
       ],
-      "evidence": ["Complete propagation witness reaches error variant: Result::Err(UnitError::Blank)", "No assertion found on related tests", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach parse_unit: unknown_unit_is_rejected", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "evidence": ["Complete propagation witness reaches error variant: Result::Err(UnitError::Blank)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach parse_unit: unknown_unit_is_rejected", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
       "missing": ["Missing check value: UnitError::Blank", "No detected assertion observes the changed value, error, field, or effect", "No exact error variant discriminator was detected", "No relevant oracle was detected"],
       "assertion_texts": {
         "21": "assert_eq!(parse_unit(\"q\"), Err(UnitError::Unknown));"
@@ -216,8 +216,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
-      "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "recommended_next_step": "The related test `unknown_unit_is_rejected` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces.",
+      "suggested_next_action": "The related test `unknown_unit_is_rejected` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces.",
       "language": "rust",
       "source_currentness": "candidate_current"
     }

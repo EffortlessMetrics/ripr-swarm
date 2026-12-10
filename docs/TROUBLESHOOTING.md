@@ -53,7 +53,10 @@ run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`
 
 Untracked files are not part of any Git diff, so `ripr` cannot see them. The
 `untracked:` line names the files. Run `git add -N <path>` (intent to add) or
-`git add <path>`, then run `ripr check` again.
+`git add <path>`, then run `ripr check` again. A new Rust file must also be
+declared (for example `mod new_module;`) from a module its crate compiles;
+until then `ripr` reports it as not analyzed because no `mod`, `#[path]` or
+`include!` reaches it.
 
 ### Only comments or tests changed
 
@@ -84,13 +87,15 @@ action is needed.
 
 ```text
 The Python adapter is preview and not enabled, so these files were not analyzed
-To enable, add to ripr.toml:
-enabled = ["rust", "python"]
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
-Python and TypeScript support is a preview that a repository opts into. The
-note prints the exact `ripr.toml` block for your repository. Add it and run
-`ripr check` again. Results from a preview language are advisory. See
+Python and TypeScript are previews. Without a `[languages] enabled` list in
+`ripr.toml` (or with no `ripr.toml` at all), ripr enables them from project
+markers or source under `src/` or `tests/`; once that list is set, it decides. The
+note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+`[languages]` block to add when it does not. Apply it and run `ripr check`
+again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
 
 ### Rust is switched off in `ripr.toml`
@@ -115,10 +120,11 @@ about them, so the analysis is reported as incomplete.
 ### Findings exist but are withheld
 
 ```text
-Withheld by owner opt-out (owner_mutants_skip): 1 finding(s); the changed owner carries `#[mutants::skip]`, so ripr does not list it as a gap. Remove the attribute to see these findings.
+Withheld by owner opt-out (owner_mutants_skip): 1 finding(s); the changed owner or a scope enclosing it carries `#[mutants::skip]`, so ripr does not list it as a gap. Remove the attribute to see these findings.
 ```
 
-`ripr` honors `#[mutants::skip]` on a changed function. The summary line also
+`ripr` honors `#[mutants::skip]` on a changed function and on an enclosing
+`impl`, `trait`, inline module or file. The summary line also
 counts findings hidden by a suppression file as `suppressed by your settings`.
 Remove the attribute or the suppression entry to see them again. See
 [Coming from cargo-mutants](FROM_CARGO_MUTANTS.md).
@@ -145,6 +151,14 @@ Exit code `2`. The message names the ref. Check its spelling with
 `git branch --list`, fetch it, or pass `--base <ref>` for a ref the
 repository has.
 
+With a resolved default base, doctor reports `git_base` and names the ref.
+A shared ancestor with HEAD passes. If none is available, a shallow clone gets
+the `git fetch --unshallow` and Actions `fetch-depth: 0` repairs. For unrelated
+histories in a full clone, choose a `--base` on HEAD's history. These advisories
+keep exit 0 when other checks pass. For an origin without a default-branch
+pointer, doctor suggests `git remote set-head origin --auto`. Doctor leaves
+fetching and ref changes to the user.
+
 In CI the usual cause is a shallow clone. A `--depth` clone also tracks only
 the branch it cloned, so ripr asks you to widen `origin` before fetching:
 
@@ -153,6 +167,16 @@ This is a shallow clone that tracks a single branch: widen it with `git remote s
 ```
 
 In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
+
+In a shallow clone, a plain `--base` name that matches no ref here (for
+example a typo such as `--base mian`) leads with `No ref named ... exists here`
+and a did-you-mean when a branch or tag name is close. In a full clone there is
+no did-you-mean yet (#17730): the message asks you to check the spelling and,
+with a remote, suggests fetching `origin/<name>`. Check the name against
+`git branch --all` before fetching. The widening follows only as the repair for a
+branch that does live on origin, printed as `git -C <root> ...` when `--root`
+selects another directory. The fetch creates the remote-tracking ref, not a
+local branch, so rerun with `--base origin/<name>` as the advice says.
 
 ### A partial clone has no network
 
@@ -247,6 +271,16 @@ the usual causes. If such a test
 exists, the finding is a limit of the analysis, not a gap in your tests. If
 none exists, add a test next to the code.
 
+When `ripr` did find a test entry that may lead to the change but could not
+trace the calls in between, it says so instead:
+
+```text
+Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
+```
+
+The Summary then counts it as `1 no test path (1 through a call path ripr
+could not trace)`, and the `Next step` names the test and entry to inspect.
+
 ### "weak" although the test has assertions
 
 ```text
@@ -255,9 +289,12 @@ Why weak: a related test reaches this change, but no assertion tells the old and
 
 The related test runs the changed code, and its assertions would pass with
 both the old and the new behavior. The `Missing check:` line names the input
-or value that would tell them apart. `ripr explain <file:line>` shows the
-evidence for one finding and `ripr context --at <file:line>` shows the code
-and test around it.
+or value that would tell them apart. `ripr explain` shows the evidence for one
+finding and `ripr context --at` shows the code and test around it. Pass the
+finding id (`probe:...`) that `ripr check` prints, or the `file:line` when
+only one finding is on that line: a changed comparison that is also the
+function's return value has two findings on one line, and the error then lists
+both ids to choose from.
 
 ### `explain` says no finding matched
 
@@ -274,12 +311,18 @@ exists, but this run has no finding anywhere in it
 - The first names the lines in that file that do have a finding. Retry with
   one of them.
 - The second means the text is not a file path from the analyzed root. Give
-  the path from that root (`src/lib.rs:12`, not `lib.rs:12`), check the
-  spelling, or pass `--root`.
-- The third means the file exists and this run reported nothing in it.
-  Findings attach only to changed lines whose behavior `ripr` checks, so an
-  unchanged file has none. When the analysis was incomplete, the message says
-  so, because the file may not have been analyzed at all.
+  the path from that root (`src/lib.rs:12`; a unique trailing part such as
+  `lib.rs:12` also works), check the spelling, or pass `--root`.
+- The third means the file exists and this run reported nothing in it. The
+  next sentence says which reason applies to the line you named: a pattern in
+  `ripr.toml` (`generated_file_patterns` or `excluded_file_patterns`) left
+  the file out, so it was not analyzed (removing or narrowing the pattern
+  lifts that exclusion, though a built-in generated-file rule can still
+  apply); the
+  diff changes no text line of the file; the line is not one the diff changed
+  (the changed lines are listed); or the line changed and has no finding, as
+  a comment or test code does. When the analysis was incomplete, the message
+  says so instead, because the file may not have been analyzed at all.
 
 ## The editor shows nothing
 
@@ -318,6 +361,9 @@ ripr: analyzing 1 language(s): rust
 ripr: mode = draft; scope = worktree
 ```
 
+The first line is printed for `-v` only; `RIPR_VERBOSE=1` starts at the
+second.
+
 For a one-line boundary change the diagnostic lines look like this (the
 `ripr progress:` lines in between are left out; the timings and paths are
 your own):
@@ -334,7 +380,9 @@ ripr: timing [worktree] building_output took 0 ms
 ripr: timing [worktree] completed after 74 ms total
 ```
 
-It names the analyzed languages, the mode and diff scope, how long each phase
+When the run reads or stores Rust file facts, a
+`ripr: rust file facts: <N> reused, <N> recomputed, <N> stored` line follows
+the `analysis complete` line. The log names the analyzed languages, the mode and diff scope, how long each phase
 took, and one `ripr: verdict` line per reported finding (at most 50) with its
 class, the five stage states and the first stage that is not `yes`, with the
 reason ripr recorded for it. The log carries file paths and short source excerpts

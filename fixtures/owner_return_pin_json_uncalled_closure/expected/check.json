@@ -78,7 +78,7 @@
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "why": "assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once"
         }
       ],
       "stop_reasons": [],
@@ -87,6 +87,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 5,
       "source_currentness": "base_deleted"
     },
     {
@@ -158,7 +159,7 @@
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "why": "assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once"
         }
       ],
       "stop_reasons": [],
@@ -238,7 +239,7 @@
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "why": "assertion inert: this test's assertion is inside a closure ripr cannot see invoked exactly once"
         }
       ],
       "stop_reasons": [],
@@ -247,6 +248,7 @@
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "base_line": 5,
       "source_currentness": "base_deleted"
     }
   ]

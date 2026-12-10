@@ -414,6 +414,23 @@ the only word about a live finding:
   bounded `window/showMessage` warning per such language (shown again only
   after the language leaves the set); the VS Code status bar renders the
   typed rows, never the limitation's detail text.
+- `ripr/analysisStatus` carries `resolved_findings` (#13636): `count`, at
+  most 20 `rows` (`path`, `line`, `expression`, `previous_class`, `class`
+  = `exposed`, the witness-selected related `test` or `null`, and a static
+  `text` such as `src/pricing.rs:88: now exposed: a test appears to observe
+  the changed behavior`), `omitted`, and `evidence` = `static`. A row names
+  a finding that the previous committed snapshot of the same root listed as
+  a candidate-current gap (`weakly_exposed`, `reachable_unrevealed`,
+  `no_static_path`) and that the new snapshot, matched by finding id, finds
+  candidate-current `exposed`. A finding that merely disappears is never a
+  row, and neither is one whose finding id changed (for example because
+  the changed line moved): the match fails quiet. The set is computed once,
+  at snapshot commit, cleared with the snapshot, and read under the same
+  guard as the snapshot, so a later commit with nothing moved reports
+  `count` 0. It is static evidence, not a runtime mutation outcome. The VS
+  Code client shows one information message per row set and adds the rows to the status
+  detail, so a diagnostic that stops after a saved test reads as progress,
+  not a silent failure.
 - The pull channel (`textDocument/diagnostic`, `workspace/diagnostic`)
   emits the same one-line disclosure naming the count and the escape
   hatch when items are withheld, and the completion log carries
@@ -432,7 +449,9 @@ diagnostic. Under `actionable` the disclosure is additive: `ripr/analysisStatus`
 (`withheld_preview=N`) name them, so `findings=N, diagnostics=0` is never the
 only word about a live preview finding. These findings are disjoint from the
 `*_unknown` set and remain listed under `hidden_gaps` by
-`ripr/listActionableItems`.
+`ripr/listActionableItems`. An `exposed` preview finding is not withheld
+evidence and is never counted or marked as "not shown in the editor"
+(#13636); `resolved_findings` names one that a saved test turned exposed.
 
 The editor surface must not end on an empty list either. Each file with
 withheld preview gap findings carries exactly one passive Hint diagnostic,
@@ -486,6 +505,19 @@ the `full` escape hatch, and carries no finding identity, repair data,
 witness, `delivery_eligible` or `preview_actionability`; its only code action
 is refresh. The code name keeps its historical `preview` spelling; renaming a
 governed code is a catalog-breaking change and is not worth it for wording.
+
+Unknown-share marker (#17414): the same per-file marker also covers a
+non-preview file whose withheld findings include the `*_unknown` share.
+The findings themselves stay unpublished, as #4418 requires; without the
+marker a file whose only changed behavior ripr could not classify read clean
+in the editor although `ripr check` led with that finding. When every
+withheld finding in the file is `*_unknown`, `data.kind` is
+`unknown_findings_withheld` (limitation `actionable_profile_withheld_unknown`)
+and the message reads `ripr: N changed-behavior finding(s) where ripr could
+not tell from reading the code whether tests would notice the change not
+shown under the actionable profile; ...`. A file holding both shares keeps
+`gap_findings_withheld` and names "unclear static evidence" beside the gap
+wording. Bounds, budget exemption and the refresh-only action are unchanged.
 
 ## Non-Goals
 

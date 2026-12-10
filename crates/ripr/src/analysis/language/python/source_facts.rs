@@ -71,6 +71,12 @@ pub(super) struct PythonSourceFacts {
     /// non-test file that parses, the files whose owners the workspace keeps
     /// (#10914).
     pub(super) star_facts: Option<super::reexports::PrimedStarFacts>,
+    /// The bindings the derived-expectation pass reads, from this parse of
+    /// the file as written; set only by [`extract_workspace_source_facts`] on
+    /// a test file that parses, so a warm run does not parse every test file
+    /// again for them.
+    #[serde(default)]
+    pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -598,6 +604,7 @@ pub(super) fn parse_module_result(path: &Path, source: &str) -> Result<Mod, Stri
     if let Some(reason) = super::parse_budget::nesting_budget_reason(source) {
         return Err(reason);
     }
+    crate::analysis::work_counts::record_python_module_parse();
     let source_path = path.to_string_lossy();
     let module = parse(source, Mode::Module, source_path.as_ref())
         .map_err(|err| format!("parse_error: {err}"))?;
@@ -680,6 +687,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         foreign_lexes: None,
         star_facts: None,
         module_attribute_writes: Vec::new(),
+        derived_bindings: None,
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -729,6 +737,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut rewritten.tests,
             );
+            rewritten.derived_bindings =
+                Some(super::derived_expectation::FileBindings::read(&module.body));
         }
         return rewritten;
     }
@@ -762,10 +772,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &mut snapshot.owners,
     );
     let module_objects = module_object_bindings(source, &module.body);
+    let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
         owner.class_facts.module_objects = module_objects.clone();
+        owner.class_facts.module_rebound_names = module_rebound_names.clone();
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
@@ -795,7 +807,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 &module.body,
                 &imports,
                 &dotted_dir(file),
-            ),
+            )
+            .with_swallowing_wrappers(source, &module.body, &imports),
         },
         &mut snapshot.tests,
     );
@@ -830,16 +843,37 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         source,
         &module.body,
         &imports,
+        !snapshot.tests.is_empty()
+            && super::owners_tests::module_case_ids_unresolved(
+                file,
+                &module.body,
+                super::parametrize::ParametrizeScope {
+                    imports: &[],
+                    module_values: &module_values,
+                    class_names: &[],
+                    class_opaque: false,
+                },
+            ),
         &mut snapshot.tests,
     );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
     let implicit_reach = super::admission::module_implicit_reach(source, &module.body, &imports);
     let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
+    let outside_test_names = super::constant_arithmetic::names_outside_tests(source, &module.body)
+        .map(std::sync::Arc::new);
     for test in &mut snapshot.tests {
         test.constant_rebinding.implicit_reach |= implicit_reach;
         test.constant_rebinding.header_reach |= header_reach;
+        test.constant_rebinding.outside_test_names = outside_test_names.clone();
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
+    super::value_helpers::attach_value_helpers(
+        file,
+        written,
+        &module.body,
+        &imports,
+        &mut snapshot.tests,
+    );
     collect_source_facts_from_statements(
         file,
         source,
@@ -866,6 +900,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut snapshot.tests,
             );
+            snapshot.derived_bindings =
+                Some(super::derived_expectation::FileBindings::read(&module.body));
         } else {
             snapshot.star_facts = Some(super::reexports::primed_star_facts_of(
                 written,

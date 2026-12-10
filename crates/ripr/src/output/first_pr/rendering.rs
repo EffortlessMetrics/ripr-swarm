@@ -14,7 +14,7 @@ use crate::output::start_here_state::{
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn render_start_here_markdown(packet: &Value) -> String {
+pub(super) fn render_start_here_markdown_named(command: &str, packet: &Value) -> String {
     let selected = packet.get("selected").unwrap_or(&Value::Null);
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
@@ -36,14 +36,14 @@ pub(super) fn render_start_here_markdown(packet: &Value) -> String {
         string_path(packet, &["preflight", "status"]).as_deref() == Some("needs_attention");
     match state.as_str() {
         "top_gap" => render_top_gap_markdown(selected, &mut out),
-        "missing_artifact" => render_missing_artifact_markdown(selected, &mut out),
+        "missing_artifact" => render_missing_artifact_markdown(command, selected, &mut out),
         "empty_diff" | "no_action" => {
             render_no_action_markdown(selected, preflight_needs_attention, &mut out);
         }
         _ => render_blocked_markdown(selected, &mut out),
     }
 
-    render_preflight_markdown(packet, &mut out);
+    render_preflight_markdown(command, packet, &mut out);
 
     out.push_str("\n## Artifacts\n\n");
     if let Some(artifacts) = packet.get("artifacts").and_then(Value::as_array) {
@@ -76,6 +76,7 @@ pub(super) fn render_start_here_markdown(packet: &Value) -> String {
 }
 
 pub(super) fn start_here_cli_summary(
+    command: &str,
     packet: &Value,
     json_path: &Path,
     markdown_path: &Path,
@@ -84,7 +85,13 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    out.push_str(&format!("State: {}\n", cli_state_label(&state)));
+    let manual_review = selected["reason_code"] == "changed_gaps_without_repair_start";
+    let label = if manual_review {
+        "manual review needed"
+    } else {
+        cli_state_label(&state)
+    };
+    out.push_str(&format!("State: {label}\n"));
     // The snake_case `output_state` token stays in the JSON and Markdown packet
     // (#10696); the `State:` line above already says the same in words.
     if let Some(limit) = cli_evidence_limit(selected) {
@@ -170,7 +177,7 @@ pub(super) fn start_here_cli_summary(
             if let Some(command) = string_path(selected, &["regeneration_command"]) {
                 push_recovery_command(&mut out, "Regeneration command", &command);
             }
-            if let Some(line) = later_steps_line(selected) {
+            if let Some(line) = later_steps_line(command, selected) {
                 out.push_str(&line);
                 out.push('\n');
             }
@@ -277,6 +284,7 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
             "no repair action selected; inspect supporting evidence or rerun after relevant changes"
                 .to_string()
         }
+        "blocked_artifact" if selected["reason_code"] == "changed_gaps_without_repair_start" => "inspect the changed behavior and its tests with the diff check below".to_string(),
         _ => string_path(selected, &["message"]).unwrap_or_else(|| {
             "resolve the blocked start-here state before repair work".to_string()
         }),
@@ -303,7 +311,7 @@ fn cli_evidence_limit(selected: &Value) -> Option<String> {
     })
 }
 
-fn render_preflight_markdown(packet: &Value, out: &mut String) {
+fn render_preflight_markdown(invoked: &str, packet: &Value, out: &mut String) {
     let Some(preflight) = packet.get("preflight").and_then(Value::as_object) else {
         return;
     };
@@ -340,7 +348,7 @@ fn render_preflight_markdown(packet: &Value, out: &mut String) {
             out.push('\n');
             if command.contains(['\r', '\n']) {
                 out.push_str(&format!(
-                    "Recovery step {} unavailable: use a single-line root/ref alias and rerun first-pr.\n",
+                    "Recovery step {} unavailable: use a single-line root/ref alias and rerun {invoked}.\n",
                     index + 1
                 ));
                 continue;
@@ -423,7 +431,10 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
         .unwrap_or("gap");
     out.push_str(&format!("- Top actionable gap: {}\n", sentence_case(kind)));
     if let Some(changed) = selected.get("changed_behavior").and_then(Value::as_str) {
-        out.push_str(&format!("- Changed behavior: `{}`\n", changed.trim()));
+        out.push_str(&format!(
+            "- Changed behavior: {}\n",
+            code_span(changed.trim())
+        ));
     }
     if let Some(why) = selected.get("why").and_then(Value::as_str) {
         out.push_str(&format!("- Why this matters: {why}\n"));
@@ -496,9 +507,9 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
     out.push_str(&format!("- Boundary: {STATIC_EVIDENCE_BOUNDARY}\n\n"));
     out.push_str("Evidence boundary:\n");
     if let Some(gap_id) = selected.get("canonical_gap_id").and_then(Value::as_str) {
-        out.push_str(&format!("- Canonical gap: `{gap_id}`\n"));
+        out.push_str(&format!("- Canonical gap: {}\n", code_span(gap_id)));
     } else if let Some(gap_id) = selected.get("gap_id").and_then(Value::as_str) {
-        out.push_str(&format!("- Gap: `{gap_id}`\n"));
+        out.push_str(&format!("- Gap: {}\n", code_span(gap_id)));
     }
     let language = selected
         .get("language")
@@ -534,7 +545,10 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
             out.push_str(&format!("- Target: `{target}`\n"));
         }
         if let Some(assertion) = repair.get("suggested_assertion").and_then(Value::as_str) {
-            out.push_str(&format!("- Assertion: `{assertion}`\n"));
+            out.push_str(&format!(
+                "- Assertion: {}\n",
+                crate::output::markdown::code_span(assertion)
+            ));
             crate::output::placeholder_assertion::push_fill_in_note(out, "  ", assertion);
         }
         out.push('\n');
@@ -698,13 +712,14 @@ fn push_compound_powershell_variant(out: &mut String, label: &str, command: &str
     out.push_str(&format!("{label} (PowerShell 2/2): `{second}`\n"));
 }
 
-fn top_gap_language_label(selected: &Value) -> &'static str {
+pub(super) fn top_gap_language_label(selected: &Value) -> &'static str {
     match (
         string_path(selected, &["language"]).as_deref(),
         string_path(selected, &["language_status"]).as_deref(),
     ) {
         (Some("python"), Some("preview")) => "preview Python gap",
         (Some("typescript"), Some("preview")) => "preview TypeScript gap",
+        (Some("javascript"), Some("preview")) => "preview JavaScript gap",
         (Some("rust"), Some("stable")) => "stable Rust gap",
         _ => "gap",
     }
@@ -720,7 +735,7 @@ fn needed_when_suffix(artifact: &Value) -> String {
 /// chain. The later inputs are named without commands so the operator knows
 /// they exist; rerunning first-pr prints each command when it becomes next.
 /// The packet JSON keeps the full `also_missing` chain for machine readers.
-fn later_steps_line(selected: &Value) -> Option<String> {
+fn later_steps_line(command: &str, selected: &Value) -> Option<String> {
     let names: Vec<String> = selected
         .get("also_missing")
         .and_then(Value::as_array)?
@@ -735,12 +750,12 @@ fn later_steps_line(selected: &Value) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Later steps (rerun `ripr first-pr` after the command above; it prints each next command): {}",
+        "Later steps (rerun `ripr {command}` after the command above; it prints each next command): {}",
         names.join("; ")
     ))
 }
 
-fn render_missing_artifact_markdown(selected: &Value, out: &mut String) {
+fn render_missing_artifact_markdown(command: &str, selected: &Value, out: &mut String) {
     out.push_str("## Start Here\n\n");
     out.push_str("- State: `missing_artifact`\n");
     out.push_str(&format!(
@@ -761,7 +776,7 @@ fn render_missing_artifact_markdown(selected: &Value, out: &mut String) {
     if let Some(command) = selected.get("regeneration_command").and_then(Value::as_str) {
         push_recovery_command(out, "- Regeneration command", command);
     }
-    if let Some(line) = later_steps_line(selected) {
+    if let Some(line) = later_steps_line(command, selected) {
         out.push_str(&format!("- {line}\n"));
     }
 }
@@ -819,6 +834,17 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
         } else {
             out.push_str("- Safe next action: establish a checkout at the selected head and inspect its intended analysis; do not infer no action while corpus currentness is unavailable.\n");
         }
+    } else if selected.get("reason_code").and_then(Value::as_str)
+        == Some("check_output_relative_root")
+        && selected
+            .get("next_command")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        // #17618: the next command is the JSON route first-pr will bind.
+        out.push_str("- Safe next action: run the next command; it writes a check JSON with an absolute root and reruns first-pr on it.\n");
+    } else if selected["reason_code"] == "changed_gaps_without_repair_start" {
+        out.push_str("- Safe next action: inspect the changed behavior and its tests with the diff check below.\n");
     } else {
         out.push_str(
             "- Safe next action: resolve this fail-closed state before assigning repair work.\n",
@@ -846,194 +872,4 @@ fn sentence_case(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::{Path, PathBuf};
-
-    fn mixed_separator_paths() -> (PathBuf, PathBuf) {
-        // A literal backslash survives inside a path on every host, so the
-        // normalization is pinned even where the OS join never mixes.
-        let dir = PathBuf::from("/Repo/out\\Reports");
-        (dir.join("start-here.json"), dir.join("start-here.md"))
-    }
-
-    #[test]
-    fn preflight_recovery_preserves_markdown_backticks_and_discloses_unsupported_forms() {
-        let command = "ripr first-pr --root 'owner'\\''s `repo`' --base HEAD --head HEAD";
-        let packet = serde_json::json!({
-            "preflight": {
-                "status": "needs_attention", "mode": "write",
-                "recovery_commands": [command, "ripr first-pr --root $(whoami)"],
-            },
-        });
-        let mut out = String::new();
-        render_preflight_markdown(&packet, &mut out);
-        assert!(
-            out.contains(&crate::output::markdown::code_span(command)),
-            "{out}"
-        );
-        assert!(out.contains("Recovery step 1 (PowerShell):"), "{out}");
-        assert!(!out.contains("Recovery step 2 (PowerShell):"), "{out}");
-        assert!(
-            out.contains(crate::output::markdown::POWERSHELL_UNAVAILABLE_DISCLOSURE),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn preflight_recovery_keeps_legacy_and_withholds_multiline_commands() {
-        let legacy = serde_json::json!({
-            "preflight": {
-                "status": "needs_attention", "mode": "write",
-                "next_command": "Choose a head, then rerun `ripr first-pr`.",
-            },
-        });
-        let mut out = String::new();
-        render_preflight_markdown(&legacy, &mut out);
-        assert!(
-            out.contains("Next command: Choose a head, then rerun `ripr first-pr`."),
-            "{out}"
-        );
-        assert!(!out.contains("Recovery step"), "{out}");
-
-        let packet = serde_json::json!({
-            "preflight": {
-                "status": "needs_attention", "mode": "write",
-                "next_command": "legacy prose",
-                "recovery_guidance": "Commit PR work before rerunning.",
-                "recovery_commands": ["ripr first-pr --root .", "ripr first-pr --root 'line\nbreak'"],
-            },
-        });
-        out.clear();
-        render_preflight_markdown(&packet, &mut out);
-        assert!(
-            out.contains("Recovery: Commit PR work before rerunning."),
-            "{out}"
-        );
-        let unchanged_claimed = if cfg!(windows) {
-            out.contains("It runs unchanged in cmd.exe, PowerShell, and Git Bash.")
-        } else {
-            out.contains("It runs unchanged in Bash and PowerShell")
-        };
-        assert!(unchanged_claimed, "{out}");
-        assert!(
-            out.contains("Recovery step 2 unavailable: use a single-line root/ref alias"),
-            "{out}"
-        );
-        assert!(!out.contains("line break"), "{out}");
-        assert!(!out.contains("legacy prose"), "{out}");
-    }
-
-    #[test]
-    fn cli_summary_renders_stable_separators() {
-        let (json_path, markdown_path) = mixed_separator_paths();
-        let packet = serde_json::json!({
-            "selected": {"state": "no_action", "reason": "nothing to do"},
-        });
-        let summary = start_here_cli_summary(&packet, &json_path, &markdown_path);
-        assert!(summary.contains("Start here: /Repo/out/Reports/start-here.md"));
-        assert!(summary.contains(
-            "Artifacts: `/Repo/out/Reports/start-here.json`, `/Repo/out/Reports/start-here.md`"
-        ));
-        assert!(!summary.contains('\\'));
-    }
-
-    fn missing_artifact_packet(command: &str) -> Value {
-        serde_json::json!({
-            "selected": {
-                "state": "missing_artifact",
-                "artifact": {"label": "Repo exposure report"},
-                "regeneration_command": command,
-            }
-        })
-    }
-
-    #[test]
-    fn cli_summary_pairs_redirect_regeneration_with_labeled_shell_forms() {
-        let bash = "ripr check --root . --mode instant --format repo-exposure-json > target/ripr/reports/repo-exposure.json";
-        let summary = start_here_cli_summary(
-            &missing_artifact_packet(bash),
-            Path::new("target/ripr/reports/start-here.json"),
-            Path::new("target/ripr/reports/start-here.md"),
-        );
-        assert!(summary.contains(&format!("Regeneration command (Bash): `{bash}`")));
-        assert!(summary.contains("Regeneration command (PowerShell): `"));
-        assert!(summary.contains("WriteAllText"));
-        assert!(summary.contains("UTF8Encoding"));
-        assert!(!summary.contains("Regeneration command: `"), "{summary}");
-    }
-
-    #[test]
-    fn recovery_command_pair_keeps_bash_first_on_every_host() -> Result<(), String> {
-        // #7387: both labeled forms print, but the Bash form must stay
-        // first on every host — the `(PowerShell)` label pairs the variant
-        // with the command line before it (paste-extractor contract in
-        // crates/ripr/tests/printed_command_paste.rs), so host-dependent
-        // reordering mis-pastes the raw Bash form into PowerShell. Resolve
-        // both label positions so a missing form fails the test instead of
-        // passing vacuously on `None < Some(_)`.
-        let bash = "ripr check --root . --mode instant --format repo-exposure-json > target/ripr/reports/repo-exposure.json";
-        let mut out = String::new();
-        push_recovery_command(&mut out, "Regeneration command", bash);
-        let bash_at = out
-            .find("Regeneration command (Bash):")
-            .ok_or_else(|| out.clone())?;
-        let powershell_at = out
-            .find("Regeneration command (PowerShell):")
-            .ok_or_else(|| out.clone())?;
-        assert!(bash_at < powershell_at, "{out}");
-        Ok(())
-    }
-
-    #[test]
-    fn markdown_pairs_redirect_regeneration_with_labeled_shell_bullets() {
-        let bash = "ripr check --root . --mode instant --format repo-exposure-json > target/ripr/reports/repo-exposure.json";
-        let selected = serde_json::json!({"regeneration_command": bash});
-        let mut out = String::new();
-        render_missing_artifact_markdown(&selected, &mut out);
-        assert!(out.contains(&format!("- Regeneration command (Bash): `{bash}`")));
-        assert!(out.contains("- Regeneration command (PowerShell): `"));
-        assert!(out.contains("WriteAllText"));
-        assert!(!out.contains("- Regeneration command: `"), "{out}");
-    }
-
-    #[test]
-    fn cli_summary_splits_compound_bridge_into_powershell_steps() {
-        let bash = "ripr check --root . --base origin/main --json > target/ripr/reports/check.json && ripr reports gap-ledger --check-output target/ripr/reports/check.json --root . --out target/ripr/reports/gap-decision-ledger.json --out-md target/ripr/reports/gap-decision-ledger.md";
-        let packet = missing_artifact_packet(bash);
-        let summary = start_here_cli_summary(
-            &packet,
-            Path::new("target/ripr/reports/start-here.json"),
-            Path::new("target/ripr/reports/start-here.md"),
-        );
-        assert!(summary.contains(&format!("Regeneration command (Bash): `{bash}`")));
-        assert!(summary.contains("Regeneration command (PowerShell 1/2): `"));
-        assert!(summary.contains("Regeneration command (PowerShell 2/2): `"));
-        assert!(summary.contains("WriteAllText"));
-    }
-
-    #[test]
-    fn cli_summary_under_emits_untranslatable_compound() {
-        let bash = "ripr check --root $(whoami) --json > check.json && ripr reports gap-ledger --out ledger.json";
-        let packet = missing_artifact_packet(bash);
-        let summary = start_here_cli_summary(
-            &packet,
-            Path::new("target/ripr/reports/start-here.json"),
-            Path::new("target/ripr/reports/start-here.md"),
-        );
-        assert!(summary.contains(&format!("Regeneration command: `{bash}`")));
-        assert!(!summary.contains("(PowerShell"));
-    }
-
-    #[test]
-    fn cli_summary_leaves_plain_regeneration_without_powershell_line() {
-        let bash = "ripr reports gap-ledger --repo-exposure target/ripr/reports/repo-exposure.json --out target/ripr/reports/gap-decision-ledger.json --out-md target/ripr/reports/gap-decision-ledger.md";
-        let summary = start_here_cli_summary(
-            &missing_artifact_packet(bash),
-            Path::new("target/ripr/reports/start-here.json"),
-            Path::new("target/ripr/reports/start-here.md"),
-        );
-        assert!(summary.contains(&format!("Regeneration command: `{bash}`")));
-        assert!(!summary.contains("(PowerShell)"));
-    }
-}
+mod tests;

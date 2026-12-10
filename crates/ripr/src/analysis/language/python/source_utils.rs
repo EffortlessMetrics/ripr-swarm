@@ -15,9 +15,11 @@ pub(super) struct SourceText<'a> {
     /// `typer.Typer()` receiver names, scanned once on first use; every
     /// owner in the file asks for them.
     cli_receiver_names: std::cell::OnceCell<Vec<String>>,
-    /// Whether the file's `self.assert*` receivers are visibly stock
-    /// `unittest.TestCase` ones, scanned once on first use.
-    standard_unittest_receivers: std::cell::OnceCell<bool>,
+    /// Which of the file's `self.assert*` receivers are visibly stock
+    /// `unittest.TestCase` ones, per class, scanned once on first use.
+    standard_unittest_receivers:
+        std::cell::OnceCell<super::oracles::stock_receivers::StockUnittestReceivers>,
+    trusted_exception_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
 }
 
 impl<'a> SourceText<'a> {
@@ -32,6 +34,7 @@ impl<'a> SourceText<'a> {
             newline_offsets,
             cli_receiver_names: std::cell::OnceCell::new(),
             standard_unittest_receivers: std::cell::OnceCell::new(),
+            trusted_exception_names: std::cell::OnceCell::new(),
         }
     }
 
@@ -57,10 +60,21 @@ impl<'a> SourceText<'a> {
 }
 
 impl SourceText<'_> {
+    /// The bounded builtin exception names whose bindings this file preserves.
+    /// Computed only if a handler needs them, then reused across all tests.
+    pub(super) fn trusted_exception_names(
+        &self,
+        scan: impl FnOnce(&str) -> std::collections::BTreeSet<String>,
+    ) -> &std::collections::BTreeSet<String> {
+        self.trusted_exception_names.get_or_init(|| scan(self.text))
+    }
+
     /// Computed by `scan` on the first call and reused after.
-    pub(super) fn standard_unittest_receivers(&self, scan: impl FnOnce(&str) -> bool) -> bool {
-        *self
-            .standard_unittest_receivers
+    pub(super) fn standard_unittest_receivers(
+        &self,
+        scan: impl FnOnce(&str) -> super::oracles::stock_receivers::StockUnittestReceivers,
+    ) -> &super::oracles::stock_receivers::StockUnittestReceivers {
+        self.standard_unittest_receivers
             .get_or_init(|| scan(self.text))
     }
 }
@@ -135,7 +149,7 @@ pub(super) fn normalized_path(path: &Path) -> String {
     normalized
 }
 
-pub(super) fn is_test_file(path: &Path) -> bool {
+pub(in crate::analysis::language) fn is_test_file(path: &Path) -> bool {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -151,4 +165,23 @@ pub(super) fn is_test_file(path: &Path) -> bool {
         let text = component.as_os_str().to_string_lossy();
         text == "tests" || text == "test"
     })
+}
+
+/// The test's own `def`, parsed from its body text.
+pub(super) fn test_body(test: &super::PythonTest) -> Option<Vec<rustpython_parser::ast::Stmt>> {
+    use rustpython_parser::ast::{Mod, Stmt};
+    let Mod::Module(module) =
+        super::source_facts::parse_module_result(&test.file, &test.body_text).ok()?
+    else {
+        return None;
+    };
+    // The test's own `def`, by name: the body text is its source span.
+    let name = test.name.rsplit('.').next()?;
+    module
+        .body
+        .into_iter()
+        .find_map(|statement| match statement {
+            Stmt::FunctionDef(function) if function.name.as_str() == name => Some(function.body),
+            _ => None,
+        })
 }
