@@ -3078,7 +3078,7 @@ fn doctor_cargo_toml_check_skips_for_an_unusable_root() -> Result<(), String> {
     Ok(())
 }
 
-/// `DOCTOR_FAILED_LINE` claims every `!` line names the check and its
+/// `DOCTOR_FAILED_LINE` claims every problem is on a `!` line with its
 /// fix (#5104). State-only evidence used to falsify that sentence.
 fn fail_evidence_names_its_fix(evidence: &str) -> bool {
     const ACTIONABLE: &[&str] = &[
@@ -4558,4 +4558,12 @@ fn outside_work_tree_evidence_withholds_pilot_for_only_unanalyzed_source() {
     );
     let rust = outside_work_tree_evidence(root, false, false);
     assert!(rust.contains("ripr pilot --root"), "{rust}");
+}
+
+#[test]
+fn failed_line_constant_is_the_untimed_failed_line() {
+    assert_eq!(
+        format!("{}\n", super::doctor_failed_line("")),
+        DOCTOR_FAILED_LINE
+    );
 }
