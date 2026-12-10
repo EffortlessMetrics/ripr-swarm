@@ -244,6 +244,48 @@ impl Fold<TextRange> for FieldStores<'_> {
         ast::fold::fold_expr_attribute(self, node)
     }
 
+    fn fold_expr_subscript(&mut self, node: ast::ExprSubscript) -> Result<ast::ExprSubscript, ()> {
+        let offset = usize::from(node.range.start());
+        if (self.start..self.end).contains(&offset)
+            && matches!(node.ctx, ExprContext::Store | ExprContext::Del)
+            && instance_namespace(&node.value)
+            && can_name_field(&node.slice, self.attr)
+        {
+            return Err(());
+        }
+        ast::fold::fold_expr_subscript(self, node)
+    }
+
+    fn fold_expr_call(&mut self, node: ast::ExprCall) -> Result<ast::ExprCall, ()> {
+        // The mutation happens after argument evaluation, even when an
+        // argument is the owner call that opens the observation interval.
+        let completed = usize::from(node.range.end());
+        if self.start < completed
+            && completed <= self.end
+            && let ast::Expr::Attribute(method) = node.func.as_ref()
+            && matches!(method.attr.as_str(), "__setattr__" | "__delattr__")
+        {
+            // For either a bound or unbound method the field immediately
+            // precedes the value on a set, and is the final argument on a delete.
+            let value_arguments = usize::from(method.attr.as_str() == "__setattr__");
+            if !node.keywords.is_empty()
+                || node
+                    .args
+                    .iter()
+                    .any(|arg| matches!(arg, ast::Expr::Starred(_)))
+                || node
+                    .args
+                    .iter()
+                    .rev()
+                    .nth(value_arguments)
+                    .is_none_or(|key| can_name_field(key, self.attr))
+            {
+                return Err(());
+            }
+        }
+        ast::fold::fold_expr_call(self, node)
+    }
+
     fn fold_stmt_ann_assign(
         &mut self,
         mut node: ast::StmtAnnAssign,
@@ -251,11 +293,34 @@ impl Fold<TextRange> for FieldStores<'_> {
         if node.value.is_none() {
             // An annotation alone does not store to the attribute. Preserve
             // traversal of its expressions without treating the target as a write.
-            if let ast::Expr::Attribute(target) = node.target.as_mut() {
-                target.ctx = ExprContext::Load;
+            match node.target.as_mut() {
+                ast::Expr::Attribute(target) => target.ctx = ExprContext::Load,
+                ast::Expr::Subscript(target) => target.ctx = ExprContext::Load,
+                _ => {}
             }
         }
         ast::fold::fold_stmt_ann_assign(self, node)
+    }
+}
+
+fn instance_namespace(value: &ast::Expr) -> bool {
+    match value {
+        ast::Expr::Attribute(attr) => attr.attr.as_str() == "__dict__",
+        ast::Expr::Call(call) if !call.args.is_empty() || !call.keywords.is_empty() => {
+            matches!(call.func.as_ref(), ast::Expr::Name(name) if name.id.as_str() == "vars")
+                || matches!(call.func.as_ref(), ast::Expr::Attribute(attr) if attr.attr.as_str() == "vars"
+                    && matches!(attr.value.as_ref(), ast::Expr::Name(name) if name.id.as_str() == "builtins"))
+        }
+        _ => false,
+    }
+}
+
+fn can_name_field(key: &ast::Expr, field: &str) -> bool {
+    match key {
+        ast::Expr::Constant(literal) => {
+            matches!(&literal.value, ast::Constant::Str(name) if name == field)
+        }
+        _ => true,
     }
 }
 

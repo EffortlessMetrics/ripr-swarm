@@ -1009,6 +1009,42 @@ fn guarded_self_field_credit_requires_the_value_to_survive_to_the_assertion() ->
 }
 
 #[test]
+fn guarded_self_field_credit_checks_instance_namespace_mutations() -> Check {
+    let source = guarded_note_source("", "        if kind == \"error\":");
+    let body = "    rec = Recorder()\n    rec.note(\"error\")\n";
+    let observe = "    assert rec.last == \"error\"";
+    for (statement, retained) in [
+        ("recv.__setattr__('last', 'error')", false),
+        ("object.__setattr__(recv, 'last', 'error')", false),
+        ("recv.__dict__['last'] = 'error'", false),
+        ("vars(recv)['last'] = 'error'", false),
+        ("vars(recv)[key] = 'error'", false),
+        ("del recv.__dict__['last']", false),
+        ("recv.__setattr__('other', 'last')", true),
+        ("recv.__dict__['other'] = 'error'", true),
+        ("vars(recv)['other'] = 'error'", true),
+        ("observed = recv.__dict__['last']", true),
+        ("vars(recv)['last']: str", true),
+    ] {
+        let owner_tail = statement.replace("recv", "self");
+        let test_tail = statement.replace("recv", "rec");
+        let test = format!("{body}    {test_tail}\n{observe}");
+        let owner = format!("{source}        {owner_tail}\n");
+        for finding in [
+            classify_guarded(&source, &test)?,
+            classify_guarded(&owner, &format!("{body}{observe}"))?,
+        ] {
+            assert_eq!(
+                finding.class == ExposureClass::Exposed,
+                retained,
+                "{statement}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn guarded_self_field_credit_keeps_unrelated_writes_and_read_only_uses() -> Check {
     let source = guarded_note_source("", "        if kind == \"error\":");
     let entering =

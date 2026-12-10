@@ -238,8 +238,11 @@ line and explicit test writes between the owner call and selected assertion.
 Same-named field assignments, augmented assignments, loop/comprehension
 targets or deletions, including writes through possible aliases, withhold
 credit. Native AST store contexts distinguish these writes from read-only
-truthiness conditions, dictionary keys, slices and call arguments. An
-annotation without a value does not store to the field. An assignment
+truthiness conditions, dictionary keys, slices and call arguments. A write or deletion through the instance's `__dict__`, `vars(instance)`,
+`__setattr__` or `__delattr__` also withholds credit when the field name
+matches or cannot be determined. A different literal key or a read of the
+namespace preserves the observation. An annotation without a value does not
+store to the field. An assignment
 containing the owner call stores after that call, including when its target
 is spelled first; an earlier semicolon-separated setup remains outside the
 observation interval. Different-field writes and read-only uses preserve
