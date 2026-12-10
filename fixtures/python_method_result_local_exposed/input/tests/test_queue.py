@@ -10,7 +10,7 @@ class QueueTest(unittest.TestCase):
         queue.push(2)
 
         items = queue.expire(2)
-        self.assertEqual(set(), set(items))
+        self.assertEqual([], list(items))
 
         items = queue.expire(3)
-        self.assertEqual({1, 2}, set(items))
+        self.assertEqual([1, 2], list(items))

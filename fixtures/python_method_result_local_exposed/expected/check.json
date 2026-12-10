@@ -55,7 +55,7 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `expire`", "infection yes: Changed Python predicate can alter branch selection: `if now <= ttl:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: if now <= ttl: (line 14)", "related test tests/test_queue.py:7 test_expire uses strong exact value oracle: self.assertEqual({1, 2}, set(items))", "source function argument value now = 2 at line 12", "source function argument value now = 3 at line 15", "source function argument value now == ttl at line 15"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `expire`", "infection yes: Changed Python predicate can alter branch selection: `if now <= ttl:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: if now <= ttl: (line 14)", "related test tests/test_queue.py:7 test_expire uses strong exact value oracle: self.assertEqual([1, 2], list(items))", "source function argument value now = 2 at line 12", "source function argument value now = 3 at line 15", "source function argument value now == ttl at line 15"],
       "flow_sinks": [
         {"kind":"unknown","text":"if now <= ttl:","line":14}
       ],
@@ -115,7 +115,7 @@
           "line": 7,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "self.assertEqual({1, 2}, set(items))"
+          "oracle": "self.assertEqual([1, 2], list(items))"
         }
       ],
       "stop_reasons": [],
@@ -127,7 +127,7 @@
       "language_status": "preview",
       "owner_kind": "method",
       "changed_sink": "now, ttl",
-      "observed_sink": "self.assertEqual(set(), set(items))",
+      "observed_sink": "self.assertEqual([], list(items))",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_method_result",
       "source_currentness": "candidate_current"

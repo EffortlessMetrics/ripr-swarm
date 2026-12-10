@@ -1,7 +1,7 @@
 //! Owner-result observation for a method owner (#17883).
 //!
-//! `items = cache.expire(3)` followed by `self.assertEqual({(1, 1)},
-//! set(items))` compares the value the owner returned, yet the assertion
+//! `items = cache.expire(3)` followed by `self.assertEqual([(1, 1)],
+//! list(items))` compares the value the owner returned, yet the assertion
 //! spells neither the owner's name nor a changed token, so no name-based
 //! credit branch reads it. This module recognizes that shape from the parsed
 //! test body: an exact equality whose one operand is the result of a call of
@@ -26,6 +26,11 @@
 //! assignment of such an owner call, so any read of it reads an owner result
 //! whichever assignment ran last.
 //!
+//! The credit reads the returned value only, so a changed line whose effect
+//! is a write elsewhere (a `self` or module field, output, a call on a
+//! parameter) gets none through it: the returned value need not depend on
+//! that write (#18849).
+//!
 //! Everything else stays unread: any other factory function, a chained call on
 //! another call's result, an attribute of the result, a dunder, coroutine or
 //! decorated owner, and a test that rebinds or patches the method.
@@ -42,10 +47,13 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, CmpOp, Expr, Mod, Stmt};
 use std::path::Path;
 
-/// Sole-argument wrappers that keep every element (or the rendering) of the
-/// value they are handed, so an exact comparison on the wrapped value still
-/// compares the owner's result.
-const RESULT_WRAPPERS: [&str; 6] = ["list", "tuple", "set", "frozenset", "sorted", "str"];
+/// Sole-argument wrappers that keep every element of the value they are
+/// handed, in order and with repeats (or its rendering), so an exact
+/// comparison on the wrapped value still compares the owner's result.
+/// `set`, `frozenset` and `sorted` are not among them: they erase order or
+/// multiplicity, so an edit that only reorders or repeats elements passes
+/// the same comparison (#18849).
+const RESULT_WRAPPERS: [&str; 3] = ["list", "tuple", "str"];
 
 /// Whether a class-body function is an alternate constructor of its own
 /// class, given that it is decorated with exactly `@classmethod`: not a

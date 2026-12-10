@@ -1,0 +1,23 @@
+{
+  "id": "python_method_result_set_wrapper_reorder_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_set_wrapper_reorder_no_exposed_credit",
+  "vector": "order_only_edit_under_a_set_wrapped_result_comparison_cannot_credit",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
