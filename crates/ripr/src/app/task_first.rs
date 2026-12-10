@@ -2119,10 +2119,18 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     let src_dir = seam_file
         .ancestors()
         .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
-    let crate_root = ["lib.rs", "main.rs"]
-        .iter()
-        .map(|name| src_dir.join(name))
-        .find(|path| root.join(path).is_file())?;
+    // The seam's own module tree: `src/main.rs` (and modules only it
+    // declares) belong to the binary, and a `src/bin/` target is its own
+    // crate, so only a seam under the library tree may name the library's
+    // test module. Anything else falls back to generic wording.
+    let relative = seam_file.strip_prefix(src_dir).ok()?;
+    if relative.starts_with("bin") || relative == Path::new("main.rs") {
+        return None;
+    }
+    let crate_root = src_dir.join("lib.rs");
+    if !root.join(&crate_root).is_file() {
+        return None;
+    }
     let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
