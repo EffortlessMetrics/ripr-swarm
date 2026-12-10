@@ -1708,10 +1708,17 @@ impl TypeScriptAdapter {
                     // another package than the changed file (B's test imports A
                     // by package name); A's manifest may not declare B's
                     // framework at all, and A's root is not where B's test runs.
+                    // The test's package carries the route only when it can run
+                    // the file: it declares a framework or has a `scripts.test`
+                    // that takes a file argument. A bare nested package (no
+                    // framework, no script) runs nothing itself, so the owning
+                    // package's route stays the one that runs the test.
                     let test_discovery = best_test.as_ref().and_then(|(file, _)| {
                         let discovery = resolve_package_discovery(file, &options.root);
                         (discovery.package_root.is_some()
-                            && discovery.package_root != pkg_discovery.package_root)
+                            && discovery.package_root != pkg_discovery.package_root
+                            && (discovery.framework_hint.is_some()
+                                || !discovery.test_script_rejects_file_arg))
                             .then_some(discovery)
                     });
                     let verify_discovery = test_discovery.as_ref().unwrap_or(&pkg_discovery);
