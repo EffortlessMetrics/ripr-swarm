@@ -261,14 +261,53 @@ fn multi_line_err_payload_sinks_to_the_error_variant() {
         line: 8,
         text: "Ok(amount)".to_string(),
     }];
-    let probe = probe(ProbeFamily::ReturnValue, "101 => PayError::Other,", 4);
-    let sinks = local_flow_sinks(&probe, Some(&computed));
+    let match_probe = probe(ProbeFamily::ReturnValue, "101 => PayError::Other,", 4);
+    let sinks = local_flow_sinks(&match_probe, Some(&computed));
     assert!(
         sinks
             .iter()
             .all(|sink| sink.kind != FlowSinkKind::ErrorVariant),
         "{sinks:?}"
     );
+
+    // Many one-line returns: a probe on an ordinary `return Ok(..)` line is
+    // not a split payload line, and one-line `Err` returns elsewhere in the
+    // body do not make it one.
+    let mut lines = vec!["pub fn pick(n: i64) -> Result<i64, PayError> {".to_string()];
+    for value in 0..200 {
+        if value % 2 == 0 {
+            lines.push(format!("    if n == {value} {{ return Ok({value}); }}"));
+        } else {
+            lines.push(format!(
+                "    if n == {value} {{ return Err(PayError::Other); }}"
+            ));
+        }
+    }
+    lines.push("    Ok(n)".to_string());
+    lines.push("}".to_string());
+    let mut many = function(&lines.join("\n"));
+    many.returns = vec![ReturnFact {
+        line: lines.len() - 1,
+        text: "Ok(n)".to_string(),
+    }];
+    // `lines[index]` is source line `index + 1` (the owner starts on line 1).
+    for index in [1, 2, 100, 199, 200] {
+        let probe = probe(ProbeFamily::ReturnValue, lines[index].trim(), index + 1);
+        assert!(
+            !is_multi_line_err_payload(&probe, Some(&many)),
+            "line {index}"
+        );
+    }
+    // A payload line can follow a comment inside the split call.
+    let mut commented = function(
+        "pub fn pay(amount: i64) -> Result<i64, PayError> {\n    if amount > 100 {\n        return Err(\n            // over the limit\n            PayError::Other,\n        );\n    }\n    Ok(amount)\n}",
+    );
+    commented.returns = vec![ReturnFact {
+        line: 7,
+        text: "Ok(amount)".to_string(),
+    }];
+    let probe = probe(ProbeFamily::ReturnValue, "PayError::Other,", 5);
+    assert!(is_multi_line_err_payload(&probe, Some(&commented)));
 }
 
 /// #15029: a char-literal chain on the owner's tail sinks to the return

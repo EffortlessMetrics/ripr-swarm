@@ -1685,11 +1685,18 @@ fn is_plain_path(text: &str) -> bool {
 
 /// #7100: whether the probe is the payload line of a multi-line `return`
 /// statement constructing `Err(..)` or `Err::<T, E>(..)` (rustfmt splits the
-/// payload onto its own line). The innermost covering `return` decides, and
-/// only a call whose error variant reads exactly ([`exact_error_variant`])
-/// and is the variant the probe line itself begins with counts. A payload
-/// computed by a `match`, block or conversion, or a later line inside a
-/// struct-like payload, keeps the existing return reading (fail-closed).
+/// payload onto its own line). The innermost `return` that covers the start
+/// of the probe line and began on an earlier line decides, and only a call
+/// whose error variant reads exactly ([`exact_error_variant`]) and is the
+/// variant the probe line itself begins with counts. A payload computed by a
+/// `match`, block or conversion, or a later line inside a struct-like
+/// payload, keeps the existing return reading (fail-closed).
+///
+/// Cost stays linear in the owner body per probe: the probe line's byte
+/// offset is found once, a line that opens its own `return` is rejected
+/// before parsing, and the covering `return` is found by walking the
+/// ancestors of the token at that offset rather than every `return` in the
+/// body.
 fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) -> bool {
     use crate::analysis::syntax::parse_clean_source_file;
     use ra_ap_syntax::{AstNode, TextSize, ast};
@@ -1697,30 +1704,37 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     let Some(owner) = owner_fn else {
         return false;
     };
+    // A probe line that opens a statement of its own (an ordinary one-line
+    // `return Ok(..)` among many) cannot be a split payload line.
+    if probe.expression.trim_start().starts_with("return") {
+        return false;
+    }
     let Some(offset) = probe.location.line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    // Byte offset of the first character of the probe line in the body.
+    let Some(line_start) = offset
+        .checked_sub(1)
+        .and_then(|newline| owner.body.match_indices('\n').nth(newline))
+        .map(|(position, _)| position + 1)
+    else {
+        return false;
+    };
+    let Ok(line_start) = u32::try_from(line_start).map(TextSize::from) else {
         return false;
     };
     let Some(parse) = parse_clean_source_file(&owner.body) else {
         return false;
     };
-    let line_of = |position: TextSize| {
-        owner
-            .body
-            .get(..usize::from(position))
-            .map(|before| before.bytes().filter(|byte| *byte == b'\n').count())
-    };
     let Some(statement) = parse
         .tree()
         .syntax()
-        .descendants()
+        .token_at_offset(line_start)
+        .right_biased()
+        .into_iter()
+        .flat_map(|token| token.parent_ancestors())
         .filter_map(ast::ReturnExpr::cast)
-        .filter(|statement| {
-            let range = statement.syntax().text_range();
-            line_of(range.start())
-                .zip(line_of(range.end()))
-                .is_some_and(|(first, last)| first < offset && offset <= last)
-        })
-        .min_by_key(|statement| statement.syntax().text_range().len())
+        .find(|statement| statement.syntax().text_range().start() < line_start)
     else {
         return false;
     };
