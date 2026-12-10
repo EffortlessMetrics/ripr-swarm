@@ -224,6 +224,16 @@ fn render_report(
             ));
         }
         push_limits(&mut out, &considered, &[]);
+        // An incomplete run's retained findings stay advisory, but the human
+        // `Next:` and the JSON `canonical_next_action.stop.detail_route` still
+        // drill into the triage-selected finding. Name the same explain route
+        // here so an agent reading only this format is not left without one.
+        let next = next.or_else(|| {
+            incomplete
+                .then_some(triage.selected)
+                .flatten()
+                .and_then(|finding| explain_next_line(&finding.id, output, drill_in))
+        });
         if let Some(next) = next {
             out.push_str(&next);
             out.push('\n');
