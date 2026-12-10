@@ -370,3 +370,28 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
         assert!(ClosedOwner::read(outside, "rate").is_none(), "{outside}");
     }
 }
+
+#[test]
+fn an_error_payload_must_agree_here_and_differ_in_the_same_reachable_variant() {
+    for (guard, old, input, agrees) in [
+        ("count > 50", "count - 58", 60, true),
+        ("count > 50", "count - 58", 61, false),
+        ("count > 50", "count - 58", 40, false),
+        ("count == 60", "count - 58", 60, false),
+        ("count > 50", "1 + 1", 60, false),
+        ("count > 50", "count.count_ones() - 2", 60, false),
+    ] {
+        let arm = format!("    if {guard} {{ Err(OrderError::TooMany(2)) }} else {{ Ok(count) }}");
+        let owner = format!("fn check(count: u32) -> Result<u32, OrderError> {{\n{arm}\n}}");
+        let before = arm.replace("TooMany(2)", &format!("TooMany({old})"));
+        let change =
+            ClosedChange::selected_err(&owner, "check", 1, &before, "OrderError", "TooMany");
+        assert_eq!(
+            change.is_some_and(
+                |change| change.selected_err_agrees_at("check", &format!("check({input})"))
+            ),
+            agrees,
+            "{guard}, {old}, {input}"
+        );
+    }
+}

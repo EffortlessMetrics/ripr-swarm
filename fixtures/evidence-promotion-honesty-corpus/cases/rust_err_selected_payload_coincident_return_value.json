@@ -1,0 +1,18 @@
+{
+  "id": "rust_err_selected_payload_coincident_return_value",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/err_selected_payload_coincident",
+  "vector": "exact_error_variant_agrees_at_the_asserted_input_but_differs_in_the_same_reachable_arm",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
