@@ -5,7 +5,9 @@ use crate::output::next_step::reconcile_next_step;
 use crate::output::path::CheckoutAnchor;
 use crate::output::perl_preview_card::perl_preview_card;
 use crate::output::preview_actionability::preview_actionability_for;
-use crate::output::python_repair_card::python_repair_card;
+use crate::output::python_repair_card::{
+    python_finding_is_heuristic_only, python_repair_card, python_repair_route,
+};
 use crate::output::typescript_preview_card::typescript_preview_card;
 use crate::output::workflow_escape::{
     escape_data, escape_property, escape_property_pre_encoded, path_is_unplaceable,
@@ -151,6 +153,32 @@ pub(crate) fn render_with_config_anchored(
             }
         } else if let Some(no_action) = python_no_action_annotation(finding) {
             message.push_str(&no_action);
+        } else if let Some(route) = python_repair_route(finding) {
+            // #17795: a card-less weak Python finding still has the
+            // producer's suggested test and verify command, which human and
+            // JSON print; name them instead of only the generic fallback.
+            message.push_str(" Python repair route:");
+            if let Some(missing) = &route.missing_check {
+                message.push_str(" missing check: ");
+                message.push_str(missing.trim_end_matches('.'));
+                message.push(';');
+            }
+            message.push_str(" strengthen `");
+            message.push_str(route.test_name);
+            message.push_str("` in `");
+            message.push_str(route.test_file);
+            message.push_str("`; verify `");
+            message.push_str(route.verify_command);
+            if let Some(cwd) = route.verify_cwd {
+                message.push_str("` from `");
+                message.push_str(cwd);
+                message.push_str("/`");
+            } else {
+                message.push('`');
+            }
+            message.push_str(
+                " (preview advisory; no concrete missing value is named, so no repair card).",
+            );
         }
         if let Some(card) = typescript_preview_card(finding) {
             message.push_str(" TypeScript preview card: owner `");
@@ -844,18 +872,6 @@ fn python_ordinary_no_action_kind(finding: &Finding) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-fn python_finding_is_heuristic_only(finding: &Finding) -> bool {
-    finding
-        .evidence
-        .iter()
-        .any(|item| item.starts_with("related_test_uncertain:"))
-        || finding
-            .ripr
-            .reach
-            .summary
-            .contains("heuristic Python test link")
 }
 
 fn python_ordinary_no_action_reason(no_action_kind: &str) -> &'static str {
