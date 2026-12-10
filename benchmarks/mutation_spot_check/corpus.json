@@ -2,18 +2,65 @@
   "schema": "ripr-mutation-spot-check-corpus-v1",
   "note": "Pinned checkouts for .github/workflows/mutation-spot-check.yml. The first five are the recorded 2026-11-04 receipt; the rest widen the sample (small pure-logic crates, a proc-macro crate, a macro-heavy crate; adler, either, heck and pathdiff were added 2026-12-09 as crates no fix had been tuned on). Add mutants_args only to narrow a slow crate; the receipt records them.",
   "repos": [
-    { "name": "rust-hex", "url": "https://github.com/KokaKiwi/rust-hex", "rev": "e25a8701f7f6b5ec4acedffcb4a45cfb69cc34eb" },
-    { "name": "semver", "url": "https://github.com/dtolnay/semver", "rev": "280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe" },
-    { "name": "strsim-rs", "url": "https://github.com/rapidfuzz/strsim-rs", "rev": "dacc84c0dc61eff0ee0ff66962bcf2e17018ad26" },
-    { "name": "bytesize", "url": "https://github.com/bytesize-rs/bytesize", "rev": "66a3715e33369e99cb428bcd5aee32291f8e0a94" },
-    { "name": "humantime", "url": "https://github.com/tailhook/humantime", "rev": "76c8929b4cc286f675322475a8e1841f35bafc57" },
-    { "name": "fastrand", "url": "https://github.com/smol-rs/fastrand", "rev": "7a1cc2c69ebde6cb3442809213db3fe19a2cb0ba" },
-    { "name": "humansize", "url": "https://github.com/LeopoldArkham/humansize", "rev": "be4ac44adcb8610dbcf7fc9e609c0f17b1bd32dd" },
-    { "name": "indoc", "url": "https://github.com/dtolnay/indoc", "rev": "79ab4aa68838fd831e577e1e192161c718325e60" },
-    { "name": "itoa", "url": "https://github.com/dtolnay/itoa", "rev": "1577ed901354d0d7448ac162328f9dbf5183124c" },
-    { "name": "adler", "url": "https://github.com/jonas-schievink/adler", "rev": "a94f525f62698d699d1fb3cc9112db8c35662b16" },
-    { "name": "either", "url": "https://github.com/rayon-rs/either", "rev": "1e4326df5972eb4a0ced66cb3b67fa0c5aca8493" },
-    { "name": "heck", "url": "https://github.com/withoutboats/heck", "rev": "252c1906cefefb8d13ecad7fce7b8f27ce6437e0" },
-    { "name": "pathdiff", "url": "https://github.com/Manishearth/pathdiff", "rev": "bf1ea6a5e528f6f244b93f533bf02229fd9ec45e" }
+    {
+      "name": "smallvec",
+      "url": "https://github.com/servo/rust-smallvec",
+      "rev": "ed7571fc4f3c71aa6a3285886533f9767c2b8c3a"
+    },
+    {
+      "name": "arrayvec",
+      "url": "https://github.com/bluss/arrayvec",
+      "rev": "f1a57539648565150cace9873f86240a7186aa0e"
+    },
+    {
+      "name": "byteorder",
+      "url": "https://github.com/BurntSushi/byteorder",
+      "rev": "26fab7072f690578170fec7dc1563d8a7b0e15a6"
+    },
+    {
+      "name": "crc32fast",
+      "url": "https://github.com/srijs/rust-crc32fast",
+      "rev": "cde6bff6692e2e3fbfb97cb62201b46a05a34bc5"
+    },
+    {
+      "name": "fnv",
+      "url": "https://github.com/servo/rust-fnv",
+      "rev": "4e55052a343a4372c191141f29a17ab829cf1dbc"
+    },
+    {
+      "name": "shlex",
+      "url": "https://github.com/comex/rust-shlex",
+      "rev": "653936e120cdd0a8d1b4f0837e2cce0f347da4c0"
+    },
+    {
+      "name": "glob",
+      "url": "https://github.com/rust-lang/glob",
+      "rev": "057cef2824f5a96f738e52d7d8ca3e024381bcc6"
+    },
+    {
+      "name": "textwrap",
+      "url": "https://github.com/mgeisler/textwrap",
+      "rev": "07fdbbb92103a22c48a61be271dca36c739fdde3"
+    },
+    {
+      "name": "siphasher",
+      "url": "https://github.com/jedisct1/rust-siphash",
+      "rev": "83bbc84706053027065cc464de8fd4e17d20637a"
+    },
+    {
+      "name": "num-integer",
+      "url": "https://github.com/rust-num/num-integer",
+      "rev": "765fd9b3eb9397471d41b9f613e530f6d9d6383f"
+    },
+    {
+      "name": "scopeguard",
+      "url": "https://github.com/bluss/scopeguard",
+      "rev": "bb988222848d39b0b9037b29da3a3a1eb05ebf4b"
+    },
+    {
+      "name": "unicase",
+      "url": "https://github.com/seanmonstar/unicase",
+      "rev": "1e739ff80fe2297c52efda9d05f0bea1038a7eb9"
+    }
   ]
 }
