@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/advisory_write_safety.rs"]
 mod advisory_write_safety;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/agent_brief_scoped_inventory.rs"]
+mod agent_brief_scoped_inventory;
+
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
 #[cfg(feature = "lang-rust")]
@@ -76,6 +79,13 @@ mod discarded_matches;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/doctest_selected_package.rs"]
 mod doctest_selected_package;
+#[cfg(any(
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-python"
+))]
+#[path = "cli_smoke/parse_work_budget.rs"]
+mod parse_work_budget;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
@@ -2789,6 +2799,85 @@ fn check_from_a_member_crate_warns_when_it_skips_the_closer_ripr_toml() -> Resul
         explicit_report.get("mode").and_then(|value| value.as_str()),
         Some("instant"),
         "explicit --root at the member must apply the closer file: {explicit_report}"
+    );
+    Ok(())
+}
+
+/// #17530: from below a member that has its own `ripr.toml`, the skip warning
+/// names the member directory (`--root ..` from `src`), and following it
+/// applies the member file. `--root .` there would analyze only `src`.
+#[test]
+fn check_below_a_member_names_the_closer_config_directory_as_the_recovery_root()
+-> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_ripr");
+    let workspace = unique_temp_workspace("check-skipped-closer-config-deeper");
+    let member = workspace.join("crates/alpha");
+    let source = member.join("src");
+    std::fs::create_dir_all(&source).map_err(|error| format!("create member src: {error}"))?;
+    run_git(&workspace, &["init", "-q", "-b", "main"])
+        .map_err(|error| format!("git init fixture: {error}"))?;
+    std::fs::write(
+        workspace.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/alpha\"]\n",
+    )
+    .map_err(|error| format!("write workspace manifest: {error}"))?;
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write member manifest: {error}"))?;
+    std::fs::write(source.join("lib.rs"), "pub fn value() -> i32 { 1 }\n")
+        .map_err(|error| format!("write member source: {error}"))?;
+    std::fs::write(workspace.join("ripr.toml"), "[analysis]\nmode = \"deep\"\n")
+        .map_err(|error| format!("write workspace config: {error}"))?;
+    std::fs::write(member.join("ripr.toml"), "[analysis]\nmode = \"instant\"\n")
+        .map_err(|error| format!("write member config: {error}"))?;
+    let diff = member.join("change.diff");
+    std::fs::write(
+        &diff,
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn value() -> i32 { 1 }\n+pub fn value() -> i32 { 2 }\n",
+    )
+    .map_err(|error| format!("write member diff: {error}"))?;
+    let diff_arg = diff.display().to_string();
+
+    let implicit = run_command(
+        bin,
+        Some(&source),
+        &["check", "--diff", &diff_arg, "--format", "json"],
+    )
+    .map_err(|error| format!("run implicit check below the member: {error}"))?;
+    let recovered = run_command(
+        bin,
+        Some(&source),
+        &[
+            "check", "--root", "..", "--diff", &diff_arg, "--format", "json",
+        ],
+    )
+    .map_err(|error| format!("run the recovery command: {error}"))?;
+    std::fs::remove_dir_all(&workspace).map_err(|error| format!("remove fixture: {error}"))?;
+
+    let implicit_stderr = String::from_utf8_lossy(&implicit.stderr).into_owned();
+    if !implicit.status.success() {
+        return Err(format!("implicit check failed:\n{implicit_stderr}"));
+    }
+    assert!(
+        implicit_stderr.contains("ignored closer")
+            && implicit_stderr.contains("Pass `--root ..`")
+            && implicit_stderr.contains("tests outside it are then not read"),
+        "the recovery must name the member directory from src:\n{implicit_stderr}"
+    );
+    if !recovered.status.success() {
+        return Err(format!(
+            "recovery check failed:\n{}",
+            String::from_utf8_lossy(&recovered.stderr)
+        ));
+    }
+    let report: serde_json::Value = serde_json::from_slice(&recovered.stdout)
+        .map_err(|error| format!("parse recovery json: {error}"))?;
+    assert_eq!(
+        report.get("mode").and_then(|value| value.as_str()),
+        Some("instant"),
+        "following the recovery must apply the member file: {report}"
     );
     Ok(())
 }
@@ -18815,10 +18904,14 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
     // `--agents all` already writes `.cursor/mcp.json`, so the hint to add
     // `--agents cursor` is not offered.
     let first_stdout = String::from_utf8_lossy(&first.stdout);
+    // #17573: `--agents codex --mcp` writes Codex's project config.
     assert!(
-        first_stdout.contains("For Codex run `codex mcp add"),
+        first_stdout.contains("Codex reads `.codex/config.toml`"),
         "{first_stdout}"
     );
+    let codex_mcp =
+        std::fs::read_to_string(workspace.join(".codex/config.toml")).map_err(|e| e.to_string())?;
+    assert!(codex_mcp.contains("[mcp_servers.ripr]"), "{codex_mcp}");
     assert!(!first_stdout.contains("For Cursor add"), "{first_stdout}");
     // Fresh project config already gets client-specific hints.
     assert!(!first_stdout.contains("MCP is optional"), "{first_stdout}");
@@ -18860,6 +18953,11 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
         std::fs::read_to_string(workspace.join(".cursor/rules/ripr.mdc"))
             .map_err(|e| e.to_string())?,
         rule
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".codex/config.toml")).map_err(|e| e.to_string())?,
+        codex_mcp,
+        "a rerun must not change .codex/config.toml"
     );
 
     // Negative: an unterminated marker fails the whole run before any write.
