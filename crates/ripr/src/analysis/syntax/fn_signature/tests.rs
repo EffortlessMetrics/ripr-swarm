@@ -578,3 +578,41 @@ fn intrinsic_generic_bindings_follow_the_selected_owner_scope() {
             .shadows("usize")
     );
 }
+
+/// #14230: the drill-in call shape reads the owner file as the index does.
+/// A CRLF checkout no longer prints `\r` inside a multi-line parameter or
+/// return type, and a leading BOM no longer fails the clean parse, so both
+/// match the LF checkout's shape.
+#[test]
+fn owner_call_shape_reads_crlf_and_bom_like_the_lf_checkout() -> Result<(), String> {
+    let lf = "pub fn total(\n    items: Vec<\n        u32,\n    >,\n) -> Option<\n    u32,\n> {\n    items.first().copied()\n}\n";
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|err| err.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-14230-call-shape-{stamp}"));
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    let shape_of = |text: &[u8]| -> Result<Option<String>, String> {
+        std::fs::write(root.join("lib.rs"), text).map_err(|err| err.to_string())?;
+        Ok(owner_call_shape_at_line(
+            &root,
+            std::path::Path::new("lib.rs"),
+            8,
+        ))
+    };
+    let expected = shape_of(lf.as_bytes())?;
+    assert!(
+        expected
+            .as_deref()
+            .is_some_and(|shape| shape.starts_with("total(items: Vec<")),
+        "LF fixture names the owner: {expected:?}"
+    );
+    let crlf = lf.replace('\n', "\r\n");
+    let crlf_shape = shape_of(crlf.as_bytes())?;
+    assert_eq!(crlf_shape, expected, "CRLF checkout");
+    let mut bom = b"\xEF\xBB\xBF".to_vec();
+    bom.extend_from_slice(lf.as_bytes());
+    assert_eq!(shape_of(&bom)?, expected, "BOM-prefixed file");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
