@@ -255,6 +255,62 @@ mod tests {
     }
 
     #[test]
+    fn batch_deadline_bounds_every_launch_and_refuses_late_ones() -> Result<(), String> {
+        // A live batch deadline behaves like the plain helper.
+        let root = unique_root("until-live")?;
+        let live = Instant::now() + Duration::from_mins(1);
+        fixture_git_ok_until(&root, &["-c", "init.templateDir=", "init", "-q"], live)?;
+        std::fs::write(root.join("a.txt"), "a\n").map_err(|error| error.to_string())?;
+        fixture_git_ok_until(&root, &["add", "-A"], live)?;
+        let commit = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ];
+        fixture_git_ok_until(&root, &commit, live)?;
+        let head = fixture_git_output(&root, &["rev-parse", "HEAD"])?;
+
+        // After expiry nothing is launched: not the command, not its retry,
+        // and not a commit's HEAD probe. The repository is left as it was.
+        let expired = Instant::now();
+        let late = unique_root("until-expired")?;
+        match fixture_git_ok_until(&late, &["-c", "init.templateDir=", "init", "-q"], expired) {
+            Ok(()) => return Err("init started after the batch deadline".to_string()),
+            Err(error) if error.contains("retry timed out") && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected late init error shape: {error}")),
+        }
+        if late.join(".git").exists() {
+            return Err("a refused init must not create a repository".to_string());
+        }
+        std::fs::write(root.join("b.txt"), "b\n").map_err(|error| error.to_string())?;
+        match fixture_git_ok_until(&root, &["add", "-A"], expired) {
+            Ok(()) => return Err("add started after the batch deadline".to_string()),
+            Err(error) if error.contains("\"add\"") && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected late add error shape: {error}")),
+        }
+        match fixture_git_ok_until(&root, &commit, expired) {
+            Ok(()) => return Err("commit started after the batch deadline".to_string()),
+            Err(error)
+                if error.contains("probe fixture HEAD") && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected late commit error shape: {error}")),
+        }
+        if fixture_git_output(&root, &["rev-parse", "HEAD"])? != head {
+            return Err("a refused commit must leave HEAD unchanged".to_string());
+        }
+        if !fixture_git_output(&root, &["status", "--porcelain"])?.contains("?? b.txt") {
+            return Err("a refused add must leave b.txt untracked".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn zero_deadline_reports_timeouts_without_retrying_state() -> Result<(), String> {
         let root = unique_root("timeout")?;
         match fixture_git_ok_with_deadline(
