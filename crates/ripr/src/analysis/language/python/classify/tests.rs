@@ -8045,6 +8045,45 @@ fn self_attribute_names_reads_self_and_cls_attributes_only() {
     );
 }
 
+// #18375 review: a plain, annotated or tuple assignment target is a store,
+// not a read; an augmented target reads first; a subscript or deeper
+// attribute target reads the attribute it indexes.
+#[test]
+fn self_attribute_names_skips_store_targets_and_keeps_reads() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("        self.output = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("self.output: int = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(names("self.a, self.b = self.c, 1"), vec!["c".to_string()]);
+    assert_eq!(names("self.a = self.b = self.c"), vec!["c".to_string()]);
+    assert!(names("        self.output = value").is_empty());
+    assert!(names("    self.output: int").is_empty());
+    assert_eq!(
+        names("self.count += self.step"),
+        vec!["count".to_string(), "step".to_string()]
+    );
+    assert_eq!(
+        names("self.items[self.key] = value"),
+        vec!["items".to_string(), "key".to_string()]
+    );
+    assert_eq!(names("self.inner.depth = 1"), vec!["inner".to_string()]);
+    assert_eq!(
+        names("return self.a == self.b"),
+        vec!["a".to_string(), "b".to_string()]
+    );
+    assert_eq!(names("if self.ready: x = 1"), vec!["ready".to_string()]);
+    assert_eq!(
+        names("result = call(limit=self.limit)"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(names("x = '=' if self.on else 0"), vec!["on".to_string()]);
+}
+
 #[test]
 fn text_names_identifier_matches_whole_identifiers_only() {
     assert!(super::text_names_identifier(

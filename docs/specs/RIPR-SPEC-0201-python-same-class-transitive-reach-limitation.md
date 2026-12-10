@@ -110,10 +110,19 @@ relates through that dunder (#13776, example 7):
    path reaches the owner within five hops (the edges of the trigger
    condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
    `super()`, nested function, lambda or `@staticmethod` edges).
-   `__init_subclass__` and `__del__` are never callers; `__init__` is.
+   `__init_subclass__` and `__del__` are never callers; `__init__` is. A
+   method name defined more than once in the class body is no hop (the last
+   definition binds it, and the extractor does not tell which one that is),
+   so an earlier definition's edge never stands for a later one (#18375).
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
-   or constructs the class for `__init__` (`constructor_call`). The nearest
+   or constructs the class for `__init__` (`constructor_call`). For a caller
+   that is not a dunder, the call itself must be on such a receiver: the class
+   imported from the owner's module called through (`Parser.parse(`),
+   constructed inline (`Parser(...).parse(`), bound once to a local (`p =
+   Parser(...)` then `p.parse(`), or a setup-hook or literal fixture instance
+   of the class. A separate reference to the class beside `Other().parse()`
+   relates nothing (#18375). The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 
@@ -121,8 +130,10 @@ relates through that dunder (#13776, example 7):
    module, names no other workspace class that defines a method of the
    owner's name (a subclass or namesake whose method may run instead), and
    does not replace that name (a patch helper, `setattr`/`delattr`,
-   `obj.name = ...`, or its own `def name(` in the body; any patch decorator
-   on the test withholds it too). The same filter applies to a
+   `obj.name` as the target of a plain, annotated, augmented, tuple, `for`,
+   `with` or `del` statement, or its own `def name(` in the body; a body that
+   does not parse counts as replacing it; any patch decorator on the test
+   withholds it too). The same filter applies to a
    method owner reached from a protocol dunder (example 7), so a test that
    patches the owner no longer relates through the dunder.
 5. Row order (#18345): helper rows (`helper_owner_call`, and the module and
@@ -130,8 +141,15 @@ relates through that dunder (#13776, example 7):
    attribute the changed line reads through `self.` / `cls.` (with or without
    its leading underscores, so `self._max_table_width` matches a test that
    sets `max_table_width`; a method call such as `self._clamp(` is not an
-   attribute read) are listed first, each group keeping its earlier order. No
-   row gains or loses a relation or an oracle. Consumers that take the first
+   attribute read) are listed first, each group keeping its earlier order.
+   The match is textual: the test body mentions the name, whether it sets it
+   or not. A plain or annotated assignment target (`self.output` in
+   `self.output = self.limit`) is a store, not a read; an augmented target
+   (`self.count += 1`) reads. A changed line that only stores names no
+   attribute and leaves the order as it was. The keyword-argument preference
+   (#15292) applies inside each group and never moves a helper row that names
+   no such attribute ahead of one that does (#18375). No row gains or loses a
+   relation or an oracle. Consumers that take the first
    related row see this order: a decorator-control static limit (`skip`,
    `xfail`, an unresolved `pytest.param` id) names the first such test in it.
    A later credit-ranked sort (module-value, module-constant or bool credit)

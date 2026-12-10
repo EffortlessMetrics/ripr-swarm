@@ -696,13 +696,24 @@ fn classify_change_for_owner_inner<'a>(
     // are the tests that configure the changed state. Ordering only: no row
     // gains or loses a relation or an oracle.
     let changed_attributes = self_attribute_names(line_text);
+    let names_changed_attribute = |test: &PythonTest| {
+        changed_attributes
+            .iter()
+            .any(|name| text_names_identifier(&test.body_text, name))
+    };
     if !changed_attributes.is_empty() {
-        helper_callers.sort_by_key(|helper| {
-            !changed_attributes
-                .iter()
-                .any(|name| text_names_identifier(&helper.candidate.test.body_text, name))
-        });
+        helper_callers.sort_by_key(|helper| !names_changed_attribute(helper.candidate.test));
     }
+    // The keyword preference below keeps this order among helper rows
+    // (#18375 review), so it reads which rows are helper rows.
+    let helper_row_tests: Vec<&PythonTest> = if changed_attributes.is_empty() {
+        Vec::new()
+    } else {
+        helper_callers
+            .iter()
+            .map(|helper| helper.candidate.test)
+            .collect()
+    };
     // #12955: with no related test at all, whether too many cross-module
     // callers went unfollowed decides between `no_static_path` and unknown.
     let cross_module_over_cap = related_candidates.is_empty()
@@ -874,6 +885,12 @@ fn classify_change_for_owner_inner<'a>(
         owner,
         line_text,
         old_line_text,
+        &|test: &PythonTest| {
+            helper_row_tests
+                .iter()
+                .any(|helper| std::ptr::eq(*helper, test))
+                .then(|| names_changed_attribute(test))
+        },
     );
     // Match the same first runnable relation the repair-placement producer
     // selects. Strong credit elsewhere already closes the finding.
@@ -3432,8 +3449,15 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// sets through a property. A method call (`self._clamp(`) is not an
 /// attribute read, and a receiver must start a name (`myself.`, `a.self.`
 /// and `self.self.` inner receivers do not count).
+///
+/// A plain or annotated assignment target (`self.output = ...`,
+/// `self.output: int = ...`, `self.a, self.b = ...`) is a store, not a read
+/// (#18375 review); an augmented target (`self.count += 1`) reads the
+/// attribute first and stays. A line that only stores gives no names, so it
+/// leaves the row order as it was.
 fn self_attribute_names(line: &str) -> Vec<String> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let targets_end = assignment_targets_end(line);
     let mut names = Vec::new();
     for receiver in ["self.", "cls."] {
         for (index, _) in line.match_indices(receiver) {
@@ -3446,7 +3470,11 @@ fn self_attribute_names(line: &str) -> Vec<String> {
             }
             let after = &line[index + receiver.len()..];
             let name: String = after.chars().take_while(|c| is_ident(*c)).collect();
-            if after[name.len()..].trim_start().starts_with('(') {
+            let rest = after[name.len()..].trim_start();
+            if rest.starts_with('(') {
+                continue;
+            }
+            if is_store_target(line, index, rest, targets_end) {
                 continue;
             }
             let public = name.trim_start_matches('_').to_string();
@@ -3458,6 +3486,94 @@ fn self_attribute_names(line: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether the `self.` / `cls.` attribute at byte `index`, followed by
+/// `rest`, is a store target of the line: a whole target (next comes `=`,
+/// `,`, or an annotation `:` at the start of the statement) at bracket depth
+/// zero, left of the last plain
+/// top-level `=` (`targets_end`), or the whole subject of a bare annotation
+/// (`self.output: int`). A subscript or deeper attribute (`self.items[0] =`,
+/// `self.a.b =`) reads the attribute, and so does an augmented target.
+fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usize>) -> bool {
+    // An annotation (`self.output: int`) only starts a statement; elsewhere
+    // a `:` closes a compound header (`if self.ready: x = 1`), which reads.
+    let starts_statement = line[..index].trim().is_empty();
+    let whole_target = rest.starts_with(',')
+        || (rest.starts_with(':') && starts_statement)
+        || (rest.starts_with('=') && !rest.starts_with("=="));
+    if !whole_target {
+        return false;
+    }
+    let mut depth_at_index = None;
+    scan_line_code(line, |offset, _, depth| {
+        if offset >= index {
+            depth_at_index = Some(depth);
+            return false;
+        }
+        true
+    });
+    if depth_at_index != Some(0) {
+        return false;
+    }
+    match targets_end {
+        Some(end) => index < end,
+        None => rest.starts_with(':') && starts_statement && !line.trim_end().ends_with(':'),
+    }
+}
+
+/// The byte offset of the last plain `=` at bracket depth zero outside a
+/// string (not `==`, `!=`, `<=`, `>=`, `:=` or an augmented `+=`), which
+/// ends the assignment targets of the line; `None` when the line assigns
+/// nothing.
+fn assignment_targets_end(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut end = None;
+    scan_line_code(line, |offset, byte, depth| {
+        if byte == b'=' && depth == 0 {
+            let compound = offset
+                .checked_sub(1)
+                .and_then(|at| bytes.get(at))
+                .is_some_and(|prev| b"=!<>:+-*/%&|^@".contains(prev));
+            if !compound && bytes.get(offset + 1) != Some(&b'=') {
+                end = Some(offset);
+            }
+        }
+        true
+    });
+    end
+}
+
+/// Visits each byte of `line` outside string literals, up to a `#` comment,
+/// with the bracket depth before it, until `visit` returns false.
+fn scan_line_code(line: &str, mut visit: impl FnMut(usize, u8, usize) -> bool) {
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (offset, &byte) in line.as_bytes().iter().enumerate() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+            continue;
+        }
+        if byte == b'#' {
+            return;
+        }
+        if !visit(offset, byte, depth) {
+            return;
+        }
+        match byte {
+            b'\'' | b'"' => quote = Some(byte),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
 }
 
 /// Whether `text` holds `name` as a whole identifier, not inside a longer one.

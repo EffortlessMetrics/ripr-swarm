@@ -14,14 +14,20 @@
 //! - the owner's name is defined once in its class body, and no other class in
 //!   the owner's file defines a method of that name: a subclass override would
 //!   take the `self.` call when the test's receiver is a subclass instance;
+//! - a name defined more than once in the class body is no hop: the last
+//!   definition binds it, and the extractor does not tell which one that is;
 //! - the test must relate to the caller through an oracle-eligible relation
-//!   of its own (a call on a receiver bound to the class, or construction for
-//!   `__init__`), so a test that only mentions the class relates nothing;
+//!   of its own, and a non-dunder caller must be called on a receiver bound
+//!   to the class (`Parser().parse(`, `p = Parser()` then `p.parse(`), so a
+//!   test that only mentions the class, or calls a namesake method on another
+//!   receiver, relates nothing (construction relates `__init__`);
 //! - the test body must name the owner's class through an import of its
 //!   module, must not name another workspace class that defines a method of
 //!   the owner's name, and must not replace that name (a patch helper,
-//!   `setattr`/`delattr`, `obj.name = ...`, or its own `def name(` in the
-//!   body), and must carry no patch decorator.
+//!   `setattr`/`delattr`, `obj.name` as the target of any assignment form,
+//!   tuple, `for`, `with` or `del`, or its own `def name(` in the body; a
+//!   body that does not parse counts as replacing it), and must carry no
+//!   patch decorator.
 //!
 //! The reference is read from the test body only, so a test that builds the
 //! instance in a pytest fixture or a unittest `setUp` relates nothing through
@@ -34,9 +40,16 @@
 //! `self.` call under a dead branch or after a `return` still counts. That
 //! only widens the weak reach reading; it never grants an oracle.
 
+use super::super::module_constants::visit_statements;
+use super::super::source_facts::parse_module_result;
 use super::super::{PythonOwner, PythonTest};
-use super::test_references_owner_class;
+use super::{
+    body_calls_method_on_owner_bound_receiver, instance_bound_receivers, owner_class_locals,
+    test_references_owner_class,
+};
 use crate::domain::OwnerKind;
+use rustpython_parser::ast::{Expr, Mod, Stmt};
+use std::path::Path;
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
 /// and the dunder-entry search use.
@@ -71,14 +84,30 @@ pub(super) fn same_class_method_callers<'o>(
     if defined_once != 1 {
         return Vec::new();
     }
-    let methods: Vec<&'o PythonOwner> = owners
+    let class_methods: Vec<&'o PythonOwner> = owners
         .iter()
         .filter(|other| {
-            other.file == owner.file
-                && other.class_path == owner.class_path
-                && is_method(other)
-                && other.name != owner.name
+            other.file == owner.file && other.class_path == owner.class_path && is_method(other)
+        })
+        .collect();
+    // A name defined more than once in the class body binds only its last
+    // definition, which the extractor does not tell apart, so no hop runs
+    // through any of them (#18375 review): an earlier `_middle` that calls
+    // the owner must not stand for a later one that does not.
+    let defined_once_in_class = |name: &str| {
+        class_methods
+            .iter()
+            .filter(|method| method.name == name)
+            .count()
+            == 1
+    };
+    let methods: Vec<&'o PythonOwner> = class_methods
+        .iter()
+        .copied()
+        .filter(|other| {
+            other.name != owner.name
                 && !NON_CALLER_DUNDERS.contains(&other.name.as_str())
+                && defined_once_in_class(&other.name)
         })
         .collect();
     let mut callers: Vec<&'o PythonOwner> = Vec::new();
@@ -110,12 +139,31 @@ pub(super) fn same_class_method_callers<'o>(
 /// of the owner's module, names no other class that defines a method of the
 /// owner's name (a subclass or namesake whose method the call may run
 /// instead), and does not patch the owner's name.
+///
+/// A same-class caller other than a dunder must also be called on a receiver
+/// bound to the owner's class (`Parser(...).parse(`, `p = Parser(...)` then
+/// `p.parse(`, `Parser.parse(`, or a setup/fixture instance; RIPR-SPEC-0201
+/// item 3, #18375 review): an independent reference to the class beside
+/// `Other().parse()` does not reach the owner. A dunder caller keeps the
+/// receiver binding its own protocol or construction relation established.
+/// An unknown caller name relates nothing.
 pub(super) fn test_keeps_same_class_reach(
     test: &PythonTest,
+    caller: &str,
     owner: &PythonOwner,
     owners: &[PythonOwner],
 ) -> bool {
     if !test_references_owner_class(test, owner, &owner.class_path) {
+        return false;
+    }
+    let Some(caller) = owners.iter().find(|candidate| {
+        candidate.file == owner.file
+            && candidate.class_path == owner.class_path
+            && candidate.qualified_name == caller
+    }) else {
+        return false;
+    };
+    if !is_dunder(&caller.name) && !calls_caller_on_class_bound_receiver(test, owner, caller) {
         return false;
     }
     let body = test.body_text.as_str();
@@ -141,10 +189,28 @@ pub(super) fn test_keeps_same_class_reach(
     })
 }
 
+/// Whether the caller's own receiver in the test is bound to the owner's
+/// class: the class locals the test imports from the owner's module, called
+/// through, constructed inline or bound once to a local, or a setup-hook or
+/// literal fixture instance of the class (the receiver shapes the strong
+/// method relation already trusts).
+fn calls_caller_on_class_bound_receiver(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    caller: &PythonOwner,
+) -> bool {
+    let class = owner.class_path.as_str();
+    owner_class_locals(test, caller, class).iter().any(|local| {
+        body_calls_method_on_owner_bound_receiver(&test.body_text, local, &caller.name)
+    }) || !instance_bound_receivers(test, caller, class, &caller.name).is_empty()
+}
+
 /// Whether the test body may replace the owner's method: a patch helper or
-/// `setattr`/`delattr` with the name in the body, an assignment to
-/// `<anything>.<name>`, or its own `def <name>` (a subclass defined in the
-/// test that overrides the method).
+/// `setattr`/`delattr` with the name in the body, an assignment, annotated
+/// assignment, augmented assignment, `for`/`with` target or `del` of
+/// `<anything>.<name>` (through tuple and list targets), or its own `def
+/// <name>` (a subclass defined in the test that overrides the method). A body
+/// that does not parse reads as replacing it (#18375 review).
 fn replaces_owner_name(body: &str, name: &str) -> bool {
     if !contains_word(body, name) {
         return false;
@@ -158,15 +224,53 @@ fn replaces_owner_name(body: &str, name: &str) -> bool {
     if body.contains(&format!("def {name}(")) {
         return true;
     }
-    let attribute = format!(".{name}");
-    body.match_indices(&attribute).any(|(idx, _)| {
-        let after = &body[idx + attribute.len()..];
-        if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
-            return false;
-        }
-        let rest = after.trim_start();
-        rest.starts_with('=') && !rest.starts_with("==")
-    })
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<same-class-reach>"), body) else {
+        return true;
+    };
+    let mut replaced = false;
+    visit_statements(&module.body, &mut |statement| {
+        replaced = replaced
+            || match statement {
+                Stmt::Assign(assign) => assign
+                    .targets
+                    .iter()
+                    .any(|target| targets_attribute(target, name)),
+                Stmt::AnnAssign(assign) => targets_attribute(&assign.target, name),
+                Stmt::AugAssign(assign) => targets_attribute(&assign.target, name),
+                Stmt::Delete(delete) => delete
+                    .targets
+                    .iter()
+                    .any(|target| targets_attribute(target, name)),
+                Stmt::For(stmt) => targets_attribute(&stmt.target, name),
+                Stmt::AsyncFor(stmt) => targets_attribute(&stmt.target, name),
+                Stmt::With(stmt) => stmt.items.iter().any(|item| {
+                    item.optional_vars
+                        .as_deref()
+                        .is_some_and(|target| targets_attribute(target, name))
+                }),
+                Stmt::AsyncWith(stmt) => stmt.items.iter().any(|item| {
+                    item.optional_vars
+                        .as_deref()
+                        .is_some_and(|target| targets_attribute(target, name))
+                }),
+                Stmt::FunctionDef(function) => function.name.as_str() == name,
+                Stmt::AsyncFunctionDef(function) => function.name.as_str() == name,
+                _ => false,
+            };
+    });
+    replaced
+}
+
+/// Whether an assignment target writes `<anything>.<name>`, through tuple,
+/// list and starred targets.
+fn targets_attribute(target: &Expr, name: &str) -> bool {
+    match target {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == name,
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| targets_attribute(elt, name)),
+        Expr::List(list) => list.elts.iter().any(|elt| targets_attribute(elt, name)),
+        Expr::Starred(starred) => targets_attribute(&starred.value, name),
+        _ => false,
+    }
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
@@ -187,3 +291,6 @@ fn is_method(owner: &PythonOwner) -> bool {
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
+
+#[cfg(test)]
+mod tests;
