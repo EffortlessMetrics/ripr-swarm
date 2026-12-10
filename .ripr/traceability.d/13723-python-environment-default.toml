@@ -1,6 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
+  "crates/ripr/src/analysis/language/python/environment_default.rs::environment_default_refuses_an_owner_or_fixture_rewritten_at_import",
   "crates/ripr/src/analysis/language/python/environment_default.rs::environment_default_requires_a_plain_fixture_registry",
   "crates/ripr/src/analysis/language/python/collection_config_tests.rs::environment_default_rejects_an_explicitly_configured_pytest_plugin",
   "crates/ripr/src/analysis/language/python/environment_default.rs::environment_default_distinguishes_absence_and_masks_a_supplied_key",

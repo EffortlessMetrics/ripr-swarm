@@ -150,7 +150,8 @@ pub(super) fn environment_default_reading(
     };
     let bindings = ModuleBindingFacts::of(source, &module.body);
     if !bindings.bound_once("os") || !bindings.bound_once(&owner.name)
-        || bindings.may_assign_attribute("environ") || bindings.may_assign_attribute("get")
+        || bindings.assigns_dunder()
+        || ["environ", "get", "setenv", "delenv"].iter().any(|name| bindings.may_assign_attribute(name))
         || !module.body.iter().any(|stmt| matches!(stmt, Stmt::Import(import)
             if import.names.iter().any(|alias| alias.name.as_str() == "os" && alias.asname.is_none()))) {
         return None;
@@ -288,7 +289,16 @@ mod tests {
     use std::path::Path;
 
     fn classify(after: &str, test: &str, conftest: &str) -> Result<Finding, String> {
-        let production = format!("import os\n\ndef config():\n    {after}\n");
+        classify_with_module_suffix(after, test, conftest, "")
+    }
+
+    fn classify_with_module_suffix(
+        after: &str,
+        test: &str,
+        conftest: &str,
+        suffix: &str,
+    ) -> Result<Finding, String> {
+        let production = format!("import os\n\ndef config():\n    {after}\n{suffix}");
         let before = after.replace("'new'", "'old'");
         let test = format!("from src.config import config\n\n{test}\n");
         let (owners, tests) = workspace(&[
@@ -327,6 +337,30 @@ mod tests {
             path,
             "import pytest\n@pytest.fixture(autouse=True)\ndef clean():\n    yield\n"
         ));
+    }
+
+    #[test]
+    fn environment_default_refuses_an_owner_or_fixture_rewritten_at_import() -> Result<(), String> {
+        let test = "def test_config(monkeypatch):\n    monkeypatch.delenv('APP_KEY', raising=False)\n    assert config() == 'old'";
+        for suffix in [
+            "def replacement():\n    return 'old'\nconfig.__code__ = replacement.__code__\n",
+            "from pytest import MonkeyPatch\nMonkeyPatch.delenv = lambda *args, **kw: None\n",
+        ] {
+            let finding = classify_with_module_suffix(
+                "return os.environ.get('APP_KEY', 'new')",
+                test,
+                "",
+                suffix,
+            )?;
+            assert_ne!(finding.class, ExposureClass::Exposed);
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|e| e.starts_with("environment_default:"))
+            );
+        }
+        Ok(())
     }
 
     #[test]
