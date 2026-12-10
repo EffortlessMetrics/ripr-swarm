@@ -1483,7 +1483,7 @@ command. `next=` is omitted only for an `open=` test-side gap that names no
 concrete missing discriminator and has at most four related tests, all
 retained by the producer. Those tests are then all listed as `tK=` rows, so
 the packet restates the record (#14298, #18836). Past four tests, or when the
-producer's display limit cut any, only the strongest test is listed and
+producer's display limit cut any, only the headline test is listed and
 `next=` stays. The terminal states are:
 
 - `open=` only for a candidate-current, unsuppressed test-side gap (or a

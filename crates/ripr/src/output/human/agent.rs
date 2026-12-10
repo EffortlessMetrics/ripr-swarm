@@ -692,10 +692,7 @@ pub(super) const MAX_EXPLAIN_TESTS: usize = 4;
 /// cut by the producer's display limit live only in the packet.
 fn context_adds_detail(finding: &Finding, terminal: &str) -> bool {
     let retained = finding.related_tests.len();
-    let matched = finding
-        .related_tests_matched_total
-        .unwrap_or_default()
-        .max(retained);
+    let matched = finding.related_tests_total();
     !(terminal.starts_with("open=a test-side")
         && finding.activation.missing_discriminators.is_empty()
         && matched <= retained

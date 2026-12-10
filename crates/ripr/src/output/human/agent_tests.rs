@@ -1617,6 +1617,12 @@ fn gap_with_related_tests(count: usize) -> Finding {
         test.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
         gap.related_tests.push(test);
     }
+    gap.activation.observed_values = vec![crate::domain::ValueFact {
+        line: 3,
+        text: "f(7)".to_string(),
+        value: "cents = 7".to_string(),
+        context: crate::domain::ValueContext::FunctionArgument,
+    }];
     gap
 }
 
@@ -1636,6 +1642,12 @@ fn explain_agent_lists_every_retained_related_test_in_place_of_the_context_point
     // The record still names only its own headline test.
     assert!(text.contains("|test=t1|"), "{text}");
     assert!(!text.contains("next="), "{text}");
+    // The packet's observed values come with the rows.
+    assert!(
+        text.lines()
+            .any(|l| l == "seen=cents = 7 (function_argument)"),
+        "{text}"
+    );
     // The cap itself is still inline.
     let at_cap = explained(&gap_with_related_tests(MAX_EXPLAIN_TESTS));
     assert!(
