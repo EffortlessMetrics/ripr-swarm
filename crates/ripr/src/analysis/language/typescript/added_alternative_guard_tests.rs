@@ -233,7 +233,7 @@ fn only_predicates_an_activating_input_must_hold_are_read() {
         "p => s.endsWith(p)",
         "(p: string) => opts.path.includes(p)",
         "(p) => p === s",
-        "(p) => (s == p)",
+        "(p) => (s === p)",
     ] {
         assert_eq!(read(predicate), holding, "{predicate}");
     }
@@ -243,6 +243,9 @@ fn only_predicates_an_activating_input_must_hold_are_read() {
         "(p) => s.toLowerCase().startsWith(p)",
         "(p) => s.startsWith(p) || other",
         "(p) => p !== s",
+        // Loose equality coerces: `s = true` matches an added `"01"`.
+        "(p) => p == s",
+        "(p) => (s == p)",
         "isPrefix",
         "(p) => { return s.startsWith(p); }",
     ] {

@@ -1993,9 +1993,10 @@ single argument is an identifier or member path, since a transformed argument
 such as `s.toLowerCase()` is activated by an input that differs from the
 element. A predicate search is read only when its single argument is an arrow
 of the form `(p) => s.startsWith(p)`, `s.endsWith(p)`, `s.includes(p)`,
-`p === s` or `s === p` (`==` alike), with `s` an identifier or member path; the
+`p === s` or `s === p`, with `s` an identifier or member path; the
 reversed `(p) => p.startsWith(s)` is activated by input `...` for an added
-`".../"`. An index-returning search (`indexOf`, `lastIndexOf`, `findIndex`,
+`".../"`, and loose `p == s` coerces, so `s = true` matches an added `"01"`
+that it does not hold. An index-returning search (`indexOf`, `lastIndexOf`, `findIndex`,
 `findLastIndex`) is read only for an element appended at the end: an element
 inserted before others shifts the index of every later match, so
 `["a", "b"].indexOf(x)` becoming `["c", "a", "b"].indexOf(x)` changes the
@@ -3957,7 +3958,8 @@ keys); do not take the next number.
   production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
   The #17589 controls `typescript_vitest_inserted_index_element_control`,
   `typescript_vitest_appended_replace_chain_written_control` and
-  `typescript_vitest_reverse_prefix_predicate_control` are `must_promote`
+  `typescript_vitest_reverse_prefix_predicate_control` and
+  `typescript_vitest_loose_equality_predicate_control` are `must_promote`
   honesty-corpus cases whose tested input changes the result without holding
   the added text.
 

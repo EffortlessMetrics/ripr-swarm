@@ -642,11 +642,11 @@ fn input_holds_element_predicate(argument: &str) -> bool {
         let text = text.trim();
         identifier_path(text) && text != parameter && text.split('.').next() != Some(parameter)
     };
-    for operator in ["===", "=="] {
-        if let Some((left, right)) = body.split_once(operator) {
-            let (left, right) = (left.trim(), right.trim());
-            return (left == parameter && other(right)) || (right == parameter && other(left));
-        }
+    // Strict equality only: loose `==` coerces, so `p == s` with `s = true`
+    // matches an added `"01"` that the input does not hold (#18570 review).
+    if let Some((left, right)) = body.split_once("===") {
+        let (left, right) = (left.trim(), right.trim());
+        return (left == parameter && other(right)) || (right == parameter && other(left));
     }
     ["startsWith", "endsWith", "includes"].iter().any(|method| {
         body.strip_suffix(&format!(".{method}({parameter})"))

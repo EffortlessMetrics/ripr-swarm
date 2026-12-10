@@ -23,6 +23,7 @@ fixtures = [
   "fixtures/typescript_vitest_inserted_index_element_control",
   "fixtures/typescript_vitest_appended_replace_chain_written_control",
   "fixtures/typescript_vitest_reverse_prefix_predicate_control",
+  "fixtures/typescript_vitest_loose_equality_predicate_control",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs::ts_added_alternative",
