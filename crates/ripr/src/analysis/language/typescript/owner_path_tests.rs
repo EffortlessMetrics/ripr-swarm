@@ -421,6 +421,7 @@ fn owner_path_unresolved_alias_import_is_unknown_at_the_gate() -> Result<(), Str
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None
         ),
@@ -588,6 +589,7 @@ fn owner_path_binding_gate_truth_table() -> Result<(), String> {
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None,
         );
