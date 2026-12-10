@@ -272,3 +272,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_super_import_in_file_wrong_module (23)
+
+Reason:
+RIPR-SPEC-0008: infection_unknown without established reach renders at note (#18971)
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

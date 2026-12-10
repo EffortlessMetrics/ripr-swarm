@@ -11,7 +11,7 @@ Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
   Safe next action: look at the reason below before adding a test
   File: ./util/src/stream/take.rs:9
-  Static exposure: unknown (severity: warning, confidence 0.43)
+  Static exposure: unknown (severity: note, confidence 0.43)
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
   Gap ID (for scripts): gap:rust:util/src/stream/take.rs:impl Display for Take::fmt:predicate_boundary:predicate:self.remaining==4
   Changed behavior: self.remaining <= 4
