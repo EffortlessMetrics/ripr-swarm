@@ -73,7 +73,7 @@ JavaScript preview card (advisory)
   related test: src/__tests__/index.test.js:3 rank is case insensitive
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest src/__tests__/index.test.js
+  verify: npx --no-install jest --coverage=false src/__tests__/index.test.js
   repair packet ready: false
   why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
