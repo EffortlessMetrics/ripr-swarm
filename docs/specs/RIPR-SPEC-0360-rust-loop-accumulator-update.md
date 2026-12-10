@@ -246,7 +246,8 @@ exact pin (a smoke call, a relational check) keeps its gap.
 4. The same owner reached by a smoke call or a relational check
    (`>= before`) is a gap.
 5. [abstain] An accumulator whose term has an operator (`w * w`, which equals `w + w`
-   at 2) or calls a function keeps its `static_unknown` verdict.
+   at 2) or calls a function outside the call term and the word-count chain
+   keeps its `static_unknown` verdict.
 6. The same owner pinned through a constant-row table loop is `exposed` when
    some row pairs a non-empty literal input with a nonzero integer, even
    beside an empty or zero row. A table whose rows are all empty or zero, or
@@ -268,6 +269,12 @@ exact pin (a smoke call, a relational check) keeps its gap.
 9. [abstain] A call term outside the list above (a method, a path, a second argument, a
    computed argument, a non-literal or hexadecimal operand, a second operator)
    keeps its `static_unknown` probe.
+10. `let mut count = 0; for line in lines { count += line.split_whitespace().count(); } count`
+    over `lines: &[&str]` (or `&mut [&str]`, `Vec<&str>`, `&Vec<&str>`) pinned
+    through a constant-row table with a non-empty line and a nonzero count is
+    `exposed`. A parameter type that only spells like one of those (a user type
+    `mutVec<&str>`, `MyVec<&str>`, `other::Vec<&str>`, `&[String]`) keeps the
+    update's `static_unknown` probe.
 
 ## Test Mapping
 
