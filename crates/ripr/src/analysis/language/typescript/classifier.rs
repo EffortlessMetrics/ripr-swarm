@@ -654,6 +654,17 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             let observes_owner_alias = effect_owner_names[1..]
                 .iter()
                 .any(|name| observed.contains(name));
+            // #17392: a bare local bound once to the owner's own call
+            // (`const result = owner(..); expect(result)`) observes the
+            // owner's return value exactly as `expect(owner(..))` does, which
+            // the owner-name check above already reads as another sink. It is
+            // not a side channel for the changed effect.
+            if !observes_owner_alias
+                && ts_effect_local_holds_owner_result(observed, &effect_owner_names, candidate.test)
+            {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
             if !observes_owner_alias {
                 // #11244 staged-(b): the side-channel theory above over-claims
                 // when the expression affirmatively observes a DIFFERENT sink:
@@ -802,8 +813,10 @@ fn ts_effect_observed_is_affirmatively_foreign(
     test: &TypeScriptTest,
 ) -> bool {
     // A bare local observes through its single-declaration initializer: only
-    // a foreign-call initializer is affirmative evidence. An owner-call (or
-    // unresolvable) initializer keeps the channel-candidate confirmation.
+    // a foreign-call initializer is affirmative evidence. An owner-call
+    // initializer never reaches here (`ts_effect_local_holds_owner_result`
+    // reads it as the owner's return, #17392); an unresolvable one keeps the
+    // channel-candidate confirmation.
     if ts_effect_is_bare_identifier(observed)
         && let Some(initializer) = ts_effect_single_declaration_initializer(test, observed.trim())
         && ts_effect_call_callee_is_foreign(&initializer, owner_names, changed_tokens, test)
@@ -1542,6 +1555,32 @@ fn ts_effect_single_declaration_initializer(test: &TypeScriptTest, ident: &str) 
         return None;
     }
     Some(declaration.initializer)
+}
+
+/// `true` when `observed` is a bare local the test declares exactly once,
+/// never rewrites, and initializes from a whole-expression call to the owner
+/// or an admitted owner alias, optionally awaited (`const result =
+/// owner(..)` or `const result = await owner(..)`). Such a local holds the
+/// owner's return value, not a side channel for a changed effect (#17392).
+/// Every other shape (member reads, compound initializers, an undeclared or
+/// mutated local) keeps the existing reading.
+fn ts_effect_local_holds_owner_result(
+    observed: &str,
+    owner_names: &[&str],
+    test: &TypeScriptTest,
+) -> bool {
+    if !ts_effect_is_bare_identifier(observed) {
+        return false;
+    }
+    let Some(initializer) = ts_effect_single_declaration_initializer(test, observed.trim()) else {
+        return false;
+    };
+    let initializer = initializer.trim();
+    let call = initializer
+        .strip_prefix("await")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(initializer, str::trim_start);
+    ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
 }
 
 /// `true` when `expr` is shaped as a call to a BARE callee (`callee(...)`)
@@ -10277,6 +10316,50 @@ pub(crate) fn classify_resolved_owner(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     ast_shape: Option<TypeScriptProbeShape>,
 ) -> Option<Finding> {
+    // #17532: a module mock applies only to its own test file (and setup
+    // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
+    super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
+        classify_resolved_owner_once(
+            file,
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            owners,
+            context,
+            all_tests,
+            sources,
+            workspace_root,
+            reexport_index,
+            alias_map,
+            alias_unavailable,
+            ast_shape.clone(),
+        )
+    })
+}
+
+/// One classification of a changed line under exactly `context`; see
+/// [`classify_resolved_owner`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "13 structurally-distinct context tokens; bundling forces heap allocation; count is stable"
+)]
+fn classify_resolved_owner_once(
+    file: &Path,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    owners: &[TypeScriptOwner],
+    context: &OwnerLineContext<'_>,
+    all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    alias_unavailable: Option<&TsAliasMapLoadGap>,
+    ast_shape: Option<TypeScriptProbeShape>,
+) -> Option<Finding> {
     // RIPR-SPEC-0243 rule 21: a decorated-method reach observes only an edit
     // to the wrapper's pass-through return. Any other line of the decorator
     // keeps the reading it had before the relation existed.
@@ -10778,6 +10861,13 @@ pub(crate) fn classify_resolved_owner(
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, related_candidates, &pin_facts);
     }
+    let named_limitations_from_listed_field = ts_match_object_listed_field_limitation(
+        &probe_shape.family,
+        line_text,
+        old_line_text,
+        related_candidates,
+        &pin_facts,
+    );
     let push_facts = if matches!(probe_shape.family, ProbeFamily::SideEffect) {
         super::push_argument_guard::PushArgumentFacts::read(
             old_line_text,
@@ -11982,6 +12072,7 @@ pub(crate) fn classify_resolved_owner(
         .chain(alias_gap.iter().map(|gap| &gap.limitation))
         .chain(named_limitations_from_spy.iter())
         .chain(named_limitations_from_relative_import.iter())
+        .chain(named_limitations_from_listed_field.iter())
     {
         evidence.extend(named_limit.evidence_lines());
     }
