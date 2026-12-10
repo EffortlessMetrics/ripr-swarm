@@ -465,8 +465,9 @@ The editor surface must not end on an empty list either. Each file with
 withheld preview gap findings carries exactly one passive Hint diagnostic,
 code `ripr-diagnostic-preview-withheld`, anchored on the first withheld
 finding, with a `preview:`-prefixed message such as `preview: 1 preview python
-finding(s) not shown in the editor; set diagnosticProfile: full or run
-`ripr check``. It carries no finding identity, repair data, witness,
+finding(s) not shown in the editor; to show them, set diagnosticProfile to
+full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile =
+"full"` in ripr.toml) or run `ripr check``. It carries no finding identity, repair data, witness,
 `delivery_eligible` or `preview_actionability`, offers no code action beyond
 refresh, and is exempt from the diagnostic delivery budget: it takes no slot
 and the eligible-diagnostic caps are unchanged. It exists only under the
@@ -507,8 +508,10 @@ and share the 50 cap). The typed `data.kind`
 (`gap_findings_withheld`, limitation `actionable_profile_withheld_gap`)
 distinguishes it from `preview_findings_withheld`, and the message differs:
 `ripr: N changed-behavior finding(s) with no static test path found or weak
-static evidence not shown under the actionable profile; set diagnosticProfile:
-full or run `ripr check``. It uses static vocabulary only, names the count and
+static evidence, hidden by the actionable profile; to show them, set
+diagnosticProfile to full (VS Code setting `ripr.diagnosticProfile`, or
+`[lsp] diagnostic_profile = "full"` in ripr.toml) or run `ripr check`` (#18817
+named the client settings). It uses static vocabulary only, names the count and
 the `full` escape hatch, and carries no finding identity, repair data,
 witness, `delivery_eligible` or `preview_actionability`; its only code action
 is refresh. The code name keeps its historical `preview` spelling; renaming a
