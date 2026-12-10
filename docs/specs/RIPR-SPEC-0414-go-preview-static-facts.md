@@ -521,7 +521,8 @@ output text is not that event. A `run` event for a name static admission did
 not establish, or a package reporting `no tests to run`, earns no execution
 credit. When `package calc` and `package calc_test` both declare
 `TestClampAtEquality`, neither variant earns per-test execution or result
-credit and the route carries `go_test_variant_ambiguous`. When exact child identity is unresolved,
+credit and the route carries `go_test_variant_ambiguous`. When exact child
+identity is unresolved,
 the narrowest established parent fallback is disclosed; a parent pass with the
 selected child absent does not satisfy the child result. A foreign target or
 native analysis target with no compatible runner carries
