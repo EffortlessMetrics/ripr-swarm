@@ -1084,10 +1084,15 @@ A method owner's boundary input comes only from a call that runs the owner
 supplies none: an inline construction `Other(...).method(...)`, a test-body
 local bound once by plain assignment to such a construction, or the imported
 class itself (`Other.method(...)`). Another class is a capitalised callee
-that is not one of the owner class's local names and does not reach through
-one; a subclass of the owner counts as another class, as it does for the
-relation layer. Other receivers (`self.x`, a fixture, a factory call, a
-rebound local) are not judged by this rule. When the remaining owner calls
+whose first segment the test imports and does not rebind, whose last segment
+is not the owner class's name, and that is not one of the owner class's local
+names nor reaches through one. A name bound any other way (`E = Eligible` in
+the test module or body, a loop target, a class of the test file) is not
+judged, so an alias of the owner class keeps its credit. A subclass of the
+owner counts as another class, as it does for the relation layer; that is
+missed credit, never added credit. Other receivers (`self.x`, a fixture, a
+factory call, a rebound local, an annotated or `with ... as` binding) are not
+judged by this rule. When the remaining owner calls
 place no input at the changed boundary, the finding is `weakly_exposed`.
 
 A boundary input that a test passes as a plain name resolves like a literal

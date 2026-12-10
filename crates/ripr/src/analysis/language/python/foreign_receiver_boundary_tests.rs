@@ -30,12 +30,18 @@ class Sub(Eligible):
     pass
 ";
 
+const IMPORTS: &str = "from src.elig import Eligible, Other, Sub\n";
+
 fn class_of(line: usize, test_body: &str) -> Result<ExposureClass, String> {
+    class_with_module(line, IMPORTS, test_body)
+}
+
+fn class_with_module(line: usize, module: &str, test_body: &str) -> Result<ExposureClass, String> {
     let file = Path::new("src/elig.py");
     let owners = extract_owners(file, SOURCE);
     let tests = extract_tests(
         Path::new("tests/test_elig.py"),
-        &format!("from src.elig import Eligible, Other, Sub\n\n\ndef test_check():\n{test_body}"),
+        &format!("{module}\n\ndef test_check():\n{test_body}"),
     );
     classify_change_with_old(
         file,
@@ -64,6 +70,10 @@ fn another_class_receiver_donates_no_boundary_input() -> Result<(), String> {
             "    assert Eligible().check(5) == True\n    assert Sub().check(3) == True\n",
             "a subclass, as for the relation layer",
         ),
+        (
+            "    assert Eligible().check(5) == True\n    assert (Other()).check(3) == True\n",
+            "a parenthesised construction of another class",
+        ),
     ] {
         assert_eq!(class_of(3, body)?, ExposureClass::WeaklyExposed, "{why}");
     }
@@ -83,6 +93,45 @@ fn an_owner_receiver_with_the_same_input_still_credits() -> Result<(), String> {
         ),
     ] {
         assert_eq!(class_of(3, body)?, ExposureClass::Exposed, "{why}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_alias_or_qualified_owner_class_keeps_its_credit() -> Result<(), String> {
+    let owner_calls = "    assert Eligible().check(5) == True\n";
+    for (module, body, why) in [
+        (
+            "from src.elig import Eligible as E, Eligible\n",
+            "    assert E().check(3) == True\n",
+            "an import alias of the owner class",
+        ),
+        (
+            "import src.elig as m\nfrom src.elig import Eligible\n",
+            "    assert m.Eligible().check(3) == True\n",
+            "the owner class through its module",
+        ),
+        (
+            IMPORTS,
+            "    E = Eligible\n    assert E().check(3) == True\n",
+            "a body alias of the owner class",
+        ),
+        (
+            IMPORTS,
+            "    for E in (Eligible,):\n        assert E().check(3) == True\n",
+            "a loop target bound to the owner class",
+        ),
+        (
+            "from src.elig import Eligible\nE = Eligible\n",
+            "    assert E().check(3) == True\n",
+            "a test-module alias of the owner class",
+        ),
+    ] {
+        assert_ne!(
+            class_with_module(3, module, &format!("{owner_calls}{body}"))?,
+            ExposureClass::WeaklyExposed,
+            "{why}"
+        );
     }
     Ok(())
 }

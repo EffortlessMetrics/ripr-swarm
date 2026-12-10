@@ -4290,12 +4290,17 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 ///   * a test-body local bound once to one (`o = Other(...)`, then `o.method(...)`);
 ///   * the class itself, imported by the test (`Other.method(...)`).
 ///
-/// "Another class" means a capitalised callee that is not one of the owner
-/// class's local names ([`owner_class_locals`]) and does not reach through
-/// one (`Cart.create().method(...)` stays unjudged). A subclass of the owner
-/// counts as another class, as it does for the relation layer
-/// ([`body_calls_method_on_owner_bound_receiver`]). Any other receiver
-/// (`self.x`, a fixture, a factory call, a rebound local) is not judged here.
+/// "Another class" means a capitalised callee whose first segment the test
+/// imports (and does not rebind), whose last segment is not the owner class's
+/// name, and that is not one of the owner class's local names
+/// ([`owner_class_locals`]) nor reaches through one (`Cart.create().method(...)`
+/// stays unjudged). A name the test module or body binds some other way (`E =
+/// Cart`, a loop target, a class of the test file) is not judged, so an alias
+/// of the owner class never loses its credit. A subclass of the owner counts
+/// as another class, as it does for the relation layer
+/// ([`body_calls_method_on_owner_bound_receiver`]): its calls are missed
+/// credit, never added credit. Any other receiver (`self.x`, a fixture, a
+/// factory call, a rebound local) is not judged here.
 pub(super) fn method_call_receiver_is_foreign(
     test: &PythonTest,
     owner: &PythonOwner,
@@ -4308,9 +4313,14 @@ pub(super) fn method_call_receiver_is_foreign(
     };
     let before = before.trim_end();
     let class_locals = owner_class_locals(test, owner, class);
+    let class_name = class.rsplit('.').next().unwrap_or(class);
     let names_other_class = |callee: &str| {
         let last = callee.rsplit('.').next().unwrap_or(callee);
+        let head = callee.split('.').next().unwrap_or(callee);
         !callee.is_empty()
+            && last != class_name
+            && test.imports.iter().any(|import| import.alias == head)
+            && !test_rebinds_import_alias(test, head)
             && callee
                 .chars()
                 .all(|ch| is_python_identifier_char(ch) || ch == '.')
@@ -4326,6 +4336,17 @@ pub(super) fn method_call_receiver_is_foreign(
             })
     };
     if before.ends_with(')') {
+        // `(Other()).method(...)`: read the parenthesised group's content.
+        let mut before = before;
+        while inline_construct_callee(before) == Some("") {
+            let Some(inner) = trailing_group_content(before).map(str::trim) else {
+                return false;
+            };
+            if !inner.ends_with(')') {
+                return false;
+            }
+            before = inner;
+        }
         return inline_construct_callee(before).is_some_and(names_other_class);
     }
     let start = before
@@ -4337,7 +4358,7 @@ pub(super) fn method_call_receiver_is_foreign(
     }
     // The class itself, imported under this name.
     if test.imports.iter().any(|import| import.alias == receiver) {
-        return names_other_class(receiver) && !test_rebinds_import_alias(test, receiver);
+        return names_other_class(receiver);
     }
     // A local bound once, by plain assignment, to a construction.
     let body = test.body_text.as_str();
@@ -4357,6 +4378,26 @@ pub(super) fn method_call_receiver_is_foreign(
                 })
         })
     })
+}
+
+/// The text inside the balanced parenthesis group that ends `before`
+/// (`x = (Cart())` -> `Cart()`), or None when the parentheses do not balance.
+fn trailing_group_content(before: &str) -> Option<&str> {
+    let end = before.strip_suffix(')')?.len();
+    let mut depth = 0i32;
+    for (idx, ch) in before.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&before[idx + 1..end]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The callee name of the trailing call in `before` (`Cart(...)` -> `Cart`,
