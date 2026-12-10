@@ -307,7 +307,7 @@ requirements in this spec remain unchanged.
   `alias_fact_text_is_the_aliased_path_call_not_the_whole_line`, `single_segment_alias_is_not_resolved`,
   `alias_bound_inside_a_macro_token_tree_is_not_resolved`, `ambiguous_or_non_function_aliases_are_not_resolved`
   — local function alias calls (#8999): positive, path-spelled fact text, and fail-closed negatives
-- `crates/ripr/src/analysis/extract/calls.rs::tests::non_ascii_call_name_is_read_whole`
+- `crates/ripr/src/analysis/extract/calls/tests.rs::non_ascii_call_name_is_read_whole`
   — a non-ASCII call name is read whole, not as its ASCII tail (#18124)
 - `fixtures/rust_non_ascii_owner_name_reach` — a test reaches a changed `prëis` through `price` (#18124)
 - `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_free_fn_when_test_calls_it_through_a_local_alias_then_direct_owner_call`
