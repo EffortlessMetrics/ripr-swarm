@@ -476,6 +476,10 @@ pub(super) const MAX_CROSS_MODULE_CALLERS: usize = 32;
 pub(super) struct HelperOwnerCallCandidate<'a> {
     pub(super) candidate: PythonRelatedCandidate<'a>,
     pub(super) caller: String,
+    /// The functions between `caller` and the owner, in call order
+    /// (`_modern` for `slugify` -> `_modern` -> `_truncate`, #17855); empty
+    /// when `caller` calls the owner itself. Explanation only.
+    pub(super) via: Vec<String>,
     /// The path from the test to the owner crosses into the owner's module
     /// from another module that imports it (#12955). Such reach is never
     /// graded: the classifier reads it as `static_unknown`.
@@ -524,6 +528,11 @@ pub(super) fn dunder_owner_index(owners: &[PythonOwner]) -> DunderOwnerIndex {
 /// The same-class dunder owners whose `self.` call path reaches the method
 /// `owner` (`__setitem__` for `Cache.getsizeof`, `__getitem__` for
 /// `LFUCache.__touch`), or `None` for an owner no dunder is known to reach.
+/// One caller of a changed helper: the caller, whether its path crossed a
+/// module boundary (#12955), and the functions between it and the owner in
+/// call order (#17855).
+type HelperCaller<'o> = (&'o PythonOwner, bool, Vec<String>);
+
 fn dunder_entry_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
@@ -567,10 +576,13 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
-    let (callers, dunder_module_helper): (Vec<(&PythonOwner, bool)>, bool) =
+    let (callers, dunder_module_helper): (Vec<HelperCaller<'_>>, bool) =
         if let Some(callers) = dunder_entry_callers(owner, owners, by_class) {
             (
-                callers.into_iter().map(|caller| (caller, false)).collect(),
+                callers
+                    .into_iter()
+                    .map(|caller| (caller, false, Vec::new()))
+                    .collect(),
                 false,
             )
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
@@ -613,7 +625,7 @@ fn sort_candidates(found: &mut [HelperOwnerCallCandidate<'_>]) {
 fn module_function_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
-) -> Vec<(&'o PythonOwner, bool)> {
+) -> Vec<HelperCaller<'o>> {
     let cross_module_entries: Vec<&PythonOwner> = {
         let entries = cross_module_callers(owner, owners);
         if entries.len() > MAX_CROSS_MODULE_CALLERS {
@@ -622,24 +634,28 @@ fn module_function_callers<'o>(
             entries
         }
     };
-    // (file the name is bound in, bare name, path crossed a module boundary)
-    let mut frontier: Vec<(&Path, &str, bool)> = vec![(owner.file.as_path(), &owner.name, false)];
-    let mut callers: Vec<(&'o PythonOwner, bool)> = Vec::new();
+    // (file the name is bound in, bare name, path crossed a module boundary,
+    // the functions between that name and the owner in call order)
+    let mut frontier: Vec<(&Path, &str, bool, Vec<String>)> =
+        vec![(owner.file.as_path(), &owner.name, false, Vec::new())];
+    let mut callers: Vec<HelperCaller<'o>> = Vec::new();
     for _ in 0..MAX_HELPER_CALLER_DEPTH {
-        let mut same_module: Vec<(&'o PythonOwner, bool)> = Vec::new();
-        let mut crossing: Vec<(&'o PythonOwner, bool)> = Vec::new();
+        let mut same_module: Vec<HelperCaller<'o>> = Vec::new();
+        let mut crossing: Vec<HelperCaller<'o>> = Vec::new();
         for caller in owners {
             if caller.is_module_owner()
                 || caller.owner_kind.is_none()
                 || std::ptr::eq(caller, owner)
                 || (caller.file == owner.file && caller.name == owner.name)
-                || callers.iter().any(|(seen, _)| std::ptr::eq(*seen, caller))
+                || callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, caller))
             {
                 continue;
             }
             let same_file_edge = frontier
                 .iter()
-                .filter(|(file, name, _)| {
+                .filter(|(file, name, _, _)| {
                     caller.file.as_path() == *file
                         && caller.name != *name
                         && caller.module_callees.iter().any(|callee| callee == name)
@@ -655,37 +671,57 @@ fn module_function_callers<'o>(
                             name,
                         )
                 })
-                .map(|(_, _, crossed)| *crossed)
-                .min();
-            if let Some(crossed) = same_file_edge {
+                // The edge that never crossed a module boundary wins; among
+                // equals, the first frontier entry names the path.
+                .min_by_key(|(_, _, crossed, _)| *crossed)
+                .map(|(file, name, crossed, via)| (*crossed, *file, *name, via));
+            if let Some((crossed, callee_file, callee, callee_via)) = same_file_edge {
+                // The functions between this caller and the owner: the
+                // callee it calls, then that callee's own path. Empty when it
+                // calls the owner itself (#17855).
+                let calls_owner = callee_file == owner.file.as_path()
+                    && callee == owner.name.as_str()
+                    && callee_via.is_empty();
+                let via: Vec<String> = if calls_owner {
+                    Vec::new()
+                } else {
+                    std::iter::once(callee.to_string())
+                        .chain(callee_via.iter().cloned())
+                        .collect()
+                };
                 if crossed {
                     // Past a module boundary only a top-level function is a
                     // caller: a test's bare `name(` call is not shown to reach
                     // a method of another module (Devin review of #13890).
                     if top_level_function(caller) {
-                        crossing.push((caller, true));
+                        crossing.push((caller, true, via));
                     }
                 } else {
-                    same_module.push((caller, false));
+                    same_module.push((caller, false, via));
                 }
             } else if frontier
                 .iter()
-                .any(|(file, name, _)| *file == owner.file.as_path() && *name == owner.name)
+                .any(|(file, name, _, _)| *file == owner.file.as_path() && *name == owner.name)
                 && cross_module_entries
                     .iter()
                     .any(|entry| std::ptr::eq(*entry, caller))
                 && calls_the_imported_helper_in_own_scope(caller, owner, owners)
             {
-                crossing.push((caller, true));
+                crossing.push((caller, true, Vec::new()));
             }
         }
         let mut next = Vec::new();
-        for (caller, crossed) in same_module.into_iter().chain(crossing) {
-            callers.push((caller, crossed));
+        for (caller, crossed, via) in same_module.into_iter().chain(crossing) {
             // Only a top-level function is callable by bare name again.
             if top_level_function(caller) {
-                next.push((caller.file.as_path(), caller.name.as_str(), crossed));
+                next.push((
+                    caller.file.as_path(),
+                    caller.name.as_str(),
+                    crossed,
+                    via.clone(),
+                ));
             }
+            callers.push((caller, crossed, via));
         }
         if next.is_empty() {
             break;
@@ -695,7 +731,7 @@ fn module_function_callers<'o>(
     // Every same-module caller, at any hop, is scanned before any caller on a
     // path that crossed a module boundary, so a test both reach keeps the
     // same-module reading (the fold credits the first caller).
-    callers.sort_by_key(|(_, crossed)| *crossed);
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
     callers
 }
 
@@ -752,7 +788,7 @@ fn calls_the_imported_helper_in_own_scope(
 
 fn helper_candidates_from_callers<'a>(
     owner: &PythonOwner,
-    callers: Vec<(&PythonOwner, bool)>,
+    callers: Vec<HelperCaller<'_>>,
     all_tests: &'a [PythonTest],
     dunder_module_helper: bool,
     owners: &[PythonOwner],
@@ -792,14 +828,14 @@ fn route_scope_handler_candidates<'a>(
     all_tests: &'a [PythonTest],
     related: &[HelperOwnerCallCandidate<'a>],
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
-    let callers: Vec<(&PythonOwner, bool)> = owners
+    let callers: Vec<HelperCaller<'_>> = owners
         .iter()
         .filter(|caller| {
             !std::ptr::eq(*caller, owner)
                 && !caller.route_paths.is_empty()
                 && caller_directly_calls_owner(caller, owner, owners)
         })
-        .map(|caller| (caller, false))
+        .map(|caller| (caller, false, Vec::new()))
         .collect();
     if callers.is_empty() {
         return Vec::new();
@@ -824,7 +860,7 @@ fn route_scope_handler_candidates<'a>(
 /// boundary, added to the scan unless it already holds the test.
 fn push_candidates_from_callers<'a>(
     owner: &PythonOwner,
-    callers: Vec<(&PythonOwner, bool)>,
+    callers: Vec<HelperCaller<'_>>,
     all_tests: &'a [PythonTest],
     dunder_module_helper: bool,
     owners: &[PythonOwner],
@@ -833,7 +869,7 @@ fn push_candidates_from_callers<'a>(
     let route_requests_only = scan.route_requests_only;
     let CallerScan { seen, found, .. } = &mut scan;
     let token = crate::analysis::cancellation::current_token();
-    for (caller, cross_module) in callers {
+    for (caller, cross_module, via) in callers {
         // The relation is per-test and pure, so a large workspace scans it
         // on the rayon workers; the first caller to reach a test still wins
         // because the fold below runs in caller and test order (pandas: one
@@ -906,6 +942,9 @@ fn push_candidates_from_callers<'a>(
                     } else {
                         caller.qualified_name.clone()
                     },
+                    // A route request reaches only a handler that calls the
+                    // owner itself (#14150).
+                    via: if via_route { Vec::new() } else { via.clone() },
                     cross_module: cross_module && !via_route,
                 });
             }

@@ -18036,7 +18036,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::rebound_builtin_or_foreign_receiver_api_never_gets_missing_input",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::callable_passed_by_reference_to_a_trusted_call_never_gets_missing_input",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::genuine_framework_and_builtin_calls_keep_the_claim",
-  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::helper_owner_call_row_keeps_no_miss_inside_a_weak_finding",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::helper_owner_call_row_shows_its_assertion_unconfirmed_inside_a_weak_finding",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::a_static_limit_keeps_every_row_none_even_when_the_class_says_weak",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::dunder_protocol_and_fixture_name_rows_get_no_no_call_path",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::mismatched_length_or_reordered_rows_annotate_nothing",

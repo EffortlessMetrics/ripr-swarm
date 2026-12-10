@@ -50,6 +50,17 @@
 //!   family-selected assertion but does not pin the finding's exact
 //!   discriminator (#5575 / `row_discriminator_coverage`).
 //!
+//! A `helper_owner_call`, `cross_module_caller_call` or `route_helper_call`
+//! row (the test calls a caller of the owner, #4568, #12955, #14150) is
+//! reach-only: it never earns oracle credit, so the finding's
+//! class, stages and repair routing never read its assertion. It still shows
+//! the assertion the test makes on the caller's result (#17855): the row's
+//! `oracle` text and `oracle_kind` are filled from the family-selected
+//! assertion, its `oracle_strength` stays `unknown` ("not graded against this
+//! probe") and its miss is `observation_unconfirmed`. Without this the row
+//! read "uses no oracle" for a test that asserts the exact result of the
+//! public call.
+//!
 //! `missing_input` carries `RelatedTest::miss_support` (#5564): the finding's
 //! predicate boundary fact, attached only because this row's own omission
 //! proof holds against it. When no boundary fact exists the row keeps the miss
@@ -57,7 +68,7 @@
 //! support.
 
 use super::admission::PythonAssertionAdmission;
-use super::assertion_selection::PythonAssertionFocus;
+use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::boundary::python_row_boundary_omission;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
@@ -120,6 +131,11 @@ pub(super) fn annotate_row_misses(
     // Built once per owner by the caller; each strong row is still aligned on
     // its own.
     for (row, candidate) in rows.iter_mut().zip(candidates) {
+        if show_caller_assertion(row, candidate, change.focus) {
+            row.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
+            row.miss_support = None;
+            continue;
+        }
         row.miss = row_miss(row, candidate, candidates, change, prep);
         // #5564: `missing_input` is assigned only from this row's own
         // omission proof, so the boundary that proof was made against is
@@ -135,6 +151,37 @@ pub(super) fn annotate_row_misses(
             _ => None,
         };
     }
+}
+
+/// For a caller-reach row (`helper_owner_call`, `cross_module_caller_call`,
+/// `route_helper_call`) with no oracle, show the assertion its test
+/// makes on the caller's result (#17855). The assertion is shown, never
+/// graded: `oracle_strength` stays `unknown`, and the caller returns `true` so
+/// the row is marked `observation_unconfirmed`. Runs after the class and
+/// every stage are final, so no decision reads what it writes.
+fn show_caller_assertion(
+    row: &mut RelatedTest,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    if !matches!(
+        candidate.relation,
+        PythonRelationKind::HelperOwnerCall
+            | PythonRelationKind::CrossModuleCallerCall
+            | PythonRelationKind::RouteHelperCall
+    ) || row.oracle.is_some()
+        || row.oracle_strength != OracleStrength::Unknown
+    {
+        return false;
+    }
+    let Some(assertion) =
+        select_relevant_assertion(&candidate.test.assertions, Some(focus)).assertion()
+    else {
+        return false;
+    };
+    row.oracle = Some(assertion.text.clone());
+    row.oracle_kind = assertion.oracle_kind.clone();
+    true
 }
 
 fn row_miss(
