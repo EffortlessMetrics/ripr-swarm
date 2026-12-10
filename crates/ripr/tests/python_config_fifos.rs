@@ -178,10 +178,10 @@ fn ripr_within_deadline(root: &Path, args: &[&str], what: &str) -> Result<Ran, S
     }
     let stdout = stdout
         .join()
-        .map_err(|_| format!("{what}: stdout reader panicked"))?;
+        .map_err(|_panic| format!("{what}: stdout reader panicked"))?;
     let stderr = stderr
         .join()
-        .map_err(|_| format!("{what}: stderr reader panicked"))?;
+        .map_err(|_panic| format!("{what}: stderr reader panicked"))?;
     if stderr.contains("internal error") || stderr.contains("panicked") {
         return Err(format!("{what}: panicked:\n{stderr}"));
     }
