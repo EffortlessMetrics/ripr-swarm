@@ -441,9 +441,71 @@ pub(super) fn result_local_mutated(body: &str, local: &str) -> bool {
             if at > end {
                 return is_store(&blank[at..]);
             }
-            !assertion_line && (before.ends_with('(') || before.ends_with(','))
+            if !(before.ends_with('(') || before.ends_with(',')) {
+                return false;
+            }
+            // A call argument may be changed by the callee. On an assertion
+            // line only the assertion call itself, a grouping parenthesis or
+            // a builtin that cannot change its argument reads it; any other
+            // helper (`assert normalize(result)`) may rewrite the local
+            // before the observed comparison runs.
+            !(assertion_line && enclosing_call_reads_only(&blank[..idx]))
         })
     })
+}
+
+/// Builtins that read an argument without changing it.
+const READ_ONLY_BUILTINS: &[&str] = &[
+    "all",
+    "any",
+    "bool",
+    "dict",
+    "float",
+    "frozenset",
+    "hasattr",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "max",
+    "min",
+    "repr",
+    "set",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "type",
+];
+
+/// Whether the innermost unclosed `(` before an argument is a grouping
+/// parenthesis, an `assert*` call or a read-only builtin.
+fn enclosing_call_reads_only(prefix: &str) -> bool {
+    let mut depth = 0usize;
+    for (idx, ch) in prefix.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '[' | '{' if depth == 0 => return false,
+            '[' | '{' => depth -= 1,
+            '(' if depth > 0 => depth -= 1,
+            '(' => {
+                let callee = prefix[..idx].trim_end();
+                let name_start = callee
+                    .char_indices()
+                    .rev()
+                    .take_while(|(_, ch)| is_python_identifier_char(*ch))
+                    .last()
+                    .map_or(callee.len(), |(start, _)| start);
+                let name = &callee[name_start..];
+                if name.is_empty() || name == "assert" {
+                    return true;
+                }
+                return name.starts_with("assert") || READ_ONLY_BUILTINS.contains(&name);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether the assertion starting on file line `assertion_line` runs every

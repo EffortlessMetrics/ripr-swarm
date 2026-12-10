@@ -11,6 +11,7 @@ fixtures = [
   "fixtures/python_method_result_local_other_key_weak",
   "fixtures/python_method_result_local_mutated_weak",
   "fixtures/python_method_result_local_guarded_assert_weak",
+  "fixtures/python_method_result_local_assert_helper_weak",
 ]
 
 [[extend]]
@@ -19,4 +20,5 @@ fixtures = [
   "fixtures/python_method_result_local_other_key_weak",
   "fixtures/python_method_result_local_mutated_weak",
   "fixtures/python_method_result_local_guarded_assert_weak",
+  "fixtures/python_method_result_local_assert_helper_weak",
 ]

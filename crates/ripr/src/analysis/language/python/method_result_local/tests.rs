@@ -131,6 +131,9 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    del response[\"k\"]\n",
         "    helper(response)\n",
         "    other = dict(x, response)\n",
+        "    assert normalize_result(response)\n",
+        "    assert check(1, response) and response[\"code\"] == 200\n",
+        "    self.assertTrue(normalize(response))\n",
     ] {
         assert!(result_local_mutated(body, "response"), "{body}");
     }
@@ -139,6 +142,9 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    assert response[\"k\"] == 1\n",
         "    assert sorted(response) == []\n",
         "    self.assertEqual(response, {})\n",
+        "    self.assertEqual(1, response)\n",
+        "    assert len(response) == 1\n",
+        "    assert (response[\"k\"] == 1)\n",
         "    value = response.get(\"k\")\n",
         "    other_response.clear()\n",
         "    # response.clear()\n",
