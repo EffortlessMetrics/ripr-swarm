@@ -86,7 +86,10 @@ A standalone edited binary rename admitted by the non-text limitation guard
 remains `unsupported_input`, even though rename metadata registered a changed
 path without text hunks. The existing deletion, submodule, artifact and
 prior-limitation guard conditions are unchanged. Pure rename-only input without
-content or mode changes retains complete `no_changed_lines`.
+content changes retains complete `no_changed_lines`. A diff whose only sections
+are file-mode changes changes no byte, so it is a complete empty scope
+(`no_scope`, exit 0), not `unsupported_input`; a binary section anywhere in the
+diff keeps the refusal (#17359).
 
 A `copy from`/`copy to` section is not a rename: its source stays in place,
 so every line of the destination is new code the patch does not carry. When
