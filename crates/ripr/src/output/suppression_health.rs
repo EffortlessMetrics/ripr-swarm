@@ -1,3 +1,6 @@
+use crate::output::markdown::{
+    inline_prose, inline_prose_literal, table_cell_literal, table_cell_text, table_code_span,
+};
 use crate::output::suppressions::{
     SUPPRESSIONS_PATH, SuppressionEntry, SuppressionKind, function_selector_label, is_expired,
     parse_suppressions_manifest,
@@ -248,12 +251,12 @@ pub(crate) fn render_suppression_health_markdown(report: &SuppressionHealthRepor
                 .unwrap_or("missing");
             out.push_str(&format!(
                 "| {} | {} | {} | {} | {} | {} |\n",
-                markdown_cell(&record.identity),
+                table_code_span(&record.identity),
                 record.kind,
                 record.health,
-                markdown_cell(&record.owner),
-                markdown_cell(review),
-                markdown_cell(&finding_list)
+                table_cell_literal(&record.owner),
+                table_cell_text(review),
+                table_cell_text(&finding_list)
             ));
         }
     }
@@ -263,14 +266,16 @@ pub(crate) fn render_suppression_health_markdown(report: &SuppressionHealthRepor
         for finding in &report.findings {
             out.push_str(&format!(
                 "- {}: {} ({})\n",
-                finding.kind, finding.message, finding.severity
+                inline_prose(&finding.kind),
+                inline_prose_literal(&finding.message),
+                inline_prose(&finding.severity)
             ));
         }
     }
     if !report.warnings.is_empty() {
         out.push_str("\nWarnings:\n");
         for warning in &report.warnings {
-            out.push_str(&format!("- {warning}\n"));
+            out.push_str(&format!("- {}\n", inline_prose_literal(warning)));
         }
     }
     out.push_str("\nPolicy boundary:\n");
@@ -572,10 +577,6 @@ fn finding_json(finding: &SuppressionHealthFinding) -> Value {
         "message": finding.message,
         "source": finding.source,
     })
-}
-
-fn markdown_cell(value: &str) -> String {
-    value.replace('|', "\\|").replace('\n', " ")
 }
 
 #[cfg(test)]
