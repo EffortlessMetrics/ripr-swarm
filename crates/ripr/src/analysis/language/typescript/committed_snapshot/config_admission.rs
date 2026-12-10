@@ -210,7 +210,19 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
             }
         }
 
-        fn add_root(&mut self, value: &Expression<'_>) {
+        fn add_root(&mut self, mut value: &Expression<'_>, program: &oxc_ast::ast::Program<'_>) {
+            while let Expression::CallExpression(call) = value.get_inner_expression() {
+                let Expression::Identifier(id) = call.callee.get_inner_expression() else {
+                    return;
+                };
+                if !known_wrapper(program, id.name.as_str()) || call.arguments.len() != 1 {
+                    return;
+                }
+                let Some(argument) = call.arguments[0].as_expression() else {
+                    return;
+                };
+                value = argument;
+            }
             if let Some(name) = preset_receiver_name(value) {
                 self.roots.push(name.to_owned());
             }
@@ -376,7 +388,11 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     .arguments
                     .iter()
                     .filter_map(|argument| argument.as_expression())
-                    .any(|argument| config_receiver(argument, &self.bindings))
+                    .any(|argument| {
+                        config_receiver(argument, &self.bindings)
+                            || preset_receiver_name(argument)
+                                .is_some_and(|name| self.preset_roots.contains(name))
+                    })
             {
                 self.unread = true;
             }
@@ -426,7 +442,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     }
                     if commonjs(&assignment.left) {
                         if self.jest {
-                            self.presets.add_root(&assignment.right);
+                            self.presets.add_root(&assignment.right, self.program);
                         }
                         self.unread |= !plain_config(
                             &assignment.right,
@@ -443,7 +459,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 ) {
                     self.unread |= export.declaration.as_expression().is_none_or(|expression| {
                         if self.jest {
-                            self.presets.add_root(expression);
+                            self.presets.add_root(expression, self.program);
                         }
                         !plain_config(expression, self.program, &mut self.bindings, self.jest)
                     });
@@ -454,7 +470,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     export: &oxc_ast::ast::TSExportAssignment<'a>,
                 ) {
                     if self.jest {
-                        self.presets.add_root(&export.expression);
+                        self.presets.add_root(&export.expression, self.program);
                     }
                     self.unread |= !plain_config(
                         &export.expression,
