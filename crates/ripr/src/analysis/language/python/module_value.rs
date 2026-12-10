@@ -1092,9 +1092,11 @@ pub(super) fn import_path_configured<'a>(
             "tox.ini",
         ]
         .iter()
-        .any(|name| match std::fs::read_to_string(base.join(name)) {
-            Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        .any(|name| {
+            match crate::bounded_input::read_repository_artifact(base.join(name)) {
+                Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
         })
     })
 }
