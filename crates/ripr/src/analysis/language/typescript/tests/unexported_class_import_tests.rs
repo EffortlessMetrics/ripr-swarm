@@ -88,6 +88,67 @@ fn a_require_of_a_class_name_the_module_does_not_export_is_not_related() -> Resu
     Ok(())
 }
 
+/// Fuzz finding: an unrelated function declared beside the class and its one
+/// export write does not reopen the module body, so the missing `Cart` export
+/// is still established and the test is still not related.
+#[test]
+fn an_inert_function_beside_the_export_keeps_the_class_unexported() -> Result<(), String> {
+    for (label, exports) in [
+        (
+            "trailing-function",
+            "exports.Basket = Cart;\n\nfunction helper() {\n  return 7;\n}\n",
+        ),
+        (
+            "leading-function",
+            "function helper() {\n  return 7;\n}\nexports.Basket = Cart;\n",
+        ),
+    ] {
+        let finding = finding(
+            label,
+            exports,
+            &test_file("const { Cart } = require('../src/cart');", "Cart"),
+        )?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{label}: `Cart` is undefined in the test, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    // A declaration that rebinds `exports` or writes the missing name keeps
+    // the relation: absence is not established.
+    for (label, exports) in [
+        (
+            "function-named-exports",
+            "exports.Basket = Cart;\nfunction exports() {}\n",
+        ),
+        (
+            "function-named-module",
+            "exports.Basket = Cart;\nfunction module() {}\n",
+        ),
+        (
+            "function-named-require",
+            "exports.Basket = Cart;\nfunction require() {}\n",
+        ),
+        (
+            "second-write",
+            "exports.Basket = Cart;\nfunction helper() {}\nexports.Cart = Cart;\n",
+        ),
+    ] {
+        let finding = finding(
+            label,
+            exports,
+            &test_file("const { Cart } = require('../src/cart');", "Cart"),
+        )?;
+        assert_eq!(
+            finding.related_tests.len(),
+            1,
+            "{label}: an unproven absence keeps the relation"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_require_of_an_exported_class_name_stays_related() -> Result<(), String> {
     for (label, exports) in [
