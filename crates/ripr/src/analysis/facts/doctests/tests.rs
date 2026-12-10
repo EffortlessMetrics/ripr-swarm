@@ -3,7 +3,6 @@ use super::{DocExample, doc_examples};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TempDir(PathBuf);
 
@@ -13,10 +12,24 @@ impl Drop for TempDir {
     }
 }
 
+/// Creates an exclusively owned fixture directory (#17292).
+///
+/// Several tests reach this helper with the same `name`, and nextest runs
+/// them as concurrent processes. A wall-clock stamp is not unique across
+/// processes (hosted runner clocks can tick coarser than a nanosecond), and
+/// `create_dir_all` would silently share a colliding directory, letting one
+/// test overwrite another's `Cargo.toml` or remove it on drop. `tempfile`
+/// picks a random suffix and creates the directory exclusively, retrying on
+/// collision.
 fn temp_dir(name: &str) -> Result<TempDir, Box<dyn Error>> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
-    fs::create_dir_all(&root)?;
+    // `.cargo/config.toml` points the temp parent at the checkout's `target/`,
+    // which may not exist yet.
+    let parent = std::env::temp_dir();
+    fs::create_dir_all(&parent)?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-{name}-"))
+        .tempdir_in(&parent)?
+        .keep();
     Ok(TempDir(root))
 }
 
@@ -815,6 +828,123 @@ fn the_feature_table_is_read_where_the_analyzed_sources_are_read() -> Result<(),
         let plain = doctests(&dir.0, &["src/lib.rs"])?.len();
         assert_eq!(plain, usize::from(worktree == worktree_on), "{worktree}");
     }
+    Ok(())
+}
+
+#[test]
+fn doc_examples_use_the_exact_package_at_the_analyzed_commit() -> Result<(), Box<dyn Error>> {
+    use crate::analysis::committed_source::{probe, with_overlay};
+    use crate::analysis::facts::member_crates::MemberCrates;
+    use crate::testing::fixture_git::fixture_git_ok;
+    use std::sync::Arc;
+
+    let dir = temp_dir("doctest-overlay-packages")?;
+    let root = &dir.0;
+    let on = "[features]\ndefault = [\"slow\"]\nslow = []\n";
+    let off = "[lib]\ndoctest = false\n[features]\nslow = []\n";
+    let lib = format!("{WIRE}{GATED_EXAMPLE}#[cfg(feature = \"slow\")]\npub fn gated() {{}}\n");
+    let outer = "[features]\ndefault = [\"slow\", \"outer_only\"]\nslow = []\nouter_only = []\n";
+    package(root, outer, "")?;
+    for (name, manifest) in [
+        ("deleted", off),
+        ("replaced", off),
+        ("control", on),
+        ("hidden", on),
+    ] {
+        package(&root.join(name), manifest, &lib)?;
+    }
+    fs::create_dir_all(root.join("untracked/src"))?;
+    fs::write(root.join("untracked/src/lib.rs"), &lib)?;
+    fixture_git_ok(root, &["init", "-q"])?;
+    fixture_git_ok(root, &["add", "."])?;
+    fixture_git_ok(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "committed library targets",
+        ],
+    )?;
+
+    fs::remove_file(root.join("deleted/Cargo.toml"))?;
+    fs::remove_file(root.join("hidden/Cargo.toml"))?;
+    fixture_git_ok(root, &["rm", "-q", "replaced/Cargo.toml"])?;
+    for name in ["untracked", "replaced"] {
+        fs::copy(
+            root.join("control/Cargo.toml"),
+            root.join(name).join("Cargo.toml"),
+        )?;
+    }
+
+    // Read the feature and the indexed fence lines separately. An ungated
+    // fence can register even when feature resolution returns no defaults.
+    let inspect = |name| -> Result<_, Box<dyn Error>> {
+        let file = format!("{name}/src/lib.rs");
+        let features = MemberCrates::new(root)
+            .default_library_features(Path::new(&file))
+            .unwrap_or_default();
+        assert!(
+            !features.contains("outer_only"),
+            "{file} borrowed the outer package"
+        );
+        let fences: Vec<_> = doctests(root, &[&file])?
+            .into_iter()
+            .map(|(_, line, calls_owner)| (line, calls_owner))
+            .collect();
+        Ok((features.contains("slow"), fences))
+    };
+    let admitted = (true, vec![(3, true), (9, true)]);
+    let refused = (false, vec![]);
+    assert_eq!(inspect("deleted")?, refused);
+    assert_eq!(inspect("hidden")?, refused);
+    for name in ["untracked", "replaced", "control"] {
+        assert_eq!(inspect(name)?, admitted, "worktree {name}");
+    }
+
+    let overlay = probe(root, None)?.ok_or("dirty Cargo manifests must produce an overlay")?;
+    let historical = with_overlay(Some(Arc::new(overlay)), || {
+        ["deleted", "untracked", "replaced", "control", "hidden"].map(inspect)
+    });
+    let observed: Result<Vec<_>, _> = historical.into_iter().collect();
+    assert_eq!(
+        observed?,
+        [
+            refused.clone(),
+            refused.clone(),
+            refused,
+            admitted.clone(),
+            admitted
+        ]
+    );
+    Ok(())
+}
+
+/// An unchanged manifest uses the on-disk leg of the committed reader. Bound
+/// that read itself, before handing bytes to the target and feature lookups.
+#[test]
+fn unchanged_doctest_manifest_is_read_under_the_metadata_limit() -> Result<(), Box<dyn Error>> {
+    use crate::analysis::committed_source::read_cargo_manifest;
+    use crate::bounded_input::MAX_METADATA_TOML_BYTES;
+    let dir = temp_dir("doctest-manifest-limit")?;
+    let root = &dir.0;
+    let path = Path::new("Cargo.toml");
+    let mut manifest = b"[package]\nname='wire'\nversion='0.1.0'\n#".to_vec();
+    manifest.resize(usize::try_from(MAX_METADATA_TOML_BYTES)?, b' ');
+    fs::write(root.join(path), &manifest)?;
+    assert_eq!(
+        read_cargo_manifest(root, path)?.as_deref(),
+        Some(manifest.as_slice())
+    );
+    manifest.push(b' ');
+    fs::write(root.join(path), &manifest)?;
+    let error = read_cargo_manifest(root, path)
+        .err()
+        .ok_or("expected an oversized manifest read to fail")?;
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     Ok(())
 }
 

@@ -5,6 +5,7 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
 mod section_heading;
@@ -1016,10 +1017,16 @@ pub(crate) fn resolve_effective_base_core_with_commit(
                 return Err(CoreError::repository_root_unusable(message));
             }
             let fetch = missing_ref_repair(root, explicit, "--base", git_timeout);
+            // An unborn HEAD has no other ref to choose, so the route stands alone.
+            let alternative = if fetch.starts_with(UNBORN_NO_COMMITS_PREFIX) {
+                "."
+            } else {
+                ", or choose another ref this repository has (`git branch --all` lists its \
+                 branches)."
+            };
             Err(CoreError::base_unresolvable(format!(
                 "the base `{explicit}` does not resolve to a commit (the analysis did not \
-                 run). {fetch}, or choose another ref this repository has (`git branch --all` \
-                 lists its branches)."
+                 run). {fetch}{alternative}"
             )))
         }
         Some(output) => {
@@ -1104,17 +1111,35 @@ fn classify_git_root_probe(spawn: Result<bool, &str>) -> GitRootProbe {
     }
 }
 
+/// The command-line remedy for a root outside a Git work tree. `ripr lsp`
+/// has no `--root`; [`editor_root_remedies`] swaps it for the editor one.
+const CLI_NOT_A_WORK_TREE_REMEDY: &str =
+    "Run from inside a repository or pass `--root <path>` to one";
+const EDITOR_NOT_A_WORK_TREE_REMEDY: &str =
+    "Open a folder inside a Git repository as the editor workspace";
+/// The command-line remedy for a bare repository root.
+const CLI_BARE_WORK_TREE_REMEDY: &str = "then pass `--root <path>` to that work tree";
+const EDITOR_BARE_WORK_TREE_REMEDY: &str = "then open that work tree as the editor workspace";
+
 pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
     // The remedy leads and the root path trails: clients that bound this text
     // (the LSP `window/showMessage` warning keeps 240 characters) then shorten
     // the cause, never the remedy.
     format!(
-        "This root is not inside a Git work tree (the analysis did not run). Run from inside a \
-         repository or pass `--root <path>` to one; `{}` works without Git history. \
-         Root: `{}`",
+        "This root is not inside a Git work tree (the analysis did not run). \
+         {CLI_NOT_A_WORK_TREE_REMEDY}; `{}` works without Git history. Root: `{}`",
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
         root.display(),
     )
+}
+
+/// The language server takes its root from `initialize`, not `--root`
+/// (#16964): rewrite this module's root remedies for an editor reader.
+/// Other text, including the terminal pilot command, is unchanged.
+pub(crate) fn editor_root_remedies(message: &str) -> String {
+    message
+        .replace(CLI_NOT_A_WORK_TREE_REMEDY, EDITOR_NOT_A_WORK_TREE_REMEDY)
+        .replace(CLI_BARE_WORK_TREE_REMEDY, EDITOR_BARE_WORK_TREE_REMEDY)
 }
 
 /// The refusal for a bare repository: it is a repository, but it has no
@@ -1124,8 +1149,56 @@ pub(crate) fn not_a_work_tree_message(root: &Path) -> String {
 pub(crate) fn bare_repository_message(root: &Path) -> String {
     format!(
         "This root is a bare Git repository with no work tree (the analysis did not run). \
-         {}, then pass `--root <path>` to that work tree. Root: `{}`",
+         {}, {CLI_BARE_WORK_TREE_REMEDY}. Root: `{}`",
         crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
+        root.display(),
+    )
+}
+
+/// Git says "must be run in a work tree" both for a bare repository and for
+/// a non-bare one whose `core.worktree` names a directory it cannot use
+/// (#17408). Only the first is fixed by checking out a work tree; the second
+/// is a broken setting, so name it. Anything Git does not confirm (a failed
+/// probe, no `core.worktree`) keeps the bare-repository message.
+pub(crate) fn no_work_tree_message(root: &Path, deadline: Option<Duration>) -> String {
+    let probe = |args: &[&str]| {
+        crate::git::run_git_output_with_deadline(root, args, deadline)
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    if probe(&["rev-parse", "--is-bare-repository"]).as_deref() == Some("false")
+        && let Some(worktree) =
+            probe(&["config", "--get", "core.worktree"]).filter(|worktree| !worktree.is_empty())
+    {
+        return broken_core_worktree_message(root, &worktree);
+    }
+    bare_repository_message(root)
+}
+
+/// The most characters of a repository-supplied `core.worktree` value the
+/// message quotes; a longer value is cut with `...`.
+const MAX_QUOTED_CORE_WORKTREE_CHARS: usize = 200;
+
+/// The refusal for a non-bare repository whose `core.worktree` setting
+/// points at a missing or unusable directory (#17408). The value is
+/// repository configuration, so it is quoted on one line and bounded.
+pub(crate) fn broken_core_worktree_message(root: &Path, worktree: &str) -> String {
+    let mut quoted: String = worktree
+        .chars()
+        .take(MAX_QUOTED_CORE_WORKTREE_CHARS)
+        .collect();
+    if worktree.chars().count() > MAX_QUOTED_CORE_WORKTREE_CHARS {
+        quoted.push_str("...");
+    }
+    let root_text = root.to_string_lossy();
+    format!(
+        "This repository's `core.worktree` setting points at `{}`, which Git cannot use as \
+         a work tree, so there is no source to read (the analysis did not run). Fix that \
+         path, or remove the setting with `git -C '{}' config --unset core.worktree`, then \
+         re-run. Root: `{}`",
+        crate::terminal_text::single_line(&quoted),
+        crate::terminal_text::single_line(&root_text.replace('\'', "'\\''")),
         root.display(),
     )
 }
@@ -1618,6 +1691,14 @@ fn head_parent_commit_resolves(root: &Path, git_timeout: Option<Duration>) -> bo
     .is_ok_and(|output| output.status.success())
 }
 
+/// The shared first-commit route for an unborn `HEAD`, bound to `root`.
+fn unborn_route(root: &Path) -> String {
+    use crate::agent::loop_commands::{bound_root, shell_arg};
+    crate::domain::unborn_first_commit_route(&crate::domain::unborn_first_commit_check_command(
+        &shell_arg(&bound_root(&root.to_string_lossy())),
+    ))
+}
+
 /// Repository facts that explain why no default base resolved and which
 /// `--base` would work: an unborn HEAD has nothing to diff, a shallow CI
 /// checkout never fetched its base branch, and a repository whose default
@@ -1627,9 +1708,10 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
     match probe_head_ref_state(root, git_timeout) {
         HeadRefState::Unreadable(message) => return format!(" {message}"),
         HeadRefState::Unborn => {
-            return " This repository has no commits yet; analyze the staged first \
-                commit with `--base HEAD --worktree`, or commit once to get a default base."
-                .to_string();
+            return format!(
+                " This repository has no commits yet; {}.",
+                unborn_route(root)
+            );
         }
         HeadRefState::Unknown => return String::new(),
         HeadRefState::Resolved => {}
@@ -2354,6 +2436,9 @@ fn remote_name_is_plain(name: &str) -> bool {
             .all(|cell| cell.is_ascii_alphanumeric() || matches!(cell, '_' | '.' | '-'))
 }
 
+/// Lead of the unborn-HEAD refusal; the `--base` error keys its tail on it.
+const UNBORN_NO_COMMITS_PREFIX: &str = "This repository has no commits yet";
+
 /// The repair for a revision that does not resolve. `git fetch` never
 /// deepens a shallow clone, so an ancestor such as `HEAD~5` needs the
 /// unshallow repair there. Otherwise the advice follows the repo's own
@@ -2396,9 +2481,18 @@ fn missing_ref_repair(
             HeadRefState::Unborn
         )
     {
-        return "This repository has no commits yet, so no revision can resolve: commit once, \
-         then re-run"
-            .to_string();
+        // `--base HEAD` is the one base `--worktree` can still analyze (the
+        // `git add`-ed files as they are now); any other ref needs a commit
+        // first (#16959).
+        if flag == "--base" && missing_ref == "HEAD" {
+            return format!(
+                "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: {}",
+                unborn_route(root)
+            );
+        }
+        return format!(
+            "{UNBORN_NO_COMMITS_PREFIX}, so no revision can resolve: commit once, then re-run"
+        );
     }
     // #15484: a commit id or a version tag is never brought in by a branch
     // fetch, so it gets its own fetch before the shallow and branch arms.
@@ -2414,6 +2508,60 @@ fn missing_ref_repair(
             !git_ref_output(root, &format!("{anchor}^{{commit}}"), git_timeout)
                 .is_some_and(|output| output.status.success())
         });
+        // #16955: a plain name that matches no local or remote ref is most
+        // likely a typo, so a close match leads as a did-you-mean. A plain
+        // name with no close match gets the spelling verdict first. In a
+        // single-branch clone either one keeps the widening, but only as the
+        // conditional repair for a branch that lives upstream; a
+        // remote-qualified name with no close match (`origin/main`) keeps
+        // the widening advice as before.
+        let plain_name = needs_a_branch && base_advice::is_plain_ref_name(missing_ref);
+        // A present ref that peels to no commit (a tag on a tree) is not a
+        // typo: say what it is instead of claiming no ref has the name.
+        if plain_name && base_advice::names_a_ref(root, missing_ref, git_timeout) {
+            return format!("`{missing_ref}` exists here but does not name a commit");
+        }
+        let plain_typo_candidate = plain_name && !missing_ref.contains('/');
+        if plain_name && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
+        {
+            // A close local match does not prove the name is a typo: in a
+            // single-branch clone a real upstream branch (`main2` beside
+            // `main`) was never fetched, so the widening stays as the
+            // conditional repair.
+            // The widening fetches from origin, so a name qualified by
+            // another configured remote (`upstream/fea`) gets no widening.
+            let other_remote = missing_ref.split_once('/').is_some_and(|(head, _)| {
+                head != "origin"
+                    && configured_remotes(root, git_timeout)
+                        .is_some_and(|remotes| remotes.iter().any(|remote| remote == head))
+            });
+            if !other_remote && origin_tracks_a_single_branch(root, git_timeout) {
+                let prefix = base_advice::git_in_root_prefix(root);
+                // `origin/fea` names the branch `fea` on origin.
+                let upstream = missing_ref.strip_prefix("origin/").unwrap_or(missing_ref);
+                return format!(
+                    "No ref named `{missing_ref}` exists here; did you mean `{near}`. If \
+                     `{upstream}` is a branch on origin, this shallow clone tracks a single \
+                     branch and never fetched it: widen it with `{prefix}remote set-branches \
+                     origin \"*\"`, then fetch the missing history with `{prefix}fetch \
+                     --unshallow origin` and rerun with `{flag} origin/{upstream}`"
+                );
+            }
+            return format!("No ref named `{missing_ref}` exists here; did you mean `{near}`");
+        }
+        if plain_typo_candidate && origin_tracks_a_single_branch(root, git_timeout) {
+            // Bound to the selected root like the other printed probes, so
+            // the cure runs against this repository from any directory.
+            let prefix = base_advice::git_in_root_prefix(root);
+            return format!(
+                "No ref named `{missing_ref}` exists here (check the spelling). If it is a branch \
+                 on origin, this shallow clone tracks a single branch and never fetched it: widen \
+                 it with `{prefix}remote set-branches origin \"*\"`, then fetch the missing \
+                 history with `{prefix}fetch --unshallow origin` and rerun with `{flag} \
+                 origin/{missing_ref}` (the fetch creates the remote-tracking ref, not a local \
+                 branch)"
+            );
+        }
         if needs_a_branch && origin_tracks_a_single_branch(root, git_timeout) {
             // The widened remote is `origin`, so the fetch names it: an
             // unqualified fetch follows the current branch's remote.
@@ -2462,7 +2610,36 @@ fn missing_ref_repair(
         return advice;
     }
     let plain_branch = branch_like && !missing_ref.contains('/');
-    match remotes.as_deref() {
+    // A first run often guesses the wrong default branch name (`main` in a
+    // `master` repository) or mistypes a branch. A close local name leads as
+    // the did-you-mean; a remote branch stays the conditional alternative.
+    if plain_branch
+        && base_advice::is_plain_ref_name(missing_ref)
+        && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
+            .or_else(|| base_advice::default_branch_counterpart(root, missing_ref, git_timeout))
+    {
+        let did_you_mean = format!(
+            "No ref named `{missing_ref}` exists here; did you mean `{near}` (`{flag} {near}`)"
+        );
+        return match remotes.as_deref() {
+            Some([]) => did_you_mean,
+            remotes => format!(
+                "{did_you_mean}. If `{missing_ref}` is a branch on a remote instead: {}",
+                remote_fetch_advice(missing_ref, remotes, plain_branch)
+            ),
+        };
+    }
+    remote_fetch_advice(missing_ref, remotes.as_deref(), plain_branch)
+}
+
+/// The fetch or add-remote repair for a missing ref, by the configured
+/// remotes (`None` when the probe could not answer).
+fn remote_fetch_advice(
+    missing_ref: &str,
+    remotes: Option<&[String]>,
+    plain_branch: bool,
+) -> String {
+    match remotes {
         Some([]) if !plain_branch => format!(
             "Check the spelling of `{missing_ref}` (`git branch --list` shows this repository's local branches). No git remote is configured: if it lives on a remote, add that remote (for example `git remote add <name> <url>`), then fetch it"
         ),
@@ -3151,6 +3328,63 @@ fn run_git_diff_bytes(
     git_timeout: Option<Duration>,
     max_stdout_bytes: Option<usize>,
 ) -> Result<Vec<u8>, CoreError> {
+    let patch = run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        None,
+    )?;
+    // A source file git printed as binary is read again as text (#14230):
+    // the attribute behind it can live outside the repository.
+    let binary_sources = binary_rendering::binary_source_sections(&patch);
+    if binary_sources.is_empty() {
+        return Ok(patch);
+    }
+    let pathspecs =
+        binary_rendering::text_pathspecs(&binary_sources, extra_args.contains(&"--relative"));
+    match run_git_diff_once(
+        root,
+        range,
+        extra_args,
+        unified,
+        git_timeout,
+        max_stdout_bytes,
+        Some(&pathspecs),
+    ) {
+        Ok(text_patch) => Ok(binary_rendering::take_text_sections(
+            patch,
+            &binary_sources,
+            &text_patch,
+        )),
+        Err(err)
+            if err.is_git_invocation_timeout()
+                || crate::git::is_git_not_found_on_path(&err.to_string())
+                || err.is_analysis_cancelled() =>
+        {
+            Err(err)
+        }
+        // Any other failure of the second read (the text exceeds the stdout
+        // limit, say) leaves the first patch, where the file is disclosed as
+        // binary.
+        Err(_) => Ok(patch),
+    }
+}
+
+/// One `git diff` under the pinned presentation. `text_pathspecs`, when
+/// given, makes it the second read of [`run_git_diff_bytes`]: `--text`,
+/// limited to those paths (to every path when the list is empty).
+fn run_git_diff_once(
+    root: &Path,
+    range: &str,
+    extra_args: &[&str],
+    unified: &str,
+    git_timeout: Option<Duration>,
+    max_stdout_bytes: Option<usize>,
+    text_pathspecs: Option<&[String]>,
+) -> Result<Vec<u8>, CoreError> {
     // Delegate the spawn to the shared git authority (#1921, #2303), which
     // spawns with `current_dir(root)`. A missing root never reaches the
     // spawn: `load_diff_with_effective_base` rejects non-directories up
@@ -3174,13 +3408,8 @@ fn run_git_diff_bytes(
             format!("refusing to diff `{range}`: a revision range cannot start with `-`; pass a revision or range such as `origin/main..HEAD`").into(),
         );
     }
-    // `diff.orderFile=/dev/null` neutralizes ambient file ordering (#5325):
-    // a dangling user orderfile otherwise aborts the diff before any
-    // analysis runs, and a live one only reorders output the parser does
-    // not need ordered. An empty value is NOT an off switch — git fails
-    // reading orderfile `''` — while /dev/null holds no patterns on any
-    // platform git runs (verified on git-for-Windows 2.47.1, which maps it
-    // to NUL; the hostile-config test pins the behavior everywhere it runs).
+    // The shared runner neutralizes ambient diff.orderFile with the
+    // platform's null device (#5325, #9375).
     // `diff.renames=true` pins git's own default (#14193). With an ambient
     // `diff.renames=false` a renamed and edited file arrives as a deletion
     // plus a whole new file, so every line of it is read as added and probed
@@ -3198,8 +3427,6 @@ fn run_git_diff_bytes(
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=true",
-        "-c",
-        "diff.orderFile=/dev/null",
         "-c",
         "diff.renames=true",
         "-c",
@@ -3251,7 +3478,16 @@ fn run_git_diff_bytes(
         unified_arg.as_str(),
         "--inter-hunk-context=0",
     ]);
+    // `--text` outranks a `-diff` or `binary` attribute and a driver's
+    // `binary` setting; it comes last so it also outranks `--binary`.
+    if text_pathspecs.is_some() {
+        args.push("--text");
+    }
     args.push(range);
+    if let Some(pathspecs) = text_pathspecs.filter(|pathspecs| !pathspecs.is_empty()) {
+        args.push("--");
+        args.extend(pathspecs.iter().map(String::as_str));
+    }
     let output = match max_stdout_bytes {
         Some(limit) => crate::git::run_git_output_with_optional_deadline_and_limit(
             root,

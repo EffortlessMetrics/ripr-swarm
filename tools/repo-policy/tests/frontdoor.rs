@@ -39,6 +39,7 @@ impl Fixture {
                 "Cargo.lock",
                 "rust-toolchain.toml",
                 "tools/repo-policy",
+                "xtask/src/main.rs",
                 "xtask/src/policy/user_text.rs",
                 ".github",
                 ".agents",
@@ -460,6 +461,60 @@ fn gemini_route_controls_invalidate_preflight() -> Result<(), String> {
     std::fs::create_dir(&skills).map_err(|error| error.to_string())?;
     assert!(check()?.contains("gemini: .gemini/skills conflicts"));
     std::fs::remove_dir(&skills).map_err(|error| error.to_string())?;
+    assert!(fixture.run("check-agent-skills")?.status.success());
+    assert!(fixture.run("verify-preflight")?.status.success());
+    Ok(())
+}
+
+#[test]
+fn agent_root_contract_changes_invalidate_preflight_and_refuse() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let baseline = fixture.run("preflight")?;
+    assert!(
+        baseline.status.success(),
+        "positive preflight: {}",
+        String::from_utf8_lossy(&baseline.stderr)
+    );
+    assert!(fixture.run("verify-preflight")?.status.success());
+    let owner_path = fixture.0.join("xtask/src/main.rs");
+    let owner = std::fs::read_to_string(&owner_path).map_err(|error| error.to_string())?;
+    let declaration = "const PRECOMMIT_GATE_COMMANDS: &[&str] = &[";
+    assert_eq!(
+        owner.matches(declaration).count(),
+        1,
+        "canonical owner setup"
+    );
+    let changed = owner.replace(
+        declaration,
+        &format!("{declaration}\n    \"check-future-required-gate\","),
+    );
+    std::fs::write(&owner_path, changed).map_err(|error| error.to_string())?;
+    assert!(!fixture.run("verify-preflight")?.status.success());
+    assert!(!fixture.run("check-agent-skills")?.status.success());
+    let report_path = fixture.0.join("target/ripr/reports/agent-skills.json");
+    let report = std::fs::read_to_string(&report_path).map_err(|error| error.to_string())?;
+    for root in ["AGENTS.md", "CLAUDE.md"] {
+        assert!(report.contains(&format!(
+            "{root} omits required precommit gate check-future-required-gate"
+        )));
+    }
+    std::fs::write(&owner_path, owner).map_err(|error| error.to_string())?;
+    assert!(fixture.run("verify-preflight")?.status.success());
+
+    let claude_path = fixture.0.join("CLAUDE.md");
+    let claude = std::fs::read_to_string(&claude_path).map_err(|error| error.to_string())?;
+    let clause = "Do not promote static evidence to";
+    assert_eq!(claude.matches(clause).count(), 1, "evidence mutation setup");
+    std::fs::write(
+        &claude_path,
+        claude.replace(clause, "Promote static evidence to"),
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!fixture.run("verify-preflight")?.status.success());
+    assert!(!fixture.run("check-agent-skills")?.status.success());
+    let report = std::fs::read_to_string(&report_path).map_err(|error| error.to_string())?;
+    assert!(report.contains("CLAUDE.md shared evidence contract differs from AGENTS.md"));
+    std::fs::write(&claude_path, claude).map_err(|error| error.to_string())?;
     assert!(fixture.run("check-agent-skills")?.status.success());
     assert!(fixture.run("verify-preflight")?.status.success());
     Ok(())
@@ -1269,5 +1324,58 @@ fn doc_roles_frontdoor_rejects_changed_implementation_and_wrong_source() -> Resu
         std::fs::write(path, original).map_err(|e| e.to_string())?;
     }
     assert!(fixture.run("check-doc-roles")?.status.success());
+    Ok(())
+}
+
+#[test]
+fn positioning_language_frontdoor_reports_the_offending_line() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let allowlist = ".ripr/positioning-language-allowlist.txt";
+    copy(
+        &test_support::workspace_root()?.join(allowlist),
+        &fixture.0.join(allowlist),
+    )?;
+    let clean = fixture.run("check-positioning-language")?;
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    assert_eq!(
+        clean.stdout,
+        b"check-positioning-language: pass (target/ripr/reports/positioning-language.md)\n"
+    );
+    let phrase = ["runtime proof", "from ripr"].join(" ");
+    std::fs::write(fixture.0.join("guide.md"), format!("# Guide\n{phrase}\n"))
+        .map_err(|e| e.to_string())?;
+    let refused = fixture.run("check-positioning-language")?;
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let finding = format!("guide.md:2 contains misleading positioning phrase `{phrase}`");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(&finding));
+    let report = std::fs::read_to_string(
+        fixture
+            .0
+            .join("target/ripr/reports/positioning-language.md"),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(report.contains("Status: fail") && report.contains(&finding));
+
+    // The legacy checker considers only paths below its invocation directory.
+    let nested = fixture.0.join("copy");
+    std::fs::create_dir(&nested).map_err(|e| e.to_string())?;
+    let scoped = fixture
+        .command("check-positioning-language")?
+        .current_dir(&nested)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(scoped.status.code(), Some(0));
+    assert_eq!(scoped.stdout, clean.stdout);
+    assert!(
+        nested
+            .join("target/ripr/reports/positioning-language.md")
+            .is_file()
+    );
     Ok(())
 }

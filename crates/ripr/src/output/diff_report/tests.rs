@@ -115,6 +115,7 @@ fn check_output_with_finding(root: PathBuf, file: PathBuf) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -303,6 +304,7 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -333,7 +335,14 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
     let human = render_diff_report_human(&report);
     assert!(human.contains("RIPR diff status: diff_complete_full_repo_limited"));
     assert!(human.contains("full repo context: full_repo_limited"));
-    assert!(human.contains("receipt path: target/ripr/receipts/"));
+    assert!(human.contains(
+        "only the changed files were analyzed. For whole-repository context run `ripr check --format repo-exposure-summary-json`."
+    ));
+    assert!(human.contains("receipt: not written (`ripr diff` writes no receipt file)"));
+    assert!(
+        !human.contains("target/ripr/receipts/"),
+        "human diff output must not name a receipt file it never writes: {human}"
+    );
     Ok(())
 }
 
@@ -380,6 +389,7 @@ fn diff_report_projects_incomplete_analysis_outcome() -> Result<(), String> {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: Some(outcome),
@@ -469,6 +479,7 @@ fn diff_report_complete_outcome_with_eol_only_disclosure_drops_the_incomplete_he
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: Some(outcome),
@@ -567,6 +578,7 @@ fn sample_finding() -> crate::domain::Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -601,6 +613,7 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -659,6 +672,7 @@ fn diff_report_omits_preview_languages_for_pure_rust_scope() -> Result<(), Strin
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,

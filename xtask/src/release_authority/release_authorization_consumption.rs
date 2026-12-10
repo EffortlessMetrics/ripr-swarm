@@ -293,16 +293,25 @@ impl ConsumptionRecord {
         packet: &Packet,
         comment: &CommentObservation,
     ) -> Result<(), String> {
-        match policy.authorizer(comment.author_id) {
-            Some(authorizer) if authorizer.login == comment.author_login => Ok(()),
+        Self::check_account(policy, packet, comment.author_id, &comment.author_login)
+    }
+
+    pub(super) fn check_account(
+        policy: &AuthorizerPolicy,
+        packet: &Packet,
+        id: u64,
+        login: &str,
+    ) -> Result<(), String> {
+        match policy.authorizer(id) {
+            Some(authorizer) if authorizer.login == login => Ok(()),
             Some(authorizer) => Err(format!(
                 "user id {} no longer has the policy login {}",
-                comment.author_id, authorizer.login
+                id, authorizer.login
             )),
             None if packet
                 .executors
                 .iter()
-                .any(|(kind, id)| kind == "user" && *id == comment.author_id) =>
+                .any(|(kind, executor)| kind == "user" && *executor == id) =>
             {
                 Ok(())
             }
@@ -338,6 +347,38 @@ impl ConsumptionRecord {
         Ok(Some(record))
     }
 
+    fn comment(&self, canonical: &str) -> String {
+        format!(
+            "{CONSUMPTION_MARKER}\n```json\n{}\n```\n\nConsumption record for release authorization \
+         `{}`: `{}`. The marked block above is the only part that is read. Editing this comment \
+         voids the record.\n",
+            canonical,
+            self.authorization_id,
+            self.state.as_str()
+        )
+    }
+
+    /// The live journal's writer always posts the complete rendered comment.
+    /// Other consumers can still read valid marked blocks with extra context.
+    pub(super) fn check_journal_body(&self, body: &str) -> Result<(), String> {
+        let block = extract_marked_block(body, CONSUMPTION_MARKER, CONSUMPTION_RECEIPT_SCHEMA)?;
+        if self.comment(block) != body {
+            return Err("execution start differs from its canonical whole comment".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn before_channel_execution(&self) -> bool {
+        self.state == State::ExecutionStarted
+            && !self.credentials_requested
+            && !self.credentials_used
+            && !self.publication_performed
+            && self
+                .channels
+                .iter()
+                .all(|(_, result)| result == "not_started")
+    }
+
     pub(crate) fn belongs_to_start(
         &self,
         envelope_id: &str,
@@ -363,14 +404,7 @@ pub(crate) fn render_consumption(draft: &[u8]) -> Result<(String, String), Strin
         ));
     }
     let record = ConsumptionRecord::parse(&canonical)?;
-    let comment = format!(
-        "{CONSUMPTION_MARKER}\n```json\n{}\n```\n\nConsumption record for release authorization \
-         `{}`: `{}`. The marked block above is the only part that is read. Editing this comment \
-         voids the record.\n",
-        String::from_utf8_lossy(&canonical),
-        record.authorization_id,
-        record.state.as_str()
-    );
+    let comment = record.comment(&String::from_utf8_lossy(&canonical));
     Ok((id, comment))
 }
 

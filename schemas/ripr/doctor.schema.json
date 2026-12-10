@@ -20,12 +20,32 @@
     "cache",
     "perl_preview"
   ],
+  "anyOf": [
+    { "properties": { "root": { "type": "string", "minLength": 1 } } },
+    {
+      "description": "An explicit empty root produces a failed report with at least one failed root_directory check, regardless of check order.",
+      "properties": {
+        "root": { "const": "" },
+        "status": { "const": "fail" },
+        "checks": {
+          "not": {
+            "items": {
+              "not": {
+                "required": ["name", "status"],
+                "properties": { "name": { "const": "root_directory" }, "status": { "const": "fail" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "schema_version": { "const": "0.4" },
     "tool": { "const": "ripr" },
     "ripr_version": { "type": "string", "minLength": 1 },
     "ripr_build_msrv": { "type": "string", "minLength": 1 },
-    "root": { "type": "string", "minLength": 1 },
+    "root": { "type": "string" },
     "profile": { "enum": ["analysis", "source-build"] },
     "status": { "$ref": "#/$defs/doctor_status" },
     "checks": {

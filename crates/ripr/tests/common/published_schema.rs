@@ -27,6 +27,13 @@ pub fn read(repo_relative: &str) -> Result<Value, String> {
 
 /// Check `value` against `schema`, resolving `$ref` against `root`.
 pub fn check(value: &Value, schema: &Value, root: &Value, location: &str) -> Result<(), String> {
+    if let Some(allowed) = schema.as_bool() {
+        return if allowed {
+            Ok(())
+        } else {
+            Err(format!("{location}: rejected by false schema"))
+        };
+    }
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
         let pointer = reference.strip_prefix('#').ok_or_else(|| {
             format!("{location}: only local references are supported, got {reference}")
@@ -224,6 +231,27 @@ fn check_object(
             return Err(format!("{location}: missing required field `{field}`"));
         }
     }
+    if let Some(minimum) = schema.get("minProperties").and_then(Value::as_u64)
+        && (object.len() as u64) < minimum
+    {
+        return Err(format!("{location}: fewer than {minimum} properties"));
+    }
+    if let Some(dependencies) = schema.get("dependentRequired").and_then(Value::as_object) {
+        for (field, required) in dependencies {
+            if object.contains_key(field) {
+                for dependency in required
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    if !object.contains_key(dependency) {
+                        return Err(format!("{location}: `{field}` requires `{dependency}`"));
+                    }
+                }
+            }
+        }
+    }
     match schema.get("additionalProperties") {
         None => {}
         Some(Value::Bool(false)) => {
@@ -339,14 +367,38 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            AFTER_PHASE_COMMAND_PATTERN => {
+                if !text.starts_with("ripr agent repair ") || !text.contains("--phase after") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
+            WORKFLOW_PACKET_PATH_PATTERN => {
+                if !text.ends_with("target/ripr/workflow/agent-packet.json") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             RELATIVE_WORKDIR_PATTERN => {
                 if !is_relative_working_directory(text) {
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            GENERATED_AT_PATTERN => {
+                let digits = text.strip_prefix("unix_ms:");
+                let matched = text == "unavailable"
+                    || digits
+                        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+                if !matched {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
+            SNAPSHOT_PREFIX_PATTERN => {
+                if !text.starts_with("snapshot:") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             other => {
                 return Err(format!(
-                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?} and {RELATIVE_WORKDIR_PATTERN:?}"
+                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {AFTER_PHASE_COMMAND_PATTERN:?}, {WORKFLOW_PACKET_PATH_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
                 ));
             }
         }
@@ -362,6 +414,16 @@ pub const HEX_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
 /// Unanchored at the end: a long flag is `--` then a lowercase letter, then
 /// anything.
 pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
+/// The `ripr agent repair ... --phase after` command a repair start names
+/// (`agent-packet.schema.json` `repair_start`); the `.*` is any root, attempt and suffix.
+pub const AFTER_PHASE_COMMAND_PATTERN: &str = "^ripr agent repair .*--phase after";
+/// The root-resolved workflow packet path a repair start renders from.
+pub const WORKFLOW_PACKET_PATH_PATTERN: &str = "target/ripr/workflow/agent-packet\\.json$";
+/// A report timestamp: `unix_ms:` then one or more ASCII digits, or the
+/// literal `unavailable`. Anchored at both ends.
+pub const GENERATED_AT_PATTERN: &str = "^(unix_ms:[0-9]+|unavailable)$";
+/// A snapshot identity: anything starting with `snapshot:`.
+pub const SNAPSHOT_PREFIX_PATTERN: &str = "^snapshot:";
 /// A relative working directory, as `repair-assurance.schema.json` publishes
 /// it, read with ECMAScript regex semantics (the JSON Schema dialect): `.`
 /// matches no line terminator (LF, CR, U+2028, U+2029); `[^\\/]+:` needs at
@@ -391,6 +453,7 @@ const SUPPORTED_KEYWORDS: &[&str] = &[
     "allOf",
     "anyOf",
     "const",
+    "dependentRequired",
     "description",
     "else",
     "enum",
@@ -401,6 +464,7 @@ const SUPPORTED_KEYWORDS: &[&str] = &[
     "maximum",
     "minItems",
     "minLength",
+    "minProperties",
     "minimum",
     "not",
     "oneOf",
@@ -441,6 +505,23 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
                 for member in nested.as_array().into_iter().flatten() {
                     collect_unsupported(member, found);
                 }
+            }
+            "pattern"
+                if !matches!(
+                    nested.as_str(),
+                    Some(
+                        SHA256_DIGEST_PATTERN
+                            | HEX_DIGEST_PATTERN
+                            | LONG_FLAG_PATTERN
+                            | AFTER_PHASE_COMMAND_PATTERN
+                            | WORKFLOW_PACKET_PATH_PATTERN
+                            | RELATIVE_WORKDIR_PATTERN
+                            | GENERATED_AT_PATTERN
+                            | SNAPSHOT_PREFIX_PATTERN
+                    )
+                ) =>
+            {
+                found.push(format!("pattern {nested}"));
             }
             other if SUPPORTED_KEYWORDS.contains(&other) => {}
             other => found.push(other.to_string()),

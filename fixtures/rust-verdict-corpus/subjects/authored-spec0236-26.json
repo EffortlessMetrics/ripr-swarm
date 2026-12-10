@@ -11,7 +11,7 @@
     },
     {
       "path": "src/lib.rs",
-      "sha256": "d6fe4fb629d584f635901bf10b55a1971964cc5d774cb3ace5e841717a30bf23"
+      "sha256": "32c85a458bbd5af5b2bf8a05f217d879cddaeb316fa919960b1702d779cf7ea8"
     },
     {
       "path": "tests/fee.rs",
