@@ -2405,7 +2405,7 @@ fn nested_cargo_toml_walk_under_the_cap_is_name_ordered() -> Result<(), String> 
     let mut workspaces = Vec::new();
     let mut packages = Vec::new();
     if built.is_ok() {
-        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages);
+        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages, &mut Vec::new());
     }
     let _ = std::fs::remove_dir_all(&root);
     built?;
