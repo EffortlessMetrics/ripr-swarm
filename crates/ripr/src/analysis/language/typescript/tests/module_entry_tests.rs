@@ -455,3 +455,283 @@ fn a_block_comment_opener_inside_a_line_comment_hides_no_entry_edge() -> Result<
     assert!(entry_names(open, "_merge").is_empty());
     Ok(())
 }
+
+// #6655 (zustand `create`, mined 2026-10): a module-private impl behind an
+// exported dispatcher that returns either the impl's result or the impl
+// itself. Tests call the export with explicit type arguments
+// (`create<State>()(...)`), which the call scan did not see as a call.
+const DISPATCH: &str = "const createImpl = <T>(init: () => T) => {\n  const state = { value: init() };\n  return state;\n};\n\nexport const create = <T>(init?: () => T) =>\n  init ? createImpl(init) : createImpl;\n";
+const DISPATCH_LINE: (usize, &str) = (2, "  const state = { value: init() };");
+
+fn dispatch_finding(label: &str, test_file: &str, test_source: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/store.ts"), DISPATCH)?;
+    ts_write_file(&root.join(test_file), test_source)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/store.ts", &[DISPATCH_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::createImpl"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `createImpl`"))
+}
+
+fn dispatch_test(call: &str) -> String {
+    format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ create }} from '../src/store';\n\nit('creates', () => {{\n  const store = {call};\n  expect(store.value).toBe(3);\n}});\n"
+    )
+}
+
+#[test]
+fn generic_call_of_an_exported_dispatcher_relates_to_private_impl() -> Result<(), String> {
+    for (label, call) in [
+        ("ts-6655-curried", "create<number>()(() => 3)"),
+        ("ts-6655-direct", "create<number>(() => 3)"),
+        (
+            "ts-6655-object-type",
+            "create<{ a: number; b: string }>()(() => ({ a: 3, b: '' }))",
+        ),
+        ("ts-6655-fn-type", "create<() => number>(() => () => 3)"),
+        ("ts-6655-spaced", "create < number > (() => 3)"),
+    ] {
+        let finding = dispatch_finding(label, "tests/store.test.ts", &dispatch_test(call))?;
+        assert!(
+            relates_through_entry(&finding),
+            "{label}: `{call}` calls the export that reaches `createImpl`, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.ripr.reach.state, StageState::Yes, "{label}");
+        // Reach through an entry stays unknown, never `exposed` (#9290).
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_call_text_that_is_no_call_does_not_relate() -> Result<(), String> {
+    for (label, file, call) in [
+        // In a JavaScript file the same text is two comparisons.
+        (
+            "ts-6655-js",
+            "tests/store.test.js",
+            "create < number > (() => 3)",
+        ),
+        // A comment or a string mentions the call; nothing runs it.
+        (
+            "ts-6655-comment",
+            "tests/store.test.ts",
+            "/* create<number>()(() => 3) */ { value: 3 }",
+        ),
+        (
+            "ts-6655-string",
+            "tests/store.test.ts",
+            "{ value: 3, note: 'create<number>(() => 3)' }",
+        ),
+        // A member of another receiver with the same name.
+        (
+            "ts-6655-member",
+            "tests/store.test.ts",
+            "other.create<number>(() => 3)",
+        ),
+    ] {
+        let finding = dispatch_finding(label, file, &dispatch_test(call))?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{label}: `{call}` runs no export of the owner's module, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        // The next step never asks for a call of the private impl alone: it
+        // names the export a test can call.
+        let step = finding.recommended_next_step.clone().unwrap_or_default();
+        assert!(
+            step.contains("or the exports that reach it (`create`)")
+                && step.contains("add a test that calls one of those exports"),
+            "{label}: next step: {step}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_static_path_step_names_at_most_three_reaching_exports() -> Result<(), String> {
+    let source = "function _h(x: number): number {\n  return x + 1;\n}\n\nexport function e(x: number) { return _h(x); }\nexport function d(x: number) { return _h(x); }\nexport function c(x: number) { return _h(x); }\nexport function b(x: number) { return _h(x); }\nexport function a(x: number) { return _h(x); }\n";
+    let owner = extract_owners(Path::new("src/h.ts"), source)
+        .into_iter()
+        .find(|candidate| candidate.name == "_h")
+        .ok_or("expected owner `_h`")?;
+    let step = no_static_path_recommendation(&owner);
+    assert!(
+        step.contains("or the exports that reach it (`a`, `b`, `c`, 2 more)"),
+        "next step: {step}"
+    );
+    Ok(())
+}
+
+// #18650 review: once a generic owner call relates, every reader of its
+// arguments must see it too, or a test that pins the boundary reads as a
+// ready repair for the discriminator it already has. A generic call bound to
+// a local (`const r = pick<number>(2)`) reads like the plain spelling.
+const PICK: &str = "export function pick<T>(x: number): number {\n  return x > 2 ? 1 : 0;\n}\n";
+const PICK_LINE: (usize, &str) = (2, "  return x >= 2 ? 1 : 0;");
+
+fn pick_finding(label: &str, body: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/pick.ts"), PICK)?;
+    ts_write_file(
+        &root.join("tests/pick.test.ts"),
+        &format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ pick }} from '../src/pick';\n\nit('picks', () => {{\n  {body}\n}});\n"
+        ),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/pick.ts", &[PICK_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::pick"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `pick`"))
+}
+
+#[test]
+fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(), String> {
+    for (label, body, class) in [
+        // The test pins the boundary input 2: both spellings are exposed.
+        (
+            "ts-18650-local-generic",
+            "const r = pick<number>(2);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-local-plain",
+            "const r = pick(2);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-observed-generic",
+            "expect(pick<number>(2)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        // A const-bound argument reaches the same boundary in every
+        // spelling (#18650 round 2): the local reader resolves `b`, and the
+        // inline form, wrong on main for the generic spelling, agrees too.
+        (
+            "ts-18650-const-arg-local-generic",
+            "const b = 2;\n  const r = pick<number>(b);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-local-plain",
+            "const b = 2;\n  const r = pick(b);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-generic",
+            "const b = 2;\n  expect(pick<number>(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-nested-generic",
+            "const b = 2;\n  expect(pick<Array<Map<string, number>>>(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-plain",
+            "const b = 2;\n  expect(pick(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        // Off the boundary both spellings keep the same weak reading.
+        (
+            "ts-18650-off-boundary-generic",
+            "const r = pick<number>(3);\n  expect(r).toBe(1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "ts-18650-off-boundary-plain",
+            "const r = pick(3);\n  expect(r).toBe(1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.evidence);
+        if class == ExposureClass::Exposed {
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.contains("repair_packet_ready: true")),
+                "{label}: a pinned boundary is no repair: {:?}",
+                finding.evidence
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Type arguments spread over several lines are no call for the relation
+/// arm: the local-binding reader reads one initializer line, so the bound
+/// call's arguments would stay unread and the pinned boundary would read as
+/// a ready repair (#18650 round 2). The finding keeps main's reading, with
+/// no owner-call relation and no ready packet.
+#[test]
+fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-18650-multi-line-type-arguments",
+            "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
+        ),
+        // A break between the type arguments and `(`, or inside the
+        // argument list, leaves the argument off the initializer line too.
+        (
+            "ts-18650-break-before-paren",
+            "const r = pick<number>\n  (2);\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-18650-break-inside-arguments",
+            "const r = pick<number>(\n    2\n  );\n  expect(r).toBe(0);",
+        ),
+    ] {
+        assert_multi_line_starts_no_repair(label, body)?;
+    }
+    Ok(())
+}
+
+fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), String> {
+    let finding = pick_finding(label, body)?;
+    assert!(
+        !finding.related_tests.iter().any(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+        }),
+        "{label}: related: {:?}",
+        finding.related_tests
+    );
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("repair_packet_ready: true")),
+        "{label}: a pinned boundary is no repair: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
