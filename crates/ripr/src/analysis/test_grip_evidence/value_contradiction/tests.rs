@@ -1405,3 +1405,122 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
     Ok(())
 }
+
+/// #17022: arithmetic inside a comparison runs in its operands' own type,
+/// which can be narrower than the return width. `a + 250` at `a: u8 = 10`
+/// overflows `u8` (a debug panic, a release wrap to 4), so the fold must
+/// not answer from the exact 260 that fits the `i32` return.
+#[test]
+fn comparison_arithmetic_is_held_to_its_operands_width() {
+    let int = |body: &str, arguments: &[i128]| {
+        fold_function_value(body, arguments).map(|value| match value {
+            Value::Int(value) => value,
+            Value::Bool(_) => i128::MIN,
+        })
+    };
+    let refused: [(&str, &[i128]); 6] = [
+        (
+            "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // Parenthesized and nested operands are the comparison's too.
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250) > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250) - 255 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // Two parameter widths: the narrower one bounds the operands.
+        (
+            "fn owner(a: u8, b: u32) -> u32 { if a + 250 > 5 { b } else { 0 } }",
+            &[10, 3],
+        ),
+        // A parameter of unknown width leaves the operand's type unknown.
+        (
+            "fn owner(a: Byte) -> i32 { if a + 1 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+    ];
+    for (body, arguments) in refused {
+        assert_eq!(int(body, arguments), None, "{body} at {arguments:?}");
+    }
+    let folded: [(&str, &[i128], i128); 6] = [
+        // In range of the operands' own width, the fold still reads.
+        (
+            "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[5],
+            1,
+        ),
+        (
+            "fn owner(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
+            &[10, 3],
+            3,
+        ),
+        // One shared integer type: the result width already bounds them.
+        (
+            "fn owner(a: i64) -> i64 { if a * 1_000_000_000 > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        (
+            "fn owner(a: u8) -> u8 { if a + 200 > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        // Arithmetic outside any comparison is held to the result width.
+        (
+            "fn owner(a: u8) -> i32 { if a > 5 { 300 + 1 } else { 0 } }",
+            &[10],
+            301,
+        ),
+        // A comparison without arithmetic has nothing to overflow.
+        (
+            "fn owner(a: Byte) -> i32 { if a > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+    ];
+    for (body, arguments, expected) in folded {
+        assert_eq!(
+            int(body, arguments),
+            Some(expected),
+            "{body} at {arguments:?}"
+        );
+    }
+    // The shared-type fold of the same comparison overflows its own width.
+    assert_eq!(
+        int(
+            "fn owner(a: u8) -> u8 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10]
+        ),
+        None
+    );
+}
+
+#[test]
+fn comparison_operand_width_intersects_the_declared_widths() {
+    let u8_range = Some((0, 255));
+    let i32_range = Some((i128::from(i32::MIN), i128::from(i32::MAX)));
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range]),
+        OperandWidth::Within(0, 255)
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, i32_range, &[i32_range]),
+        OperandWidth::Result
+    );
+    assert_eq!(
+        comparison_operand_width(None, None, &[Some((0, u32::MAX.into()))]),
+        OperandWidth::Within(0, i32::MAX.into())
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range, None]),
+        OperandWidth::Unknown
+    );
+}

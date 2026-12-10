@@ -2,8 +2,8 @@
 //! what the per-call reading answered (#11738).
 
 use super::{
-    FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, declared_integer_range,
-    fold_block, fold_function_value, tokenize,
+    FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, comparison_operand_width,
+    declared_integer_range, fold_block, fold_function_value, tokenize,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo;
@@ -89,7 +89,15 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         return None;
     }
     let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
-    fold_block(&tokens, &environment, fold_range, uniform, &declared)
+    let operand_width = comparison_operand_width(fold_range, uniform, &widths);
+    fold_block(
+        &tokens,
+        &environment,
+        fold_range,
+        uniform,
+        &declared,
+        operand_width,
+    )
 }
 
 const BODIES: &[&str] = &[
