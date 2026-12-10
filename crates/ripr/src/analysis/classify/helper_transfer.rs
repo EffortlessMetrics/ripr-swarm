@@ -310,12 +310,27 @@ pub(crate) fn uniqueness_refusal_callee(chain: &HelperChain) -> Option<&str> {
 /// `op`), bind that hop the same way extras bind wrappers: a qualified
 /// sibling (`B::parse`) is not the hop. Bare unresolved `parse(` still
 /// enters (#7268 / #7080).
+#[cfg(test)]
 pub(crate) fn ambiguous_helper_entry_called_by_tests<'a>(
     chain: &'a HelperChain,
     index: &'a RustIndex,
 ) -> Option<&'a str> {
+    ambiguous_helper_entry_called_by_tests_of(chain, index, None)
+}
+
+/// [`ambiguous_helper_entry_called_by_tests`] for a chain resolved from
+/// `owner`, the changed function. When the uniqueness stop is the owner's
+/// own name (no hop was resolved), a type-qualified test call enters only
+/// if it could target that owner: `ByteSize::kb(..)` is never the free
+/// `fn kb`, so a test suite that calls only the associated function leaves
+/// the free one with no test path instead of an identity unknown (#18921).
+pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
+    chain: &'a HelperChain,
+    index: &'a RustIndex,
+    owner: Option<&FunctionSummary>,
+) -> Option<&'a str> {
     let stop_name = uniqueness_refusal_callee(chain)?;
-    if tests_enter_uniqueness_stop(chain, index, stop_name) {
+    if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
     let mut extras: Vec<&str> = direct_callers(stop_name, index)
@@ -341,8 +356,17 @@ fn uniqueness_stop_hop<'a>(chain: &'a HelperChain, stop_name: &str) -> Option<&'
         .map(|hop| &hop.caller)
 }
 
-fn tests_enter_uniqueness_stop(chain: &HelperChain, index: &RustIndex, stop_name: &str) -> bool {
-    match uniqueness_stop_hop(chain, stop_name) {
+fn tests_enter_uniqueness_stop(
+    chain: &HelperChain,
+    index: &RustIndex,
+    stop_name: &str,
+    owner: Option<&FunctionSummary>,
+) -> bool {
+    // With no hop resolved, the stop is the chain's own root. When that root
+    // is the changed owner, bind it like a hop: a qualified sibling
+    // (`ByteSize::kb` beside a free `kb`) is not the owner (#18921).
+    let owner_is_stop = owner.filter(|owner| chain.hops.is_empty() && owner.name == stop_name);
+    match uniqueness_stop_hop(chain, stop_name).or(owner_is_stop) {
         Some(function) => {
             tests_call_function(index, function) || tests_call_unresolved_name(index, stop_name)
         }
