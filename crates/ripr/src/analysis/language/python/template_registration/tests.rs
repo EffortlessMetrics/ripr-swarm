@@ -3,7 +3,11 @@ use super::*;
 const FILTERS: &str = "from django import template\nimport datetime\n\nregister = template.Library()\n\n\n@register.filter\ndef dayssince(delta):\n    return delta.days\n";
 
 fn owner() -> PythonOwner {
-    super::super::static_limits::tests::owner_with(&["register.filter"], Vec::new())
+    let mut owner =
+        super::super::static_limits::tests::owner_with(&["register.filter"], Vec::new());
+    owner.name = "dayssince".to_string();
+    owner.qualified_name = "dayssince".to_string();
+    owner
 }
 
 fn registration(decorator: &str, source: &str) -> bool {
@@ -14,8 +18,32 @@ fn registration(decorator: &str, source: &str) -> bool {
 fn every_identity_method_on_a_template_library_is_transparent() {
     for method in IDENTITY_METHODS {
         let decorator = format!("register.{method}");
-        assert!(registration(&decorator, FILTERS), "{decorator}");
+        let called = FILTERS.replace("@register.filter\n", &format!("@{decorator}(\"x\")\n"));
+        assert!(registration(&decorator, &called), "{decorator}(...)");
+        if method != "inclusion_tag" {
+            let bare = FILTERS.replace("@register.filter\n", &format!("@{decorator}\n"));
+            assert!(registration(&decorator, &bare), "{decorator}");
+        }
     }
+}
+
+#[test]
+fn bare_inclusion_tag_stays_limited() {
+    // Bare `@register.inclusion_tag` passes the function as the template
+    // name, so the owner's name binds Django's inner decorator, which never
+    // runs the body (review of #18590).
+    let bare = FILTERS.replace("@register.filter\n", "@register.inclusion_tag\n");
+    assert!(!registration("register.inclusion_tag", &bare));
+}
+
+#[test]
+fn decorator_must_be_on_the_owner_itself() {
+    // The method name alone does not count: the owner's own `def` must carry
+    // the registration, and the owner name must be bound once.
+    let other = format!("{FILTERS}\n\n@register.simple_tag\ndef other():\n    return 1\n");
+    assert!(!registration("register.simple_tag", &other));
+    let rebound = format!("{FILTERS}\n\ndayssince = wrap(dayssince)\n");
+    assert!(!registration("register.filter", &rebound));
 }
 
 #[test]
@@ -26,7 +54,7 @@ fn library_imported_by_name_is_transparent() {
             "from django.template import Library",
         )
         .replace("template.Library()", "Library()");
-    assert!(registration("register.simple_tag", &source));
+    assert!(registration("register.filter", &source));
 }
 
 #[test]

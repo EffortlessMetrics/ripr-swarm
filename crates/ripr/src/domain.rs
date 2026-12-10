@@ -282,6 +282,12 @@ pub(crate) const PYTHON_REQUEST_GUARD_LIMIT: (&str, &str) = (
     "Send requests through the framework's test client as a caller the decorator allows and as one it rejects (for example the wrong role or no login), and assert the exact status code or response for each.",
 );
 
+/// A view decorator that relaxes a request check (#18590 review).
+pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
+    "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
+);
+
 /// The Python `(cause, next step)` pair a finding's missing lines record, so
 /// every surface that shows a static limitation's next step gives the same
 /// specific advice instead of the limit kind's generic one.
@@ -293,6 +299,7 @@ pub(crate) fn python_static_limit_guidance(
         PYTHON_CASE_ID_LIMIT,
         PYTHON_MODEL_VALIDATOR_LIMIT,
         PYTHON_REQUEST_GUARD_LIMIT,
+        PYTHON_REQUEST_EXEMPTION_LIMIT,
     ]
     .into_iter()
     .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))

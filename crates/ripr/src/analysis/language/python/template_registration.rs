@@ -3,7 +3,8 @@
 //! `@register.filter`, `@register.simple_tag`, `@register.simple_block_tag`,
 //! `@register.inclusion_tag(...)` and `@register.tag` store the function in
 //! the library's table and return the same function object, in their bare and
-//! call forms alike (`django/template/library.py`). A test that calls
+//! call forms alike (`django/template/library.py`), except bare
+//! `@register.inclusion_tag`, whose first parameter is the template name. A test that calls
 //! `filters.dayssince(...)` therefore runs the decorated body unchanged, so the
 //! decorator does not stand between the test and the owner.
 //!
@@ -53,7 +54,11 @@ pub(super) fn is_template_registration_decorator(
         return false;
     };
     let facts = ModuleBindingFacts::of(owner_source, &module.body);
-    if !facts.bound_once(receiver) || facts.may_assign_attribute(method) {
+    if !facts.bound_once(receiver)
+        || facts.may_assign_attribute(method)
+        || !facts.bound_once(&owner.name)
+        || !owner_decorated_in_returning_form(&module.body, &owner.name, receiver, method)
+    {
         return false;
     }
     module.body.iter().any(|stmt| {
@@ -64,6 +69,38 @@ pub(super) fn is_template_registration_decorator(
             assign.targets.as_slice(),
             [Expr::Name(target)] if target.id.as_str() == receiver
         ) && constructs_library(&assign.value, &module.body, &facts)
+    })
+}
+
+/// Whether the owner's own `def` carries `@<receiver>.<method>` in a form
+/// that returns the function. `inclusion_tag` takes the template name first,
+/// so only its call form (`@register.inclusion_tag("x.html")`) returns the
+/// function; bare `@register.inclusion_tag` passes the function as the file
+/// name and binds the owner's name to Django's inner decorator, which never
+/// runs the body. The other methods return the function in both forms.
+fn owner_decorated_in_returning_form(
+    body: &[Stmt],
+    owner: &str,
+    receiver: &str,
+    method: &str,
+) -> bool {
+    let decorators = body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == owner => {
+            Some(&function.decorator_list)
+        }
+        _ => None,
+    });
+    decorators.is_some_and(|decorators| {
+        decorators.iter().any(|decorator| {
+            let (target, called) = match decorator {
+                Expr::Call(call) => (call.func.as_ref(), true),
+                other => (other, false),
+            };
+            let named = matches!(target, Expr::Attribute(attribute)
+                if attribute.attr.as_str() == method
+                    && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == receiver));
+            named && (called || method != "inclusion_tag")
+        })
     })
 }
 

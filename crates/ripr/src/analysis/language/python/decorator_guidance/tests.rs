@@ -90,7 +90,7 @@ fn view_and_permission_decorators_get_request_advice() {
         "authorize",
         "require_sudo_mode",
         "auth.permission_required",
-        "csrf_exempt",
+        "csrf_protect",
         "superuser_required",
     ] {
         assert_eq!(
@@ -99,6 +99,27 @@ fn view_and_permission_decorators_get_request_advice() {
             "{decorator}"
         );
     }
+}
+
+#[test]
+fn exemption_decorators_get_their_own_request_advice() {
+    // An exemption accepts what its check would reject, so the advice must
+    // not promise a rejected caller (review of #18590).
+    for decorator in [
+        "csrf_exempt",
+        "login_not_required",
+        "auth.login_not_required",
+    ] {
+        assert_eq!(
+            decorator_guidance(decorator, &owner(&[decorator], "")),
+            Some(crate::domain::PYTHON_REQUEST_EXEMPTION_LIMIT),
+            "{decorator}"
+        );
+    }
+    assert_eq!(
+        decorator_guidance("_exempt", &owner(&["_exempt"], "")),
+        None
+    );
 }
 
 #[test]

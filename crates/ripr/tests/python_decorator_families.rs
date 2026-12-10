@@ -103,6 +103,33 @@ fn filter_on_an_unknown_register_keeps_the_limit() -> Result<(), String> {
 }
 
 #[test]
+fn bare_inclusion_tag_keeps_the_limit() -> Result<(), String> {
+    // Bare `@register.inclusion_tag` binds the name to Django's inner
+    // decorator (the function becomes the template name), so a direct call
+    // never runs the body; the call form returns the function itself.
+    let bare = FILTERS.replace("@register.filter\n", "@register.inclusion_tag\n");
+    let root = filter_workspace("bare-inclusion", &bare)?;
+    let out = check(&root)?;
+    if !out.contains("Static exposure\n  static_unknown (")
+        || !out.contains("decorator_indirection")
+    {
+        return Err(format!("bare inclusion_tag lifted the limit:\n{out}"));
+    }
+    let _ = fs::remove_dir_all(&root);
+    let called = FILTERS.replace(
+        "@register.filter\n",
+        "@register.inclusion_tag(\"partial.html\")\n",
+    );
+    let root = filter_workspace("called-inclusion", &called)?;
+    let out = check(&root)?;
+    if !out.contains("Static exposure\n  exposed (") {
+        return Err(format!("inclusion_tag(...) should be transparent:\n{out}"));
+    }
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn pydantic_validator_is_reached_by_model_construction_with_its_own_next_step() -> Result<(), String>
 {
     let schemas = "from pydantic import BaseModel, field_validator\n\n\nclass Food(BaseModel):\n    name: str\n    description: str = \"\"\n\n    @field_validator(\"description\", mode=\"before\")\n    def none_to_empty(cls, v):\n        return None if v is None else v\n";

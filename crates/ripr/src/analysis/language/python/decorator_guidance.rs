@@ -32,12 +32,11 @@ pub(super) const VALIDATING_CLASS_METHODS: [&str; 5] = [
 
 /// Request decorators named by Django, Flask extensions and common
 /// application helpers (CTFd `admins_only`, healthchecks `authorize`).
-const REQUEST_GUARDS: [&str; 13] = [
+const REQUEST_GUARDS: [&str; 12] = [
     "login_required",
     "permission_required",
     "user_passes_test",
     "staff_member_required",
-    "csrf_exempt",
     "csrf_protect",
     "require_http_methods",
     "require_GET",
@@ -54,6 +53,16 @@ fn last_segment(decorator: &str) -> &str {
 
 fn is_model_validator(decorator: &str) -> bool {
     MODEL_VALIDATORS.contains(&last_segment(decorator))
+}
+
+/// A decorator that relaxes a request check rather than adding one:
+/// `csrf_exempt`, `login_not_required`, `*_exempt`, `*_not_required`. Its
+/// view accepts what the check would otherwise reject, so it gets its own
+/// advice (review of #18590).
+fn is_request_exemption(decorator: &str) -> bool {
+    let name = last_segment(decorator);
+    (name.len() > "_exempt".len() && name.ends_with("_exempt"))
+        || (name.len() > "_not_required".len() && name.ends_with("_not_required"))
 }
 
 /// A view or permission decorator: a known name, `*_required` or `require_*`.
@@ -177,6 +186,8 @@ pub(super) fn decorator_guidance(
 ) -> Option<(&'static str, &'static str)> {
     if is_model_validator(decorator) && model_validator_class(owner).is_some() {
         Some(crate::domain::PYTHON_MODEL_VALIDATOR_LIMIT)
+    } else if is_request_exemption(decorator) {
+        Some(crate::domain::PYTHON_REQUEST_EXEMPTION_LIMIT)
     } else if is_request_guard(decorator) {
         Some(crate::domain::PYTHON_REQUEST_GUARD_LIMIT)
     } else {
