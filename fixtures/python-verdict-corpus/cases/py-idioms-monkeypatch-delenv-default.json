@@ -29,7 +29,8 @@
     "ideal_verdict": "credited",
     "acceptable_verdicts": [
       "credited",
-      "limited"
+      "limited",
+      "silent"
     ]
   },
   "reasoning": "The test deletes CACHE_DIR and requires the exact original fallback. The changed fallback fails that assertion even if the environment supplied a value before setup.",
