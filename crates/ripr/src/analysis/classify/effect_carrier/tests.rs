@@ -1306,7 +1306,7 @@ fn constant_helper_equality_requires_two_fixed_receipts_at_the_assertion()
             &[PathBuf::from(LIB), PathBuf::from("tests/api.rs")],
         )?;
         let test = the_test(&index);
-        let assertion = test.assertions.first().ok_or("missing receipt equality")?;
+        let assertion = test.assertions.last().ok_or("missing receipt equality")?;
         Ok(
             super::super::literal_assertion::compares_constant_helper_receipt(
                 test,
@@ -1319,6 +1319,24 @@ fn constant_helper_equality_requires_two_fixed_receipts_at_the_assertion()
     };
     for (callee, capture, expected, withheld) in [
         (helper, binding, fixed, true),
+        (
+            helper,
+            "let actual = finish();\n    assert!(inv.is_low());",
+            fixed,
+            true,
+        ),
+        (
+            helper,
+            "let actual = finish();\n    let actual = Receipt { remaining: u32::from(inv.is_low()) };",
+            one,
+            false,
+        ),
+        (
+            helper,
+            "let actual = finish();\n    macro_rules! assert { ($x:expr) => { let actual = Receipt { remaining: u32::from(inv.is_low()) }; } }\n    assert!(true);",
+            one,
+            false,
+        ),
         (
             "fn finish(_: Inventory) -> Receipt { Receipt { remaining: 0 } }",
             "let actual = finish(inv);",

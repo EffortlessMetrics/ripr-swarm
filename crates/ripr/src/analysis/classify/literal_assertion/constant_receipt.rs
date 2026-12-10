@@ -1,5 +1,5 @@
 //! #18454: a fixed result from a resolved helper cannot carry receiver state
-//! into an immediate whole-record equality. Prove both operands and the
+//! into a whole-record equality. Prove both operands and the
 //! equality implementation before withholding observation.
 
 use super::{parse_operand, unconditional_statement};
@@ -23,7 +23,7 @@ pub(in crate::analysis::classify) fn compares_constant_helper_receipt(
     if assertion.kind != OracleKind::WholeObjectEquality || !assertion.text.contains('{') {
         return false;
     }
-    let Some((call, record)) = compared_receipt(test, assertion) else {
+    let Some((call, record)) = compared_receipt(test, assertion, index, syntax) else {
         return false;
     };
     let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
@@ -83,9 +83,14 @@ pub(in crate::analysis::classify) fn compares_constant_helper_receipt(
         && owner_pin::derived_fields_compare_by_value(&record, index)
 }
 
-/// The binding must be the immediately preceding immutable declaration. A
-/// write, mutable call or shadow between it and the assertion ends this proof.
-fn compared_receipt(test: &TestSummary, assertion: &OracleFact) -> Option<(ast::CallExpr, String)> {
+/// Walk back only across standalone standard assertions. Each expands into
+/// its own expression scope, so it cannot shadow the immutable receipt.
+fn compared_receipt(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+    syntax: &owner_pin::OwnerPinSyntax,
+) -> Option<(ast::CallExpr, String)> {
     let statement = unconditional_statement(test, assertion)?;
     let call = statement.descendants().find_map(ast::MacroCall::cast)?;
     let name = call.path()?.as_single_name_ref()?;
@@ -97,7 +102,34 @@ fn compared_receipt(test: &TestSummary, assertion: &OracleFact) -> Option<(ast::
     let [left, right] = args.as_slice() else {
         return None;
     };
-    let binding = ast::LetStmt::cast(statement.prev_sibling()?)?;
+    let mut preceding = statement.prev_sibling()?;
+    let binding = loop {
+        if let Some(binding) = ast::LetStmt::cast(preceding.clone()) {
+            break binding;
+        }
+        let intervening = match ast::Stmt::cast(preceding.clone())? {
+            ast::Stmt::Item(ast::Item::MacroCall(call)) => call,
+            ast::Stmt::ExprStmt(stmt) => match stmt.expr()? {
+                ast::Expr::MacroExpr(expr) => expr.macro_call()?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let name = intervening.path()?.as_single_name_ref()?;
+        if !matches!(name.text(), "assert" | "assert_eq" | "assert_ne")
+            || preceding
+                .descendants()
+                .any(|node| ast::Attr::can_cast(node.kind()))
+        {
+            return None;
+        }
+        let offset = usize::from(preceding.text_range().start());
+        let line = test.start_line + test.body.get(..offset)?.matches('\n').count();
+        if !syntax.targeted_macro_binding_is_unambiguous(test, line, name.text(), index) {
+            return None;
+        }
+        preceding = preceding.prev_sibling()?;
+    };
     let ast::Pat::IdentPat(pat) = binding.pat()? else {
         return None;
     };
