@@ -188,15 +188,13 @@ fn scan_line(
         let next = line.get(index + 1).map(|(tok, _, _)| tok);
         let safe = if imports {
             !matches!(next, Some(Tok::As))
-        } else if index == 0
+        } else if (index == 0
             && defining_line.is_some_and(|defining| defining == line_number(line[0].1))
-            && matches!(next, Some(Tok::Equal | Tok::Colon))
-        {
-            true
-        } else if iteration_is_read
-            && index > 0
-            && matches!(line.get(index - 1), Some((Tok::In, _, _)))
-            && !matches!(next, Some(Tok::Dot | Tok::Lsqb | Tok::Lpar | Tok::Equal))
+            && matches!(next, Some(Tok::Equal | Tok::Colon)))
+            || (iteration_is_read
+                && index > 0
+                && matches!(line.get(index - 1), Some((Tok::In, _, _)))
+                && !matches!(next, Some(Tok::Dot | Tok::Lsqb | Tok::Lpar | Tok::Equal)))
         {
             true
         } else if matches!(next, Some(Tok::Dot)) {

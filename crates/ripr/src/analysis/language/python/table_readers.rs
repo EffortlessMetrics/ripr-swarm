@@ -153,17 +153,17 @@ fn reads_table(args: &ast::Arguments, body: &[Stmt], table: &str, function_text:
     loads && !stores
 }
 
+type ReaderScan<'a> = (
+    Vec<PythonRelatedCandidate<'a>>,
+    Vec<HelperOwnerCallCandidate<'a>>,
+);
+
 /// Reach-only candidates for the tests that call a reader or a same-module
 /// caller of one. `scan` supplies the per-reader direct and caller scans, so
 /// the run's memo is shared with the ordinary relation path.
 pub(super) fn table_reader_candidates<'a>(
     readers: &[&PythonOwner],
-    scan: &mut dyn FnMut(
-        &PythonOwner,
-    ) -> (
-        Vec<PythonRelatedCandidate<'a>>,
-        Vec<HelperOwnerCallCandidate<'a>>,
-    ),
+    scan: &mut dyn FnMut(&PythonOwner) -> ReaderScan<'a>,
 ) -> Vec<PythonRelatedCandidate<'a>> {
     let mut found: Vec<PythonRelatedCandidate<'a>> = Vec::new();
     let mut push = |test: &'a PythonTest, reader: &PythonOwner| {
