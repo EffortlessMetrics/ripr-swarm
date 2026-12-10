@@ -421,6 +421,44 @@ fn final_line_names_a_segment_when_it_is_the_slowest_measured() {
 }
 
 #[test]
+fn failing_final_line_puts_the_timing_beside_failed_not_after_fix() {
+    // #17835: the timing suffix used to follow the whole sentence, which
+    // read "names the check and its fix in 4.9s". Injected durations only.
+    let mut report = passing_report();
+    report.add_check(
+        "cargo_toml",
+        output::doctor::DoctorStatus::Fail,
+        Some("no Cargo.toml found at .; run `cargo init`".to_string()),
+    );
+    report.elapsed_ms = Some(4_900);
+    report.mark_check_elapsed("tool_cargo", std::time::Duration::from_millis(3_100));
+    let environment = empty_environment();
+    let lines = render_screen(&report, &environment, false, false);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "! doctor checks failed in 4.9s (slowest: tool_cargo 3.1s); each problem above is on a `!` line with its fix"
+        ),
+        "{lines:?}"
+    );
+    // An un-timed failing report renders the same sentence with no timing.
+    report.elapsed_ms = None;
+    let lines = render_screen(&report, &environment, false, false);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("! doctor checks failed; each problem above is on a `!` line with its fix"),
+        "{lines:?}"
+    );
+    // The sentence names the problems in words, so it still reads when a
+    // screen reader does not speak the `!` mark.
+    let spoken = lines.last().map(|line| line.replace(['!', '`'], ""));
+    assert_eq!(
+        spoken.as_deref().map(str::trim),
+        Some("doctor checks failed; each problem above is on a  line with its fix"),
+    );
+}
+
+#[test]
 fn failure_block_keeps_the_bang_line_and_adds_a_fix_line() {
     let lines = failure_block(
         "no Cargo.toml found at .; pass `--root <dir>` to target a crate or run `cargo init` in the selected root to create a package",
@@ -2873,7 +2911,7 @@ fn mcp_config_verdict_accepts_what_init_writes_and_names_each_problem() -> Resul
     )?;
     assert!(
         ok.as_ref()
-            .is_some_and(|(ok, text)| *ok && text.contains("runs `ripr mcp --stdio`")),
+            .is_some_and(|(ok, text)| *ok && text.contains("specifies `ripr mcp --stdio`")),
         "{ok:?}"
     );
 
@@ -3042,7 +3080,7 @@ fn language_runtime_probes_follow_detected_languages() -> Result<(), String> {
         .iter()
         .map(|(_, tool, _)| *tool)
         .collect();
-    assert_eq!(tools, vec!["node", "bun"]);
+    assert_eq!(tools, vec!["node", "node_modules", "bun"]);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
 
     // #2183 review: a bare pyproject.toml is PEP 517 packaging, not
@@ -3084,7 +3122,11 @@ fn language_runtime_probes_follow_detected_languages() -> Result<(), String> {
             .iter()
             .map(|(_, candidate, _)| *candidate)
             .collect();
-        assert_eq!(tools, vec!["node", tool], "lockfile {lockfile}");
+        assert_eq!(
+            tools,
+            vec!["node", "node_modules", tool],
+            "lockfile {lockfile}"
+        );
         std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     }
     Ok(())
@@ -3395,6 +3437,8 @@ fn perl_framework_ignores_the_order_test_files_are_listed() -> Result<(), String
 #[test]
 #[cfg(unix)]
 fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
+    use crate::config::language_detection::perl_project_detected;
+
     // A `src/loop -> .` link made `ripr doctor` descend forever. The Perl
     // and cache-size walks must terminate, and a `.pm` reachable only
     // through a link does not count, matching the Rust/Python/TypeScript
@@ -3406,7 +3450,7 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     std::os::unix::fs::symlink("../src", src.join("up"))
         .map_err(|err| format!("symlink: {err}"))?;
     assert!(!perl_project_detected(&root));
-    assert_eq!(count_files(&root, "pm"), 0);
+    assert_eq!(count_perl_files(&root).pm, 0);
 
     // A directory link whose name ends in `.pm` is not a Perl file.
     let other = root.join("other");
@@ -3414,13 +3458,13 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     std::os::unix::fs::symlink("../other", src.join("linked.pm"))
         .map_err(|err| format!("symlink: {err}"))?;
     assert!(!perl_project_detected(&root));
-    assert_eq!(count_files(&root, "pm"), 0);
+    assert_eq!(count_perl_files(&root).pm, 0);
     // The cache-size walk terminates on the same loops.
     let size_before = dir_size_bytes(&root);
 
     std::fs::write(src.join("Real.pm"), "1;\n").map_err(|err| format!("write: {err}"))?;
     assert!(perl_project_detected(&root));
-    assert_eq!(count_files(&root, "pm"), 1);
+    assert_eq!(count_perl_files(&root).pm, 1);
     assert_eq!(dir_size_bytes(&root), size_before + 3);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
@@ -4096,7 +4140,7 @@ fn doctor_reports_unittest_and_package_only_ts_frameworks() -> Result<(), String
     std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
     std::fs::write(root.join("test_pricing.py"), "import unittest\n")
         .map_err(|err| format!("write test file: {err}"))?;
-    let lines = detect_test_surfaces(&root, &detect_languages(&root));
+    let lines = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert!(
         lines
             .iter()
@@ -4113,7 +4157,7 @@ fn doctor_reports_unittest_and_package_only_ts_frameworks() -> Result<(), String
         r#"{"name":"ky","scripts":{"test":"xo && npm run build && ava"}}"#,
     )
     .map_err(|err| format!("write package.json: {err}"))?;
-    let lines = detect_test_surfaces(&root, &detect_languages(&root));
+    let lines = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert!(
         lines
             .iter()
@@ -4138,7 +4182,7 @@ fn doctor_reports_pytest_from_zero_config_test_file_import() -> Result<(), Strin
         "import pytest\n\ndef test_n():\n    assert True\n",
     )
     .map_err(|err| format!("write test file: {err}"))?;
-    let lines = detect_test_surfaces(&root, &detect_languages(&root));
+    let lines = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert!(
         lines
             .iter()
@@ -4178,7 +4222,7 @@ fn doctor_reports_both_pytest_and_unittest_surfaces_for_mixed_imports() -> Resul
         "import unittest\n\nclass TestClamp(unittest.TestCase):\n    def test_clamp_lower(self):\n        self.assertEqual(1, 1)\n",
     )
     .map_err(|err| format!("write unittest file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest", "python: unittest"],
@@ -4207,7 +4251,7 @@ fn doctor_reports_both_when_pytest_config_and_unittest_imports_coexist() -> Resu
         "import unittest\n\nclass TestClamp(unittest.TestCase):\n    def test_clamp_lower(self):\n        self.assertEqual(1, 1)\n",
     )
     .map_err(|err| format!("write unittest file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest", "python: unittest"],
@@ -4229,7 +4273,7 @@ fn doctor_does_not_invent_a_second_python_surface_for_pytest_only() -> Result<()
         "import pytest\n\ndef test_n():\n    assert True\n",
     )
     .map_err(|err| format!("write test file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest"],
@@ -4249,7 +4293,7 @@ fn doctor_does_not_treat_pytest_lookalike_import_as_a_second_surface() -> Result
         .map_err(|err| format!("write lookalike: {err}"))?;
     std::fs::write(root.join("test_unit_style.py"), "import unittest\n")
         .map_err(|err| format!("write unittest: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: unittest"],
@@ -4272,7 +4316,7 @@ fn doctor_does_not_treat_unittest_mock_as_a_second_surface() -> Result<(), Strin
         "from unittest import mock\n\ndef test_api():\n    assert True\n",
     )
     .map_err(|err| format!("write test file: {err}"))?;
-    let surfaces = detect_test_surfaces(&root, &detect_languages(&root));
+    let surfaces = detect_test_surfaces(&root, &detect_languages(&root)).0;
     assert_eq!(
         python_surface_evidence(&surfaces),
         vec!["python: pytest"],
@@ -4385,7 +4429,7 @@ fn uncompiled_perl_adapter_recovery_prints_once_on_the_human_doctor_screen() -> 
         detected.contains(&LanguageId::Perl),
         "fixture must detect Perl: {detected:?}"
     );
-    let surfaces = detect_test_surfaces(&root, &detected);
+    let (surfaces, counts) = detect_test_surfaces(&root, &detected);
     assert!(
         !surfaces.is_empty(),
         "fixture must produce test-surface evidence"
@@ -4396,8 +4440,8 @@ fn uncompiled_perl_adapter_recovery_prints_once_on_the_human_doctor_screen() -> 
         .collect::<Vec<_>>()
         .join("; ");
     let recovery = LanguageId::Perl.unavailable_adapter_recovery();
-    let preview = probe_perl_preview(&root, None)
-        .ok_or_else(|| format!("fixture must produce a Perl preview: {catalog}"))?;
+    let counts = counts.ok_or_else(|| format!("fixture must produce Perl counts: {catalog}"))?;
+    let preview = probe_perl_preview(&root, None, counts);
     let preview_text = perl_preview_lines(&preview).join("\n");
     let screen = format!("- Detected test surfaces: {catalog}\n{preview_text}");
     let occurrences = screen.matches(recovery.as_str()).count();
@@ -4528,6 +4572,11 @@ fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
     }
 }
 
+/// Doctor on the default root reads this repository's own `ripr.toml`, which
+/// enables TypeScript and Python. A `--no-default-features` build refuses that
+/// config as its own (only an inherited config degrades), so the pass these
+/// tests assert needs both adapters compiled.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_accepts_default_root() {
     assert_eq!(doctor(&args(&[])), Ok(()));
@@ -4835,6 +4884,7 @@ fn doctor_json_flag_accepts_explicit_root() -> Result<(), String> {
 /// accepts flags: alongside `--json` it opts into the volatile timing
 /// fields, and alone it leaves the human output (which already prints
 /// its run-time summary) unchanged.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_timings_flag_is_accepted_with_and_without_json() -> Result<(), String> {
     doctor(&args(&["--json", "--timings", "--root", "."]))
@@ -5348,10 +5398,28 @@ fn mcp_config_problem_classifies_each_refusal_with_its_repair() {
         ),
         Ok(())
     );
+    assert_eq!(
+        mcp_config_problem(
+            r#"{"mcpServers":{"ripr":{"type":"stdio","command":"ripr","args":["mcp","--stdio"]}}}"#
+        ),
+        Ok(())
+    );
     let problem = |text: &str| mcp_config_problem(text).err();
     let fix_file = "fix or remove the file, then run `ripr init --mcp`";
     let init = "run `ripr init --mcp`";
     let force = "run `ripr init --mcp --force` to replace the customized entry";
+    for entry in [
+        r#"{"mcpServers":{"ripr":{"type":"http","command":"ripr","args":["mcp","--stdio"]}}}"#,
+        r#"{"mcpServers":{"ripr":{"url":"https://example.invalid","command":"ripr","args":["mcp","--stdio"]}}}"#,
+    ] {
+        assert_eq!(
+            problem(entry),
+            Some((
+                "`ripr` server entry specifies a URL or a transport other than stdio".to_string(),
+                force
+            ))
+        );
+    }
     assert_eq!(
         problem("[]"),
         Some(("is not a JSON object".to_string(), fix_file))
@@ -5558,4 +5626,115 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
         text.contains("- Cache check skipped: the default output location is refused"),
         "{text}"
     );
+}
+
+/// A TypeScript package root without installed dependencies cannot run the
+/// printed `npx --no-install <runner>` verify command, so doctor names the
+/// missing node_modules with the lockfile's install command, on the compact
+/// screen, without failing the run. Installed dependencies read as found.
+#[test]
+fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> Result<(), String> {
+    for (lockfile, install) in [
+        (None, "npm install"),
+        (Some("pnpm-lock.yaml"), "pnpm install"),
+        (Some("yarn.lock"), "yarn install"),
+        (Some("bun.lock"), "bun install"),
+    ] {
+        let root = unique_command_test_dir("probe-node-modules");
+        // Its own repository top, so a node_modules in the checkout that
+        // holds the test directory is never inherited.
+        std::fs::create_dir_all(root.join(".git")).map_err(|err| format!("create root: {err}"))?;
+        std::fs::write(root.join("package.json"), "{}")
+            .map_err(|err| format!("write pkg: {err}"))?;
+        if let Some(lockfile) = lockfile {
+            std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
+        }
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        let ok = add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[LanguageId::Rust, LanguageId::TypeScript],
+            &mut report,
+            false,
+            |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
+        );
+        assert!(ok, "missing dependencies stay advisory");
+        let probe = report
+            .runtime_probes
+            .iter()
+            .find(|p| p.tool == "node_modules")
+            .ok_or_else(|| "missing node_modules probe".to_string())?;
+        assert_eq!(probe.status, output::doctor::DoctorStatus::Fail);
+        assert!(!probe.required);
+        assert!(
+            probe
+                .evidence
+                .contains(&format!("install dependencies with `{install}`")),
+            "{lockfile:?}: {}",
+            probe.evidence
+        );
+        let compact = render_screen(&report, &empty_environment(), false, true).join("\n");
+        assert!(
+            compact.contains("node_modules not found at the package root"),
+            "the missing dependencies stay on the compact screen:\n{compact}"
+        );
+
+        std::fs::create_dir_all(root.join("node_modules"))
+            .map_err(|err| format!("create node_modules: {err}"))?;
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[LanguageId::TypeScript],
+            &mut report,
+            false,
+            |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
+        );
+        let probe = report
+            .runtime_probes
+            .iter()
+            .find(|p| p.tool == "node_modules")
+            .ok_or_else(|| "missing node_modules probe".to_string())?;
+        assert_eq!(probe.status, output::doctor::DoctorStatus::Pass);
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Yarn Plug'n'Play and dependencies hoisted to a parent workspace inside the
+/// repository count as installed; a node_modules above the repository top
+/// does not.
+#[test]
+fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result<(), String> {
+    let outer = unique_command_test_dir("probe-node-modules-hoisted");
+    let repo = outer.join("repo");
+    let member = repo.join("packages/app");
+    std::fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
+    std::fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
+    std::fs::write(member.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    // Above the repository top: never counts.
+    std::fs::create_dir_all(outer.join("node_modules"))
+        .map_err(|err| format!("create outer node_modules: {err}"))?;
+    let (status, evidence) = node_modules_runtime_probe(&member);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail, "{evidence}");
+
+    std::fs::create_dir_all(repo.join("node_modules"))
+        .map_err(|err| format!("create hoisted node_modules: {err}"))?;
+    let (status, evidence) = node_modules_runtime_probe(&member);
+    assert_eq!(status, output::doctor::DoctorStatus::Pass, "{evidence}");
+    assert!(evidence.contains("parent directory"), "{evidence}");
+    // The repository top itself has no parent to inherit from.
+    std::fs::remove_dir_all(repo.join("node_modules"))
+        .map_err(|err| format!("remove hoisted node_modules: {err}"))?;
+    std::fs::write(repo.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    let (status, _) = node_modules_runtime_probe(&repo);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail);
+
+    std::fs::write(member.join(".pnp.cjs"), "").map_err(|err| format!("write pnp: {err}"))?;
+    let (status, evidence) = node_modules_runtime_probe(&member);
+    assert_eq!(status, output::doctor::DoctorStatus::Pass, "{evidence}");
+    assert!(evidence.contains("Plug'n'Play"), "{evidence}");
+
+    std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
+    Ok(())
 }

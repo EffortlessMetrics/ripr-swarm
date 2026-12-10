@@ -1,0 +1,126 @@
+//! #15624: with no framework in `package.json`, the TypeScript preview's
+//! fallback verify command was `<pm> test -- <file>`, which fails literally
+//! when `scripts.test` dispatches to other scripts or a build tool:
+//! nanoid's `pnpm run /^test:/` forwards the file to every `test:*` script
+//! (`Unknown argument --`), and Angular's `ng test` rejects a positional file.
+//! A JavaScript `node:test` suite runs with `node --test <file>`; any other
+//! file under such a script gets no invented command.
+
+#![cfg(feature = "lang-typescript")]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const SIZE_JS: &str = "export function pad(size) {\n  return size > 21;\n}\n";
+const NODE_TEST_JS: &str = "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\n";
+const UVU_TEST_JS: &str = "import { test } from 'uvu';\nimport * as assert from 'uvu/assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\ntest.run();\n";
+const DIFF: &str = "diff --git a/src/size.js b/src/size.js
+--- a/src/size.js
++++ b/src/size.js
+@@ -1,3 +1,3 @@
+ export function pad(size) {
+-  return size >= 21;
++  return size > 21;
+ }
+";
+
+struct Subject(PathBuf);
+
+impl Subject {
+    fn create(test_script: &str, test_body: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-ts-script-dispatch-verify-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join("test")).map_err(|e| e.to_string())?;
+        let manifest = format!(
+            "{{\"name\":\"s\",\"type\":\"module\",\"scripts\":{{\"test\":\"{test_script}\"}}}}"
+        );
+        for (name, body) in [
+            ("package.json", manifest.as_str()),
+            ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+            ("src/size.js", SIZE_JS),
+            ("test/size.test.js", test_body),
+            ("change.diff", DIFF),
+        ] {
+            std::fs::write(root.join(name), body).map_err(|e| e.to_string())?;
+        }
+        Ok(Self(root))
+    }
+
+    fn check_json(&self) -> Result<String, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["check", "--quiet", "--format", "json", "--root"])
+            .arg(&self.0)
+            .arg("--diff")
+            .arg(self.0.join("change.diff"))
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr check failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        String::from_utf8(output.stdout).map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Subject {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn node_test_suite_under_a_dispatching_script_verifies_with_node_test() -> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", NODE_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("node --test test/size.test.js") {
+        return Err(format!("expected a node --test verify command in: {json}"));
+    }
+    if json.contains("pnpm test --") {
+        return Err(format!(
+            "must not forward the file through scripts.test: {json}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn dispatching_or_build_tool_script_without_node_test_gets_no_file_command() -> Result<(), String> {
+    for script in [
+        "pnpm run /^test:/",
+        "ng test ngx-translate --code-coverage",
+        "lint && tsc",
+    ] {
+        let subject = Subject::create(script, UVU_TEST_JS)?;
+        let json = subject.check_json()?;
+        if !json.contains("src/size.js") {
+            return Err(format!(
+                "{script}: expected the size.js finding to remain: {json}"
+            ));
+        }
+        if json.contains("pnpm test --") || json.contains("node --test") {
+            return Err(format!(
+                "{script}: expected no invented verify command: {json}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn single_runner_script_keeps_the_package_manager_fallback() -> Result<(), String> {
+    // Control: a script that is one unrecognized runner invocation still
+    // receives the file through `pnpm test -- <file>`.
+    let subject = Subject::create("uvu test", UVU_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("pnpm test -- test/size.test.js") {
+        return Err(format!("expected the pnpm fallback in: {json}"));
+    }
+    Ok(())
+}

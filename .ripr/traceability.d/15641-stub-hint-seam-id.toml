@@ -13,7 +13,7 @@ code = [
 [[extend]]
 id = "RIPR-SPEC-0211"
 tests = [
-  "crates/ripr/src/mcp/repair.rs::tests::refusal_next_names_the_seam_id_when_the_line_is_ambiguous",
+  "crates/ripr/src/mcp/repair/tests.rs::refusal_next_names_the_seam_id_when_the_line_is_ambiguous",
   "crates/ripr/src/app/test_stub/tests.rs::stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line",
 ]
 code = [

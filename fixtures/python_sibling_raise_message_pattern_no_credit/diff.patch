@@ -1,0 +1,10 @@
+diff --git a/src/picks.py b/src/picks.py
+index 1111111..2222222 100644
+--- a/src/picks.py
++++ b/src/picks.py
+@@ -6,4 +6,4 @@ def one(items, too_short=None):
+         return first
+     if too_short is not None:
+         raise too_short
+-    raise ValueError("too few items (expected 1)")
++    raise ValueError("too few items (expected 2)")

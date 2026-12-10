@@ -824,13 +824,7 @@ version = '0.11.0'
             .ok_or_else(|| "extracted manifest has no parent".to_string())?;
         #[cfg(not(unix))]
         let _ = backslash_alias;
-        // On Unix a literal backslash is part of the file name, not a path
-        // separator. Keep the expected src file while adding this alias.
-        for unlisted_name in [
-            "unlisted-custody-input",
-            #[cfg(unix)]
-            backslash_alias,
-        ] {
+        let check_unlisted = |unlisted_name: &str| -> Result<(), String> {
             let unlisted = extracted_root.join(unlisted_name);
             fs::write(&unlisted, b"unattributed input\n").map_err(|error| error.to_string())?;
             require_refusal(
@@ -850,7 +844,13 @@ version = '0.11.0'
             if !restored.success || restored.stdout != "fixture source A\n" {
                 return Err(format!("restored file-set execution failed: {restored:?}"));
             }
-        }
+            Ok(())
+        };
+        check_unlisted("unlisted-custody-input")?;
+        // On Unix a literal backslash is part of the file name, not a path
+        // separator. Keep the expected src file while adding this alias.
+        #[cfg(unix)]
+        check_unlisted(backslash_alias)?;
     }
     #[cfg(unix)]
     {

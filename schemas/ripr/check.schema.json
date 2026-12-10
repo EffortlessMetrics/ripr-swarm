@@ -201,6 +201,11 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "typescript_repo_scope_excluded_files": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Discovered TypeScript/JavaScript inputs refused by role during repo selection (declarations, docs-site files and tool configs). Omitted when zero or unmeasured. Excludes caps and read failures."
+    },
     "preview_languages": {
       "type": "array",
       "items": { "$ref": "#/$defs/preview_language" }
@@ -718,6 +723,7 @@
         "observed_sink": { "type": "string" },
         "oracle_alignment": { "type": "string" },
         "alignment_reason": { "type": "string" },
+        "superseded_alignment_reason": { "type": "string" },
         "base_line": {
           "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the report does not carry.",
           "type": "integer",

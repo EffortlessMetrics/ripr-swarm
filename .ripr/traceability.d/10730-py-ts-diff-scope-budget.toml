@@ -42,7 +42,7 @@ tests = [
   "crates/ripr/src/analysis/language/rust/tests.rs::each_file_is_judged_against_its_own_language_limit",
   "crates/ripr/src/analysis/language/rust/tests.rs::a_lowered_limit_only_clamps_diffs_that_contain_its_language",
   "crates/ripr/src/analysis/pipeline/tests.rs::lowered_python_limit_leaves_a_rust_only_diff_at_full_scope",
-  "crates/ripr/src/output/human.rs::tests::over_limit_stop_names_only_enabled_language_files_as_selected",
+  "crates/ripr/src/output/human/tests.rs::over_limit_stop_names_only_enabled_language_files_as_selected",
   "crates/ripr/src/analysis/language/rust/tests.rs::partial_budgets_read_only_enabled_language_limits",
   "crates/ripr/src/analysis/language/rust/tests.rs::generated_preview_files_are_never_partition_candidates",
   "crates/ripr/src/analysis/language/rust/tests.rs::javascript_only_enablement_selects_javascript_files",

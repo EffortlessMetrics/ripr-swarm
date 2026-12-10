@@ -25,7 +25,7 @@ use crate::app::repair_card_handoff::AgentCardError;
 use crate::app::task_first::CardStartHold;
 use crate::cli::CommandError;
 use crate::cli::agent::AgentCardOptions;
-use crate::cli::commands_context::{ensure_command_root, write_stdout_refusal_json};
+use crate::cli::commands_context::{ensure_command_root_noted, write_stdout_refusal_json};
 use crate::config::load_for_root;
 use crate::domain::{
     AgentCardRefusalKind, CardCurrentnessGoal, EditCageGoal, FixInstructionState,
@@ -76,7 +76,7 @@ fn agent_card_stdout_with(
     options: AgentCardOptions,
     start_summary: Option<&str>,
 ) -> Result<String, CommandError> {
-    ensure_command_root(&options.root, "agent card")?;
+    ensure_command_root_noted(&options.root, "agent card")?;
     // Any id `ripr check` or `ripr pilot` prints works here: a finding id, a
     // gap id or a `file:line` goes through the same shared resolver `ripr
     // agent repair` uses; an exact seam id passes through untouched. A refused
@@ -448,8 +448,8 @@ pub(crate) fn agent_card_prose_lines(
                 lines.push(format!("  next action: {} ({})", action.display, action.command_id));
             }
             None => lines.push(format!(
-                "  next action: none (instruction {} with repair_ready={} exposes no bounded route; inspect the detail references below)",
-                wire_name(&card.instruction.state),
+                "  next action: none (instruction: {}; repair_ready={}; no bounded route; inspect the detail references below)",
+                instruction_state_words(card.instruction.state),
                 card.readiness.repair_ready
             )),
         },
@@ -542,8 +542,10 @@ pub(crate) fn agent_card_prose_lines(
 /// must choose its wording.
 fn snapshot_currentness_words(value: RepairCardSnapshotCurrentness) -> &'static str {
     match value {
-        RepairCardSnapshotCurrentness::Current => "committed HEAD",
-        RepairCardSnapshotCurrentness::AcceptedDirtyDraft => "your uncommitted working tree",
+        RepairCardSnapshotCurrentness::Current => "this seam's files match committed HEAD",
+        RepairCardSnapshotCurrentness::AcceptedDirtyDraft => {
+            "uncommitted changes in this seam's files"
+        }
     }
 }
 

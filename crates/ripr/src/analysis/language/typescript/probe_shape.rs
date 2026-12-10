@@ -150,7 +150,10 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
 /// the historical `Predicate` / `Control` fallback but are marked
 /// non-specific so later repair guidance does not invent discriminators.
 pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeShape {
-    let trimmed = one_line_function_body(line_text).trim_start();
+    // A one-line function is read by its first statement without the
+    // function's closing brace: `return a >= 1; }` is the returned comparison
+    // `return a >= 1;`, as it would be on its own line (#17361).
+    let trimmed = one_line_function_first_statement(line_text).trim_start();
     // Strip a leading `} ` (e.g., `} else if (...)`, `} else {`) so the
     // dedicated-keyword check still fires on close-brace-continuation
     // shapes that are common in JavaScript-style if/else ladders.
@@ -235,6 +238,16 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
         let looks_like_declaration =
             lhs.starts_with("const ") || lhs.starts_with("let ") || lhs.starts_with("var ");
         if looks_like_assignment && !looks_like_declaration {
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.range = (a, b) => {` define a function; they write no
+            // field a test observes. Read the assigned function as its own
+            // declaration would be, so a changed default parameter or
+            // signature keeps the conservative fallback instead of crediting
+            // an exact-value oracle as a field write (#17743).
+            let assigned = leading[eq_idx + 3..].trim_start();
+            if assigned_function_header(assigned) {
+                return classify_probe_shape_detail(assigned);
+            }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
         }
     }
@@ -269,6 +282,26 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     // so flagging it as a generic predicate-control change avoids committing
     // to a more specific family the preview surface cannot confirm.
     TypeScriptProbeShape::ambiguous_fallback()
+}
+
+/// Whether the right side of an assignment opens a function value: a
+/// `function` expression (optionally `async`, a generator, named or not) or
+/// an arrow whose body is a block opened on this line (`(a, b = 1) => {`).
+/// An arrow with an expression body (`(xs) => xs.length`) is not matched, so
+/// its value reading is unchanged.
+fn assigned_function_header(assigned: &str) -> bool {
+    let assigned = assigned
+        .strip_prefix("async ")
+        .map_or(assigned, str::trim_start);
+    if let Some(rest) = assigned.strip_prefix("function") {
+        return rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(');
+    }
+    if !assigned.starts_with(|ch: char| ch == '(' || ch == '_' || ch == '$' || ch.is_alphabetic()) {
+        return false;
+    }
+    assigned
+        .rsplit_once("=>")
+        .is_some_and(|(_, body)| body.trim() == "{")
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative
@@ -611,7 +644,7 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
 ) -> Option<(String, bool)> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
-    let line_text = one_line_function_body(line_text);
+    let line_text = one_line_function_first_statement(line_text);
     let expression = return_predicate_condition(line_text.trim())
         .map(str::to_string)
         .unwrap_or_else(|| strip_typescript_control_prefix(line_text));
@@ -645,8 +678,8 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
-    if is_simple_typescript_discriminator_operand(&left)
-        && is_simple_typescript_discriminator_operand(&right)
+    if is_simple_typescript_discriminator_operand(unsigned_operand(&left))
+        && is_simple_typescript_discriminator_operand(unsigned_operand(&right))
     {
         return Some((format!("{left} == {right}"), nullish));
     }
@@ -1080,10 +1113,9 @@ fn typescript_error_value(prefix: &str, expression: &str) -> Option<String> {
             return None;
         }
         callee
-    } else if let Some(message) = first_typescript_string_literal(expression) {
-        return Some(format!("{prefix} error matching {message}"));
     } else {
-        return None;
+        let message = first_typescript_string_literal(expression)?;
+        return Some(format!("{prefix} error matching {message}"));
     };
     if error_type.is_empty() {
         return None;
@@ -1448,6 +1480,57 @@ fn trailing_string_literal(text: &str) -> Option<&str> {
     text.get(open?..)
 }
 
+fn is_comparison_operand_delimiter(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '(' | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ':'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '&'
+                | '|'
+                | '^'
+                | '<'
+                | '>'
+        )
+}
+
+/// Whether `rest`, the text right after an operand, continues that operand
+/// into arithmetic, a bitwise operation, a call or an index. A logical
+/// `&&`/`||` or a closing bracket ends the operand.
+fn continues_computed_operand(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.starts_with(['+', '-', '*', '/', '%', '^', '~', '(', '['])
+        || rest.starts_with("<<")
+        || rest.starts_with(">>")
+        || (rest.starts_with('&') && !rest.starts_with("&&"))
+        || (rest.starts_with('|') && !rest.starts_with("||"))
+}
+
+/// Whether `prefix`, the text right before an operand, makes that operand
+/// the right side of arithmetic or a bitwise operation.
+fn ends_computed_operand(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    prefix.ends_with(['+', '-', '*', '/', '%', '^', '~'])
+        || prefix.ends_with("<<")
+        || prefix.ends_with(">>")
+        || (prefix.ends_with('&') && !prefix.ends_with("&&"))
+        || (prefix.ends_with('|') && !prefix.ends_with("||"))
+}
+
+/// The operand directly left of a comparison operator, keeping a unary minus
+/// (`-1 < n` reads `-1`, #17329). `None` when the operand is part of a larger
+/// expression (`b - 1 < n`, `2 * n < 10`, `f(x) < n`): naming only its last
+/// token would name an input the guard never compares.
 fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
@@ -1455,33 +1538,86 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
     if let Some(literal) = trailing_string_literal(left) {
         return Some(literal.to_string());
     }
-    let operand = left
-        .rsplit(|ch: char| {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | '+' | '-' | '*' | '/' | '%'
-                )
-        })
-        .find(|part| !part.is_empty())?;
-    Some(operand.trim().to_string())
+    let start = left
+        .rfind(is_comparison_operand_delimiter)
+        .map_or(0, |idx| idx + 1);
+    let operand = left.get(start..)?.trim();
+    if operand.is_empty() {
+        return None;
+    }
+    let prefix = left.get(..start)?.trim_end();
+    let (sign, prefix) = match prefix.strip_suffix('-') {
+        Some(rest) if typescript_minus_is_unary(rest) => ("-", rest.trim_end()),
+        Some(_) => return None,
+        None => ("", prefix),
+    };
+    if ends_computed_operand(prefix) {
+        return None;
+    }
+    Some(format!("{sign}{operand}"))
 }
 
+/// The operand directly right of a comparison operator, keeping a unary
+/// minus (`n < -1` reads `-1`, not `1`, #17329). `None` when the operand
+/// continues into arithmetic, a call or an index (`n < b - 1`, `n < f(x)`).
 fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<String> {
     let right = expression.get(operator_end..)?.trim_start();
     if right.starts_with(['"', '\'']) {
         return leading_string_literal(right).map(str::to_string);
     }
-    let operand = right
-        .split(|ch: char| {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | '+' | '-' | '*' | '/' | '%'
-                )
-        })
-        .find(|part| !part.is_empty())?;
-    Some(operand.trim().to_string())
+    let (sign, unsigned) = match right.strip_prefix('-') {
+        Some(rest) => ("-", rest.trim_start()),
+        None => ("", right),
+    };
+    let end = unsigned
+        .find(is_comparison_operand_delimiter)
+        .unwrap_or(unsigned.len());
+    let operand = unsigned.get(..end)?.trim();
+    if operand.is_empty() {
+        return None;
+    }
+    if continues_computed_operand(unsigned.get(end..)?) {
+        return None;
+    }
+    Some(format!("{sign}{operand}"))
+}
+
+/// Whether a `-` that follows `before` is a sign rather than subtraction.
+fn typescript_minus_is_unary(before: &str) -> bool {
+    let before = before.trim_end();
+    match before.chars().next_back() {
+        None => true,
+        Some(ch)
+            if ch.is_alphanumeric()
+                || matches!(ch, '_' | '$' | ')' | ']' | '}' | '.' | '"' | '\'' | '`') =>
+        {
+            let word = before
+                .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                .next()
+                .unwrap_or("");
+            matches!(
+                word,
+                "return"
+                    | "typeof"
+                    | "case"
+                    | "in"
+                    | "of"
+                    | "void"
+                    | "yield"
+                    | "await"
+                    | "else"
+                    | "delete"
+                    | "instanceof"
+                    | "throw"
+            )
+        }
+        Some(_) => true,
+    }
+}
+
+/// An operand without its unary minus, for the simple-operand check.
+fn unsigned_operand(value: &str) -> &str {
+    value.strip_prefix('-').unwrap_or(value)
 }
 
 fn is_simple_typescript_discriminator_operand(value: &str) -> bool {

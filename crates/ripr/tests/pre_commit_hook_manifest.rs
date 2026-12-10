@@ -25,6 +25,8 @@ struct Hook {
     entry: String,
     stages: String,
     pass_filenames: String,
+    types_or: String,
+    types: bool,
 }
 
 fn manifest() -> Result<String, String> {
@@ -37,9 +39,9 @@ fn manifest() -> Result<String, String> {
 /// and keeps the test free of a YAML dependency; an item missing either
 /// `id` or `entry` is an error rather than a silent skip.
 fn hooks(text: &str) -> Result<Vec<Hook>, String> {
-    type Item = (Option<String>, Option<String>, String, String);
+    type Item = (Option<String>, Option<String>, String, String, String, bool);
     fn finish(item: Option<Item>, hooks: &mut Vec<Hook>) -> Result<(), String> {
-        if let Some((id, entry, stages, pass_filenames)) = item {
+        if let Some((id, entry, stages, pass_filenames, types_or, types)) = item {
             let id = id.ok_or("hook without id")?;
             let entry = entry.ok_or_else(|| format!("hook {id} without entry"))?;
             hooks.push(Hook {
@@ -47,6 +49,8 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
                 entry,
                 stages,
                 pass_filenames,
+                types_or,
+                types,
             });
         }
         Ok(())
@@ -63,7 +67,14 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
         };
         if starts_item {
             finish(current.take(), &mut hooks)?;
-            current = Some((None, None, String::new(), String::new()));
+            current = Some((
+                None,
+                None,
+                String::new(),
+                String::new(),
+                String::new(),
+                false,
+            ));
         }
         let item = current
             .as_mut()
@@ -76,6 +87,10 @@ fn hooks(text: &str) -> Result<Vec<Hook>, String> {
             item.2 = value.trim().to_string();
         } else if let Some(value) = body.strip_prefix("pass_filenames: ") {
             item.3 = value.trim().to_string();
+        } else if let Some(value) = body.strip_prefix("types_or: ") {
+            item.4 = value.trim().to_string();
+        } else if body.starts_with("types:") {
+            item.5 = true;
         }
     }
     finish(current.take(), &mut hooks)?;
@@ -227,6 +242,23 @@ fn manifest_lists_the_commit_and_push_hooks_on_separate_stages_without_filenames
     Ok(())
 }
 
+/// #16961: pre-commit ORs `types_or` tags, so a Python or TypeScript repo
+/// that copies `- id: ripr` must be selected, and a stray AND-ed `types:` line
+/// would silently exclude every other language again. The tags only decide
+/// when the hook runs; ripr itself decides what it analyzes.
+#[test]
+fn both_hooks_select_every_analyzable_language_through_one_or_list() -> Result<(), String> {
+    let hooks = hooks(&manifest()?)?;
+    for hook in &hooks {
+        assert_eq!(
+            hook.types_or, "[rust, python, javascript, jsx, ts, tsx]",
+            "{hook:?}"
+        );
+        assert!(!hook.types, "`types` would AND with `types_or`: {hook:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn commit_hook_entry_runs_quietly_and_sees_the_staged_change() -> Result<(), String> {
     let hooks = hooks(&manifest()?)?;
@@ -256,6 +288,35 @@ fn push_hook_entry_runs_quietly_and_sees_the_committed_change() -> Result<(), St
         "staged edit is not pushed: {stdout}"
     );
     assert!(!stderr.contains("ripr progress"), "{stderr}");
+    Ok(())
+}
+
+/// #17359: committing only a `chmod +x` on a Rust file changes no byte, so
+/// the commit hook must not refuse the commit with exit 2 ("analysis could
+/// not complete"). It reports an empty scope, says nothing was analyzed, and
+/// exits 0.
+#[cfg(unix)]
+#[test]
+fn commit_hook_entry_does_not_refuse_a_mode_only_commit() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = hooks(&manifest()?)?;
+    let scratch = project()?;
+    // Drop the staged text edit so the staged change is the mode flip alone.
+    git(&scratch.0, &["checkout", "-q", "HEAD", "--", "src/lib.rs"])?;
+    let lib = scratch.0.join("src/lib.rs");
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
+        .map_err(|error| error.to_string())?;
+    git(&scratch.0, &["add", "src/lib.rs"])?;
+    let out = run_entry(&scratch.0, &hook(&hooks, "ripr")?.entry)?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("only binary files or file modes"),
+        "the staged mode flip must reach the analysis: {stdout}\n{stderr}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("not supported"), "{stdout}");
+    assert!(!stderr.contains("could not complete"), "{stderr}");
     Ok(())
 }
 

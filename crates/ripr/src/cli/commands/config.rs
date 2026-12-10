@@ -72,13 +72,17 @@ fn validate_config(root: &Path) -> Result<String, String> {
     // so the success line names the file that actually governed (#9604).
     match load_for_root(root) {
         Ok(config) => {
-            let config_line = match &config.source_path {
+            let mut config_line = match &config.source_path {
                 // `human_path` is the lossless renderer: the escaping display
                 // renderer would rewrite a real `%` or `\` in the filename and
                 // name a file that does not exist (#9604 review).
                 Some(path) => format!("✓ ripr.toml valid ({})", human_path(path)),
                 None => "✓ no ripr.toml found; built-in defaults apply".to_string(),
             };
+            for warning in &config.deprecation_warnings {
+                config_line.push_str("\nwarning: ");
+                config_line.push_str(warning);
+            }
             validate_declared_paths(root, &config)?;
             Ok(match validate_suppressions_manifest(root, &config)? {
                 Some(manifest_line) => format!("{config_line}\n{manifest_line}"),

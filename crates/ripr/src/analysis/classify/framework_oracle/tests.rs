@@ -78,7 +78,7 @@ fn redaction_selectors_handle_unicode_whitespace_and_expression_values() {
 #[test]
 fn insta_withholds_when_operand_contains_match_but_no_redaction_map() -> Result<(), String> {
     let owner = "make_record";
-    let items_change = "        items: items.len(),";
+    let items_change = "items";
     let match_operand = "#[cfg(test)]
 mod tests {
     #[test]
@@ -88,8 +88,14 @@ mod tests {
 }
 ";
     assert!(
-        insta_field_snapshot_limit(&test_named(match_operand, "snap")?, items_change, owner)
-            .is_some(),
+        insta_field_snapshot_limit(
+            &test_named(match_operand, "snap")?,
+            items_change,
+            owner,
+            BindingReach::OwnerCallInInitializer,
+            None
+        )
+        .is_some(),
         "match arms in the operand must not masquerade as a redaction map"
     );
     Ok(())
@@ -99,8 +105,8 @@ mod tests {
 fn insta_withholds_an_unredacted_field_and_keeps_the_gap_for_a_redacted_one() -> Result<(), String>
 {
     let owner = "make_record";
-    let id_change = "        id: next_id(),";
-    let items_change = "        items: items.len(),";
+    let id_change = "id";
+    let items_change = "items";
     let snapshot = |args: &str| {
         format!(
             "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn snap() {{\n        let record = make_record(2);\n        insta::assert_json_snapshot!({args});\n    }}\n}}\n"
@@ -112,7 +118,14 @@ fn insta_withholds_an_unredacted_field_and_keeps_the_gap_for_a_redacted_one() ->
     // The field the map names is replaced in the snapshot: the gap stays.
     for source in [&ordinary, &raw_key] {
         assert!(
-            insta_field_snapshot_limit(&test_named(source, "snap")?, id_change, owner).is_none(),
+            insta_field_snapshot_limit(
+                &test_named(source, "snap")?,
+                id_change,
+                owner,
+                BindingReach::OwnerCallInInitializer,
+                None
+            )
+            .is_none(),
             "a redacted field keeps its gap"
         );
     }
@@ -120,7 +133,14 @@ fn insta_withholds_an_unredacted_field_and_keeps_the_gap_for_a_redacted_one() ->
     // serialized into a committed file ripr does not read: withheld.
     for source in [&ordinary, &raw_key, &whole_object] {
         assert!(
-            insta_field_snapshot_limit(&test_named(source, "snap")?, items_change, owner).is_some(),
+            insta_field_snapshot_limit(
+                &test_named(source, "snap")?,
+                items_change,
+                owner,
+                BindingReach::OwnerCallInInitializer,
+                None
+            )
+            .is_some(),
             "an unredacted field is withheld"
         );
     }
@@ -277,7 +297,13 @@ fn literal_call_names_read_the_first_literal_of_whole_callees() {
 /// `derives_from_owner` at the end of `body`, as masked code.
 fn derives(body: &str, operand: &str) -> bool {
     let code = masked(body);
-    derives_from_owner(&code, code.len(), operand, "row")
+    derives_from_owner(
+        &code,
+        code.len(),
+        operand,
+        "row",
+        BindingReach::OwnerCallInInitializer,
+    )
 }
 
 #[test]
@@ -445,8 +471,20 @@ fn a_binding_must_reach_the_assertion_to_derive_from_the_owner() {
     let code = masked(body);
     let at = code.find("check").unwrap_or(0);
     assert!(at > 0);
-    assert!(!derives_from_owner(&code, at, "out", "row"));
-    assert!(derives_from_owner(&code, code.len(), "out", "row"));
+    assert!(!derives_from_owner(
+        &code,
+        at,
+        "out",
+        "row",
+        BindingReach::OwnerCallInInitializer
+    ));
+    assert!(derives_from_owner(
+        &code,
+        code.len(),
+        "out",
+        "row",
+        BindingReach::OwnerCallInInitializer
+    ));
 }
 
 #[test]

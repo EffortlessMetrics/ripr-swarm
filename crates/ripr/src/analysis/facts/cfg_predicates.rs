@@ -53,7 +53,7 @@ use CfgTestRequirement::{
     IndependentOfTest as Independent, MayIncludeTest as MayInclude, RequiresTest, Unknown,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     /// An identifier or keyword (`cfg`, `all`, `test`, `target_os`, ...).
     Word(String),
@@ -172,6 +172,11 @@ where
 /// this evaluates `test = true` and empty Boolean combinators. Feature,
 /// target and custom atoms stay unknown; no host configuration is guessed.
 pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool> {
+    attribute_build_availability(attr_text, true)
+}
+
+/// Availability with the test atom fixed and target, feature and custom atoms unknown.
+pub(crate) fn attribute_build_availability(attr_text: &str, test: bool) -> Option<bool> {
     let tokens: Vec<_> = positioned_tokens(attr_text)?
         .into_iter()
         .map(|positioned| positioned.token)
@@ -192,7 +197,7 @@ pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool>
         ] => body,
         _ => return None,
     };
-    availability_attribute(body, 0).ok().flatten()
+    availability_attribute(body, 0, test).ok().flatten()
 }
 
 /// Whether the attribute is an outer `#[cfg(<predicate>)]` that no build
@@ -227,6 +232,89 @@ pub(crate) fn attribute_disables_every_build(attr_text: &str) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// Availability of the item one attribute sits on, given the Cargo features
+/// that may be enabled in a build (#17464): `Some(true)` compiled in,
+/// `Some(false)` compiled out, `None` unestablished. A `feature = ".."` atom
+/// naming a feature outside `may_be_enabled` is false (it cannot be on, so
+/// `not(feature = "x")` is true); every other atom — a feature that may be
+/// on, `test` (on for a unit test build, off when an integration test links
+/// the library), target and custom atoms — stays unknown, so no default or
+/// host configuration is guessed. An ordinary attribute imposes no gate
+/// (`Some(true)`). A `cfg_attr` may introduce a gate and answers `None`, as
+/// does malformed input. The caller owns the `may_be_enabled` proof.
+pub(crate) fn attribute_availability_with_features_off(
+    attr_text: &str,
+    may_be_enabled: &std::collections::BTreeSet<String>,
+) -> Option<bool> {
+    let positioned = positioned_tokens(attr_text)?;
+    // A feature atom whose literal names a feature that cannot be on is
+    // rewritten to `any()`, the empty disjunction the evaluator already reads
+    // as false; every other literal stays opaque.
+    let mut tokens: Vec<Token> = Vec::with_capacity(positioned.len());
+    let mut index = 0;
+    while let Some(current) = positioned.get(index) {
+        if let (Token::Word(key), Some(equals), Some(literal)) = (
+            &current.token,
+            positioned.get(index + 1),
+            positioned.get(index + 2),
+        ) && rust_ident_name(key) == "feature"
+            && equals.token == Token::Punct('=')
+            && literal.token == Token::Literal
+        {
+            let name = preservation_string_literal(attr_text, literal.offset)
+                .and_then(preservation_string_value)?;
+            if may_be_enabled.contains(&name) {
+                tokens.extend([
+                    current.token.clone(),
+                    equals.token.clone(),
+                    literal.token.clone(),
+                ]);
+            } else {
+                tokens.extend([
+                    Token::Word("any".to_string()),
+                    Token::Punct('('),
+                    Token::Punct(')'),
+                ]);
+            }
+            index += 3;
+            continue;
+        }
+        tokens.push(current.token.clone());
+        index += 1;
+    }
+    let body = match tokens.as_slice() {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => body,
+        _ => return None,
+    };
+    match body {
+        [
+            Token::Word(cfg),
+            Token::Punct('('),
+            inner @ ..,
+            Token::Punct(')'),
+        ] if cfg == "cfg" && body_is_balanced(inner) => match availability_arguments(inner) {
+            Ok(parts) if parts.len() == 1 => availability_predicate_with(parts[0], 1, None)
+                .ok()
+                .flatten(),
+            _ => None,
+        },
+        [Token::Word(name), ..] if name == "cfg" || name == "cfg_attr" || name == "r" => None,
+        _ => Some(true),
     }
 }
 
@@ -288,6 +376,55 @@ fn true_cfg_attr_introduced_with(attr_text: &str, word: &str) -> Option<(usize, 
         _ => false,
     });
     Some((introduced.len(), has_test))
+}
+
+/// Whether `attr_text` is a `cfg_attr` that may introduce `word` in a test
+/// build: its predicate is not known false, and one of the attributes it
+/// introduces is `word`, bare or with arguments (`ignore = ".."`). Comments
+/// and string contents are not read as introductions. A `cfg_attr` ripr
+/// cannot parse, or a nested `cfg_attr` holding the word, may introduce it:
+/// callers that withhold credit on `true` fail closed (#16942).
+pub(crate) fn attribute_may_introduce(attr_text: &str, word: &str) -> bool {
+    let Some(positioned) = positioned_tokens(attr_text) else {
+        return attr_text.contains("cfg_attr") && attr_text.contains(word);
+    };
+    let tokens: Vec<_> = positioned.into_iter().map(|token| token.token).collect();
+    let [
+        Token::Punct('#'),
+        Token::Punct('['),
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+        Token::Punct(']'),
+    ] = tokens.as_slice()
+    else {
+        return false;
+    };
+    if name != "cfg_attr" {
+        return false;
+    }
+    let names_word = |part: &[Token]| {
+        part.iter()
+            .any(|token| matches!(token, Token::Word(found) if found == word))
+    };
+    if !body_is_balanced(inner) {
+        return names_word(inner);
+    }
+    let Ok(parts) = availability_arguments(inner) else {
+        return names_word(inner);
+    };
+    let Some((condition, introduced)) = parts.split_first() else {
+        return false;
+    };
+    if matches!(availability_predicate(condition, 0), Ok(Some(false))) {
+        return false;
+    }
+    introduced.iter().any(|part| match part {
+        [Token::Word(found), ..] if found == word => true,
+        [Token::Word(found), ..] if found == "cfg_attr" => names_word(part),
+        _ => false,
+    })
 }
 
 /// A flat inactive `cfg_attr` with bare prelude flags and supported lint metadata.
@@ -646,7 +783,7 @@ fn preservation_string_value(literal: &str) -> Option<String> {
     string.value().ok().map(|value| value.into_owned())
 }
 
-fn availability_attribute(tokens: &[Token], depth: usize) -> Result<Option<bool>, ()> {
+fn availability_attribute(tokens: &[Token], depth: usize, test: bool) -> Result<Option<bool>, ()> {
     if depth > MAX_PREDICATE_NESTING || !body_is_balanced(tokens) {
         return Err(());
     }
@@ -660,7 +797,7 @@ fn availability_attribute(tokens: &[Token], depth: usize) -> Result<Option<bool>
             Token::Punct('('),
             inner @ ..,
             Token::Punct(')'),
-        ] if name == "cfg" => availability_predicate(inner, depth + 1),
+        ] if name == "cfg" => availability_predicate_with(inner, depth + 1, Some(test)),
         [
             Token::Word(name),
             Token::Punct('('),
@@ -674,10 +811,10 @@ fn availability_attribute(tokens: &[Token], depth: usize) -> Result<Option<bool>
             if introduced.is_empty() {
                 return Err(());
             }
-            let condition = availability_predicate(condition, depth + 1)?;
+            let condition = availability_predicate_with(condition, depth + 1, Some(test))?;
             let introduced = introduced
                 .iter()
-                .map(|part| availability_attribute(part, depth + 1))
+                .map(|part| availability_attribute(part, depth + 1, test))
                 .collect::<Result<Vec<_>, _>>()?;
             let introduced = availability_all(&introduced);
             Ok(match condition {
@@ -697,8 +834,7 @@ fn availability_predicate(tokens: &[Token], depth: usize) -> Result<Option<bool>
     availability_predicate_with(tokens, depth, Some(true))
 }
 
-/// `availability_predicate` with the value of the `test` atom given: a test
-/// build fixes it to `Some(true)`; `None` asks about every build at once.
+/// Evaluate a cfg predicate with the chosen test flag, or across every build.
 fn availability_predicate_with(
     tokens: &[Token],
     depth: usize,

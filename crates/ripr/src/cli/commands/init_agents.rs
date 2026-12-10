@@ -24,45 +24,45 @@ const END_LINE: &str = "<!-- ripr:agents:end -->";
 /// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
 /// text; a unit test keeps the two equal.
 pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
-Before you start: commit the source change; `/target/` must be in .gitignore.
-Only edit tests. Never change production code to make a gap go away.
-Keep the same --base and source options for every check below.
+Before you start: save the source change in the worktree; do not commit it just for this loop.
+Only edit tests; never change production code to make a gap go away. Resolve the intended base
+to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
-           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
+1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
+           `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it.
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
            If it prints `next=ripr context ...`, follow that as-is (JSON). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
-3. WRITE   One focused test next to the related test. Pin what the changed code does now:
-           assert_eq! on exact values for every changed field, branch and boundary (below,
-           equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
-4. VERIFY  `cargo test <your_test_name>` must pass. Then run `ripr check --quiet --format agent`
-           once more on the same root, base and saved source (new files need `git add -N PATH`).
-           Check its exit status before reading it; do not change inputs before DONE.
+3. WRITE   One focused test next to the related test, pinning what the changed code does now: assert_eq! on exact
+           values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
+4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too: another test failing
+           means STOP (the change may be unintended; do not pin it). Then run `ripr check --quiet --format agent`
+           once more with the same root, `--base` and `--worktree` on the saved source (new files
+           need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
-- the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
-  `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
+- verify is refused with no gap row: only `limits=` remain (analyzer limits); report them and any `stop=` advice as unproven;
+- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
-Optional guided repair (Rust seams ripr can bind to one test file):
+Optional guided repair (Rust seams ripr can bind to one test file; it needs committed production code, so commit that change first — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
 Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#;
 
 /// Languages the written instructions cover. A Rust-only (or undetected) root
@@ -187,48 +187,51 @@ impl AgentLanguages {
         }
         format!(
             r#"## ripr: static test-gap finder ({label}, preview). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests; "exposed" is static evidence only. It does not edit files. {label} support is a
 preview, so results are advisory.
 
-Before you start: commit the source change (new files need `git add -N PATH`).
+Before you start: save the source change in the worktree; do not commit it just for this loop.
 Only edit tests. Never change production code to make a gap go away.
-Keep the same --base and source options for every check below.
+Keep the same --base and source options for every check below: resolve the intended base to a
+commit once (`git rev-parse <branch>`), then pass `--worktree` with that fixed `--base <sha>` to
+every check, so each run reads the same saved source against the same base. Untracked files are
+invisible to the analysis until `git add -N PATH` records intent-to-add for them.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
-           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
+1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
            An `open=`, `stop=` or `done=` line saying preview evidence is advisory is expected.
+           `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it.
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` command as printed, then the
            `ripr context ...` it names, if any (JSON).
 3. WRITE   One focused test next to the related test. Pin what the changed code does now
            (an input whose behavior did not change keeps its value). Assert exact values: every
            changed field, branch and boundary (below, equal, above). {advice}
-4. VERIFY  Run {verify}; it must pass.
-           Then run `ripr check --quiet --format agent` once on the same root, base and
-           saved source (new files need `git add -N PATH`). The new test must be in the
-           analyzed source: commit it, or pass `--worktree` to both FIND and VERIFY. Check that
+4. VERIFY  Run {verify}; it must pass. Run the whole suite once too: if
+           another test now fails, the change may be unintended: STOP, do not pin it.
+           Then run `ripr check --quiet --format agent` once with the same root, `--base` and `--worktree` on the saved source (new files need `git add -N PATH`). The new test must
+           be in the analyzed source, which the saved `--worktree` source is. Check that
            run's exit status before reading it; do not change inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP.
            `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
-- the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
-  `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
+- verify is refused with no gap row: only `limits=` remain (analyzer limits); report them and any `stop=` advice as unproven;
+- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
 `ripr repair` and `--seam-id` are Rust only. If `ripr check` prints a
-`ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop.
+`ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop
+(advice that a repair can start once the change is committed does not change this).
 
 Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#,
             label = self.preview_label(),
             advice = self.assertion_advice(),
@@ -297,6 +300,10 @@ pub(super) fn instruction_file(agent: InitAgent) -> &'static str {
 
 pub(super) fn wants_cursor(agents: &[InitAgent]) -> bool {
     agents.contains(&InitAgent::Cursor)
+}
+
+pub(super) fn wants_codex(agents: &[InitAgent]) -> bool {
+    agents.contains(&InitAgent::Codex)
 }
 
 /// True for a path `--agents` may have written, used for the follow-up note.

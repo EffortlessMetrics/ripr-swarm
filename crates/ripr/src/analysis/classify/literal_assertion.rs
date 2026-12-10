@@ -17,6 +17,9 @@
 //! `assert!(g(2).is_err())` or `g(2).unwrap_err()`, or reads a binding bound
 //! from an owner call) gets the count the test has without the literal.
 
+mod field_projection;
+pub(in crate::analysis) use field_projection::compares_fresh_field_projection;
+
 use crate::analysis::classifier::oracle_binds_sink_identity;
 use crate::analysis::extract::{
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
@@ -57,6 +60,14 @@ pub(super) fn is_unconditional_closed_call_assertion(
     assertion: &OracleFact,
     closed_callee: &dyn Fn(&str) -> bool,
 ) -> bool {
+    has_only_closed_call_operands(assertion, closed_callee)
+        && is_unconditional_statement(test, assertion)
+}
+
+pub(super) fn has_only_closed_call_operands(
+    assertion: &OracleFact,
+    closed_callee: &dyn Fn(&str) -> bool,
+) -> bool {
     let Some(operands) = assertion_compared_operands(&assertion.text) else {
         return false;
     };
@@ -67,7 +78,6 @@ pub(super) fn is_unconditional_closed_call_assertion(
                 .is_some_and(|expr| closed_operand(&expr, closed_callee, &mut calls, 0))
         })
         && calls > 0
-        && is_unconditional_statement(test, assertion)
 }
 
 /// Nesting deeper than this is not read.
@@ -169,7 +179,7 @@ fn parse_operand(operand: &str) -> Option<ast::Expr> {
 
 /// Whether `assertion` is itself a top-level statement (or the tail
 /// expression) of `test`'s body, located at the assertion's own line.
-fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> bool {
+pub(super) fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> bool {
     let body = test.body.as_str();
     let Some(parse) = parse_clean_source_file(body) else {
         return false;

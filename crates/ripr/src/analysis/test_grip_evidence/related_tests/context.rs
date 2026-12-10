@@ -7,6 +7,8 @@ use crate::domain::StaticLimitKind;
 use rayon::prelude::*;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+type OtherFunctionPinKey = (usize, usize, usize, Option<SeamKind>);
+
 /// Precomputed per-test facts for repo seam evidence consumers. This
 /// avoids repeatedly tokenizing the same test assertions and import
 /// lines while classifying every seam in a workspace.
@@ -55,14 +57,11 @@ pub(crate) struct CompactGripContext<'a> {
     /// parse, its line index, and its test-function lookup, built once per
     /// file instead of once per seam and related test.
     parsed_sources: Mutex<BTreeMap<&'a Path, Option<Arc<ParsedTestFile>>>>,
-    /// The "this assertion pins another function" decision per (owner, test,
-    /// oracle), keyed by the addresses of those index-resident records. The
-    /// decision reads only the index and the owner's reach, both fixed for
-    /// the context's life, so it never needs recomputing; every seam that
-    /// shares a related test and owner used to rebuild the assertion text.
-    /// Not window-cleared: nothing in here derives from bytes a window can
-    /// change. Three words per entry, so it stays small.
-    other_function_pin_decisions: Mutex<std::collections::HashMap<(usize, usize, usize), bool>>,
+    /// Cache an oracle refusal per index-resident owner, test and assertion.
+    /// A direct call requires the stronger closed-constant proof. Other
+    /// relations can refuse an assertion with the ordinary other-function test.
+    /// Both decisions depend only on the index and survive window boundaries.
+    other_function_pin_decisions: Mutex<std::collections::HashMap<OtherFunctionPinKey, bool>>,
     /// Manifest-backed default target identity, once per observer file.
     /// Small, immutable-index answers survive evidence window boundaries.
     default_unit_test_files: Mutex<BTreeMap<&'a Path, bool>>,
@@ -112,6 +111,10 @@ pub(crate) struct CompactGripContext<'a> {
     /// ran in line while holding it). Not window-cleared: nothing in
     /// here derives from bytes a window can change, only from the index.
     pin_syntax: crate::analysis::classify::OwnerPinSyntax,
+    /// When set, test-target authority reuses one filesystem capture per pass
+    /// (#4292).
+    pass_filesystem_currentness:
+        Option<Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>>,
 }
 
 /// Tests whose per-test facts one context-build step computes before it
@@ -365,18 +368,48 @@ impl<'a> CompactGripContext<'a> {
     }
 
     pub(crate) fn new(index: &'a RustIndex) -> Self {
-        match Self::build(index, || Ok::<(), std::convert::Infallible>(())) {
+        match Self::build(index, None, || Ok::<(), std::convert::Infallible>(())) {
             Ok(context) => context,
             Err(never) => match never {},
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_new(index: &'a RustIndex) -> Result<Self, String> {
-        Self::build(index, crate::analysis::cancellation::checkpoint)
+        Self::build(index, None, crate::analysis::cancellation::checkpoint)
+    }
+
+    pub(crate) fn try_new_with_pass_filesystem(
+        index: &'a RustIndex,
+        pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+    ) -> Result<Self, String> {
+        Self::build(
+            index,
+            Some(pass_filesystem),
+            crate::analysis::cancellation::checkpoint,
+        )
+    }
+
+    /// Joins a context built before the pass (seam inventory's shared field
+    /// context) to the pass's filesystem capture (#4292).
+    pub(in crate::analysis::test_grip_evidence) fn attach_pass_filesystem(
+        &mut self,
+        pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+    ) {
+        self.pass_filesystem_currentness = Some(pass_filesystem);
+    }
+
+    pub(in crate::analysis::test_grip_evidence) fn pass_filesystem_currentness(
+        &self,
+    ) -> Option<&crate::analysis::facts::EvidencePassFilesystemCurrentness> {
+        self.pass_filesystem_currentness.as_deref()
     }
 
     fn build<E>(
         index: &'a RustIndex,
+        pass_filesystem_currentness: Option<
+            Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+        >,
         mut checkpoint: impl FnMut() -> Result<(), E>,
     ) -> Result<Self, E> {
         checkpoint()?;
@@ -774,6 +807,7 @@ impl<'a> CompactGripContext<'a> {
             unseen_reach_names: OnceLock::new(),
             shared_grips: Mutex::new(SharedGrips::default()),
             pin_syntax: crate::analysis::classify::OwnerPinSyntax::default(),
+            pass_filesystem_currentness,
         })
     }
 
@@ -909,7 +943,7 @@ impl<'a> CompactGripContext<'a> {
         Some(digest)
     }
 
-    /// `decide` run once per (owner, test, oracle) identity. The three
+    /// `decide` run once per (owner, test, oracle, direct-call mode) identity. The three
     /// references must be the index's own records, so their addresses name
     /// them for the life of this context; `decide` runs outside the lock.
     pub(in crate::analysis::test_grip_evidence) fn other_function_pin_decision(
@@ -917,12 +951,14 @@ impl<'a> CompactGripContext<'a> {
         owner: &FunctionSummary,
         test: &TestSummary,
         oracle: &OracleFact,
+        direct_kind: Option<SeamKind>,
         decide: impl FnOnce() -> bool,
     ) -> bool {
         let key = (
             std::ptr::from_ref(owner) as usize,
             std::ptr::from_ref(test) as usize,
             std::ptr::from_ref(oracle) as usize,
+            direct_kind,
         );
         if let Some(decision) = memo(&self.other_function_pin_decisions).get(&key) {
             return *decision;

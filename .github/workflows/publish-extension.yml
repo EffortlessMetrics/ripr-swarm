@@ -338,9 +338,11 @@ jobs:
     if: ${{ github.event.inputs.publish_vs_marketplace == 'true' }}
     runs-on: ubuntu-latest
     # Approval/branch gate for the job that holds VSCE_PAT. The environment must be
-    # created and protected in repository settings (required reviewers,
-    # deployment branches limited to main) by a repository admin; this file
-    # only names it (#9303).
+    # created and protected in repository settings (required reviewer, admin
+    # bypass off, deployment refs limited to the release tag pattern
+    # `v*.*.*`; a main-only policy rejects every real dispatch, which runs at
+    # the tag) by a repository admin; this file only names it (#9303,
+    # docs/REPO_SETTINGS.md#release-environments).
     environment: vs-marketplace-publish
     permissions:
       contents: read
@@ -425,9 +427,11 @@ jobs:
     if: ${{ github.event.inputs.publish_open_vsx == 'true' }}
     runs-on: ubuntu-latest
     # Approval/branch gate for the job that holds OVSX_PAT. The environment must be
-    # created and protected in repository settings (required reviewers,
-    # deployment branches limited to main) by a repository admin; this file
-    # only names it (#9303).
+    # created and protected in repository settings (required reviewer, admin
+    # bypass off, deployment refs limited to the release tag pattern
+    # `v*.*.*`; a main-only policy rejects every real dispatch, which runs at
+    # the tag) by a repository admin; this file only names it (#9303,
+    # docs/REPO_SETTINGS.md#release-environments).
     environment: open-vsx-publish
     permissions:
       contents: read
