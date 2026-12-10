@@ -9157,8 +9157,11 @@ pub fn check_b(x: i32) -> bool { x < 0 }
 
 #[test]
 fn built_in_inventory_default_is_the_product_cap_without_a_pilot_guard() {
-    // No lib test holds `PilotInventoryDefault`, so non-pilot callers keep
-    // the product default; an explicit value still wins and is configured.
+    // With no pilot guard held, non-pilot callers keep the product default;
+    // an explicit value still wins and is configured. Sibling lib tests do
+    // hold `PilotInventoryDefault` (the guard tests below), so read under the
+    // mutator lock: while it is free the cap is the restored base.
+    let _no_pilot_guard = hold_seam_limit_mutators();
     if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_none() {
         assert_eq!(
             repo_exposure_seam_limit(),
