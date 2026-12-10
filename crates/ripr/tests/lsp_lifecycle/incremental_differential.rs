@@ -192,9 +192,9 @@ fn status_text<'a>(status: &'a Value, pointer: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// Run the explicit full refresh and require the committed snapshot to be the
-/// full one it produced.
-fn full_refresh(session: &mut LspSession) -> Result<Value, String> {
+/// Await the explicit analysis on the saved workspace. The reported run can
+/// be limited when a collected Python doctest yields opaque evidence.
+fn explicit_refresh(session: &mut LspSession) -> Result<Value, String> {
     let response = session.request_with_timeout(
         "workspace/executeCommand",
         json!({"command": "ripr.refresh", "arguments": []}),
@@ -202,9 +202,17 @@ fn full_refresh(session: &mut LspSession) -> Result<Value, String> {
     )?;
     expect_result(&response, "ripr.refresh")?;
     let status = status(session)?;
-    if status_text(&status, "/run_status") != "full"
-        || status_text(&status, "/analysis_status/reason") != "explicit_refresh"
-    {
+    if status_text(&status, "/analysis_status/reason") != "explicit_refresh" {
+        return Err(format!("expected the explicit refresh to commit: {status}"));
+    }
+    Ok(status)
+}
+
+/// Require the committed snapshot to be a full one for the inventory and
+/// delivery-budget differential tests.
+fn full_refresh(session: &mut LspSession) -> Result<Value, String> {
+    let status = explicit_refresh(session)?;
+    if status_text(&status, "/run_status") != "full" {
         return Err(format!(
             "fixture: the explicit refresh must commit a full snapshot, status: {status}"
         ));
@@ -688,7 +696,7 @@ fn check_doctest_owner(
 ) -> Result<(), String> {
     let finding = doctest_owner_finding(workspace, live)?;
     let mut fresh = start_session(&workspace.root(), &workspace.fresh_cache()?)?;
-    full_refresh(&mut fresh)?;
+    explicit_refresh(&mut fresh)?;
     let oracle = doctest_owner_finding(workspace, &mut fresh)?;
     shutdown_exit_and_wait(&mut fresh)?;
     let guide_uri = workspace.uri(DOCTEST_GUIDE)?;
@@ -734,7 +742,7 @@ fn collected_python_doctest_changes_refresh_the_owner_diagnostic() -> Result<(),
     let root = workspace.root();
     let uri = workspace.uri(DOCTEST_GUIDE)?;
     let mut live = start_session(&root, &workspace.fresh_cache()?)?;
-    let mut status = full_refresh(&mut live)?;
+    let mut status = explicit_refresh(&mut live)?;
     for (event, text, file_change) in [
         ("create", Some(DOCTEST_PROMPT), Some(1)),
         ("edit", Some("Ordinary prose\n"), Some(2)),
@@ -784,7 +792,7 @@ fn python_doctest_configuration_and_conftest_changes_refresh_the_owner() -> Resu
     let config_uri = workspace.uri(CONFIG)?;
     let conftest_uri = workspace.uri(CONFTEST)?;
     let mut live = start_session(&root, &workspace.fresh_cache()?)?;
-    let baseline = full_refresh(&mut live)?;
+    let baseline = explicit_refresh(&mut live)?;
     check_doctest_owner(&mut workspace, &mut live, "initial collection", true)?;
 
     workspace.write(CONFIG, DISABLED)?;
@@ -808,7 +816,7 @@ fn python_doctest_configuration_and_conftest_changes_refresh_the_owner() -> Resu
         }})),
     )?;
     // Establish a settled snapshot before the ordinary editor change/save.
-    let before_save = full_refresh(&mut live)?;
+    let before_save = explicit_refresh(&mut live)?;
     live.notify("textDocument/didChange", Some(json!({
         "textDocument": {"uri": config_uri, "version": 2}, "contentChanges": [{"text": DOCTEST_CONFIG}]
     })))?;
