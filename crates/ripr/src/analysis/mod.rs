@@ -252,6 +252,7 @@ pub(crate) use workspace::apply_module_graph_evidence;
 pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
+pub(crate) use workspace::declared_crate_root_paths_from_manifest;
 pub(crate) use workspace::is_declared_cargo_test_surface;
 pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
