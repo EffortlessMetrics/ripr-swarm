@@ -60,10 +60,12 @@ Updated:
 ## Pending — typescript_boundary_operand_unicode_unrelated_pair (6)
 
 Reason:
-RIPR-SPEC-0027: hosted formatting-only re-bless (renderer prose drift; PR #18418 merge 634b9c34baee15240a139d092bfe5d2d0cb2cc12; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/48418678811); note: RIPR-SPEC-0122: print the selected preview verdict on the first State line
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
 
 Command:
 `cargo xtask goldens bless typescript_boundary_operand_unicode_unrelated_pair --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

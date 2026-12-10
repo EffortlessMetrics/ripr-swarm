@@ -772,10 +772,10 @@ Updated:
 ## Pending — ts_dynamic_oracle (47)
 
 Reason:
-RIPR-SPEC-0087: hosted formatting-only re-bless (renderer prose drift; PR #18418 merge 634b9c34baee15240a139d092bfe5d2d0cb2cc12; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/48418678811); note: RIPR-SPEC-0122: print the selected preview verdict on the first State line
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
 
 Command:
 `cargo xtask goldens bless ts_dynamic_oracle --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`

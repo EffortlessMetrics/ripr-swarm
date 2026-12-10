@@ -368,10 +368,11 @@ Updated:
 ## Pending — typescript_rewritten_local_whole_result (30)
 
 Reason:
-RIPR-SPEC-0250: hosted formatting-only re-bless (renderer prose drift; PR #18418 merge 634b9c34baee15240a139d092bfe5d2d0cb2cc12; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/48418678811); note: RIPR-SPEC-0122: print the selected preview verdict on the first State line
+RIPR-SPEC-0250: #17553 a toMatchObject listing the changed field on a rewritten local now names typescript_match_object_listed_field_unresolved; the packet was already withheld, only the stated reason changes
 
 Command:
 `cargo xtask goldens bless typescript_rewritten_local_whole_result --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
