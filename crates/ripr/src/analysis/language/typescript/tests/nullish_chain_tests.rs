@@ -531,6 +531,100 @@ fn omitted_option_without_a_whole_exact_oracle_stays_weak() -> Result<(), String
         SLUG_LINE,
         "expect(slugify(\"Hello World\")).toBe(\"Hello World\");",
     )?;
-    assert_ne!(dead.class, ExposureClass::Exposed);
+    assert_eq!(dead.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+// #19024 review: the owner must run the changed statement on every completed
+// call and carry its value into the result.
+#[test]
+fn omitted_option_owner_shapes_that_may_skip_the_default_stay_weak() -> Result<(), String> {
+    const HELLO: &str = "expect(slugify(\"Hello World\")).toBe(\"hello-world\");";
+    for (label, owner) in [
+        // The local is only logged.
+        (
+            "owner-logged",
+            "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  console.log(lowercase);\n  return \"hello-world\";\n}\n",
+        ),
+        // The call may not take the branch.
+        (
+            "owner-branch",
+            "export function slugify(text: string, options: Opts = {}): string {\n  if (text.length > 100) {\n  const lowercase = options.lowercase ?? true;\n  return lowercase ? \"a\" : \"b\";\n  }\n  return \"hello-world\";\n}\n",
+        ),
+        // A destructured twin supplies the read.
+        (
+            "owner-twin",
+            "export function slugify(text: string, options: Opts = {}): string {\n  const { lowercase: lc } = options;\n  const lowercase = options.lowercase ?? true;\n  return lc ? \"hello-world\" : \"b\";\n}\n",
+        ),
+        // The local is reassigned before the read.
+        (
+            "owner-reassigned",
+            "export function slugify(text: string, options: Opts = {}): string {\n  let lowercase = options.lowercase ?? true;\n  lowercase = false;\n  return lowercase ? \"a\" : \"hello-world\";\n}\n",
+        ),
+        // An inner declaration supplies the second mention.
+        (
+            "owner-shadowed",
+            "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  const f = () => {\n    const lowercase = 5;\n    return lowercase;\n  };\n  return \"hello-world\";\n}\n",
+        ),
+        // An earlier return can skip the read.
+        (
+            "owner-early-return",
+            "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  if (!text) return \"hello-world\";\n  return lowercase ? \"hello-world\" : \"b\";\n}\n",
+        ),
+        // A `var` declaration is not read.
+        (
+            "owner-var",
+            "export function slugify(text: string, options: Opts = {}): string {\n  var lowercase = options.lowercase ?? true;\n  return lowercase ? \"hello-world\" : \"b\";\n}\n",
+        ),
+    ] {
+        let line = if label == "owner-var" {
+            "  var lowercase = options.lowercase ?? true;"
+        } else if label == "owner-reassigned" {
+            "  let lowercase = options.lowercase ?? true;"
+        } else {
+            SLUG_LINE
+        };
+        let old = line.replace("?? true", "?? false");
+        let test = format!(
+            "import {{ slugify }} from \"../src/settings\";\ntest(\"slug\", () => {{\n  {HELLO}\n}});\n"
+        );
+        let finding =
+            nested_callback_tests::settings_finding_in(label, owner, (2, line), &test, &old)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+    }
+    Ok(())
+}
+
+// A computed or quoted key is not shown to omit the option.
+#[test]
+fn omitted_option_computed_or_quoted_key_stays_weak() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "key-computed",
+            "expect(slugify(\"Hello World\", { [\"lowercase\"]: false })).toBe(\"Hello World\");",
+        ),
+        (
+            "key-quoted",
+            "expect(slugify(\"Hello World\", { \"lowercase\": false })).toBe(\"Hello World\");",
+        ),
+    ] {
+        let finding = slug_finding(label, SLUG_OWNER, SLUG_LINE, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+    }
+    Ok(())
+}
+
+// The direct top-level `return options.p ?? <literal>` form closes too.
+#[test]
+fn omitted_option_direct_return_default_closes_the_finding() -> Result<(), String> {
+    let owner = "export function slugify(text: string, options: Opts = {}): string {\n  return options.lowercase ?? true;\n}\n";
+    let line = "  return options.lowercase ?? true;";
+    let finding = slug_finding(
+        "direct-return",
+        owner,
+        line,
+        "expect(slugify(\"Hello World\")).toBe(true);",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }

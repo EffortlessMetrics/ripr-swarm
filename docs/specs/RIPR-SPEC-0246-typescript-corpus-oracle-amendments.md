@@ -294,7 +294,17 @@ provably omitted (no argument at the options position, or an inline object
 literal with no such key and no spread; options passed by variable, spread or
 call do not count) and a strong exact-value assertion compares the call's whole
 result with a literal. The owner's parameter must be stable with no default
-other than `{}`, and a declared local must be read again in the owner. A
+other than `{}`. The changed statement must be a top-level statement of the
+owner body (not inside an `if`, loop, `try`, closure or nested function) and
+either the owner's first `return` or a `const NAME = ...` declaration (not
+`let` or `var`). For the `const` form, `NAME` is declared once in the owner (no
+other `const`/`let`/`var`/`function`/`class` of that name, no parameter, no
+binding or assignment pattern, no assignment or update) and is read in the
+expression of the owner's first `return`, which is itself top-level and after
+the declaration, with no `?`, `&&` or `||` before the read and no closure in
+that expression. Any `return` ahead of that one, at any depth outside a
+nested function, refuses. A shape the adapter cannot read stays
+`weakly_exposed`. A
 projection (`.length`), truthiness check, discarded result or non-literal
 expected value stays `weakly_exposed`. The old and new results are not
 evaluated, so this is static exposure evidence, not a runtime outcome.

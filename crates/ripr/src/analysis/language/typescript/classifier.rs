@@ -14134,8 +14134,9 @@ fn ts_nullish_subject_readable(
 /// object literal with no such key and no spread) whose whole result a strong
 /// exact-value assertion compares with a literal. Fail-closed: an explicit
 /// option, options passed as a variable, a spread, a projection or truthiness
-/// check of the result, a discarded result, and a declared local that the
-/// owner never reads refuse. Static evidence only: the old and new results are
+/// check of the result, a discarded result, and an owner whose changed
+/// statement is not a top-level `return`/`const` that reaches the first
+/// top-level `return` (`omitted_default_flow`) refuse. Static evidence only: the old and new results are
 /// not evaluated, so the literal is a presence pin, not an evaluated one.
 fn ts_omitted_default_witness(
     change: &NullishChainChange,
@@ -14147,20 +14148,15 @@ fn ts_omitted_default_witness(
 ) -> Option<String> {
     let (prop, default) = change.changed_default()?;
     let (index, empty_object_default) = ts_nullish_subject_readable(change, owner)?;
-    // A declared local must feed something: `const x = o.p ?? 1;` with no
-    // later read of `x` changes nothing the result shows.
-    let head = line_text.trim();
-    if !head.starts_with("return")
-        && let Some(name) = head
-            .strip_prefix("const ")
-            .or_else(|| head.strip_prefix("let "))
-            .and_then(|rest| rest.split_once('='))
-            .map(|(name, _)| name.trim())
-    {
-        let body = masked_owner_body(owner.source_text.as_deref()?)?;
-        if identifier_offsets(&body, name).len() < 2 {
-            return None;
-        }
+    // Owner side: the changed statement runs on every completed call and its
+    // value reaches the returned result (top-level `return` or `const` read in
+    // the first top-level `return`; see `omitted_default_flow`).
+    if !super::omitted_default_flow::default_reaches_result(
+        owner.source_text.as_deref()?,
+        line_text,
+        &owner.params,
+    ) {
+        return None;
     }
     for candidate in candidates
         .iter()
@@ -14207,7 +14203,7 @@ fn ts_omitted_default_witness(
                 continue;
             }
             return Some(format!(
-                "The related test `{}` ({}:{}) calls `{}` without `{prop}` and asserts the whole result against `{}`, so the changed `{default}` default applies there and is pinned by an exact value.",
+                "The related test `{}` ({}:{}) calls `{}` without `{prop}` and compares the whole result with `{}`, so the changed `{default}` default applies there and an exact assertion observes the result (old and new results are not evaluated).",
                 candidate.test.name,
                 candidate.test.file.display(),
                 assertion.line,

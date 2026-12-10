@@ -164,6 +164,7 @@ mod nested_owner_call;
 mod new_declaration_tests;
 mod nullish_chain_guard;
 mod object_rows;
+mod omitted_default_flow;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
