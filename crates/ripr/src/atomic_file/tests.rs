@@ -929,3 +929,17 @@ fn a_failed_temp_write_on_a_full_disk_names_the_next_step() {
     );
     assert!(!message.contains("then rerun"), "{message}");
 }
+
+#[test]
+fn a_held_file_refusal_keeps_only_the_holder_hint() {
+    let held = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "Access is denied. (os error 5); {}",
+            super::replace_retry::HOLDER_HINT
+        ),
+    );
+    assert_eq!(super::write_destination_next_step(&held), None);
+    let plain = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    assert!(super::write_destination_next_step(&plain).is_some());
+}

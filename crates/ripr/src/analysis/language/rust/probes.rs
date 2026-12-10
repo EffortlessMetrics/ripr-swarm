@@ -439,8 +439,10 @@ pub(super) fn attach_changed_binding_return_evidence(
     if matches!(
         finding.class,
         ExposureClass::Exposed | ExposureClass::WeaklyExposed
-    ) && flow.kind == ReturnFlowKind::Whole
-    {
+    ) && matches!(
+        flow.kind,
+        ReturnFlowKind::Whole | ReturnFlowKind::TupleElement
+    ) {
         return;
     }
     finding.evidence.push(
