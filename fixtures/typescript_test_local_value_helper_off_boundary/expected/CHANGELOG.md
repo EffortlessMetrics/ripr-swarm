@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_test_local_value_helper_off_boundary (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_test_local_value_helper_off_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

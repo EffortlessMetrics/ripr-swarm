@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_local_receiver_expected_instance_exposed (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless python_local_receiver_expected_instance_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

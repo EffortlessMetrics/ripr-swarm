@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_test_local_value_helper/input --diff <cwd>/fixtures/typescript_test_local_value_helper/diff.patch --mode fast probe:src_text.ts:typescript_preview:19c5a70a
   ripr context --root <cwd>/fixtures/typescript_test_local_value_helper/input --diff <cwd>/fixtures/typescript_test_local_value_helper/diff.patch --mode fast --at probe:src_text.ts:typescript_preview:19c5a70a
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

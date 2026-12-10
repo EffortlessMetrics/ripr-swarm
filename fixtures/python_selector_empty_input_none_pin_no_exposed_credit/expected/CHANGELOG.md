@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_selector_empty_input_none_pin_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless python_selector_empty_input_none_pin_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

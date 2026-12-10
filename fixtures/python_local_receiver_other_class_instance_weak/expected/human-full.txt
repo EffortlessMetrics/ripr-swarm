@@ -60,4 +60,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast probe:src_ver.py:python_preview:29cea518
   ripr context --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast --at probe:src_ver.py:python_preview:29cea518
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
