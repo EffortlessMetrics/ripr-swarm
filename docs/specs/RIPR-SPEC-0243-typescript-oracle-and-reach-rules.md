@@ -839,8 +839,10 @@ strong:
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
 
 Any of these payloads credits only when the call it observes is a call of
-the owner: when the observed expression calls one or more functions and none
-of them by a name the related test calls the owner by, while the test calls
+the owner: when the observed expression calls one or more functions and
+never names the owner by a name the related test calls it by (as a callee,
+or as a value such as `parse.bind(..)`, `xs.map(parse)` or
+`apply(parse, x)`), while the test calls
 the owner elsewhere, the relation came from another assertion and the
 payload pins that other function's error, so it reads `broad_error` / weak.
 A getter, setter or constructor owner and an observed expression with no
