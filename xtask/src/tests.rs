@@ -57431,6 +57431,18 @@ fn gh_pr_status_distinct_check_names_and_undated_runs_are_not_collapsed() -> Res
         {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
     ]))?;
     assert_eq!(undated, "inspect failure");
+    // The same name in another workflow is another check.
+    let (workflows, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"test","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(workflows, "inspect failure");
+    // An exact tie cannot say which run is current, so the failure stays.
+    let (tie, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"}
+    ]))?;
+    assert_eq!(tie, "inspect failure");
     Ok(())
 }
 

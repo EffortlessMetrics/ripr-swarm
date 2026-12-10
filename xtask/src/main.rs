@@ -4792,10 +4792,11 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
 ///
 /// Entries are keyed by kind (`CheckRun` or `StatusContext`), workflow name
 /// and name/context. Within a key the run with the newest `startedAt` wins,
-/// ties broken by the newest `completedAt`. Conservative rule for missing
-/// data: an entry without a usable `startedAt` is never collapsed, so it
-/// neither supersedes a dated run nor is hidden by one; it stays visible and
-/// can still read as failed, pending or unknown. Input order is preserved.
+/// ties broken by the newest `completedAt`; entries that tie exactly all stay.
+/// Conservative rule for missing data: an entry without a usable `startedAt`
+/// is never collapsed, so it neither supersedes a dated run nor is hidden by
+/// one; it stays visible and can still read as failed, pending or unknown.
+/// Input order is preserved.
 fn resolve_current_pr_checks(rollup: &[Value]) -> Vec<PrTriageCheck> {
     fn stamp<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         value
@@ -4824,27 +4825,24 @@ fn resolve_current_pr_checks(rollup: &[Value]) -> Vec<PrTriageCheck> {
             stamp(value, "completedAt").unwrap_or_default().to_string(),
         )
     };
-    let mut newest: std::collections::BTreeMap<(bool, String, String), usize> =
+    let mut newest: std::collections::BTreeMap<(bool, String, String), (String, String)> =
         std::collections::BTreeMap::new();
-    for (index, value) in rollup.iter().enumerate() {
+    for value in rollup {
         let Some(key) = key_of(value) else { continue };
-        match newest.get(&key) {
-            // Strictly newer wins; an exact tie keeps the later entry, which
-            // is the order `gh` lists a re-run in.
-            Some(&held) if rank(&rollup[held]) > rank(value) => {}
-            _ => {
-                newest.insert(key, index);
-            }
+        let candidate = rank(value);
+        if newest.get(&key).is_none_or(|held| candidate > *held) {
+            newest.insert(key, candidate);
         }
     }
+    // Every entry that ties the newest rank stays: an exact tie cannot tell
+    // which run is current, so neither may hide the other's failure.
     rollup
         .iter()
-        .enumerate()
-        .filter(|(index, value)| match key_of(value) {
-            Some(key) => newest.get(&key) == Some(index),
+        .filter(|value| match key_of(value) {
+            Some(key) => newest.get(&key) == Some(&rank(value)),
             None => true,
         })
-        .map(|(_, value)| parse_pr_triage_check(value))
+        .map(parse_pr_triage_check)
         .collect()
 }
 
