@@ -202,9 +202,11 @@ pub(super) fn inventory(repo: &Path, sha: &str) -> Result<BTreeMap<String, Famil
                     .get("id")
                     .and_then(toml::Value::as_str)
                     .ok_or_else(|| format!("{object}: missing {kind} ID"))?;
-                // A second behavior can keep the same spec path under another ID.
+                // A second behavior can keep the same spec path under another ID,
+                // and a shared artifact row names its spec through `path`.
                 let spec_id = row
                     .get("spec")
+                    .or_else(|| row.get("path"))
                     .and_then(toml::Value::as_str)
                     .and_then(|p| p.rsplit('/').next())
                     .and_then(|name| name.split_at_checked("RIPR-SPEC-0000".len()))

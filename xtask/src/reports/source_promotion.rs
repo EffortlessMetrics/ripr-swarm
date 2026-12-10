@@ -1535,7 +1535,13 @@ mod tests {
             fixture_git(&repo, &["commit", "--no-gpg-sign", "-m", "ruby"])?;
             let first = test_git_output(&repo, &["rev-parse", "HEAD"])?;
             write_repo_file(&repo, "unrelated.txt", "changed\n")?;
-            fixture_git(&repo, &["commit", "--no-gpg-sign", "-am", "unrelated"])?;
+            write_repo_file(
+                &repo,
+                "policy/doc-artifacts.toml",
+                "[[artifact]]\nid = \"Other\"\npath = \"docs/other.md\"\n",
+            )?;
+            fixture_git(&repo, &["add", "-A"])?;
+            fixture_git(&repo, &["commit", "--no-gpg-sign", "-m", "unrelated"])?;
             let unrelated = test_git_output(&repo, &["rev-parse", "HEAD"])?;
             write_repo_file(
                 &repo,
@@ -1547,6 +1553,24 @@ mod tests {
                 &["commit", "--no-gpg-sign", "-am", "second generation"],
             )?;
             let second = test_git_output(&repo, &["rev-parse", "HEAD"])?;
+            write_repo_file(
+                &repo,
+                &format!("docs/specs/{id}-ruby.md"),
+                "generation one\n",
+            )?;
+            write_repo_file(
+                &repo,
+                "policy/doc-artifacts.toml",
+                &format!(
+                    "[[artifact]]\nid = \"Other\"\npath = \"docs/other.md\"\n\n\
+                     [[artifact]]\nid = \"Ruby\"\npath = \"docs/specs/{id}-ruby.md\"\n"
+                ),
+            )?;
+            fixture_git(
+                &repo,
+                &["commit", "--no-gpg-sign", "-am", "shared artifact row"],
+            )?;
+            let shared = test_git_output(&repo, &["rev-parse", "HEAD"])?;
 
             let absent = planned_specs::inventory(&repo, &empty)?;
             if absent.len() != 16 || absent.values().any(|family| !family.is_empty()) {
@@ -1591,6 +1615,12 @@ mod tests {
                 )
             {
                 return Err(format!("generation change must name the spec: {changed:?}"));
+            }
+            let added = status(&shared, false)?;
+            if added != (format!("{id}: review required: artifact"), true) {
+                return Err(format!(
+                    "a shared artifact row for the spec must be named: {added:?}"
+                ));
             }
             if status(&empty, true)? != (format!("{id}: swarm only"), false) {
                 return Err("an absent public family is expected in inventory".into());
