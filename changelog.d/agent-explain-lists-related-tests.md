@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr explain --format agent` now lists up to four related tests and the values they use for an open gap with no concrete missing check, and no longer points at the `ripr context` JSON packet in that case. The `ripr init --agents` loop fetches that packet only after an `open=` line, not after `done=` or `stop=`. On the agent eval this halves what the loop reads (20,635 to 10,443 estimated tokens for the same answers) (#18836).
