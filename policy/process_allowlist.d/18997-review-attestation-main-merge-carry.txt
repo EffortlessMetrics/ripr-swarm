@@ -1,0 +1,1 @@
+tools/repo-policy/tests/review_disposition_admission/main_merge_carry.rs|Command::new|1|ci/admission|#18997: test runs the stdlib-Python review disposition verifier with an offline --commit-facts file for the main-merge carry cases.

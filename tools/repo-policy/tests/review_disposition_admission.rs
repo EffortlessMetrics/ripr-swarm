@@ -3,6 +3,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+#[path = "review_disposition_admission/main_merge_carry.rs"]
+mod main_merge_carry;
 #[path = "review_disposition_admission/queue_preflight.rs"]
 mod queue_preflight;
 
