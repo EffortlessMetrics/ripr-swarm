@@ -706,7 +706,11 @@ pub(crate) fn remove_ignored_test_paths(tree: &Path, tool: &Value) -> Result<Vec
         .unwrap_or_default();
     for entry in excluded.iter().filter_map(Value::as_str) {
         let trimmed = entry.trim_end_matches('/');
-        let Some(relative) = checkout_relative(trimmed) else {
+        // An empty entry (`--ignore=` or `--ignore=/`) would name the tree
+        // root itself.
+        let Some(relative) =
+            checkout_relative(trimmed).filter(|path| path.components().next().is_some())
+        else {
             continue;
         };
         let target = tree.join(relative);
@@ -818,7 +822,7 @@ pub(crate) fn spot_check_synthetic_repo(repo: &SyntheticRepo<'_>) -> Result<Repo
             .map_err(|err| format!("write scratch ripr.toml: {err}"))?;
     }
     // The mutation run's `--ignore=<path>` files never ran, so ripr must not
-    // read them either: a mutant that survived only because its tests were
+    // read them either: a mutant missed only because its tests were
     // left out would otherwise be compared with a verdict that counts them
     // (#18926).
     let mut tool = tool.clone();
@@ -1761,11 +1765,14 @@ mod tests {
             "tests/*_glob.py",
             "../outside.py",
             "tests/missing.py",
+            "",
+            "/",
         ]});
         let removed = remove_ignored_test_paths(&tree, &tool)?;
         assert_eq!(removed, ["tests/slow", "tests/test_release.py"]);
         assert!(!tree.join("tests/test_release.py").exists());
         assert!(!tree.join("tests/slow").exists());
+        assert!(tree.is_dir());
         assert!(tree.join("tests/test_core.py").is_file());
         assert!(tree.join("src/pkg/core.py").is_file());
         assert_eq!(
