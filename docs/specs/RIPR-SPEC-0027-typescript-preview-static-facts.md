@@ -230,11 +230,15 @@ Test discovery:
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it or writes to it. A named context is accepted
-  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  `expect` unless the body re-declares it or writes to it. A named context
+  can go unused, or it can supply one synchronous assertion of the form
+  `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
+  The direct `toEqual` and `toStrictEqual` forms also use the existing row and
+  equality readers. A skip, a reassignment, an escaped receiver or a nested
+  callback withholds the test.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
-  `.each`-style `(a, b)` parameter list, a used named context) is not
+  `.each`-style `(a, b)` parameter list, another use of a named context) is not
   indexed, and an active, non-empty, non-skipped one is disclosed as the
   `test.for registration` shape of `typescript_test_extraction_partial`
   instead of being silently lost; an empty table, a skip option and an

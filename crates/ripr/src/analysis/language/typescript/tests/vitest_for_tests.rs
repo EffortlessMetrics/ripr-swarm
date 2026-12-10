@@ -230,6 +230,44 @@ fn each_style_parameters_are_not_spread_rows() {
 }
 
 #[test]
+fn named_context_equality_reads_only_its_single_running_matcher() {
+    for matcher in ["toBe", "toEqual", "toStrictEqual"] {
+        let source = vitest_for(
+            "test",
+            "[points, tier], ctx",
+            &format!("ctx.expect(loyaltyTier(points)).{matcher}(tier);"),
+        );
+        assert_eq!(observed_and_expected(&source), boundary_rows(8));
+        assert_eq!(
+            observed_and_expected(
+                &source
+                    .replace("import { test }", "import { test as spec }")
+                    .replace("test.for(", "spec.for(")
+            ),
+            boundary_rows(8)
+        );
+    }
+    let read = "ctx.expect(loyaltyTier(points)).toBe(tier);";
+    for body in [
+        format!("ctx = fake; {read}"),
+        format!("hide(ctx); {read}"),
+        format!("ctx.skip(); {read}"),
+        format!("const later = () => {{ {read} }};"),
+        "const call = ctx.expect; call(loyaltyTier(points)).toBe(tier);".into(),
+        "ctx['expect'](loyaltyTier(points)).toBe(tier);".into(),
+        "ctx.expect(loyaltyTier(points)).resolves.toBe(tier);".into(),
+    ] {
+        let source = vitest_for("test", "[points, tier], ctx", &body);
+        assert_disclosed_not_read("named context escape or unsupported matcher", &source);
+    }
+    let source = vitest_for("test", "[points, tier], ctx", read);
+    assert_disclosed_not_read(
+        "mutated runner factory",
+        &source.replace("test.for(", "test.for = fake;\ntest.for("),
+    );
+}
+
+#[test]
 fn context_skip_withdraws_the_registration() {
     let source = vitest_for(
         "expect, test",
