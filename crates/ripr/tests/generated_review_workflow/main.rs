@@ -3570,6 +3570,34 @@ fn generated_compact_body_lifts_code_spans_of_any_fence_length() -> Result<(), B
     Ok(())
 }
 
+/// #17654: a push that only updates existing RIPR inline comments sends the
+/// PATCHes and no count-only review, even with leftover or suppressed
+/// recommendations; the summary comment carries those counts.
+#[test]
+fn generated_update_only_plan_sends_no_count_only_review() -> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-update-only-review-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root)?;
+    let plan = serde_json::json!({
+        "summary": {"safe_to_publish": true, "publishable": 1, "summary_only": 2, "suppressed": 1},
+        "operations": [{"operation": "update", "safe_to_publish": true,
+            "existing_comment_id": 9, "dedupe_key": "ripr:k",
+            "body": "### ripr gap: weak oracle\n\nRepair:\nAdd one."}]
+    });
+    let ran = run_pr_comments_requests(&root, &plan);
+    let _ = fs::remove_dir_all(&root);
+    let (requests, _) = ran?;
+    let calls: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.endpoint.as_str()))
+        .collect();
+    assert_eq!(calls, vec![("PATCH", "pulls/comments/9")], "{requests:?}");
+    Ok(())
+}
+
 /// The CI summary's PR review summary and Recommended next test blocks
 /// print commands a reader copies on
 /// another machine. When `ripr agent start` bound them to the runner's
