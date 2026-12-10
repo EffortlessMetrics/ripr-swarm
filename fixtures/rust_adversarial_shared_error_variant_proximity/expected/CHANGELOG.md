@@ -448,3 +448,29 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_adversarial_shared_error_variant_proximity (35)
+
+Reason:
+RIPR-SPEC-0443: the only deposit_cap call passes 100, so the edited Err line under amount > 50_000 never runs; the refund test never names deposit_cap (#18328)
+
+Command:
+`cargo xtask goldens bless rust_adversarial_shared_error_variant_proximity --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_adversarial_shared_error_variant_proximity (36)
+
+Reason:
+RIPR-SPEC-0443: #18328 skip-reading summaries now say every related test that can run the owner, since tests linked only by file or name are dropped
+
+Command:
+`cargo xtask goldens bless rust_adversarial_shared_error_variant_proximity --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
