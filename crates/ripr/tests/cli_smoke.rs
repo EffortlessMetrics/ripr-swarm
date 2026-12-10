@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/advisory_write_safety.rs"]
 mod advisory_write_safety;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/agent_brief_scoped_inventory.rs"]
+mod agent_brief_scoped_inventory;
+
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
 #[cfg(feature = "lang-rust")]
@@ -76,6 +79,13 @@ mod discarded_matches;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/doctest_selected_package.rs"]
 mod doctest_selected_package;
+#[cfg(any(
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-python"
+))]
+#[path = "cli_smoke/parse_work_budget.rs"]
+mod parse_work_budget;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
@@ -16968,6 +16978,128 @@ fn doctor_polyglot_git_root_with_typescript_passes_nested_cargo_toml() -> Result
 
     ignore_remove_dir_all(&workspace);
     json_result.and(human_result)
+}
+
+/// #17341: a mixed repository whose crate sits one directory down beside a
+/// cargo-fuzz harness (`core/fuzz/Cargo.toml` with its own `[workspace]`, as
+/// `cargo fuzz init` writes it) must credit the crate, not the harness, and
+/// list Rust next to the Python the shallow scan finds. The harness is judged
+/// by the source role `ripr check` gives its crate roots (`fuzz/fuzz_targets`
+/// is test-like surface), not by its name: the control is a `fuzz/` workspace
+/// whose `src/lib.rs` is production code, and it keeps the credit.
+#[test]
+fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(), String> {
+    let cases = [
+        (
+            "cargo-fuzz-harness",
+            "[package]\nname = \"core-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [package.metadata]\ncargo-fuzz = true\n\n[dependencies]\nlibfuzzer-sys = \"0.4\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[bin]]\nname = \"fuzz_target_1\"\npath = \"fuzz_targets/fuzz_target_1.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
+        (
+            "production-workspace-named-fuzz",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, nested, expected) in cases {
+        let workspace = unique_temp_workspace(&format!("doctor-mixed-fuzz-{label}"));
+        let outcome = (|| -> Result<(), String> {
+            for dir in [
+                "core/src",
+                "core/fuzz/fuzz_targets",
+                "core/fuzz/src",
+                "scripts",
+            ] {
+                std::fs::create_dir_all(workspace.join(dir))
+                    .map_err(|error| format!("create {dir}: {error}"))?;
+            }
+            let mut files = vec![
+                (
+                    "core/Cargo.toml",
+                    "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+                ),
+                ("core/src/lib.rs", "pub fn f() -> u8 { 1 }\n"),
+                ("core/fuzz/Cargo.toml", nested),
+                ("scripts/tool.py", "def f():\n    return 1\n"),
+            ];
+            if label == "cargo-fuzz-harness" {
+                files.push((
+                    "core/fuzz/fuzz_targets/fuzz_target_1.rs",
+                    "#![no_main]\nfn main() {}\n",
+                ));
+            } else {
+                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+            }
+            for (path, body) in files {
+                std::fs::write(workspace.join(path), body)
+                    .map_err(|error| format!("write {path}: {error}"))?;
+            }
+            run_git(&workspace, &["init", "-b", "main"])?;
+
+            let json = run_command_with_env(
+                env!("CARGO_BIN_EXE_ripr"),
+                &workspace,
+                &["doctor", "--json"],
+                &[],
+            )
+            .map_err(|error| format!("run doctor --json: {error}"))?;
+            let report: serde_json::Value = serde_json::from_slice(&json.stdout)
+                .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
+            let cargo_toml = report["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|check| check["name"] == "cargo_toml")
+                .cloned()
+                .ok_or_else(|| format!("missing cargo_toml: {report}"))?;
+            let evidence = cargo_toml["evidence"].as_str().unwrap_or("");
+            if cargo_toml["status"] != "pass" || !evidence.contains(expected) {
+                return Err(format!("cargo_toml must say `{expected}`: {cargo_toml}"));
+            }
+            let languages: Vec<&str> = report["detected_languages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["language"].as_str())
+                .collect();
+            if languages != ["rust", "python"] {
+                return Err(format!(
+                    "JSON must list the nested crate's rust beside python: {languages:?}"
+                ));
+            }
+
+            let human =
+                run_command_with_env(env!("CARGO_BIN_EXE_ripr"), &workspace, &["doctor"], &[])
+                    .map_err(|error| format!("run doctor: {error}"))?;
+            let stdout = String::from_utf8_lossy(&human.stdout);
+            let detected = stdout
+                .lines()
+                .find(|line| line.starts_with("- Detected languages:"))
+                .unwrap_or("");
+            if !stdout.contains(expected)
+                || !detected.starts_with("- Detected languages: rust (stable), python (preview)")
+            {
+                return Err(format!(
+                    "human doctor must say `{expected}` and list rust:\n{stdout}"
+                ));
+            }
+            Ok(())
+        })();
+        ignore_remove_dir_all(&workspace);
+        if let Err(error) = outcome {
+            failures.push(format!("{label}: {error}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 #[test]
