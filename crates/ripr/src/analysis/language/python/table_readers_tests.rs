@@ -9,7 +9,7 @@ use std::path::Path;
 type Check = Result<(), String>;
 
 const TABLE: &str = "RULES = [(\"quiz\", \"quizzes\"), (\"ox\", \"oxen\")]\n";
-const READER: &str = "\n\ndef plural(w):\n    for a, b in RULES:\n        if w == a:\n            return b\n    return w\n";
+const READER: &str = "\n\ndef plural(w):\n    for s, p in RULES :\n        if w == s :\n            return p\n    return w\n";
 const TEST: &str = "from hostile.settings import plural\n\n\ndef test_plural():\n    assert plural(\"quiz\") == \"quizzes\"\n";
 
 fn classify_table_edit(
@@ -107,8 +107,8 @@ fn a_reader_no_test_calls_keeps_the_heuristic_result() -> Check {
 #[test]
 fn a_reader_that_shadows_the_table_name_is_not_a_reader() -> Check {
     for tail in [
-        "\n\ndef plural(w, RULES=()):\n    for a, b in RULES:\n        if w == a:\n            return b\n    return w\n",
-        "\n\ndef plural(w):\n    RULES = [(\"a\", \"b\")]\n    for a, b in RULES:\n        if w == a:\n            return b\n    return w\n",
+        "\n\ndef plural(w, RULES=()):\n    for s, p in RULES :\n        if w == s :\n            return p\n    return w\n",
+        "\n\ndef plural(w):\n    RULES = [(\"a\", \"b\")]\n    for s, p in RULES :\n        if w == s :\n            return p\n    return w\n",
     ] {
         let finding = edit(tail, TEST)?;
         ensure(
