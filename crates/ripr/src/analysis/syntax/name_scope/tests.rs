@@ -462,6 +462,8 @@ mod tests {
     macro_rules! quiet { () => { fn other() {} } }
     macro_rules! local { ($name:ident) => { fn $name() { use crate::b::inner; fn nested() {} } } }
     macro_rules! matched { (fn $name:ident) => { use crate::b::lifted; } }
+    macro_rules! shaped { () => { fn a(x: impl Iterator<Item = u8>) -> [u8; 3] { use crate::b::sig; } type F = fn(); use crate::b::kept; fn b() -> impl Iterator<Item = u8> where u8: Copy { use crate::b::ret; } use crate::b::after; } }
+    shaped!();
     matched!(fn ignored);
     def!();
     quiet!();
@@ -474,13 +476,15 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 11, "probe");
+    let found = scopes(source, 13, "probe");
     let module = &found.scopes[1];
-    for name in ["render", "fast", "other", "slow", "made", "lifted"] {
+    for name in [
+        "render", "fast", "other", "slow", "made", "lifted", "kept", "after",
+    ] {
         assert!(module.macro_binds.contains(name), "{name}");
     }
     // Items inside a generated function's body stay local to that body.
-    for name in ["inner", "nested"] {
+    for name in ["inner", "nested", "sig", "ret"] {
         assert!(!module.macro_binds.contains(name), "{name}");
     }
     assert!(!module.macro_binds_any);
