@@ -3018,27 +3018,28 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
     let imports = "import pytest\n\nfrom src.shop import Config";
     let test = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n";
     let test = test_module(imports, test);
+    // Both positives must come from this credit, not from another path.
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+        assert_eq!(finding.class, ExposureClass::Exposed);
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call")
+        );
+    }
     assert_eq!(
-        classify_with_owner_source(dataclass, 10, old, &test)?,
-        ExposureClass::Exposed
-    );
-    assert_eq!(
-        classify_with_owner_source(init, 5, old, &test)?,
-        ExposureClass::Exposed
-    );
-    assert_ne!(
         classify_with_owner_source(not_dataclass, 6, old, &test)?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
-    assert_ne!(
+    assert_eq!(
         classify_with_owner_source(with_base, 5, old, &test)?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     // A class built only outside the body does not raise there.
     let outside = "def test_negative():\n    config = Config(retries=-1)\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        config.check()\n";
-    assert_ne!(
+    assert_eq!(
         classify_with_owner_source(dataclass, 10, old, &test_module(imports, outside))?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     Ok(())
 }
