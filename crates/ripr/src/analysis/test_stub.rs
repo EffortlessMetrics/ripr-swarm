@@ -1135,7 +1135,7 @@ fn stub_body(
         }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1335,7 +1335,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
-            let hint = before_predicate_change(seam, hint);
+            let hint = after_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1405,7 +1405,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
-        let hint = before_predicate_change(seam, hint);
+        let hint = after_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -2252,11 +2252,13 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
 }
 
 /// A predicate change alters which branch the written inputs reach, so the
-/// value the developer writes is the one the code returned before the change.
-/// The label says so instead of letting it read as the changed code's result.
-fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+/// label names which side to pin: what the changed code returns now, the
+/// same rule as the repair card and the `ripr init --agents` block (#17726).
+/// Either side discriminates the change at the boundary input, but only the
+/// current value passes against the working tree the loop verifies.
+fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} before the predicate change")
+        format!("{hint} after the predicate change (what the changed code returns now)")
     } else {
         hint
     }
