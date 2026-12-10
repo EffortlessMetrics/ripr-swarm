@@ -749,6 +749,19 @@ function startRepairActionDescription(command: vscode.Command): string | undefin
   }
 }
 
+/**
+ * What Start Current Repair says when it found no repair to start and opened
+ * the spot's closest related test instead (#18817).
+ */
+function relatedTestFallbackMessage(command: vscode.Command): string {
+  const first = command.arguments?.[0] as { test_name?: unknown } | undefined;
+  const testName = typeof first?.test_name === 'string' && first.test_name.trim() !== ''
+    ? first.test_name.trim()
+    : undefined;
+  return `ripr has no repair to start for this spot, so it opened the closest related test${testName ? `, ${testName}` : ''}. `
+    + 'Check whether that test runs the changed code before adding a test.';
+}
+
 export {
   actionableGapQueueSuppressedMessage,
   commandForAction,
@@ -1007,6 +1020,12 @@ export class AgentHandoffController {
       selected.command.command,
       ...(selected.command.arguments ?? [])
     );
+    if (candidates.length === 1 && selected.command.command === 'ripr.openRelatedTest') {
+      // #18817: with no repair packet here the only candidate is the related
+      // test. Opening it without a word read as a jump to an unrelated file
+      // (semver: an activation_unknown spot opened `test_wildcard`).
+      this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
+    }
   }
 
   /**

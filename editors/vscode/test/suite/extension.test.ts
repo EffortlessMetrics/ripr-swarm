@@ -1893,6 +1893,85 @@ suite('Extension Smoke', () => {
     });
   }
 
+  for (const packetOnly of [false, true]) {
+    test(`startCurrentRepair ${packetOnly ? 'adds no related-test note when it runs a repair packet' : 'says why it opened the related test when nothing can be started (#18817)'}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const relativePath = `src/start-related-only-${packetOnly ? 'packet' : 'auto'}.rs`;
+      const testPath = `tests/start-related-only-${packetOnly ? 'packet' : 'auto'}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      const testUri = workspaceFileUri(testPath);
+      const context = createControllerTestContext({ lspResult: [] });
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-related-only');
+      let provider: vscode.Disposable | undefined;
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        await writeWorkspaceFile(testPath, '#[test]\nfn test_wildcard() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'ripr cannot tell whether a test runs this with a changed value',
+          vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'ripr-seam-activation-unknown';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { seam_id: '3c35d9148e6ed04c' };
+        collection.set(uri, [diagnostic]);
+        provider = vscode.languages.registerCodeActionsProvider(
+          { language: 'rust', scheme: 'file' },
+          {
+            provideCodeActions() {
+              const open = new vscode.CodeAction('Write targeted test: open best related test', vscode.CodeActionKind.QuickFix);
+              open.command = {
+                title: 'Write targeted test: open best related test',
+                command: 'ripr.openRelatedTest',
+                arguments: [{ uri: testUri.toString(), line: 2, test_name: 'test_wildcard' }],
+              };
+              if (!packetOnly) {
+                return [open];
+              }
+              const packet = new vscode.CodeAction('Copy repair instructions for an AI agent', vscode.CodeActionKind.QuickFix);
+              packet.command = {
+                title: 'Copy repair instructions for an AI agent',
+                command: 'ripr.copyContext',
+                arguments: [{ label: 'first_repair_packet', packet: 'related-only repair packet' }],
+              };
+              return [packet];
+            },
+          }
+        );
+
+        await context.controller.start();
+        await waitForCodeAction(uri, diagnostic.range, (action) =>
+          action.title === (packetOnly ? 'Copy repair instructions for an AI agent' : 'Write targeted test: open best related test'));
+        await context.controller.startCurrentRepair();
+
+        const explained = context.infoMessages.filter((message) => message.startsWith('ripr has no repair to start for this spot'));
+        if (packetOnly) {
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'related-only repair packet'),
+            'related-only repair packet'
+          );
+          assert.deepStrictEqual(explained, [], context.infoMessages.join(' | '));
+        } else {
+          const active = vscode.window.activeTextEditor?.document.uri.toString();
+          assert.strictEqual(active, testUri.toString(), 'the related test is still what opens');
+          assert.deepStrictEqual(explained, [
+            'ripr has no repair to start for this spot, so it opened the closest related test, test_wildcard. '
+              + 'Check whether that test runs the changed code before adding a test.',
+          ]);
+        }
+      } finally {
+        provider?.dispose();
+        collection.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+        await removeWorkspacePath(testPath);
+      }
+    });
+  }
+
   for (const blocked of [true, false]) {
     test(`startCurrentRepair ${blocked ? 'names the server reason for an inert seam start (#13636)' : 'falls back to the related test when the server names no blocker'}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
