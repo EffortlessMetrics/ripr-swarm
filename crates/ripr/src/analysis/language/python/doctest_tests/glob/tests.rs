@@ -151,6 +151,12 @@ fn executable_skip_or_fixture_access_refuses_only_its_file() -> Result<(), Strin
         ">>> fixture = getfixture('skip_here')",
         ">>> value = f\"{getfixture('skip_here')}\"",
         ">>> if True:\n...     getfixture('skip_here')",
+        // Both raise an outcome pytest's doctest runner re-raises, so the
+        // later prompts never run (pytest 9.1: `1 skipped`, `1 xfailed`).
+        ">>> import pytest\n>>> pytest.importorskip('numpy')",
+        ">>> from pytest import importorskip\n>>> np = importorskip('numpy')",
+        ">>> import pytest\n>>> pytest.xfail('known')",
+        ">>> from pytest import *\n>>> xfail('known')",
     ] {
         let skipped = format!("{control}\n{USAGE}");
         let ordinary = format!(

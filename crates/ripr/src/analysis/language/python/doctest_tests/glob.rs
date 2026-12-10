@@ -116,6 +116,10 @@ impl GlobDoctests {
     }
 }
 
+/// pytest functions that raise an outcome pytest's doctest runner re-raises,
+/// ending the text file's doctest before its later prompts run.
+const STOPS_DOCTEST: [&str; 3] = ["skip", "importorskip", "xfail"];
+
 /// An example that skips the doctest or obtains a dynamic fixture can change
 /// which calls run. Inspect only executable prompts, including continuations.
 /// Prose, output, comments and strings mentioning these APIs are not calls.
@@ -123,7 +127,7 @@ fn refuses_examples(file: &Path, text: &str) -> bool {
     if text.contains("doctest:") || text.contains('\\') {
         return true;
     }
-    if !text.contains("skip") && !text.contains("getfixture") {
+    if !text.contains("skip") && !text.contains("xfail") && !text.contains("getfixture") {
         return false;
     }
     let mut prompts = String::new();
@@ -162,11 +166,11 @@ fn refuses_examples(file: &Path, text: &str) -> bool {
         {
             for alias in &import.names {
                 match alias.name.as_str() {
-                    "skip" => {
+                    name if STOPS_DOCTEST.contains(&name) => {
                         skip_names.insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
                     }
                     "*" => {
-                        skip_names.insert("skip".to_string());
+                        skip_names.extend(STOPS_DOCTEST.map(String::from));
                     }
                     _ => {}
                 }
@@ -180,7 +184,7 @@ fn refuses_examples(file: &Path, text: &str) -> bool {
             Expr::Name(name) => {
                 name.id.as_str() == "getfixture" || skip_names.contains(name.id.as_str())
             }
-            Expr::Attribute(attr) if attr.attr.as_str() == "skip" => {
+            Expr::Attribute(attr) if STOPS_DOCTEST.contains(&attr.attr.as_str()) => {
                 matches!(attr.value.as_ref(), Expr::Name(name) if pytest_names.contains(name.id.as_str()))
             }
             _ => false,
