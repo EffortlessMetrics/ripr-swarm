@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_doctest_glob_skipped_text (2)
+
+Reason:
+RIPR-SPEC-0238: main's no_static_path next-step wording change applied to the new skipped-text control; class unchanged
+
+Command:
+`cargo xtask goldens bless python_doctest_glob_skipped_text --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
