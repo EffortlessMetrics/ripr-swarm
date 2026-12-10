@@ -364,6 +364,10 @@ fn a_later_loan_to_a_non_forwarding_helper_is_not_credited() -> Result<(), Strin
             "\n    struct Bag<'a>(&'a mut Vec<u32>);\n    impl Bag<'_> {\n        fn reset(&mut self) {\n            *self.0 = vec![11];\n        }\n    }\n",
             "        Bag(&mut v).reset();\n",
         ),
+        // A type with one forwarding method beside non-forwarding ones: the
+        // credit follows the function actually called (#18881 review).
+        (BAG_WITH_ONE_FORWARDER, "        Bag::wipe(&mut v);\n"),
+        (BAG_WITH_ONE_FORWARDER, "        Bag(&mut v).reset();\n"),
     ] {
         let source = lib_with_helpers(middle, "assert_eq!(v, vec![11]);", helpers);
         for class in classes_of(&source)? {
@@ -374,6 +378,10 @@ fn a_later_loan_to_a_non_forwarding_helper_is_not_credited() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// A type with `record` forwarding to the owner beside `reset` and `wipe`,
+/// which overwrite the vector.
+const BAG_WITH_ONE_FORWARDER: &str = "\n    struct Bag<'a>(&'a mut Vec<u32>);\n    impl Bag<'_> {\n        fn record(&mut self, x: u32) {\n            add(self.0, x);\n        }\n        fn reset(&mut self) {\n            *self.0 = vec![11];\n        }\n        fn wipe(v: &mut Vec<u32>) {\n            *v = vec![11];\n        }\n    }\n";
 
 /// #18565 controls: a later loan to a callee shown to call the owner keeps
 /// the credit (a renamed import of the owner, a wrapper function, a type
@@ -394,6 +402,11 @@ fn a_later_loan_to_a_forwarder_keeps_its_credit() -> Result<(), String> {
         (
             "\n    struct Bag<'a>(&'a mut Vec<u32>);\n    impl Bag<'_> {\n        fn record(&mut self, x: u32) {\n            add(self.0, x);\n        }\n    }\n",
             "        Bag(&mut v).record(11);\n",
+            "assert_eq!(v, vec![11, 11]);",
+        ),
+        (
+            "\n    struct Bag;\n    impl Bag {\n        fn record_into(v: &mut Vec<u32>) {\n            add(v, 11);\n        }\n        fn label() -> u32 {\n            0\n        }\n    }\n",
+            "        Bag::record_into(&mut v);\n",
             "assert_eq!(v, vec![11, 11]);",
         ),
     ] {

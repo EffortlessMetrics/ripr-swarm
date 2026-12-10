@@ -226,8 +226,10 @@ subject** to be that same receiver, and to end there:
   harmless push or `dedup` also withholds credit. A later whole `&mut items`
   loan keeps credit only when the callee is shown to call the owner: an
   import of the owner under another name, a free function every same-named
-  definition of which calls the owner, or a type (`Bag(&mut items)`) one of
-  whose methods calls it. Any other callee, including a local helper that
+  definition of which calls the owner, an associated function
+  (`Bag::f(&mut items)`) every impl definition of which calls it, or a
+  tuple-struct constructor (`Bag(&mut items)`) every impl method of which
+  calls it. Any other callee, including a local helper that
   overwrites the vector or a name the index cannot resolve, withholds credit
   (#18565). Forwarding is matched by call name, so a helper that calls the
   owner and then also clears the vector still keeps credit.

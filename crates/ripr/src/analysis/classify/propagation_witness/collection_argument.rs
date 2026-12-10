@@ -254,8 +254,9 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
     // what the owner wrote. It keeps credit only where the callee is shown
     // to forward to the owner: an import of the owner under another name, a
     // free function every same-named definition of which calls the owner,
-    // or a type (`Bag(&mut v)`, `Bag::new(&mut v)`) one of whose methods
-    // calls it. A std/core/alloc path or an unresolved callee does not.
+    // an associated function `Bag::f` every impl definition of which calls
+    // it, or a tuple-struct constructor `Bag(&mut v)` every impl method of
+    // which calls it. A std/core/alloc path or an unresolved callee does not.
     let calls_owner =
         |function: &FunctionSummary| function.calls.iter().any(|call| call.name == owner.name);
     let forwards_to_owner = |path: &ast::Path| {
@@ -296,12 +297,19 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
                 return false;
             }
             if head.starts_with(|ch: char| ch.is_ascii_uppercase()) {
-                return index.functions().iter().any(|function| {
+                // `Bag::f(&mut v)` names one associated function: every `f`
+                // in an impl of `Bag` must call the owner. A tuple-struct
+                // constructor `Bag(&mut v)` hands the loan to whatever method
+                // the test calls next, so every method in an impl of `Bag`
+                // must call it.
+                let mut methods = index.functions().iter().filter(|function| {
                     matches!(&function.impl_context,
-                        FunctionImplContext::Impl { self_type }
-                            if self_type == head)
-                        && calls_owner(function)
+                        FunctionImplContext::Impl { self_type } if self_type == head)
+                        && (segments.len() == 1 || function.name == callee)
                 });
+                return methods
+                    .next()
+                    .is_some_and(|first| calls_owner(first) && methods.all(&calls_owner));
             }
         }
         let mut definitions = index.functions().iter().filter(|function| {
