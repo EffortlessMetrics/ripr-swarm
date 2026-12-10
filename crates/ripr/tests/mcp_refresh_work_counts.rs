@@ -177,10 +177,10 @@ fn refresh_receipt(root: &Path) -> Result<serde_json::Value, String> {
         .map_err(|error| format!("wait for the server: {error}"))?;
     let stdout_text = stdout_reader
         .join()
-        .map_err(|_| "the stdout reader panicked".to_string())?;
+        .map_err(|_panic| "the stdout reader panicked".to_string())?;
     let stderr_text = stderr_reader
         .join()
-        .map_err(|_| "the stderr reader panicked".to_string())?;
+        .map_err(|_panic| "the stderr reader panicked".to_string())?;
     if !status.success() {
         return Err(format!(
             "the server exited with {status}: {}",
