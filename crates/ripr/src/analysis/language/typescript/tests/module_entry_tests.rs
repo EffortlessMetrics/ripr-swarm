@@ -455,3 +455,125 @@ fn a_block_comment_opener_inside_a_line_comment_hides_no_entry_edge() -> Result<
     assert!(entry_names(open, "_merge").is_empty());
     Ok(())
 }
+
+// #6655 (zustand `create`, mined 2026-10): a module-private impl behind an
+// exported dispatcher that returns either the impl's result or the impl
+// itself. Tests call the export with explicit type arguments
+// (`create<State>()(...)`), which the call scan did not see as a call.
+const DISPATCH: &str = "const createImpl = <T>(init: () => T) => {\n  const state = { value: init() };\n  return state;\n};\n\nexport const create = <T>(init?: () => T) =>\n  init ? createImpl(init) : createImpl;\n";
+const DISPATCH_LINE: (usize, &str) = (2, "  const state = { value: init() };");
+
+fn dispatch_finding(label: &str, test_file: &str, test_source: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/store.ts"), DISPATCH)?;
+    ts_write_file(&root.join(test_file), test_source)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/store.ts", &[DISPATCH_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::createImpl"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `createImpl`"))
+}
+
+fn dispatch_test(call: &str) -> String {
+    format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ create }} from '../src/store';\n\nit('creates', () => {{\n  const store = {call};\n  expect(store.value).toBe(3);\n}});\n"
+    )
+}
+
+#[test]
+fn generic_call_of_an_exported_dispatcher_relates_to_private_impl() -> Result<(), String> {
+    for (label, call) in [
+        ("ts-6655-curried", "create<number>()(() => 3)"),
+        ("ts-6655-direct", "create<number>(() => 3)"),
+        (
+            "ts-6655-object-type",
+            "create<{ a: number; b: string }>()(() => ({ a: 3, b: '' }))",
+        ),
+        ("ts-6655-fn-type", "create<() => number>(() => () => 3)"),
+        ("ts-6655-spaced", "create < number > (() => 3)"),
+    ] {
+        let finding = dispatch_finding(label, "tests/store.test.ts", &dispatch_test(call))?;
+        assert!(
+            relates_through_entry(&finding),
+            "{label}: `{call}` calls the export that reaches `createImpl`, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.ripr.reach.state, StageState::Yes, "{label}");
+        // Reach through an entry stays unknown, never `exposed` (#9290).
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_call_text_that_is_no_call_does_not_relate() -> Result<(), String> {
+    for (label, file, call) in [
+        // In a JavaScript file the same text is two comparisons.
+        (
+            "ts-6655-js",
+            "tests/store.test.js",
+            "create < number > (() => 3)",
+        ),
+        // A comment or a string mentions the call; nothing runs it.
+        (
+            "ts-6655-comment",
+            "tests/store.test.ts",
+            "/* create<number>()(() => 3) */ { value: 3 }",
+        ),
+        (
+            "ts-6655-string",
+            "tests/store.test.ts",
+            "{ value: 3, note: 'create<number>(() => 3)' }",
+        ),
+        // A member of another receiver with the same name.
+        (
+            "ts-6655-member",
+            "tests/store.test.ts",
+            "other.create<number>(() => 3)",
+        ),
+    ] {
+        let finding = dispatch_finding(label, file, &dispatch_test(call))?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{label}: `{call}` runs no export of the owner's module, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        // The next step never asks for a call of the private impl alone: it
+        // names the export a test can call.
+        let step = finding.recommended_next_step.clone().unwrap_or_default();
+        assert!(
+            step.contains("or the exports that reach it (`create`)")
+                && step.contains("add a test that calls one of those exports"),
+            "{label}: next step: {step}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_static_path_step_names_at_most_three_reaching_exports() -> Result<(), String> {
+    let source = "function _h(x: number): number {\n  return x + 1;\n}\n\nexport function e(x: number) { return _h(x); }\nexport function d(x: number) { return _h(x); }\nexport function c(x: number) { return _h(x); }\nexport function b(x: number) { return _h(x); }\nexport function a(x: number) { return _h(x); }\n";
+    let owner = extract_owners(Path::new("src/h.ts"), source)
+        .into_iter()
+        .find(|candidate| candidate.name == "_h")
+        .ok_or("expected owner `_h`")?;
+    let step = no_static_path_recommendation(&owner);
+    assert!(
+        step.contains("or the exports that reach it (`a`, `b`, `c`, 2 more)"),
+        "next step: {step}"
+    );
+    Ok(())
+}
