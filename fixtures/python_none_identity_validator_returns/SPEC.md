@@ -15,8 +15,10 @@ The changed predicate accepts `"x"` in place of the empty string.
 
 ## Then
 
-The accepted country code reaches the implicit return on both versions. Its exact None assertion continues to pass. The row records a strong `exact_value` assertion. The predicate
-finding reads `weakly_exposed` (#18100 J2).
+The accepted country code reaches the implicit return on both versions. The row
+records a strong `exact_value` assertion and an observed return. The predicate
+finding reads `weakly_exposed`. Its suggested test calls the validator with the
+empty string, which returns None before the edit and raises after it (#18100 J2).
 
 ```expected-classes
 probe:src_validation.py:python_preview:4c88d48a -> weakly_exposed
