@@ -402,6 +402,12 @@ fn render_emits_analysis_scope_block_for_partial_scope_run() -> Result<(), Strin
             serde_json::json!("limited_partial_scope"),
             "run_status",
         ),
+        // #17796: the partial-selection budget is language-neutral.
+        (
+            &scope["basis"],
+            serde_json::json!("partial_diff_budget"),
+            "basis",
+        ),
         (
             &scope["downstream_consumable"],
             serde_json::json!(false),
@@ -2194,12 +2200,27 @@ fn finding_json_states_typescript_preview_canonical_gap_id() -> Result<(), Strin
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
     assert!(value.get("canonical_gap_id").is_none());
 
-    // JavaScript shares the preview card and probe family but has no
-    // TypeScript gap identity (#10709 review).
+    // JavaScript shares the preview card and probe family, and its repair
+    // route already uses the same `gap:typescript:` id, so the finding
+    // states it too; without it `ripr continue` cannot match the gap (#17343).
     let mut js = finding.clone();
     js.language = Some(LanguageId::JavaScript);
+    js.id = "probe:src_lib.mjs:typescript_preview:1a2b3c4d".to_string();
     let mut out = String::new();
     finding_json(&mut out, &js, 0);
+    let value: serde_json::Value =
+        serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
+    assert_eq!(
+        value["canonical_gap_id"],
+        "gap:typescript:typescript_preview:1a2b3c4d"
+    );
+
+    // Negative: a JavaScript finding whose id is not a preview probe id
+    // states none.
+    let mut js_other_id = js.clone();
+    js_other_id.id = "probe:src_lib.mjs:other:1a2b3c4d".to_string();
+    let mut out = String::new();
+    finding_json(&mut out, &js_other_id, 0);
     let value: serde_json::Value =
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
     assert!(value.get("canonical_gap_id").is_none());

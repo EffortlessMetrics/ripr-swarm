@@ -12,7 +12,7 @@ tests = [
   "crates/ripr/tests/bitflags_trait_receiver.rs::ident_metavariable_self_type_does_not_credit_vec_contains",
   "crates/ripr/tests/bitflags_trait_receiver.rs::ty_metavariable_self_type_keeps_direct_owner_call",
   "crates/ripr/tests/bitflags_trait_receiver.rs::ident_metavariable_bound_to_vec_keeps_direct_owner_call",
-  "crates/ripr/tests/bitflags_trait_receiver.rs::dependency_glob_alias_of_vec_is_a_known_limitation",
+  "crates/ripr/tests/bitflags_trait_receiver.rs::dependency_glob_restores_credit_only_for_an_undeclared_binding",
   "crates/ripr/tests/bitflags_trait_receiver.rs::macro_impl_for_vec_keeps_direct_owner_call",
   "crates/ripr/tests/bitflags_trait_receiver.rs::transforming_macro_call_keeps_direct_owner_call",
   "crates/ripr/tests/bitflags_trait_receiver.rs::aliased_trait_impl_for_vec_keeps_direct_owner_call",

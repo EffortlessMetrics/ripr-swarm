@@ -2403,12 +2403,32 @@ idx + 1 });` got no pin and read as a gap although
    or nested `fn`, and the changed value evaluates all of its parts, as for
    the head gate. The owner's file must not bind `Ok` or `Err` as a value.
    The changed construction may instead be one arm of the owner's tail
-   `if COND { A } else { B }` when no `return` builds `Type::Variant` (#15274):
-   each arm holds only its value, the condition holds no block or `return`,
-   the `if` is not an `else if` and nothing follows it, and the other arm is
-   an exit of the same kinds the tail may be. A second arm of the same
-   variant refuses, since either arm may then build the pinned value
-   (`fixtures/err_tail_if_arm_same_variant_control`).
+   `if C1 { A } else if C2 { B } .. else { Z }` chain when no `return` builds
+   `Type::Variant` (#15274): each arm holds only its value, no condition
+   holds a block, `?` or `return`, the chain ends in a plain `else` and
+   nothing follows it, and every other arm is an exit of the same kinds the
+   tail may be, so the changed arm is the only source of the variant
+   whichever conditions hold (`fixtures/err_else_if_arm_exact_pin`,
+   `fixtures/err_else_if_final_arm_exact_pin`). A second arm of the same
+   variant or an opaque `Err(f())` arm refuses, since that arm may then build
+   the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
+   `fixtures/err_else_if_arm_same_variant_control`,
+   `fixtures/err_else_if_arm_opaque_sibling_control`).
+   The gate reads only the new owner, so every error-variant pin (early
+   return, tail arm or chain arm) also refuses when the diff removes lines
+   of the owner other than the changed line's own old text: a removed arm or
+   return may have built the pinned error at the test's input, and an
+   inserted arm or changed condition may route that input to it
+   (`fixtures/err_else_if_inserted_arm_control`,
+   `fixtures/err_tail_if_rerouted_condition_control`,
+   `fixtures/err_early_return_rerouted_condition_control`).
+   When the changed line is the owner's only change, every byte that
+   differs between its old and new text must sit inside the parentheses of
+   one `Err(..)` call on the new line. A line holding a whole reroute, such
+   as a one-line `if .. { Err(..) } else { .. }` whose condition or other
+   arm also changed, refuses the pin (#17305); a payload-only edit keeps it
+   (`fixtures/err_one_line_tail_if_reroute_control`,
+   `fixtures/err_one_line_tail_if_payload_exact_pin`).
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
@@ -3304,10 +3324,17 @@ method, stays free and keeps the parsed reading.
   including a sibling package's `../` target path, does not qualify. The bounded
   manifest inventory and library paths use the selected source epoch; an
   incomplete inventory cannot establish binary-only ownership. The
-  inventory walk fails closed: a symlink anywhere in the workspace, or more
-  than 200,000 walked entries, leaves it incomplete, so the exception
-  degrades to the conservative refusal on such checkouts rather than
-  crediting from a partial inventory. A composition (`#[path]`, `include!`)
+  inventory walk fails closed: a symlink that may hide a manifest or alias a
+  Rust file, or more than 200,000 walked entries, leaves it incomplete, so
+  the exception degrades to the conservative refusal on such checkouts
+  rather than crediting from a partial inventory. A symlink is inert for the
+  inventory only when it links a directory whose canonical path lies inside
+  the root, outside any `.git`, and no listed manifest directory or Rust file
+  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
+  file link is never inert, because its own name decides what Cargo reads
+  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  back out of a symlink leaves the library-root inventory incomplete, since
+  its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
   returns that binary's macros to workspace scope; quote-delimited
   segments are all read, so an unpaired quote cannot hide a composed name.

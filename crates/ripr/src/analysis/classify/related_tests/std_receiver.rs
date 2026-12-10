@@ -633,7 +633,114 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             }
             let mut call_names = head_names.clone();
             call_names.extend(imported);
+            // A glob import from outside the crate brings names nothing here
+            // lists, so a dependency's `pub type Bytes = Vec<u8>;` reaches a
+            // call as a bare identifier (#17277). While one is in the crate,
+            // an identifier that a local call binds to an `$name:ident` self
+            // type and that the workspace does not declare as a type or trait
+            // (and the call does not declare) may denote the head.
+            let foreign_glob = nodes()
+                .filter_map(ast::UseTree::cast)
+                .filter(|tree| tree.star_token().is_some())
+                .filter_map(|tree| use_tree_root(&tree))
+                // The standard library exports no alias of a std collection,
+                // so `use std::io::prelude::*` brings no such name.
+                .any(|root| {
+                    foreign_root(&root) && !matches!(root.as_str(), "std" | "core" | "alloc")
+                });
+            let definitions: Vec<(String, SyntaxNode)> = if foreign_glob {
+                nodes()
+                    .filter_map(ast::MacroRules::cast)
+                    .filter_map(|rules| {
+                        Some((rules.name()?.text().to_string(), rules.syntax().clone()))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // The local definitions a call of `called` (by name or `use ...
+            // as` rename) may expand.
+            let defines = |called: &str| -> Vec<&SyntaxNode> {
+                definitions
+                    .iter()
+                    .filter(|(name, _)| {
+                        name == called
+                            || renames
+                                .iter()
+                                .any(|(original, renamed)| original == name && renamed == called)
+                    })
+                    .map(|(_, definition)| definition)
+                    .collect()
+            };
+            let local_calls: Vec<(String, ast::TokenTree)> = if foreign_glob {
+                nodes()
+                    .filter_map(ast::MacroCall::cast)
+                    .filter_map(|call| {
+                        let called = call.path()?.segment()?.name_ref()?.text().to_string();
+                        local.contains(&called).then_some(())?;
+                        Some((called, call.token_tree()?))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // A local macro that declares `struct|enum|union $name` in any
+            // arm may declare any identifier its call spells (`decl!(Marker)`,
+            // `decl!(pub struct Marker;)`). Such a type has no ADT node, but
+            // it is declared all the same, so every identifier in those calls
+            // counts as declared; a matcher engine is not needed for that.
+            let macro_declared: BTreeSet<String> = local_calls
+                .iter()
+                .filter(|(called, _)| {
+                    defines(called)
+                        .into_iter()
+                        .any(macro_impl::declares_metavariable_type)
+                })
+                .flat_map(|(_, arguments)| macro_impl::plain_idents(arguments.syntax()))
+                .collect();
+            let glob_alias_bound = |call: &ast::MacroCall, called: &str| {
+                let Some(arguments) = call.token_tree() else {
+                    return false;
+                };
+                let tokens: Vec<_> = arguments
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .collect();
+                let call_declares = |name: &str| {
+                    tokens.windows(2).any(|pair| {
+                        matches!(pair[0].text(), "struct" | "enum" | "union")
+                            && pair[1].text() == name
+                    })
+                };
+                defines(called)
+                    .into_iter()
+                    .flat_map(|definition| {
+                        macro_impl::ident_self_type_bindings(
+                            definition,
+                            arguments.syntax(),
+                            trait_name,
+                        )
+                    })
+                    .any(|bound| {
+                        !declared_items.contains(&bound)
+                            && !macro_declared.contains(&bound)
+                            && !call_declares(&bound)
+                    })
+            };
             nodes().any(|node| {
+                if foreign_glob
+                    && let Some(call) = ast::MacroCall::cast(node.clone())
+                    && let Some(called) = call
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                    && local.contains(called.text())
+                    && glob_alias_bound(&call, called.text())
+                {
+                    return true;
+                }
                 // A call's path names the macro; only its arguments bind.
                 let local_call_arguments = ast::MacroCall::cast(node.clone()).and_then(|call| {
                     call.path()

@@ -2,12 +2,8 @@ use super::*;
 use crate::analysis::syntax::RustSyntaxAdapter as _;
 
 fn isolated_dir(label: &str) -> PathBuf {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("ripr-cache-gen-{label}-{nanos}"))
+    let suffix = crate::testing::unique_temp_suffix();
+    std::env::temp_dir().join(format!("ripr-cache-gen-{label}-{suffix}"))
 }
 
 fn cfg_test_helper_source() -> &'static str {

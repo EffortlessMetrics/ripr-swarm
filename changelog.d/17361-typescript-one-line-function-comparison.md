@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a changed comparison returned from a function written on one line (`export function f(a: number) { return a >= 1; }`) is now read as a boundary, the same as when the `return` sits on its own line. A test whose input never reaches the boundary no longer makes the change read `exposed`; it reads `weakly_exposed` and names the boundary input to add (#17361).
