@@ -121,13 +121,24 @@ These bounds compose with, and do not duplicate, the existing authorities:
 
 ## Named residuals
 
-- **Frame-level recovery does not exist on the wire.** tokio-util fuses the
-  framed stream after the first decode error, so any framing violation —
-  including an ingress bound trip — ends the session after one bounded
-  `-32700`. This is deliberate ("terminate cleanly when framing cannot be
-  recovered") and pinned by tests.
+- **Recovery depends on whether a frame boundary exists (#14219).** A
+  well-framed message whose body the codec refuses (not JSON, JSON that is
+  not a JSON-RPC message, a lone surrogate escape such as a `didOpen` whose
+  text `JSON.stringify` wrote as `"\ud800"`, or JSON nested past serde_json's
+  recursion limit) gets the codec's own null-id `-32700` or `-32600` reply
+  and the session keeps serving the next frame. `lsp/frame_recovery.rs`
+  holds one whole frame (never more than the message cap, which is enforced
+  upstream), checks it with the codec's own `Response | Request` decoding,
+  passes accepted frames through byte for byte, and swaps a refused body for
+  a private null-id request that `AnswerUndecodableMessages` answers before
+  the language server sees it. Checking costs one extra parse per inbound
+  frame. A header-level violation has no boundary to recover at: tokio-util
+  fuses the framed stream after the first decode error, so a header without
+  a parseable `Content-Length` or an ingress bound trip ends the session
+  after one bounded `-32700`. That stop is deliberate ("terminate cleanly
+  when framing cannot be recovered") and pinned by tests.
 - **The session-end contract is uniform across lifecycle stages (#5278).**
-  Any framing violation — before `initialize`, after `initialized`, at any
+  Any header-level framing violation — before `initialize`, after `initialized`, at any
   request — produces the same observable outcome: one bounded `-32700`
   response, then prompt session end and process exit (code 0; the pinned
   divergence from LSP §exit's non-zero recommendation is unchanged). Before
@@ -139,13 +150,12 @@ These bounds compose with, and do not duplicate, the existing authorities:
   documented recovery rule for any desynced transport is: **restart the
   process**. Because that exit is code 0, `ripr lsp --stdio` writes one
   stderr line naming it ("stopped while input was still open, typically
-  after a message it could not decode ... restart the language server")
+  after a message header it could not decode ... restart the language server")
   whenever the read loop stops while input is still open, so the client's
   server log shows why the session ended (#14219). That is a catch-all: a
-  refused message is the usual cause, but any other stop with input open
-  (such as a failed write to the client) prints the same line. A closed input, the write-stall trip and `exit` stay silent.
-  Recovering a well-framed body that is not a JSON-RPC message (for example
-  a lone surrogate escape in `didOpen` text) is still open in #14219.
+  refused header or an oversized frame is the usual cause, but any other
+  stop with input open (such as a failed write to the client) prints the
+  same line. A closed input, the write-stall trip and `exit` stay silent.
 - **Duplicate `Content-Length` headers are last-wins** in the vendored codec;
   `BoundedStdinReader` mirrors last-wins so both layers agree on which value
   governs the cap.
@@ -178,8 +188,13 @@ These bounds compose with, and do not duplicate, the existing authorities:
   instead of wedging it; and a mid-session framing violation with a
   `workspace/configuration` request left unanswered ends the session (#5278,
   the stage that previously wedged).
-  `refused_framed_body_is_the_only_ending_with_a_stderr_notice` pins which
-  endings carry the stderr notice (#14219).
+  `refused_header_is_the_only_ending_with_a_stderr_notice` pins which
+  endings carry the stderr notice and that a refused well-framed body keeps
+  the session serving (#14219).
+- `crates/ripr/src/lsp/frame_recovery/tests.rs` — the frame-recovery
+  adapter: accepted frames pass byte for byte, refused bodies are replaced
+  with the codec's error class, header-level violations and truncated
+  frames pass through unchanged, and one read never carries two frames.
 - `crates/ripr/src/lsp/payload_bounds.rs::tests` — typed bound unit tests.
 - `crates/ripr/tests/lsp_lifecycle.rs` section 9 (issue #2034) — real-binary
   adversarial cases: oversized declared `Content-Length` with no body,

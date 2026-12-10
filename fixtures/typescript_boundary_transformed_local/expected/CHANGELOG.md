@@ -59,6 +59,19 @@ Updated:
 ## Pending — typescript_boundary_transformed_local (6)
 
 Reason:
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
+
+Command:
+`cargo xtask goldens bless typescript_boundary_transformed_local --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_boundary_transformed_local (7)
+
+Reason:
 RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
 
 Command:
