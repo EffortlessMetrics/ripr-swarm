@@ -4743,6 +4743,9 @@ fn owner_pin_assertions_with_matches(
     let err_bound = file_binds_value_name(parse.tree().syntax(), "Err");
     let process_names = StdProcessNames::of_file(parse.tree().syntax());
     let file_renames_imports = super::renamed_import::spells_a_renaming_import(source);
+    // One scope index per file, shared by every test function's alias read.
+    let scope_index =
+        file_renames_imports.then(|| super::name_scope::TreeScopeIndex::new(&parse.tree(), &lines));
     for module in parse
         .tree()
         .syntax()
@@ -4903,11 +4906,9 @@ fn owner_pin_assertions_with_matches(
         }
         // #14558: the fact pass writes a renaming import's calls as the path
         // they stand for; the fingerprint and assertion keys follow it.
-        let aliases = if file_renames_imports {
-            super::renamed_import::aliases_of_fn(&function, &lines)
-        } else {
-            Vec::new()
-        };
+        let aliases = scope_index.as_ref().map_or_else(Vec::new, |index| {
+            super::renamed_import::aliases_of_fn(&function, &lines, index)
+        });
         let body_source = super::renamed_import::rewrite_alias_calls(
             &slice_text(
                 source,

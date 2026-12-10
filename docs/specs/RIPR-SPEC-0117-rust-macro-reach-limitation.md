@@ -311,9 +311,14 @@ only when the path reaches the module declaring it, and it observes the same
 input and oracle as the direct form. Examples: `crate::pricing::owner as dt`
 credits a changed `pricing::owner`; `crate::other::owner as dt` does not,
 nor does a sibling inline module's same-named function; `let dt = |x| ..;`
-before the call, a second import of `dt` or a glob re-export ripr cannot
-follow keeps the earlier reading, where a renaming import never becomes the
-owner.
+before the call, or a second import of `dt`, keeps the earlier reading,
+where a renaming import never becomes the owner. An alias reads exactly as
+the spelled path does, never as more: through a glob re-export it reads as
+the same spelling through that glob. Only a bare `dt(..)` is rewritten,
+never `x.dt(..)`, `m::dt(..)`, `dt!(..)` or a declaration `fn dt`, and a
+path whose first segment (other than `crate`, `self` or `super`) a local
+item, import or binding inside the test could capture is refused, because
+the rewritten path would resolve there differently from the import.
 
 A generator that is a table, itoa's `test! { name(value, expected) ... }`
 (#6925), is the one repetition shape: the whole matcher is

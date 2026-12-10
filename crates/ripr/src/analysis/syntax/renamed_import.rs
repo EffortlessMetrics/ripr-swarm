@@ -13,11 +13,52 @@ pub(crate) struct Alias {
     pub(crate) path: Vec<String>,
 }
 
-/// Cheap necessary condition: some line of the file reads `use .. as ..`.
+/// Cheap necessary condition: some `use` item of the file renames a leaf.
+/// Only a statement that opens with `use` (after an optional visibility)
+/// counts, so prose and comments that say "use .. as .." do not match. A
+/// `use` statement is read to its `;`, so a group import split over lines
+/// (`use a::{\n    owner as dt,\n};`) still matches.
 pub(crate) fn spells_a_renaming_import(source: &str) -> bool {
-    source
-        .lines()
-        .any(|line| line.contains("use ") && line.contains(" as "))
+    let mut in_use = false;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let statement = if in_use {
+            Some(trimmed)
+        } else {
+            use_statement_start(trimmed)
+        };
+        let Some(rest) = statement else {
+            continue;
+        };
+        if rest.contains(" as ") {
+            return true;
+        }
+        in_use = !rest.contains(';');
+    }
+    false
+}
+
+/// The text after a `use` keyword that opens a statement on this line:
+/// at the line start (after `pub`, `pub(..)` or an attribute) or after `{`
+/// or `;` of a one-line block.
+fn use_statement_start(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    for (at, _) in line.match_indices("use ") {
+        let before = line[..at].trim_end();
+        let opens = before.is_empty()
+            || before.ends_with(['{', ';', '}', ']'])
+            || before == "pub"
+            || (before.starts_with("pub") && before.ends_with(')'));
+        // `reuse `, `abuse ` and the like are not the keyword.
+        let word_start = at == 0 || !is_ident_char(bytes[at - 1]);
+        if opens && word_start {
+            return Some(&line[at + "use ".len()..]);
+        }
+    }
+    None
 }
 
 /// The renaming imports visible to the test whose alias binds exactly one
@@ -32,7 +73,7 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
         }
     }
     let mut aliases = Vec::new();
-    for scope in &visible {
+    for (depth, scope) in visible.iter().enumerate() {
         for import in &scope.imports {
             let UseBinding::Renamed(path) = &import.binding else {
                 continue;
@@ -57,6 +98,7 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
                     .iter()
                     .any(|segment| segment == "*" || segment.is_empty())
                 || !binds_only_through(&visible, bound)
+                || first_segment_is_captured(&visible[..depth], module)
             {
                 continue;
             }
@@ -67,6 +109,28 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
         }
     }
     aliases
+}
+
+/// Whether rewriting the call to the spelled path would let a scope inside
+/// the import's own resolve the path's first segment differently. The path
+/// is read where the `use` is; the rewritten call sits in the test, which
+/// may be nested in function bodies below that scope. A first segment other
+/// than `crate`, `self` or `super` is refused when any of those inner
+/// scopes defines, imports or may bind it.
+fn first_segment_is_captured(inner: &[&NameScope], module: &[String]) -> bool {
+    let Some(first) = module.first().map(String::as_str) else {
+        return true;
+    };
+    if matches!(first, "crate" | "self" | "super") {
+        return false;
+    }
+    inner.iter().any(|scope| {
+        scope.defines.contains(first)
+            || scope.child_modules.contains(first)
+            || scope.imports_of(first).next().is_some()
+            || scope.local_bindings.contains_key(first)
+            || scope.block_binds(first)
+    })
 }
 
 /// Whether `name` is bound by exactly one `use` leaf in the visible scopes
@@ -86,7 +150,24 @@ fn binds_only_through(visible: &[&NameScope], name: &str) -> bool {
 }
 
 fn is_ident_char(byte: u8) -> bool {
-    byte == b'_' || byte.is_ascii_alphanumeric()
+    // A non-ASCII byte belongs to a multi-byte identifier character.
+    byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80
+}
+
+/// Whether `before` ends in the `fn` keyword, so the name after it is a
+/// function being declared, not called.
+fn names_a_fn_item(before: &str) -> bool {
+    before.strip_suffix("fn").is_some_and(|rest| {
+        rest.as_bytes()
+            .last()
+            .is_none_or(|byte| !is_ident_char(*byte))
+    })
+}
+
+/// Whether `text` holds a bare call of `alias` that [`rewrite_alias_calls`]
+/// would rewrite.
+pub(crate) fn spells_a_bare_call_of(text: &str, alias: &Alias) -> bool {
+    rewrite_alias_calls(text, std::slice::from_ref(alias)) != text
 }
 
 /// Replace each bare call `alias(..)` in `text` with the call of the
@@ -107,7 +188,11 @@ pub(crate) fn rewrite_alias_calls(text: &str, aliases: &[Alias]) -> String {
                 continue;
             }
             let before = masked[..start].trim_end();
-            if before.ends_with('.') || before.ends_with("::") || before.ends_with("r#") {
+            if before.ends_with('.')
+                || before.ends_with("::")
+                || before.ends_with("r#")
+                || names_a_fn_item(before)
+            {
                 continue;
             }
             if !masked[end..].trim_start().starts_with('(') {
@@ -131,10 +216,15 @@ pub(crate) fn rewrite_alias_calls(text: &str, aliases: &[Alias]) -> String {
     out
 }
 
-/// The aliases of the function `function`, read from its own scopes.
+/// The aliases of the function `function`, read from its own scopes. `index`
+/// is the file's scope index, built once per file.
 pub(crate) fn aliases_of_fn(
     function: &ra_ap_syntax::ast::Fn,
     lines: &super::ra::LineIndex,
+    index: &super::name_scope::TreeScopeIndex,
 ) -> Vec<Alias> {
-    unambiguous_aliases(&super::name_scope::scopes_of_fn(function, lines))
+    unambiguous_aliases(&index.scopes_of_fn(function, lines))
 }
+
+#[cfg(test)]
+mod tests;

@@ -322,3 +322,77 @@ fn doubly_imported_alias_is_not_credited() -> Result<(), String> {
     assert_uncredited(&finding, "aliased_inline_owner");
     Ok(())
 }
+
+/// Whether an owner input of the finding is the method call's argument.
+fn observes_input_five(finding: &Value) -> bool {
+    finding["activation"]["observed_values"]
+        .as_array()
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["context"] == "function_argument"
+                    && row["value"].as_str().is_some_and(|v| v.ends_with("= 5"))
+            })
+        })
+}
+
+/// Negative (#14558 review): `h.dt(5)` on another line is a method of an
+/// unrelated type, not the alias. Only the bare `dt(100)` is the owner's
+/// call; the method call's argument is never an owner input.
+#[test]
+fn a_method_named_like_the_alias_is_not_the_owner_call() -> Result<(), String> {
+    let lib = inline_lib(PRICING, "use crate::pricing::owner as dt;\n    struct Helper;\n    impl Helper {\n        fn dt(&self, x: i32) -> i32 {\n            x\n        }\n    }").replace(
+        "        assert_eq!(dt(100), 90);",
+        "        let helper = Helper;\n        assert_eq!(helper.dt(5), 5);\n        assert_eq!(dt(100), 90);",
+    );
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_credited(&finding, "aliased_inline_owner");
+    assert!(!observes_input_five(&finding), "{finding}");
+    Ok(())
+}
+
+/// Negative (#14558 review): the import is read at the file, the rewritten
+/// path would be read inside the test, where the test's own `mod pricing`
+/// answers the first segment. The alias is refused, not credited.
+#[test]
+fn a_test_local_module_capturing_the_first_segment_is_not_credited() -> Result<(), String> {
+    let lib = format!(
+        "{PRICING}use pricing::owner as dt;\n#[cfg(test)]\n#[test]\nfn aliased_inline_owner() {{\n    mod pricing {{\n        pub fn owner(x: i32) -> i32 {{\n            x - 10\n        }}\n    }}\n    assert_eq!(dt(100), 90);\n}}\n"
+    );
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_eq!(finding["probe"]["expression"], "x - 10", "{finding}");
+    assert_uncredited(&finding, "aliased_inline_owner");
+    Ok(())
+}
+
+/// Control for the capture negative: the same file without the local module
+/// reads as the spelled path, so the refusal above is the capture's doing.
+#[test]
+fn a_file_level_alias_with_no_capturing_item_reads_as_the_direct_form() -> Result<(), String> {
+    let file = |import: &str, call: &str| {
+        format!(
+            "{PRICING}{import}#[cfg(test)]\n#[test]\nfn aliased_inline_owner() {{\n    assert_eq!({call}(100), 90);\n}}\n"
+        )
+    };
+    let run = |lib: &str| {
+        finding(
+            &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", lib)],
+            INLINE_DIFF,
+        )
+    };
+    let alias = run(&file("use pricing::owner as dt;\n", "dt"))?;
+    let direct = run(&file("", "pricing::owner"))?;
+    assert_eq!(
+        relation_of(&alias, "aliased_inline_owner"),
+        Some("direct_owner_call"),
+        "{alias}"
+    );
+    assert!(observes_call_input(&alias), "{alias}");
+    assert_reads_as_direct_form(&alias, &direct, "aliased_inline_owner");
+    Ok(())
+}

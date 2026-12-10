@@ -24,7 +24,8 @@
 use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::syntax::renamed_import::{
-    Alias, rewrite_alias_calls, spells_a_renaming_import, unambiguous_aliases,
+    Alias, rewrite_alias_calls, spells_a_bare_call_of, spells_a_renaming_import,
+    unambiguous_aliases,
 };
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
@@ -68,7 +69,13 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
 /// names and lines, and the assertion text a reader quotes.
 fn rewrite_facts(test: &mut TestFact, aliases: &[Alias]) {
     for call in &mut test.calls {
-        if let Some(alias) = aliases.iter().find(|alias| alias.bound == call.name)
+        // A call fact is `(line, name)`; its text is the whole line. It is
+        // the alias's call only when that line holds a bare `alias(..)` the
+        // body rewrite changed. `x.alias(..)`, `m::alias(..)`, `fn alias(`
+        // and a macro name stay what they were.
+        if let Some(alias) = aliases
+            .iter()
+            .find(|alias| alias.bound == call.name && spells_a_bare_call_of(&call.text, alias))
             && let Some(original) = alias.path.last()
         {
             call.name = original.clone();
@@ -78,6 +85,9 @@ fn rewrite_facts(test: &mut TestFact, aliases: &[Alias]) {
             call.text = text.into();
         }
     }
+    let calls = test.calls.make_mut();
+    calls.sort_by(|a, b| a.line.cmp(&b.line).then(a.name.cmp(&b.name)));
+    calls.dedup_by(|a, b| a.line == b.line && a.name == b.name);
     for assertion in &mut test.assertions {
         rewrite_assertion(assertion, aliases);
     }
@@ -89,3 +99,6 @@ fn rewrite_assertion(assertion: &mut OracleFact, aliases: &[Alias]) {
         *token = rewrite_alias_calls(token, aliases);
     }
 }
+
+#[cfg(test)]
+mod tests;
