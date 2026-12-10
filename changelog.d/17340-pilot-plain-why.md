@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr pilot` no longer prints the internal record `Strongest oracle for seam kind `field_construction` is `strong` (kind-match true)` as its "why it matters" and ranked "Why" lines. It now says what the related tests miss, for example "related tests have strong assertions, but ripr found none that checks this struct field itself". A seam no test reaches says so in the Markdown and JSON summaries as well as on the terminal, instead of "a related test checks this" (#17340).
