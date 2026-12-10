@@ -466,7 +466,12 @@ Follow-up tests should cover:
 Repair-start rationale owner: `crates/ripr/src/output/first_useful_action.rs::repair_start_report`.
 Shared discriminator vocabulary: `crates/ripr/src/output/gap_vocabulary.rs`.
 
-Follow-up implementation belongs to Campaign 22:
+The [workflow](../FIRST_USEFUL_ACTION_WORKFLOW.md) documents `ripr first-action`.
+The [report producer](../../crates/ripr/src/output/first_useful_action.rs) and
+[fixture corpus](../../fixtures/boundary_gap/expected/first-useful-action/corpus.json)
+are the current implementation and examples.
+
+Campaign 22 work items:
 
 - `fixtures/first-useful-action-corpus` pins routing cases before code;
 - `report/first-useful-action` adds the read-only producer;

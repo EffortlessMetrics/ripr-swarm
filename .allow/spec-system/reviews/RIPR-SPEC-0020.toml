@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0020"
+spec_path = "docs/specs/RIPR-SPEC-0020-first-useful-action-report.md"
+content_digest = "sha256:2b450fab4c1fe28568940d852ed84de49938430589426e6b9fa98382f964aba1"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The public first-action producer and 11-case corpus cover PR-local, stale, missing, baseline, waived, suppressed, clean and unchanged routing. The current Rust module tests exercise the carried repair card and conservative guidance. Capability first_useful_action_report remains alpha."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:64ff3f3c4a1812d3ff9698c1bcfc70c5f124c76660911b25e784b471504708b2"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]
