@@ -98,7 +98,7 @@ fn named_scope_matches_full_for_the_mounted_library_only() -> Result<(), Box<dyn
     // rustc rejects that spelling; the execution controls use ordinary #[path].
     for (mount, binding, observer, strength, detects_change) in [
         (MOUNT, private, "assert_eq", "none", Some(true)),
-        (OTHER_MOUNT, private, "assert_eq", "strong", None),
+        (OTHER_MOUNT, private, "assert_eq", "strong", Some(true)),
         ("", private, "assert_eq", "strong", None),
         (RAW_MOUNT, private, "assert_eq", "none", Some(true)),
         (PARSED_MOUNT, private, "assert_eq", "none", None),
