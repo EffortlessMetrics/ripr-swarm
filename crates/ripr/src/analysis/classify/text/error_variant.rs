@@ -249,5 +249,103 @@ fn depth_zero_without_pipe(text: &str) -> bool {
     depth == 0
 }
 
+/// The enclosing `Err(..)` / `Err::<T, E>(..)` construction of a changed
+/// payload line (#18602).
+///
+/// rustfmt puts a long payload on its own line:
+///
+/// ```text
+/// return Err(
+///     PayError::Code(8),
+/// );
+/// ```
+///
+/// A change confined to `PayError::Code(8),` leaves no `Err(` on the changed
+/// line, so the RIPR-SPEC-0106 sibling-variant gate had no variant to bind
+/// and any exact error pin on another variant confirmed it. This returns the
+/// text of the innermost `Err` call in `body` that opens on an earlier line,
+/// still covers `line`, names one exact variant, and whose variant the
+/// changed line itself begins with. A payload computed by a `match`, block
+/// or conversion, or a later line inside the payload, gets `None`, so the
+/// caller keeps its existing reading.
+///
+/// `body` is the owner's source text starting at `body_start_line`; `line`
+/// and `body_start_line` are 1-based file lines.
+pub(in crate::analysis) fn enclosing_err_construction(
+    body: &str,
+    body_start_line: usize,
+    line: usize,
+    changed_text: &str,
+) -> Option<String> {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let offset = line.checked_sub(body_start_line)?;
+    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let line_of = |position: ra_ap_syntax::TextSize| {
+        body.get(..usize::from(position))
+            .map(|before| before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let call = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| {
+            let range = call.syntax().text_range();
+            line_of(range.start())
+                .zip(line_of(range.end()))
+                .is_some_and(|(first, last)| first < offset && offset <= last)
+        })
+        .filter(|call| {
+            call.expr()
+                .is_some_and(|callee| callee_is_err(&callee.syntax().text().to_string()))
+        })
+        .min_by_key(|call| call.syntax().text_range().len())?;
+    let text = call.syntax().text().to_string();
+    let variant = exact_error_variant(&text)?;
+    changed_text
+        .trim()
+        .strip_prefix(variant.as_str())
+        .is_some_and(|rest| !rest.starts_with(continues_identifier))
+        .then_some(text)
+}
+
+/// #18602: a call spelled over several lines (`Err(\n    E::V(8),\n)`) in
+/// the one-line form a test writes (`Err(E::V(8))`): whitespace runs collapse
+/// to one space, none is kept inside a bracket's edge, and a trailing comma
+/// before a closing bracket is dropped. Text holding a string or char literal
+/// only has its whitespace runs collapsed, so a literal's brackets and commas
+/// are never rewritten.
+pub(in crate::analysis) fn one_line_call_text(text: &str) -> String {
+    let squashed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.contains(['"', '\'']) {
+        return squashed;
+    }
+    let mut out = String::with_capacity(squashed.len());
+    for character in squashed.chars() {
+        if matches!(character, ')' | ']' | '}') {
+            while out.ends_with(' ') || out.ends_with(',') {
+                out.pop();
+            }
+        }
+        if character == ' ' && (out.ends_with('(') || out.ends_with('[') || out.ends_with('{')) {
+            continue;
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// `Err`, `Result::Err`, `std::result::Result::Err` or `core::..` spelled as
+/// a callee, with or without a turbofish.
+fn callee_is_err(callee: &str) -> bool {
+    let squashed: String = callee.split_whitespace().collect();
+    let path = squashed.split("::<").next().unwrap_or_default();
+    matches!(
+        path,
+        "Err" | "Result::Err" | "std::result::Result::Err" | "core::result::Result::Err"
+    )
+}
+
 #[cfg(test)]
 mod tests;

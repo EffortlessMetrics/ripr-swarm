@@ -304,9 +304,9 @@ pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 // RIPR-SPEC-0106: re-export the variant parsers so test_grip_evidence.rs can
 // apply variant-binding without reaching into the private `text` submodule.
 pub(in crate::analysis) use text::{
-    changed_error_variant, enum_variant_values, error_constructor_call_paths,
-    error_constructor_payloads, error_result_payload_literal_sets, exact_error_variant,
-    rust_string_literals,
+    changed_error_variant, enclosing_err_construction, enum_variant_values,
+    error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
+    exact_error_variant, one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the
