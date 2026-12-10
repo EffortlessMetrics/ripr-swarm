@@ -153,6 +153,8 @@ jobs:
       - name: Check native queue group before test build
         id: queue-build-current
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Build the test binaries one memory-heavy crate at a time
         id: dependency-build
@@ -280,6 +282,8 @@ jobs:
       - name: Check native queue group before required tests
         id: queue-test-current
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard

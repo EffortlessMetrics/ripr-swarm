@@ -533,6 +533,8 @@ jobs:
 
       - name: Check native queue group before repository policy
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Repository policy preflight
         id: precommit
@@ -582,6 +584,8 @@ jobs:
 
       - name: Check native queue group before goldens
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       # PR-side `actions/checkout` checks out `refs/pull/N/merge`, whose base can
       # lag `origin/$BASE_REF` by hours. Re-merge `HEAD^2` onto current
@@ -717,6 +721,8 @@ jobs:
 
       - name: Check native queue group before Clippy
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Strict all-features ripr Clippy
         id: all_features_check
