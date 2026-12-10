@@ -168,3 +168,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — fixture_receiver_extension_iter (15)
+
+Reason:
+RIPR-SPEC-0122: a gap the admission policy withheld (gap_evidence_unresolved) prints no test stub or hand-written test route; its limitation guidance is the only next action (#17360)
+
+Command:
+`cargo xtask goldens bless fixture_receiver_extension_iter --reason "..."`
+
+Updated:
+- `expected/human.txt`

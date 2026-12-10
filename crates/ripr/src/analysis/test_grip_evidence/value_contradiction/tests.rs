@@ -1347,3 +1347,61 @@ fn versions_reading_different_record_fields_are_not_compared() -> Result<(), Str
     assert!(versions_differ_on_small_inputs(&same, &baseline));
     Ok(())
 }
+
+// #17347: an owner that hands its changed payload to another function
+// (`level(n)` to `level(n.min(4))`) is read through the shared call: equal
+// payloads give equal results, so asserted inputs where both payloads agree
+// reach no difference.
+const CALL_WRAPPER: &str = "pub fn level(n: usize) -> Option<usize> {\n    if n <= 5 { Some(n) } else { None }\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    level(n.min(4))\n}";
+
+#[test]
+fn a_shared_call_wrapper_hides_a_clamp_no_asserted_input_reaches() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(3), owner(3));\n}";
+    assert_eq!(
+        invisible_reason(CALL_WRAPPER, "level(n)", "level(n.min(4))", test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shared_call_wrapper_input_past_the_clamp_keeps_the_credit() -> Result<(), String> {
+    // `owner(5)` passes 4 on the change and 5 on the baseline: the payloads
+    // differ, so the peel claims nothing (the wrapper might still map both to
+    // one value, which is why it never grants credit either).
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(4), owner(5));\n}";
+    assert!(!invisible(
+        CALL_WRAPPER,
+        "level(n)",
+        "level(n.min(4))",
+        test
+    )?);
+    Ok(())
+}
+
+#[test]
+fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() -> Result<(), String>
+{
+    let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n}";
+    // A cast may leave the parameters' type, so the payload's width is unknown.
+    let cast = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: u8) -> Option<usize> {\n    level((n as usize).min(4))\n}";
+    assert!(!invisible(
+        cast,
+        "level(n as usize)",
+        "level((n as usize).min(4))",
+        test
+    )?);
+    // Parameters of two types name no single payload type.
+    let mixed = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: usize, _k: u8) -> Option<usize> {\n    level(n.min(4))\n}";
+    let mixed_test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1, 0));\n}";
+    assert!(!invisible(
+        mixed,
+        "level(n)",
+        "level(n.min(4))",
+        mixed_test
+    )?);
+    // A different callee on each side is not one shared wrapper.
+    let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
+    assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
+    Ok(())
+}

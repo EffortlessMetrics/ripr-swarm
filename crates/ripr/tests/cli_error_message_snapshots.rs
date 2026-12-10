@@ -15,6 +15,35 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    // `check` deadlines are seconds; `pilot`'s is milliseconds. The suggestion
+    // names the unit when it crosses between the two spellings.
+    Case {
+        args: &["check", "--timeout-ms", "5000"],
+        exit: 2,
+        stderr: "ripr: unknown check argument \"--timeout-ms\". Did you mean `--timeout`? It takes seconds, not milliseconds. Run `ripr check --help --all`.\n",
+    },
+    Case {
+        args: &["pilot", "--timeout", "30"],
+        exit: 2,
+        stderr: "ripr: unknown pilot argument \"--timeout\". Did you mean `--timeout-ms`? It takes milliseconds, not seconds. Run `ripr pilot --help`.\n",
+    },
+    // Alternate: a suggestion in the same unit family carries no note.
+    Case {
+        args: &["check", "--timout", "5"],
+        exit: 2,
+        stderr: "ripr: unknown check argument \"--timout\". Did you mean `--timeout`? Run `ripr check --help --all`.\n",
+    },
+    // #17342: a synonym from another command names this command's spelling.
+    Case {
+        args: &["pr-ledger", "record", "--pull-request", "7"],
+        exit: 2,
+        stderr: "ripr: unknown pr-ledger record argument \"--pull-request\". This command spells it `--pr-number`. Run `ripr pr-ledger record --help`.\n",
+    },
+    Case {
+        args: &["explain", "--finding", "x"],
+        exit: 2,
+        stderr: "ripr: unknown explain argument \"--finding\". This command spells it `--at`. Run `ripr explain --help`.\n",
+    },
     Case {
         args: &["outcome"],
         exit: 2,

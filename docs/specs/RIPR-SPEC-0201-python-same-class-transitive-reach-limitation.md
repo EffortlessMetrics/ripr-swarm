@@ -77,7 +77,7 @@ structured evidence prefixes (`limitation_last_established_edge`,
 `limitation_first_unresolved_edge`, `limitation_analyzer_route`,
 `limitation_non_claim`).
 
-Replace any "No Python test references" missing line so the finding does not
+Replace any "ripr found no Python test that references" missing line so the finding does not
 claim that no tests exist.
 
 The classification **stays `no_static_path`**. The witness is **not** added to
