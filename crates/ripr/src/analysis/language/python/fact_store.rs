@@ -23,7 +23,7 @@
 //! serialized envelope; a tampered or truncated entry fails it and is
 //! corrupt-ignored, never served.
 
-use super::module_constants::PythonTestRebinding;
+use super::module_constants::{PythonModuleInstance, PythonModuleSubclass, PythonTestRebinding};
 use super::module_value::ForeignWrites;
 use super::source_facts::PythonSourceFacts;
 use super::{PythonImport, normalized_path};
@@ -179,6 +179,8 @@ struct RebindingModuleLists {
     module_bound: Arc<Vec<String>>,
     noncallable_literals: Arc<Vec<String>>,
     attributes: Arc<Vec<String>>,
+    module_instances: Arc<Vec<PythonModuleInstance>>,
+    module_subclasses: Arc<Vec<PythonModuleSubclass>>,
 }
 
 /// Distinct values and, per item, the index of its value.
@@ -245,6 +247,8 @@ impl StoredFacts {
                 module_bound: std::mem::take(&mut rebinding.module_bound),
                 noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
                 attributes: std::mem::take(&mut rebinding.attributes),
+                module_instances: std::mem::take(&mut rebinding.module_instances),
+                module_subclasses: std::mem::take(&mut rebinding.module_subclasses),
             }
         }));
         let test_rebindings = Interned::intern(
@@ -317,11 +321,15 @@ impl StoredFacts {
                 module_bound,
                 noncallable_literals,
                 attributes,
+                module_instances,
+                module_subclasses,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
             rebinding.noncallable_literals = noncallable_literals;
             rebinding.attributes = attributes;
+            rebinding.module_instances = module_instances;
+            rebinding.module_subclasses = module_subclasses;
             test.imports = imports;
             test.constant_rebinding = rebinding;
         }

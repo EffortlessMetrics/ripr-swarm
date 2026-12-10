@@ -740,10 +740,15 @@ Relations, first match wins (rank, oracle-eligible):
   (`SUBJECT = Target()`), an instance of a module class whose only base is
   the class and that does not define the method, or an instance built by a
   classmethod of the class whose every return is `cls(...)`. Each name must
-  be bound once and not shadowed by the test. These bindings are not
-  evidence for an `exposed` classification, which keeps its narrower
-  receiver rule. An unannotated factory, a loop element and a classmethod
-  of another class or with another return stay unbound (#18811).
+  be bound once and not shadowed by the test, including by a tuple, list,
+  chained or one-line assignment. An annotation is taken as declared: the
+  assigned value is not read beyond rejecting a construction of another
+  class (`t: Target = Rival()`). A test file that assigns an attribute named
+  like the method, or like the constructor classmethod, gets no repair start
+  through these shapes. These bindings are not evidence for an `exposed`
+  classification, which keeps its narrower receiver rule. An unannotated
+  factory, a loop element and a classmethod of another class or with
+  another return stay unbound (#18811).
 - R2: `import_alias_call` (4, eligible): `from M import name as alias`
   then `alias(`, a module import that reaches the owner module then
   `alias.name(`, or a submodule receiver by full dotted path;

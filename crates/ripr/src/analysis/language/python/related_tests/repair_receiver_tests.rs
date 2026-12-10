@@ -391,3 +391,141 @@ fn only_a_sole_cls_returning_classmethod_is_recorded_as_a_constructor() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn a_patched_method_or_constructor_attribute_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "subclass method patched in the test",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    Sub.total = lambda self, n: 0\n    assert Sub().total(1)\n",
+        ),
+        (
+            "subclass method patched at module scope",
+            "class Sub(Target):\n    pass\n\n\nSub.total = lambda self, n: 0\n\n\ndef test_it():\n    assert Sub().total(1)\n",
+        ),
+        (
+            "annotated receiver with the method patched",
+            "def test_it():\n    Target.total = lambda self, n: 0\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "global receiver with the method patched",
+            "SUBJECT = Target()\nTarget.total = lambda self, n: 0\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "classmethod replaced in the test",
+            "def test_it():\n    Target.make = classmethod(lambda cls, base: Rival())\n    t = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "inline classmethod replaced in the test",
+            "def test_it():\n    Target.make = classmethod(lambda cls, base: Rival())\n    assert Target.make(1).total(1)\n",
+        ),
+        (
+            "method patched through setattr",
+            "def test_it(monkeypatch):\n    monkeypatch.setattr(Target, 'total', lambda self, n: 0)\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_receiver_rebound_by_a_target_form_assignment_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated local rebound by tuple unpacking",
+            "def test_it():\n    t: Target = make_target()\n    t, u = Rival(), 1\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a list target",
+            "def test_it():\n    t: Target = make_target()\n    [t] = [Rival()]\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a one-line if",
+            "def test_it(x):\n    t: Target = make_target()\n    if x: t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound in an else clause",
+            "def test_it(x):\n    t: Target = make_target()\n    if x:\n        pass\n    else: t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a chained assignment",
+            "def test_it():\n    t: Target = make_target()\n    u = t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "constructed local rebound by tuple unpacking",
+            "def test_it():\n    t = Target.make(1)\n    t, u = Rival(), 1\n    assert t.total(1)\n",
+        ),
+        (
+            "constructed local rebound by a one-line if",
+            "def test_it(x):\n    t = Target.make(1)\n    if x: t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass local rebound by a list target",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    [t] = [Rival()]\n    assert t.total(1)\n",
+        ),
+        (
+            "module global shadowed by a tuple target",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    SUBJECT, u = Rival(), 1\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "subclass name rebound by a one-line if",
+            "class Sub(Target):\n    pass\n\n\ndef test_it(x):\n    if x: Sub = Rival\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn comparisons_keywords_and_strings_do_not_read_as_rebinding() -> Result<(), String> {
+    assert_repair_only(&[(
+        "no target-form write of the receiver",
+        "def test_it():\n    t: Target = make_target()\n    assert t.total(n=1) == 2\n    assert t != 3 and t <= 4\n    note = 't = 1'  # t = 2\n    assert t.total(1)\n",
+    )])
+}
+
+#[test]
+fn an_annotation_over_another_class_construction_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated with a rival construction",
+            "def test_it():\n    t: Target = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a module-qualified rival construction",
+            "def test_it():\n    t: Target = rules.Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a rival construction in a conditional",
+            "def test_it(x):\n    t: Target = Target() if x else Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a classmethod of another class",
+            "def test_it():\n    t: Target = Other.make(1)\n    assert t.total(1)\n",
+        ),
+    ])?;
+    assert_repair_only(&[
+        (
+            "annotated with the class itself",
+            "def test_it():\n    t: Target = Target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a constructor classmethod",
+            "def test_it():\n    t: Target = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a factory",
+            "def test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_declaration_in_a_nested_scope_or_string_is_not_read() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "declaration inside a nested function",
+            "def test_it():\n    def inner():\n        t: Target = make_target()\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "declaration inside a triple-quoted string",
+            "def test_it():\n    doc = \"\"\"\n    t: Target = make_target()\n    \"\"\"\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+    ])
+}

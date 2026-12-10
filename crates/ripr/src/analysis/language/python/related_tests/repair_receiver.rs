@@ -38,6 +38,12 @@ pub(super) fn test_calls_method_on_repair_bound_receiver(
 }
 
 fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method: &str) -> bool {
+    // A test file that assigns an attribute named like the method
+    // (`Target.total = ...`, `monkeypatch`-style writes included) may run a
+    // different function than the owner's.
+    if test.constant_rebinding.assigns_attribute(method) {
+        return false;
+    }
     let class_locals = owner_class_locals(test, owner, class);
     if class_locals.is_empty() {
         return false;
@@ -49,6 +55,10 @@ fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method:
     constructors.extend(subclasses.iter().cloned());
     for local in &class_locals {
         for constructor in owner.class_facts.constructor_classmethods.iter() {
+            // `Target.make = ...` replaces the classmethod the fact read.
+            if test.constant_rebinding.assigns_attribute(constructor) {
+                continue;
+            }
             constructors.push(format!("{local}.{constructor}"));
         }
     }
@@ -56,7 +66,7 @@ fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method:
         .iter()
         .any(|constructor| constructor_feeds_receiver(test, constructor, method))
         || module_global_receiver(test, &constructors, method)
-        || annotated_receiver(test, &class_locals, &subclasses, method)
+        || annotated_receiver(test, &class_locals, &subclasses, &constructors, method)
 }
 
 /// Module-level classes of the test's module with one plain base that is the
@@ -76,6 +86,7 @@ fn bound_subclasses(test: &PythonTest, class_locals: &[String], method: &str) ->
                 && !subclass.defined.iter().any(|defined| defined == method)
                 && !rebinding.rebinds(&subclass.name)
                 && !text_binds_name(&test.body_text, &subclass.name)
+                && target_statement_count(&test.body_text, &subclass.name) == 0
         })
         .map(|subclass| subclass.name.clone())
         .collect()
@@ -114,6 +125,7 @@ fn constructor_feeds_receiver(test: &PythonTest, constructor: &str, method: &str
 /// and is not a parameter or bound any other way.
 fn bound_once_by_assignment(test: &PythonTest, var: &str) -> bool {
     assignment_count(&test.body_text, var) == 1
+        && target_statement_count(&test.body_text, var) == 1
         && annotated_declarations(&test.body_text)
             .iter()
             .all(|declaration| declaration.var != var)
@@ -137,6 +149,7 @@ fn module_global_receiver(test: &PythonTest, constructors: &[String], method: &s
             && !rebinding.rebinds(&instance.name)
             && !is_parameter(test, &instance.name)
             && !text_binds_name(&test.body_text, &instance.name)
+            && target_statement_count(&test.body_text, &instance.name) == 0
             && contains_attribute_call(&test.body_text, &instance.name, method)
     })
 }
@@ -147,12 +160,16 @@ fn annotated_receiver(
     test: &PythonTest,
     class_locals: &[String],
     subclasses: &[String],
+    constructors: &[String],
     method: &str,
 ) -> bool {
     let body = test.body_text.as_str();
     let declarations = annotated_declarations(body);
     declarations.iter().any(|declaration| {
-        declaration.has_value
+        declaration
+            .value
+            .as_deref()
+            .is_some_and(|value| !constructs_another_class(value, constructors))
             && (subclasses.contains(&declaration.annotation)
                 || (class_locals.contains(&declaration.annotation)
                     && module_name_is_stable(test, &declaration.annotation)))
@@ -162,6 +179,7 @@ fn annotated_receiver(
                 .count()
                 == 1
             && assignment_count(body, &declaration.var) == 0
+            && target_statement_count(body, &declaration.var) == 1
             && !binds_other_than_assignment(test, &declaration.var)
             && !is_parameter(test, &declaration.var)
             && contains_attribute_call(body, &declaration.var, method)
@@ -172,7 +190,8 @@ fn annotated_receiver(
 struct AnnotatedDeclaration {
     var: String,
     annotation: String,
-    has_value: bool,
+    /// The text after `=`, `None` for a bare annotation.
+    value: Option<String>,
 }
 
 /// Every line that opens with `identifier :` and a dotted-name annotation.
@@ -181,11 +200,45 @@ struct AnnotatedDeclaration {
 fn annotated_declarations(body: &str) -> Vec<AnnotatedDeclaration> {
     let mut declarations = Vec::new();
     let mut offset = 0;
+    // Indent of an open nested `def`/`class`: deeper lines are not this test's
+    // own statements. And whether a triple-quoted string is open.
+    let mut nested_indent: Option<usize> = None;
+    let mut in_triple = false;
+    // The text of a test starts at its own `def` (or decorator): that header
+    // is not a nested scope.
+    let first = body.trim_start();
+    let mut in_header =
+        first.starts_with("def ") || first.starts_with("async def ") || first.starts_with('@');
     for line in body.split_inclusive('\n') {
         let line_start = offset;
         offset += line.len();
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
+        let inside_string = in_triple;
+        let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
+        if quotes % 2 == 1 {
+            in_triple = !in_triple;
+        }
+        if inside_string || trimmed.trim().is_empty() {
+            continue;
+        }
+        if in_header {
+            in_header = !(trimmed.starts_with("def ") || trimmed.starts_with("async def "));
+            continue;
+        }
+        if let Some(open) = nested_indent {
+            if indent > open {
+                continue;
+            }
+            nested_indent = None;
+        }
+        if ["def ", "async def ", "class "]
+            .iter()
+            .any(|keyword| trimmed.starts_with(keyword))
+        {
+            nested_indent = Some(indent);
+            continue;
+        }
         let var: String = trimmed
             .chars()
             .take_while(|ch| is_python_identifier_char(*ch))
@@ -202,9 +255,9 @@ fn annotated_declarations(body: &str) -> Vec<AnnotatedDeclaration> {
         if rest.starts_with('=') {
             continue;
         }
-        let (annotation, has_value) = match rest.split_once('=') {
-            Some((annotation, _)) => (annotation, true),
-            None => (rest, false),
+        let (annotation, value) = match rest.split_once('=') {
+            Some((annotation, value)) => (annotation, Some(value.trim().to_string())),
+            None => (rest, None),
         };
         let annotation = annotation.trim();
         if annotation.is_empty()
@@ -217,8 +270,170 @@ fn annotated_declarations(body: &str) -> Vec<AnnotatedDeclaration> {
         declarations.push(AnnotatedDeclaration {
             var,
             annotation: annotation.to_string(),
-            has_value,
+            value,
         });
     }
     declarations
+}
+
+/// Whether `value` calls a class-looking callee (a dotted name with an
+/// uppercase-initial segment) that is not one of the accepted `constructors`.
+/// `t: Target = Rival()` declares a `Target` and builds a `Rival`.
+fn constructs_another_class(value: &str, constructors: &[String]) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if !(is_python_identifier_char(chars[index]) || chars[index] == '.') {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len()
+            && (is_python_identifier_char(chars[index]) || chars[index] == '.')
+        {
+            index += 1;
+        }
+        let callee: String = chars[start..index].iter().collect();
+        let called = chars.get(index) == Some(&'(');
+        let class_like = callee
+            .split('.')
+            .any(|segment| segment.chars().next().is_some_and(char::is_uppercase));
+        if called && class_like && !constructors.contains(&callee) {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many statements of `body` write `name` as an assignment target by a
+/// text read: any statement whose text before a top-level `=` (not `==`,
+/// `<=`, `>=`, `!=`) names it as a whole identifier, so tuple and list
+/// targets, chained and augmented assignments, walrus targets and one-line
+/// `if x: name = ...` bodies all count. Keyword arguments sit inside
+/// brackets and are skipped; strings and comments are not read. A name that
+/// only appears in a subscript or attribute target (`d[name] = 1`,
+/// `name.x = 1`) also counts, which only makes the readers decline.
+fn target_statement_count(body: &str, name: &str) -> usize {
+    let mut count = 0;
+    let mut targets = String::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let chars: Vec<char> = body.chars().collect();
+    let mut index = 0;
+    let flush = |targets: &mut String, current: &mut String, count: &mut usize| {
+        if contains_identifier(targets, name) {
+            *count += 1;
+        }
+        targets.clear();
+        current.clear();
+    };
+    while index < chars.len() {
+        let ch = chars[index];
+        match ch {
+            '#' => {
+                while index < chars.len() && chars[index] != '\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            '"' | '\'' => {
+                let triple = chars.get(index + 1) == Some(&ch) && chars.get(index + 2) == Some(&ch);
+                let width = if triple { 3 } else { 1 };
+                index += width;
+                while index < chars.len() {
+                    if chars[index] == '\\' {
+                        index += 2;
+                        continue;
+                    }
+                    if chars[index] == ch
+                        && (!triple
+                            || (chars.get(index + 1) == Some(&ch)
+                                && chars.get(index + 2) == Some(&ch)))
+                    {
+                        index += width;
+                        break;
+                    }
+                    if !triple && chars[index] == '\n' {
+                        break;
+                    }
+                    index += 1;
+                }
+                current.push(' ');
+                continue;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '\n' | ';' if depth == 0 => {
+                flush(&mut targets, &mut current, &mut count);
+                index += 1;
+                continue;
+            }
+            '=' if depth == 0 => {
+                let before = index.checked_sub(1).map(|at| chars[at]);
+                let after = chars.get(index + 1).copied();
+                let comparison =
+                    after == Some('=') || matches!(before, Some('=' | '<' | '>' | '!'));
+                // `<<=` and `>>=` are augmented assignments, `<=` and `>=`
+                // comparisons.
+                let shift_assign = matches!(before, Some('<' | '>'))
+                    && index >= 2
+                    && chars[index - 2] == before.unwrap_or(' ');
+                if after == Some('=') {
+                    index += 2;
+                    current.push_str("==");
+                    continue;
+                }
+                if !comparison || shift_assign {
+                    targets.push_str(without_annotation(&current));
+                    targets.push(' ');
+                    current.clear();
+                    index += 1;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        current.push(ch);
+        index += 1;
+    }
+    flush(&mut targets, &mut current, &mut count);
+    count
+}
+
+fn contains_identifier(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(is_python_identifier_char)
+            && !after.is_some_and(is_python_identifier_char)
+    })
+}
+
+/// A target segment without its annotation: `t: Sub` writes `t`, and `Sub`
+/// there only names a class. A compound-statement head (`if x: t`, `else: t`)
+/// keeps its whole text, since the target follows the colon.
+fn without_annotation(segment: &str) -> &str {
+    let trimmed = segment.trim_start();
+    let head: String = trimmed
+        .chars()
+        .take_while(|ch| is_python_identifier_char(*ch))
+        .collect();
+    if [
+        "if", "elif", "else", "while", "for", "with", "try", "except", "finally", "lambda",
+        "match", "case", "async",
+    ]
+    .contains(&head.as_str())
+    {
+        return segment;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in segment.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => return &segment[..at],
+            _ => {}
+        }
+    }
+    segment
 }
