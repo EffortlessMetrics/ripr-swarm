@@ -42,11 +42,7 @@ const ENVIRONMENT_READS: [(&str, &str); 7] = [
 /// must start an identifier (`subprocess.env` and `macos.platform()` do not
 /// match); optional chaining (`process?.env`) is read like a plain member.
 pub(crate) fn reads_environment(condition: &str) -> bool {
-    let compact: String = condition
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>()
-        .replace("?.", ".");
+    let compact = compact_member_access(condition);
     ENVIRONMENT_READS.iter().any(|(root, member)| {
         let needle = format!("{root}{member}");
         compact.match_indices(&needle).any(|(at, _)| {
@@ -56,6 +52,35 @@ pub(crate) fn reads_environment(condition: &str) -> bool {
                 .is_none_or(|before| !(before.is_alphanumeric() || before == '_' || before == '$'))
         })
     })
+}
+
+/// `condition` with member access written tight (`process . env` and
+/// `process?.env` read as `process.env`) while every other whitespace run
+/// stays one space, so a keyword operator before the root (`'CI' in
+/// process.env`, `typeof process.env.X`) still ends at a token boundary.
+fn compact_member_access(condition: &str) -> String {
+    let mut spaced = String::with_capacity(condition.len());
+    for ch in condition.chars() {
+        if ch.is_whitespace() {
+            if !spaced.ends_with(' ') {
+                spaced.push(' ');
+            }
+        } else {
+            spaced.push(ch);
+        }
+    }
+    let spaced = spaced.replace("?.", ".");
+    let chars: Vec<char> = spaced.chars().collect();
+    let mut compact = String::with_capacity(spaced.len());
+    for (at, ch) in chars.iter().enumerate() {
+        let touches_dot = at.checked_sub(1).and_then(|before| chars.get(before)) == Some(&'.')
+            || chars.get(at + 1) == Some(&'.');
+        if *ch == ' ' && touches_dot {
+            continue;
+        }
+        compact.push(*ch);
+    }
+    compact.replace("?.", ".")
 }
 
 fn expression_text<'s>(expression: &Expression<'_>, source: &'s str) -> &'s str {

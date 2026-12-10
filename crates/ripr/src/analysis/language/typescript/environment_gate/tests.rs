@@ -14,6 +14,11 @@ fn environment_reads_are_recognized_by_identifier_root() {
         "os.platform() === 'darwin'",
         "globalThis.process?.env?.CI",
         "flag && process . env . CI",
+        // A keyword operator before the root still ends at a token boundary.
+        "'CI' in process.env",
+        "typeof process.env.CI === 'string'",
+        "void process.env.CI",
+        "process ?. env ?. CI",
     ] {
         assert!(reads_environment(condition), "{condition}");
     }
@@ -24,6 +29,8 @@ fn environment_reads_are_recognized_by_identifier_root() {
         "processed.environment",
         "process.exitCode",
         "n > 0",
+        "inprocess.env",
+        "typeofprocess.env",
     ] {
         assert!(!reads_environment(condition), "{condition}");
     }
