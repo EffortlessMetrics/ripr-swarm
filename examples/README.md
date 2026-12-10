@@ -1,7 +1,17 @@
 # Starter examples
 
 Three small projects you can run `ripr` on before pointing it at your own
-repository. Each one has the same story:
+repository. They live in this repository, not in the installed package, so
+clone it first:
+
+```bash
+git clone https://github.com/EffortlessMetrics/ripr-swarm
+cd ripr-swarm/examples
+```
+
+Each example's restore step uses `git checkout`, which needs that clone. If you
+copy an example elsewhere instead, keep a copy of its test file to restore.
+ Each one has the same story:
 
 1. A change moves a discount boundary from exclusive (`>`) to inclusive (`>=`).
 2. The tests check a value on each side of the boundary, but not the boundary
