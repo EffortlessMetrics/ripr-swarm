@@ -254,11 +254,20 @@ pub(crate) fn policy_operations(args: &[String]) -> Result<(), String> {
 pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_history_options(args)?;
     // #18181: the appended JSONL is a file ripr writes, so it is anchored with
-    // the reports; `--current` and `--history` are read as typed.
+    // the reports; `--current` and `--history` are read as typed. The rolling
+    // form names one file for both (`--history X --out-jsonl X`): that file is
+    // the run's own history, so the read is anchored with the append, or a run
+    // from another directory would read one file and append to another.
     let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
     options.root = resolved_root.display().to_string();
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    if options.history.is_some() && options.history == options.out_jsonl {
+        options.history = options
+            .history
+            .as_ref()
+            .map(|path| output::path::anchor_under_root(&resolved_root, path));
+    }
     options.out_jsonl = options
         .out_jsonl
         .as_ref()

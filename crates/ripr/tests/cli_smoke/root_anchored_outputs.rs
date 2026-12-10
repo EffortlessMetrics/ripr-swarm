@@ -843,3 +843,72 @@ fn pr_comments_plan_and_assistant_loop_proof_anchor_outputs_to_the_resolved_root
     fixture.assert_untouched(&fixture.foreign, "pr-comments plan relative --out")?;
     Ok(())
 }
+
+#[test]
+fn rolling_policy_history_reads_and_appends_the_same_root_file() -> Result<(), String> {
+    // #18181: `--history X --out-jsonl X` names the run's own rolling history.
+    // From a subdirectory both sides resolve under the root, so the second run
+    // reads the line the first appended instead of a missing cwd file.
+    let fixture = Fixture::new("root-rolling-history")?;
+    let root = fixture.root_text()?;
+    let current = format!("{root}/target/ripr/reports/policy-operations.json");
+    fixture.run_ok(&fixture.subdir, &["policy", "readiness"])?;
+    fixture.run_ok(
+        &fixture.subdir,
+        &[
+            "policy",
+            "operations",
+            "--policy-readiness",
+            &format!("{root}/target/ripr/reports/policy-readiness.json"),
+        ],
+    )?;
+    let first = [
+        "policy",
+        "history",
+        "--current",
+        current.as_str(),
+        "--out-jsonl",
+        "roll.jsonl",
+    ];
+    fixture.run_ok(&fixture.subdir, &first)?;
+    fixture.assert_file("roll.jsonl")?;
+    let rolling = [
+        "policy",
+        "history",
+        "--current",
+        current.as_str(),
+        "--history",
+        "roll.jsonl",
+        "--out-jsonl",
+        "roll.jsonl",
+    ];
+    fixture.run_ok(&fixture.subdir, &rolling)?;
+    fixture.assert_untouched(&fixture.subdir, "rolling policy history")?;
+    let lines = std::fs::read_to_string(fixture.root.join("roll.jsonl"))
+        .map_err(|error| format!("read roll.jsonl: {error}"))?
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    assert_eq!(lines, 2, "the rolling run appends to the file it read");
+    let report =
+        std::fs::read_to_string(fixture.root.join("target/ripr/reports/policy-history.json"))
+            .map_err(|error| format!("read policy-history.json: {error}"))?;
+    // A cwd-relative read would find no `docs/notes/roll.jsonl` and record the
+    // history input as missing.
+    let report: serde_json::Value = serde_json::from_str(&report)
+        .map_err(|error| format!("parse policy-history.json: {error}"))?;
+    let history_status = report["input_artifacts"]
+        .as_array()
+        .and_then(|inputs| {
+            inputs
+                .iter()
+                .find(|input| input["kind"] == "policy_history_jsonl")
+        })
+        .and_then(|input| input["status"].as_str())
+        .ok_or_else(|| format!("no policy_history_jsonl input: {report}"))?;
+    assert_eq!(
+        history_status, "read",
+        "the rolling run read the root's history, not a missing cwd file: {report}"
+    );
+    Ok(())
+}

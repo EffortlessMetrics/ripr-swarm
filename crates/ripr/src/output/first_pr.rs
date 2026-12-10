@@ -3815,9 +3815,10 @@ fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
     None
 }
 
-/// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and
-/// `--out-md` against its working directory, so each anchors at the bound
-/// root that `--root` names (#3948, #4287).
+/// `ripr reports gap-ledger` resolves `--repo-exposure` against its working
+/// directory and a relative `--out`/`--out-md` under `--root` (#18181), so
+/// each is printed absolute at the bound root that `--root` names (#3948,
+/// #4287) and means the same file under either rule.
 fn regenerate_repo_exposure_gap_ledger_command(
     options: &FirstPrOptions,
     repo_exposure: &str,

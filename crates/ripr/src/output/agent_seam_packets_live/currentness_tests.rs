@@ -126,7 +126,12 @@ fn refresh_commands_anchor_repo_exposure_to_the_bound_root() -> Result<(), Strin
             "ripr reports gap-ledger --repo-exposure {} --root {} --out {}",
             shell_arg(&source_display),
             shell_arg(&root_display),
-            shell_arg("out/gap-ledger.json")
+            // #18181: the ledger path is read from the working directory, so
+            // the printed `--out` is bound there; `reports gap-ledger` would
+            // otherwise anchor a relative `--out` under `--root`.
+            shell_arg(&crate::output::outcome::display_path(&bound_root_path(
+                Path::new("out/gap-ledger.json")
+            )))
         );
         assert_eq!(commands.len(), 2, "{commands:?}");
         assert_eq!(commands[1], expected_ledger_command);
