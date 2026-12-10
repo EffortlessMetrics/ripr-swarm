@@ -84,8 +84,15 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         (AssertionStyle::NodeAssert, Matcher::ToThrow) if argument.is_empty() => {
             format!("assert.throws(() => {value})")
         }
+        // `node:assert` reads a string second argument as the failure
+        // message, not an expectation, so `assert.throws(f, 'text')` passes
+        // for any error. Only a constructor or regex is forwarded.
         (AssertionStyle::NodeAssert, Matcher::ToThrow) => {
-            format!("assert.throws(() => {value}, {argument})")
+            if forwardable_throw_argument(argument) {
+                format!("assert.throws(() => {value}, {argument})")
+            } else {
+                shape.to_string()
+            }
         }
         (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
             format!("t.assert.strictEqual({value}, {argument})")
@@ -94,7 +101,11 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
             format!("t.assert.throws(() => {value})")
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
-            format!("t.assert.throws(() => {value}, {argument})")
+            if forwardable_throw_argument(argument) {
+                format!("t.assert.throws(() => {value}, {argument})")
+            } else {
+                shape.to_string()
+            }
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
         (AssertionStyle::Ava, Matcher::ToThrow) if argument.is_empty() => {
@@ -119,6 +130,12 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         }
         (AssertionStyle::Matcher, _) => shape.to_string(),
     }
+}
+
+/// Whether a Jest `toThrow` argument keeps its meaning as the second argument
+/// of `node:assert`'s `throws`: an error constructor or a regex literal.
+fn forwardable_throw_argument(argument: &str) -> bool {
+    ava_throw_expectation(argument).is_some()
 }
 
 /// The AVA `t.throws` expectation object for a Jest `toThrow` argument, when

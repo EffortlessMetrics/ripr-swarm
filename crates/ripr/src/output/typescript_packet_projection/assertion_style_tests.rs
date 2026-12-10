@@ -21,6 +21,32 @@ fn node_assert_spells_the_value_and_throw_shapes() {
 }
 
 #[test]
+fn node_assert_throw_keeps_only_arguments_it_reads_as_expectations() {
+    // A string second argument is `assert.throws`' failure message, so
+    // forwarding Jest's substring would check only that something throws.
+    for style in [NodeAssert, NodeTestContext] {
+        for kept in [
+            "expect(parse(x)).toThrow('bad input')",
+            "expect(parse(x)).toThrow(\"bad input\")",
+            "expect(parse(x)).toThrow(expectedError)",
+        ] {
+            assert_eq!(respell(kept, style), kept, "{style:?} {kept}");
+        }
+    }
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(/bad input/)", NodeAssert),
+        "assert.throws(() => parse(x), /bad input/)"
+    );
+    assert_eq!(
+        respell(
+            "expect(parse(x)).toThrow(errors.ParseError)",
+            NodeTestContext
+        ),
+        "t.assert.throws(() => parse(x), errors.ParseError)"
+    );
+}
+
+#[test]
 fn ava_and_chai_spell_their_own_forms() {
     assert_eq!(
         respell(
