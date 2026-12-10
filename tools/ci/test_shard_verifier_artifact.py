@@ -328,5 +328,101 @@ else:
             with self.assertRaises(ValueError): MODULE.select(pages,self.expected,'proof',self.run)
 
 
+class PackedPartitionReceipts(unittest.TestCase):
+    def test_script_stages_each_native_status_and_continues_after_failure(self):
+        for case, first_status, expected in [
+            ("success", 0, 0), ("signal", 143, 1), ("missing-junit", 0, 1),
+            ("broken-index", 0, 1), ("mutated-index", 0, 1)
+        ]:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                repo = root / "checkout"
+                bin_dir = root / "bin"
+                repo.mkdir()
+                bin_dir.mkdir()
+                runner = root / "runner"
+                runner.mkdir()
+                sibling = runner / "ripr-partition-1.unrelated"
+                sibling.mkdir()
+                (sibling / "keep").touch()
+                output = root / "output"
+                for name in ["Cargo.lock", ".config/nextest.toml", ".github/workflows/rust-gates.yml",
+                             ".github/workflows/rust-test-shards.yml", "subject.rs"]:
+                    path = repo / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.touch()
+                script = Path("tools/ci/run-packed-partitions.sh")
+                (repo / script.parent).mkdir(parents=True)
+                shutil.copyfile(ROOT / script, repo / script)
+                # Isolate wait/status staging from metadata production. The reader
+                # adapter keeps the process exit and signal behavior of Nextest.
+                (repo / script.parent / "packed-nextest.py").write_text(
+                    'import os, sys\n'
+                    '_, _, shard, op = sys.argv\n'
+                    'cmd = ["cargo", "nextest", "run" if op == "run" else "list", '
+                    '"--partition", f"hash:{shard}/2", "--config", '
+                    'f"target/nextest/ci/packed-partition-{shard}.toml"]\n'
+                    'os.execvp(cmd[0], cmd)\n')
+                (repo / ".gitignore").write_text("/target/\n")
+                env = {"PATH": f"{bin_dir}:{os.defpath}", "HOME": str(root),
+                       "RUNNER_TEMP": str(runner), "GITHUB_OUTPUT": str(output),
+                       "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "17",
+                       "GITHUB_RUN_ATTEMPT": "2", "PACKED_PRODUCER": "a" * 64, "CASE": case}
+                for args in [["init", "-q"], ["add", "."], ["-c", "user.name=fixture", "-c",
+                             "user.email=fixture@localhost", "commit", "-qm", "fixture"]]:
+                    subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+                (bin_dir / "rustc").write_text("#!/bin/sh\necho rustc-fixture\n")
+                (bin_dir / "cargo").write_text('''#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *--version) echo version-fixture ;;
+  "nextest list "*) echo 'bin test' ;;
+  "nextest run "*)
+    n=$RIPR_PACKED_TEST_PARTITION
+    touch "$RIPR_PACKED_PARTITION_TMP/test-owned-file"
+    [[ "$*" == *"--partition hash:$n/2 --config target/nextest/ci/packed-partition-$n.toml" ]]
+    [[ "$CASE:$n" != signal:1 ]] || kill -TERM "$$"
+    if [[ "$CASE:$n" != missing-junit:1 ]]; then
+      echo '<testsuites name="test" tests="1"/>' > target/nextest/ci/junit.xml
+    fi
+    if [[ "$CASE:$n" == mutated-index:1 ]]; then
+      echo changed > subject.rs
+    fi
+    if [[ "$CASE:$n" == broken-index:1 || "$CASE:$n" == mutated-index:1 ]]; then
+      printf invalid > .git/index
+    fi ;;
+  *) exit 99 ;;
+esac
+''')
+                for tool in bin_dir.iterdir():
+                    tool.chmod(0o755)
+                prepared = repo / "target/nextest/ci/prepared"
+                prepared.mkdir(parents=True)
+                for name in ("producer.json", "compiler-artifacts.json"):
+                    (prepared / name).write_text("{}")
+                (runner / "ripr-packed-list-config.toml").write_text("fixture")
+                (bin_dir / "cargo-nextest").symlink_to(bin_dir / "cargo")
+                subprocess.run(["bash", script, "prepare"], cwd=repo, env=env, check=True)
+                env["PACKED_EVIDENCE"] = output.read_text().strip().removeprefix("path=")
+                identity_failure = case in {"broken-index", "mutated-index"}
+                for partition, code in [(1, expected), (2, 1 if identity_failure else 0)]:
+                    result = subprocess.run(["bash", script, str(partition)], cwd=repo,
+                                            env=env, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual(list(runner.glob("ripr-partition-*")), [sibling])
+                    self.assertTrue((sibling / "keep").is_file())
+                stage = Path(output.read_text().strip().removeprefix("path="))
+                self.assertEqual(stage.parent, runner)
+                if identity_failure:
+                    self.assertFalse((stage / "shard-2").exists())
+                for shard, status in [(1, first_status), (2, 0)]:
+                    if shard == 2 and identity_failure:
+                        continue
+                    receipts = stage / f"shard-{shard}/nextest/ci"
+                    self.assertEqual((receipts / f"shard-{shard}.status").read_text(), f"{status}\n")
+                    self.assertIn(f"nextest_exit={status}\n", (receipts / "run-context.txt").read_text())
+                    self.assertEqual((receipts / "junit.xml").exists(), shard == 2 or case not in {"signal", "missing-junit"})
+
+
 if __name__ == '__main__':
     unittest.main()

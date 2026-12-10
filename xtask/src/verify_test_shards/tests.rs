@@ -19,6 +19,7 @@ fn context_assignments_are_singletons_even_when_values_agree() -> Result<(), Str
         out: PathBuf::new(),
         all_features: false,
         require_native_list_supervision: false,
+        producer_id: None,
     };
     let valid = format!(
         "repository=o/r\ncheckout_sha={}\nrun_id=7\nrun_attempt=1\nprofile=ci\nshard=2/4\ncommand=cargo nextest run --workspace --profile ci --partition hash:2/4\nnextest_exit=0\n",
@@ -275,6 +276,7 @@ fn attempt_options(root: &Path, attempt: u32) -> Options {
         out: root.join("out"),
         all_features: false,
         require_native_list_supervision: false,
+        producer_id: None,
     }
 }
 
@@ -1110,4 +1112,51 @@ fn singleton_receipt_byte_limits_include_exactly_the_last_byte() -> Result<(), S
         fs::write(path, original).map_err(|err| err.to_string())?;
     }
     fs::remove_dir_all(root).map_err(|err| err.to_string())
+}
+
+#[test]
+fn packed_producer_requires_both_retained_files_from_this_subject() -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let root = crate::tests::temp_dir("packed-native-producer");
+    let options = Options {
+        dir: root.clone(),
+        artifact: "control".into(),
+        attempt: "2".into(),
+        repository: "o/r".into(),
+        sha: "a".repeat(40),
+        run_id: "7".into(),
+        shards: 2,
+        out: root.join("out"),
+        all_features: false,
+        require_native_list_supervision: true,
+        producer_id: Some("a".repeat(64)),
+    };
+    let units = "[{\"fresh\":false}]";
+    let units_file = root.join("compiler-artifacts.json");
+    let manifest_file = root.join("producer.json");
+    let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let mut manifest = serde_json::json!({
+        "subject": {"repository": options.repository, "run": options.run_id,
+                    "attempt": options.attempt, "checkout": options.sha},
+        "compiler_artifacts_sha256": sha(units.as_bytes()),
+    });
+    let verify = |pin: &str| {
+        let mut problems = Vec::new();
+        check_retained_producer(&root, pin, &options, &mut problems);
+        problems.is_empty()
+    };
+    fs::write(&units_file, units).map_err(|e| e.to_string())?;
+    fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
+    let pin = sha(manifest.to_string().as_bytes());
+    assert!(verify(&pin));
+    assert!(!verify(&"e".repeat(64)));
+    fs::write(&units_file, "[]").map_err(|e| e.to_string())?;
+    assert!(!verify(&pin));
+    fs::remove_file(&units_file).map_err(|e| e.to_string())?;
+    assert!(!verify(&pin));
+    fs::write(&units_file, units).map_err(|e| e.to_string())?;
+    manifest["subject"]["attempt"] = serde_json::json!("99");
+    fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
+    assert!(!verify(&sha(manifest.to_string().as_bytes())));
+    fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
