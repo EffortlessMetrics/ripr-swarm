@@ -1153,6 +1153,7 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, &related_candidates))
+        .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
             unpinned_equality_dunder_limit(owner, &related_candidates, alignment.credited.is_some())
@@ -2473,12 +2474,22 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_implicit_dunder_dispatch_limit);
+    let generated_machine_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_generated_state_machine_limit);
+    let unbound_dunder_reach = unbound_dunder_reach || generated_machine_reach;
     let reach_state = if unbound_dunder_reach {
         StageState::Unknown
     } else {
         reach_state
     };
-    let reach_summary = if unbound_dunder_reach {
+    let reach_summary = if generated_machine_reach {
+        format!(
+            "`{}` is called by a generated Hypothesis state-machine test whose rules the preview adapter does not analyze; test reach is not established.",
+            owner.name
+        )
+    } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
             owner.name

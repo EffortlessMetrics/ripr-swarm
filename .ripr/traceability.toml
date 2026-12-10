@@ -4401,6 +4401,22 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_reads_static_unknown",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_with_settings_attribute_reads_static_unknown",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::reach_stage_is_unknown_not_no",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::import_forms_resolve_the_machine_base",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::unregistered_machine_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registration_of_a_non_machine_class_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::locally_defined_or_foreign_base_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::rebound_base_name_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::rebound_registration_or_machine_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registration_outside_module_level_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::extra_base_or_class_body_test_case_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::owner_named_only_in_comment_or_string_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::machine_not_naming_the_owner_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::owner_bound_to_another_module_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::run_state_machine_as_test_in_a_plain_test_is_unchanged",
+  "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::owner_with_an_ordinary_related_test_keeps_its_reading",
   "crates/ripr/tests/python_django_unittest.rs::django_test_case_bases_are_collected_like_test_case",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_root_watchers_cover_only_direct_root_paths",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_registered_events_reload_defaults_and_keep_explicit_config",

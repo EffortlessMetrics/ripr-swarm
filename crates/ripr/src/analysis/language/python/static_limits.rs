@@ -585,6 +585,46 @@ pub(super) fn implicit_dunder_dispatch_limit(
     })
 }
 
+/// Shared by the producer below and [`is_generated_state_machine_limit`].
+const GENERATED_MACHINE_EVIDENCE_MARKER: &str = "generated Hypothesis state-machine test";
+
+/// Whether `limit` is the generated state-machine limit: it states ripr "does
+/// not claim that no test reaches the owner", so its reach stage must read
+/// `unknown`, never `no` (#10761).
+pub(super) fn is_generated_state_machine_limit(limit: &PythonStaticLimit) -> bool {
+    matches!(limit.kind, StaticLimitKind::PropertyBasedTest)
+        && limit.evidence.contains(GENERATED_MACHINE_EVIDENCE_MARKER)
+}
+
+/// An owner with no related test that a registered Hypothesis state machine's
+/// class calls (`TestCounter = CounterMachine.TestCase`, #10761). pytest
+/// collects that generated test and it runs the machine's rules, which ripr
+/// does not analyze, so "no static test path" is not a safe claim. The limit
+/// grants no relation, oracle or credit, and `None` when any test relates:
+/// an owner with an ordinary related test keeps its reading.
+pub(super) fn generated_state_machine_limit(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty() {
+        return None;
+    }
+    let reach = owner.generated_machine_reach.first()?;
+    let file = reach.file.to_string_lossy().replace('\\', "/");
+    let registration = format!("{} = {}.TestCase", reach.registration, reach.machine);
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PropertyBasedTest,
+        evidence: format!(
+            "static_limit property_based_test: {GENERATED_MACHINE_EVIDENCE_MARKER} `{registration}` in `{file}` (machine `{}`) names `{}`",
+            reach.machine, owner.qualified_name
+        ),
+        missing: format!(
+            "Static limit `property_based_test`: `{file}` registers `{registration}`, a generated Hypothesis state-machine test; its machine class `{}` calls `{}`, and the rules it runs are not analyzed by the preview adapter, so it does not claim that no test reaches the owner.",
+            reach.machine, owner.qualified_name
+        ),
+    })
+}
+
 pub(super) fn contains_dynamic_dispatch(text: &str) -> bool {
     contains_call_at_name_boundary(text, "getattr") || (text.contains('[') && text.contains("]("))
 }
