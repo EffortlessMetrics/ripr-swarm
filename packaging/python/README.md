@@ -1,12 +1,18 @@
 # ripr
 
-`ripr` is a static check for Rust changes: does your test suite notice if the behavior in a diff were wrong?
+`ripr` is a static check for code changes: does your test suite notice if the behavior in a diff were wrong?
+It analyzes Rust, with Python and TypeScript/JavaScript analysis in preview.
 The **PyPI distribution name is `ripr-rs`**, while the installed executable and
 product name remain `ripr`.
 
-> **Qualification status:** this package adapter is under no-publish rehearsal.
-> A local wheel does not mean that a public PyPI release exists.
-> Use published installation commands only after a release has been independently verified from PyPI.
+> **Release status: alpha, Linux x86-64 only.** The `ripr-rs` wheels published
+> on PyPI are alpha prereleases for Linux x86-64 with glibc 2.34 or newer.
+> macOS, Windows, ARM64 and musl/Alpine have no PyPI wheel yet: pip reports
+> `No matching distribution found for ripr-rs`, and uv reports that the
+> version has no wheels with a matching platform tag (its hint about enabling
+> pre-releases does not fix that). On those platforms use the GitHub release archive or
+> `cargo install ripr`.
+> A locally built wheel does not mean that a public PyPI release exists.
 
 ## Intended installation
 

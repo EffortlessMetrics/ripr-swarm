@@ -16,25 +16,67 @@ findings; it is not a suppression and not runtime mutation evidence.
 
 ## Quickest start: the Action
 
-For an advisory check before adopting the generated workflow, two steps are enough:
+For an advisory check before adopting the generated workflow, two steps are
+enough. A complete workflow file, for example `.github/workflows/ripr.yml`:
 
 ```yaml
-- uses: actions/checkout@v6
-- uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
+name: ripr
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  ripr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
 ```
 
+Replace the placeholder with the tag of ripr 0.11.0 or later (`v0.11.0`), or
+a commit SHA; earlier release tags do not contain the Action.
 It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
 
+What to expect on the first pull request:
+
+- **Where the result is.** Open the `ripr` check on the pull request and read
+  its job summary: the same report `ripr check` prints locally. The Action
+  posts nothing on the pull request itself.
+- **Permissions.** `contents: read` is all it needs, so it behaves the same
+  on a pull request from a fork.
+- **Time.** Seconds: the Action downloads a prebuilt ripr and reads the
+  changed files and their tests. It does not build or run the project, so the
+  job needs no language toolchain and no dependency install.
+- **Languages.** Rust, Python and TypeScript projects use the same two steps.
+- **Cache.** Later pushes to the same pull request reuse the analysis cache.
+  GitHub scopes a cache saved by a pull request to that pull request, so a
+  new pull request starts without one.
+
 ## 1. Generate the workflow
+
+Preview the workflow first; this prints it without writing anything:
+
+```bash
+ripr init --ci github --dry-run
+```
+
+If the preview pins ripr 0.10.0, stop: 0.10.0 has no `ripr reports ci-packet`,
+so that workflow fails; see [CI first hour](QUICKSTART.md#ci-first-hour).
+With a newer pin, write it:
 
 ```bash
 ripr init --ci github
 ```
 
-Add `--dry-run` to print the workflow without writing it. The generated
-workflow reads two repository variables and leaves both unset, so it is
+Run it at the repository root. GitHub reads workflows only from the
+repository's top-level `.github/workflows`, and the generated workflow
+analyzes the checkout root, so `ripr init --ci <provider> --root <subdir>`
+with a subdirectory of the repository refuses (exit 2) and names the command
+to run at the root (`--ci gitlab` has the same rule for `.gitlab-ci.yml`).
+
+The generated
+workflow reads two gate repository variables and leaves both unset, so it is
 advisory only: it summarizes findings and uploads reports, and the job never
 fails.
 
@@ -44,6 +86,26 @@ RIPR_GATE_BASELINE=
 ```
 
 Details: [CI strategy](CI.md), generated workflow section.
+
+What to expect on the first pull request:
+
+- **Where the result is.** The `RIPR advisory reports` check. Read its job
+  summary first, then the `ripr-reports` artifact it links. On a
+  same-repository pull request with Rust findings the workflow also posts
+  one summary comment and updates it on every push.
+- **Permissions.** The workflow asks for three, and two are optional:
+
+  | Permission | Used for | To do without it |
+  | --- | --- | --- |
+  | `contents: read` | checkout | required |
+  | `pull-requests: write` | the summary comment, and inline comments when `RIPR_COMMENT_MODE=inline` | set the repository variable `RIPR_SUMMARY_COMMENT=false` and leave `RIPR_COMMENT_MODE` at `off`, then delete the line (`plan` still reads existing comments: lower it to `read`) |
+  | `security-events: write` | SARIF upload to code scanning | set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow, then delete the line |
+
+- **Time.** About a minute on a small repository. The workflow checks out
+  the full history (`fetch-depth: 0`) to compare with the base branch, so on a
+  large repository the checkout is most of that.
+- **Cache.** As for the Action: reused on later pushes to the same pull
+  request.
 
 ## 2. Turn on visible-only
 
@@ -65,7 +127,11 @@ Other `RIPR_GATE_MODE` values are `acknowledgeable`, `baseline-check` and
 [blocking readiness](BLOCKING_READINESS.md).
 
 Optional: `RIPR_COMMENT_MODE` is `off` (default), `plan` or `inline` and only
-controls PR review comments; it does not change gate behavior.
+controls ripr's own PR review comments; it does not change gate behavior. The
+workflow also uploads SARIF (`RIPR_UPLOAD_SARIF: "true"` in the file), and
+GitHub code scanning then shows each diff finding on a changed line as a review
+comment from `github-advanced-security[bot]` whatever `RIPR_COMMENT_MODE` says.
+Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow to stop those.
 
 ## 3. Create a baseline
 
@@ -114,6 +180,19 @@ only related tests are weak, such as `assert!(f(1) > 0)`, will not block until
 a stronger test exists. Open `gate-decision.md` for the exact reason on each
 candidate. The same applies when a test changed in the pull request next to the
 gap: that candidate stays advisory with the reason stated.
+
+## When the summary says `blocked`
+
+`blocked` under First-run status means the pull-request analysis did not run,
+not that the pull request is blocked. The summary gives the reason on the next
+lines:
+
+- `Reason:` names a base branch that is not in the checkout. The generated
+  workflow checks out with `fetch-depth: 0`; a shallow checkout (a lower
+  `fetch-depth`, or another checkout action) cannot compare against the base.
+- `No pull request in this run` appears on a manual run (`workflow_dispatch`).
+  Repository-wide reports do not need a pull request; the changed-behavior
+  findings do.
 
 ## Fork and Dependabot pull requests
 

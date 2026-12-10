@@ -88,6 +88,15 @@ fn commit(root: &Path, message: &str) -> Result<(), String> {
 
 /// Temp git repo whose HEAD commit replaces `from` with `to` in `src/lib.rs`.
 fn build_repo(label: &str, from: &str, to: &str) -> Result<Fixture, String> {
+    build_repo_from_source(label, BASE_SOURCE, from, to)
+}
+
+fn build_repo_from_source(
+    label: &str,
+    base: &str,
+    from: &str,
+    to: &str,
+) -> Result<Fixture, String> {
     let root = unique_root(label)?;
     std::fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("create {}: {error}", root.display()))?;
@@ -98,14 +107,14 @@ fn build_repo(label: &str, from: &str, to: &str) -> Result<Fixture, String> {
         "[package]\nname = \"guidance-parity\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .map_err(|error| format!("write Cargo.toml: {error}"))?;
-    std::fs::write(root.join("src/lib.rs"), BASE_SOURCE)
+    std::fs::write(root.join("src/lib.rs"), base)
         .map_err(|error| format!("write src/lib.rs: {error}"))?;
     fixture_git_ok(root, &["init", "-q"])?;
     fixture_git_ok(root, &["config", "core.autocrlf", "false"])?;
     fixture_git_ok(root, &["add", "Cargo.toml", "src/lib.rs"])?;
     commit(root, "base")?;
-    let changed = BASE_SOURCE.replacen(from, to, 1);
-    if changed == BASE_SOURCE {
+    let changed = base.replacen(from, to, 1);
+    if changed == base {
         return Err(format!("fixture change {from:?} -> {to:?} altered nothing"));
     }
     std::fs::write(root.join("src/lib.rs"), changed)
@@ -172,6 +181,10 @@ fn missed_gaps(root: &Path) -> Result<Vec<(String, u64)>, String> {
 }
 
 fn review_comments(root: &Path) -> Result<Value, String> {
+    review_comments_from(root, "HEAD~1")
+}
+
+fn review_comments_from(root: &Path, base: &str) -> Result<Value, String> {
     let output = run_ripr(
         root,
         &[
@@ -179,7 +192,7 @@ fn review_comments(root: &Path) -> Result<Value, String> {
             "--root",
             ".",
             "--base",
-            "HEAD~1",
+            base,
             "--head",
             "HEAD",
             "--out",
@@ -190,6 +203,269 @@ fn review_comments(root: &Path) -> Result<Value, String> {
         return Err(diagnose("review-comments", &output));
     }
     read_json(&root.join(COMMENTS_JSON))
+}
+
+/// The Markdown explanation follows the changed files, including when the
+/// checkout contains Rust that the diff never touched (#16336).
+#[test]
+#[cfg(feature = "lang-python")]
+fn review_scope_distinguishes_python_from_reduced_rust() -> Result<(), Box<dyn std::error::Error>> {
+    const PY: &str = "def discount(n):\n    if n >= 5:\n        return 10\n    return 0\n";
+    const RS: &str = "pub fn discount(n: i32) -> i32 {\n    if n >= 5 { 10 } else { 0 }\n}\n";
+    for (label, python_changed, rust_changed, rust_files) in [
+        ("python", true, false, 0),
+        ("rust", false, true, 1),
+        ("reduced-rust", false, true, 161),
+        ("mixed", true, true, 1),
+        ("python-in-rust", true, false, 1),
+        ("deleted-python", true, false, 0),
+        ("nested-python", true, false, 0),
+    ] {
+        let fixture = Fixture(unique_root(label)?);
+        let nested = fixture.0.join("python package");
+        let root = if label == "nested-python" {
+            &nested
+        } else {
+            &fixture.0
+        };
+        std::fs::create_dir_all(root.join("src"))?;
+        std::fs::create_dir(root.join("tests"))?;
+        if rust_files > 0 {
+            std::fs::write(
+                root.join("Cargo.toml"),
+                "[package]\nname='pricing'\nversion='0.1.0'\nedition='2024'\n",
+            )?;
+            std::fs::write(root.join("src/lib.rs"), RS)?;
+            std::fs::write(
+                root.join("tests/pricing.rs"),
+                "#[test]\nfn above() { assert_eq!(pricing::discount(8), 10); }\n",
+            )?;
+            for i in 1..rust_files {
+                std::fs::write(
+                    root.join(format!("src/unrelated{i}.rs")),
+                    "pub fn unrelated() {}\n",
+                )?;
+            }
+        }
+        if python_changed {
+            std::fs::write(
+                root.join("ripr.toml"),
+                "[languages]\nenabled = ['python', 'rust']\n",
+            )?;
+            std::fs::write(root.join("pricing.py"), PY)?;
+            std::fs::write(
+                root.join("tests/test_pricing.py"),
+                "from pricing import discount\n\ndef test_above():\n    assert discount(8) == 10\n",
+            )?;
+        }
+        fixture_git_ok(&fixture.0, &["init", "-q"])?;
+        fixture_git_ok(root, &["add", "."])?;
+        commit(root, "base")?;
+        fixture_git_ok(root, &["branch", "review-base"])?;
+        if label == "deleted-python" {
+            std::fs::remove_file(root.join("pricing.py"))?;
+        } else if python_changed {
+            std::fs::write(root.join("pricing.py"), PY.replace(">=", ">"))?;
+        }
+        if rust_changed {
+            std::fs::write(root.join("src/lib.rs"), RS.replace(">=", ">"))?;
+        }
+        fixture_git_ok(root, &["add", "-u"])?;
+        commit(root, "change boundary")?;
+
+        let report = review_comments_from(root, "review-base")?;
+        let scope = &report["analysis_scope"];
+        assert_eq!(scope["total_production_files"], rust_files, "{label}");
+        assert_eq!(
+            scope["production_files_considered"],
+            u64::from(rust_changed),
+            "{label}"
+        );
+        assert_eq!(scope["limitation"], "review_comments_diff_scope_only");
+        let comments = report["comments"].as_array().ok_or("missing annotations")?;
+        assert_eq!(comments.len(), usize::from(rust_changed), "{label}");
+        assert!(
+            comments
+                .iter()
+                .all(|card| card["placement"]["path"] == "src/lib.rs")
+        );
+        let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))?;
+        assert_eq!(
+            markdown.contains("large-repo-review-fast-path"),
+            rust_changed,
+            "{label}: {markdown}"
+        );
+        assert_eq!(
+            markdown.contains("Python changes receive no line annotations"),
+            python_changed,
+            "{label}: {markdown}"
+        );
+        if python_changed {
+            assert!(
+                markdown.contains("from the reviewed workspace root"),
+                "{label}"
+            );
+            let command = markdown
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("  - Python preview: `")?
+                        .strip_suffix('`')
+                })
+                .ok_or("missing Python preview command")?;
+            let args: Vec<_> = command.split_whitespace().collect();
+            assert_eq!(
+                args,
+                [
+                    "ripr",
+                    "check",
+                    "--root",
+                    ".",
+                    "--base",
+                    "review-base",
+                    "--committed"
+                ]
+            );
+            let output = run_ripr(root, &args[1..])?;
+            assert!(output.status.success(), "{}", diagnose(command, &output));
+            if label == "deleted-python" {
+                assert!(
+                    String::from_utf8(output.stderr)?
+                        .contains("diff deleted 1 file(s) (pricing.py)")
+                );
+            } else {
+                assert!(
+                    String::from_utf8(output.stdout)?.contains("pricing.py:2"),
+                    "{label}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run both fixture tests against each polarity. Only the owner-operand
+/// control should fail when the return value changes.
+fn verify_predicate_mutant(root: &Path, kills_inversion: bool) -> Result<(), String> {
+    let source_path = root.join("src/lib.rs");
+    let original = std::fs::read_to_string(&source_path).map_err(|e| e.to_string())?;
+    let exe = root.join(format!("predicate-tests{}", std::env::consts::EXE_SUFFIX));
+    for inverted in [false, true] {
+        if inverted {
+            std::fs::write(&source_path, original.replace("n >= 5", "n < 5"))
+                .map_err(|e| e.to_string())?;
+        }
+        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "--test"])
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !build.status.success() {
+            return Err(diagnose("fixture rustc", &build));
+        }
+        let run = Command::new(&exe).output().map_err(|e| e.to_string())?;
+        let expects_red = inverted && kills_inversion;
+        let summary = if expects_red {
+            "1 passed; 1 failed"
+        } else {
+            "2 passed; 0 failed"
+        };
+        if run.status.success() == expects_red
+            || !String::from_utf8_lossy(&run.stdout).contains(summary)
+        {
+            return Err(diagnose("fixture tests", &run));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn working_set_cards_only_refuse_closed_unrelated_assertions() -> Result<(), String> {
+    let source = r#"pub fn admitted(n: i32) -> bool {
+    n > 4
+}
+pub fn quoted(n: i32) -> i32 { n }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn smoke() {
+        let seen = super::admitted(6);
+        assert_eq!(super::quoted(9), 9);
+    }
+    #[test]
+    fn admitted_is_correct() {
+        assert_eq!(super::quoted(9), 9);
+    }
+}
+"#;
+    let assertion = "assert_eq!(super::quoted(9), 9);";
+    for (label, input, expected_oracle) in [
+        ("discarded", source.to_owned(), None),
+        (
+            "owner-operand",
+            source.replacen(
+                assertion,
+                "assert_eq!(super::quoted(9), if seen { 9 } else { 8 });",
+                1,
+            ),
+            Some("whole_object_equality"),
+        ),
+        (
+            "guarded",
+            source.replacen(assertion, "if seen { assert_eq!(super::quoted(9), 9); }", 1),
+            None,
+        ),
+        (
+            "unproven-purity",
+            source.replace("i32 { n }", "i32 { std::hint::black_box(n) }"),
+            Some("exact_value"),
+        ),
+    ] {
+        let fixture = build_repo_from_source(label, &input, "n > 4", "n >= 5")?;
+        let finding = check_finding(&fixture.0, 2)?;
+        let smoke = finding["related_tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["name"] == "smoke" && row["relation_reason"] == "direct_owner_call")
+            .ok_or_else(|| format!("missing direct smoke row for {label}: {finding}"))?;
+        let (kind, strength) = expected_oracle.map_or(("unknown", "none"), |kind| (kind, "strong"));
+        if smoke["oracle_kind"] != kind || smoke["oracle_strength"] != strength {
+            return Err(format!("unexpected canonical {label} oracle: {smoke}"));
+        }
+        let review = review_comments(&fixture.0)?;
+        let predicate = "e49f8011f2288c94";
+        let rows = |field: &str| review[field].as_array().into_iter().flatten();
+        let card = rows("comments").find(|row| row["seam_id"] == predicate);
+        match expected_oracle {
+            None => {
+                let withheld = rows("suppressed").any(|row| {
+                    row["seam_id"] == predicate
+                        && row["reason"] == "static_limitation"
+                        && row["class"] == "reachable_unrevealed"
+                });
+                if !withheld || card.is_some() {
+                    return Err(format!(
+                        "unrelated assertion still lends owner credit: {review}"
+                    ));
+                }
+            }
+            Some(kind) => {
+                let card = card.ok_or_else(|| format!("lost {label} card: {review}"))?;
+                if card["oracle_kind"] != kind
+                    || card["oracle_strength"] != "strong"
+                    || card["suggested_test"]["near_test"] != "smoke"
+                {
+                    return Err(format!("{label} changed its original oracle: {card}"));
+                }
+            }
+        }
+        if matches!(label, "discarded" | "owner-operand" | "guarded") {
+            verify_predicate_mutant(&fixture.0, label == "owner-operand")?;
+        }
+    }
+    Ok(())
 }
 
 /// Every `(file, line)` guidance carries: cards by placement or seam
@@ -560,5 +836,280 @@ fn well_tested_change_lists_nothing_and_the_gate_passes() -> Result<(), String> 
             diagnose("gate evaluate", &output)
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn unrelated_assertion_matches_the_review_card_honesty_corpus() -> Result<(), String> {
+    let base = "pub fn admitted(n: i32) -> bool {
+    n > 4
+}
+
+pub fn quoted(n: i32) -> i32 { n }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn observes_value() {
+        assert_eq!(super::quoted(9), 9);
+    }
+}
+";
+    let fixture = build_repo_from_source("unrelated-oracle", base, "n > 4", "n >= 5")?;
+    let live = review_comments(&fixture.0)?;
+    let expected = read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../fixtures/evidence-promotion-honesty-corpus/reports/rust-review-card-unrelated-oracle.json"
+    ))?;
+    for lane in ["comments", "summary_only"] {
+        let cards = live[lane]
+            .as_array()
+            .ok_or("missing live review card lane")?;
+        let projected = cards
+            .iter()
+            .map(|card| {
+                serde_json::json!({
+                    "seam_id": card.get("seam_id"),
+                    "seam": card.get("seam"),
+                    "oracle_kind": card.get("oracle_kind"),
+                    "oracle_strength": card.get("oracle_strength"),
+                    "suggested_test": {
+                        "near_test": card.pointer("/suggested_test/near_test"),
+                        "related_test": card.pointer("/suggested_test/related_test")
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        if cards.iter().any(|card| {
+            card.pointer("/suggested_test/near_test").is_none()
+                || card.pointer("/suggested_test/related_test").is_none()
+        }) || expected.get(lane) != Some(&Value::Array(projected))
+        {
+            return Err(format!(
+                "live {lane} differs from the retained review-card projection: {cards:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #6589: compare the actual check producer and the guidance that gate check
+/// consumes. The same Rust commit is used in both single- and mixed-language ranges.
+#[test]
+fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "excluded-language",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    let capture = |base: &str, expect_go: bool| -> Result<Value, String> {
+        let check = run_ripr(
+            root,
+            &["check", "--base", base, "--committed", "--format", "json"],
+        )?;
+        if !check.status.success() {
+            return Err(diagnose("check", &check));
+        }
+        let check: Value = serde_json::from_slice(&check.stdout).map_err(|err| err.to_string())?;
+        let gate = run_ripr(
+            root,
+            &[
+                "gate",
+                "check",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--mode",
+                "acknowledgeable",
+            ],
+        )?;
+        if !gate.status.success() {
+            return Err(diagnose("gate check", &gate));
+        }
+        let guidance = read_json(&root.join(COMMENTS_JSON))?;
+        let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))
+            .map_err(|err| err.to_string())?;
+        let rows = check["language_completeness"]["languages"]
+            .as_array()
+            .ok_or("missing check language rows")?;
+        let go = rows.iter().find(|row| row["language"] == "go");
+        let excluded = guidance["analysis_scope"].get("excluded_languages");
+        if expect_go {
+            let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
+            assert_eq!(row["status"], "unsupported");
+            assert_eq!(row["findings"], 0);
+            assert_eq!(
+                row["limitations"],
+                serde_json::json!(["1 changed file(s) in a language with no ripr adapter"])
+            );
+            assert_eq!(excluded, Some(&serde_json::json!([row])));
+        } else {
+            assert!(go.is_none());
+            assert!(excluded.is_none());
+        }
+        assert_eq!(
+            markdown.contains("excluded language: go (unsupported)"),
+            expect_go
+        );
+        Ok(guidance)
+    };
+
+    let rust = capture("HEAD^", false)?;
+    assert_eq!(rust["summary"]["comments"], 2);
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    let go = capture("HEAD^", true)?;
+    for lane in ["comments", "summary_only", "suppressed"] {
+        assert_eq!(go[lane], serde_json::json!([]), "{lane}");
+    }
+    let mixed = capture("HEAD~2", true)?;
+    for lane in ["summary", "comments", "summary_only", "suppressed"] {
+        assert_eq!(mixed[lane], rust[lane], "{lane}");
+    }
+
+    let empty = capture("HEAD", false)?;
+    assert_eq!(
+        empty["analysis_scope"]["changed_files"],
+        serde_json::json!([])
+    );
+    assert_eq!(empty["summary"], go["summary"]);
+    Ok(())
+}
+
+/// Run the ordinary gate → baseline delta → RIPR Zero route against an
+/// empty reviewed baseline and return the Zero report.
+fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
+    const BASELINE: &str = "target/ripr/zero-fixture/baseline.json";
+    const DECISION: &str = "target/ripr/zero-fixture/decision.json";
+    const GUIDANCE: &str = "target/ripr/zero-fixture/guidance.json";
+    const DELTA: &str = "target/ripr/zero-fixture/delta.json";
+    const ZERO: &str = "target/ripr/zero-fixture/zero.json";
+    std::fs::create_dir_all(root.join("target/ripr/zero-fixture")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join(BASELINE),
+        r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let steps: [(&str, Vec<&str>); 3] = [
+        (
+            "gate check",
+            vec![
+                "gate",
+                "check",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--mode",
+                "acknowledgeable",
+                "--guidance-out",
+                GUIDANCE,
+                "--out",
+                DECISION,
+            ],
+        ),
+        (
+            "baseline diff",
+            vec![
+                "baseline",
+                "diff",
+                "--baseline",
+                BASELINE,
+                "--current",
+                DECISION,
+                "--out",
+                DELTA,
+            ],
+        ),
+        (
+            "zero status",
+            vec![
+                "zero",
+                "status",
+                "--baseline",
+                BASELINE,
+                "--delta",
+                DELTA,
+                "--gate",
+                DECISION,
+                "--pr-guidance",
+                GUIDANCE,
+                "--out",
+                ZERO,
+            ],
+        ),
+    ];
+    for (label, args) in steps {
+        let output = run_ripr(root, &args)?;
+        if !output.status.success() {
+            return Err(diagnose(label, &output));
+        }
+    }
+    read_json(&root.join(ZERO))
+}
+
+#[test]
+fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "zero-excluded-language",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    let excluded_warning = |zero: &Value| {
+        zero["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("excluded from analysis (go)"))
+            })
+        })
+    };
+
+    // Rust only: visible debt, complete scope.
+    let rust = ripr_zero_after_gate(root, "HEAD^")?;
+    assert_eq!(rust["ripr_zero"]["state"], "not_yet", "{rust:#}");
+    assert_eq!(rust["status"], "advisory", "{rust:#}");
+    assert!(!excluded_warning(&rust), "{rust:#}");
+
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    // Go only: nothing analyzed, so zero findings is not a zero claim.
+    let go = ripr_zero_after_gate(root, "HEAD^")?;
+    assert_eq!(go["ripr_zero"]["state"], "unknown", "{go:#}");
+    assert_eq!(go["ripr_zero"]["visible_unresolved"], 0, "{go:#}");
+    assert_eq!(go["status"], "incomplete", "{go:#}");
+    assert!(excluded_warning(&go), "{go:#}");
+
+    // Rust + Go: the Rust debt signal survives; the Go exclusion is disclosed.
+    let mixed = ripr_zero_after_gate(root, "HEAD~2")?;
+    assert_eq!(mixed["ripr_zero"]["state"], "not_yet", "{mixed:#}");
+    assert_eq!(
+        mixed["ripr_zero"]["visible_unresolved"], rust["ripr_zero"]["visible_unresolved"],
+        "{mixed:#}"
+    );
+    assert_eq!(mixed["status"], "incomplete", "{mixed:#}");
+    assert!(excluded_warning(&mixed), "{mixed:#}");
+
+    // No changed source: the clean control still certifies.
+    let empty = ripr_zero_after_gate(root, "HEAD")?;
+    assert_eq!(empty["ripr_zero"]["state"], "achieved", "{empty:#}");
+    assert_eq!(empty["status"], "advisory", "{empty:#}");
+    assert!(!excluded_warning(&empty), "{empty:#}");
     Ok(())
 }

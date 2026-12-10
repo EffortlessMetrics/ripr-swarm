@@ -13,7 +13,7 @@ tests = [
   "crates/ripr/src/analysis/classify/binding_return_flow/tests.rs::an_unpinned_literal_is_indistinguishable",
   "crates/ripr/src/analysis/classify/binding_return_flow/tests.rs::a_self_computed_expected_value_is_unreadable",
   "crates/ripr/src/analysis/classify/binding_return_flow/tests.rs::a_duplicate_owner_name_is_unreadable",
-  "crates/ripr/src/analysis/language/rust/probes.rs::tests::credited_whole_binding_return_does_not_claim_unread_value",
+  "crates/ripr/src/analysis/language/rust/probes/tests.rs::credited_whole_binding_return_does_not_claim_unread_value",
 ]
 code = [
   "crates/ripr/src/analysis/classify/binding_return_flow.rs",
@@ -33,7 +33,7 @@ tests = [
   "crates/ripr/src/analysis/classify/binding_return_flow/tests.rs::a_foreign_same_name_import_is_not_evaluated",
   "crates/ripr/src/analysis/classify/binding_return_flow/tests.rs::a_renamed_binding_is_not_evaluated",
   "crates/ripr/src/analysis/classify/binding_return_flow/tests.rs::a_named_binding_returned_bare_is_discriminated_by_the_pin",
-  "crates/ripr/src/analysis/language/rust/probes.rs::tests::credited_whole_binding_return_does_not_claim_unread_value",
+  "crates/ripr/src/analysis/language/rust/probes/tests.rs::credited_whole_binding_return_does_not_claim_unread_value",
 ]
 code = [
   "crates/ripr/src/analysis/classify/binding_return_flow.rs",

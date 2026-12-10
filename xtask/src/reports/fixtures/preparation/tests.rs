@@ -335,6 +335,7 @@ fn absent_pin_refuses_all_offline_proxies_without_installation() -> Result<(), S
             );
         }
     }
+    let repository_pin = toolchain(include_str!("../../../../../rust-toolchain.toml"))?;
     for mode in ["ready", "offline"] {
         let output = invoke_child(mode, &environment)?;
         let detail = format!("{}{}", output.stdout, output.stderr);
@@ -345,7 +346,7 @@ fn absent_pin_refuses_all_offline_proxies_without_installation() -> Result<(), S
             "RUSTUP_AUTO_INSTALL",
             "CARGO_HOME",
             "RUSTUP_HOME",
-            "1.95.0",
+            &repository_pin,
         ] {
             assert!(detail.contains(expected), "missing {expected}: {detail}");
         }
@@ -522,12 +523,16 @@ fn installed_pin_missing_locked_dependency_refuses_then_seeded_cache_succeeds() 
         .map(PathBuf::from)
         .or_else(|| home::home_dir().map(|p| p.join(".rustup")))
         .ok_or("installed Rustup home unavailable")?;
-    let environment = control_environment(
+    let mut environment = control_environment(
         &root,
         &std::path::absolute(rustup).map_err(|e| e.to_string())?,
         &directory,
         &server,
     )?;
+    // Unlike the deliberately selected older-toolchain proxy controls above,
+    // this case needs the installed repository pin used by production prepare.
+    let repository_pin = toolchain(include_str!("../../../../../rust-toolchain.toml"))?;
+    environment.push(("RUSTUP_TOOLCHAIN", repository_pin.clone()));
     let output = invoke_proxy(
         &directory,
         "cargo",
@@ -553,7 +558,8 @@ fn installed_pin_missing_locked_dependency_refuses_then_seeded_cache_succeeds() 
         );
         if mode == "offline" {
             assert!(
-                detail.contains("cargo 1.95.0") && detail.contains("rustc 1.95.0"),
+                detail.contains(&format!("cargo {repository_pin}"))
+                    && detail.contains(&format!("rustc {repository_pin}")),
                 "version probes did not complete: {detail}"
             );
         }
@@ -705,16 +711,26 @@ fn installed_pin_missing_locked_dependency_refuses_then_seeded_cache_succeeds() 
 
 #[test]
 fn perl_variant_command_uses_dedicated_target_overlay() -> Result<(), String> {
+    let _cwd_guard = crate::acquire_test_cwd_read_guard();
     let target = std::path::Path::new("owned-target");
+    let expected = std::path::absolute(target).map_err(|error| error.to_string())?;
+    let expected = expected
+        .to_str()
+        .ok_or("expected target is not UTF-8")?
+        .to_owned();
     build_perl_variant_with(
         target,
         &[("CARGO_HOME", "home".into())],
-        &|program, args, envs| {
+        &move |program, args, envs| {
             assert_eq!(program, "cargo");
             assert_eq!(args, ["build", "-p", "ripr", "--features", "lang-perl"]);
             assert_eq!(
                 envs,
-                [("CARGO_HOME", "home"), ("CARGO_TARGET_DIR", "owned-target")]
+                [
+                    ("CARGO_HOME", "home"),
+                    ("CARGO_TARGET_DIR", expected.as_str()),
+                    ("CARGO_BUILD_BUILD_DIR", expected.as_str()),
+                ]
             );
             Ok(())
         },

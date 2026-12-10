@@ -18,6 +18,7 @@ fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         id: id.to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId(id.to_string()),
             location: SourceLocation::new("src/lib.rs", line, 1),
             owner: None,
@@ -60,7 +61,9 @@ fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -111,6 +114,7 @@ fn output(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -128,6 +132,19 @@ fn rendered(output: &CheckOutput) -> String {
         None,
         CheckDiffProvenance::CommittedHistory,
     )
+}
+
+/// An `infection_unknown` whose unresolved edge is the named Rust helper
+/// path, shaped after the mutated public-entry/private-helper fixtures.
+fn trace_limited_infection_unknown(id: &str, line: usize) -> Finding {
+    let mut limited = finding(id, ExposureClass::InfectionUnknown, line);
+    limited.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    limited.recommended_next_step = Some("inspect the unresolved owner path".to_string());
+    limited.evidence = vec![
+        "limitation_first_unresolved_edge: entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path".to_string(),
+        "limitation_helper_boundary: private helper `is_bulk` behind public entry point `order_discount`; candidate path only".to_string(),
+    ];
+    limited
 }
 
 fn agent_dispatch(output: &CheckOutput, config: &RiprConfig) -> Result<String, String> {
@@ -620,6 +637,61 @@ fn exposed_only_run_with_unanalyzed_files_stops_instead_of_done() {
     );
 }
 
+/// The audit repro: for an `infection_unknown` whose missing link is a
+/// named Rust helper path, every surface carries the human surface's
+/// limitation-specific action instead of generic co-located-test advice.
+#[test]
+fn trace_limited_infection_unknown_surfaces_share_the_limitation_action() {
+    let limited = trace_limited_infection_unknown("probe:trace", 2);
+    let action = crate::output::next_step::reconcile_next_step(&limited);
+    assert!(
+        action.starts_with("Tests cannot close this static-analysis limitation:"),
+        "{action}"
+    );
+    let check_output = output(vec![limited.clone()]);
+    let flowed = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Human prose omits the field-final period; the action itself is the
+    // same sentence either way.
+    let action_key = action.trim_end_matches('.');
+
+    let human = super::render_with_config(&check_output, &RiprConfig::default());
+    assert!(flowed(&human).contains(action_key), "{human}");
+    let human_full = super::render_full_with_config(&check_output, &RiprConfig::default());
+    assert!(flowed(&human_full).contains(action_key), "{human_full}");
+    let human_explain = super::render_finding_with_context_command(
+        &limited,
+        &RiprConfig::default(),
+        "ripr context probe:trace",
+        std::path::Path::new("repo"),
+    );
+    assert!(
+        flowed(&human_explain).contains(action_key),
+        "{human_explain}"
+    );
+
+    let agent_check = rendered(&check_output);
+    assert!(agent_check.contains(action_key), "{agent_check}");
+    assert!(
+        !agent_check.contains("the documented route is a co-located test"),
+        "{agent_check}"
+    );
+    let agent_explain = explained(&limited);
+    assert!(agent_explain.contains(action_key), "{agent_explain}");
+    assert!(
+        !agent_explain.contains("the documented route is a co-located test"),
+        "{agent_explain}"
+    );
+
+    // Negative control: the generic no-static-path fallback keeps the
+    // co-located route when no named unresolved edge exists.
+    let generic = rendered(&output(vec![finding(
+        "probe:generic",
+        ExposureClass::NoStaticPath,
+        7,
+    )]));
+    assert!(generic.contains("co-located test"), "{generic}");
+}
+
 #[test]
 fn static_limited_run_stops_and_names_the_limit_instead_of_a_gap() {
     let text = rendered(&output(vec![finding(
@@ -703,6 +775,7 @@ fn static_limited_weakly_exposed_alone_keeps_stop() {
 fn reach_limited_weak(id: &str, line: usize) -> Finding {
     let mut limited = weak_gap(id, line);
     limited.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    limited.related_tests[0].relation_reason = Some(crate::domain::RelationReason::DirectOwnerCall);
     limited
 }
 
@@ -741,20 +814,20 @@ fn reach_limit_with_weak_assertion_row_does_not_stop() {
 }
 
 /// #14483: the `open=` row names the first bound weak row of the best shared
-/// observation tier, so a listed-first owner-named weak row with no call path
-/// gives way to a weak row that reaches the change; without the miss the
-/// listed-first row is named again.
+/// observation tier, so a listed-first assertion on a different value
+/// gives way to the row that can observe the change. With equal observation
+/// tiers, the listed-first row is named again.
 #[test]
 fn the_open_row_names_a_weak_row_that_can_observe_the_change() {
     let mut open = reach_limited_weak("probe:fortnight", 264);
     open.related_tests[0].name = "reaches_the_change".to_string();
     open.related_tests[0].line = 9;
-    let mut unreached = open.related_tests[0].clone();
-    unreached.name = "named_after_the_owner".to_string();
-    unreached.line = 3;
-    unreached.relation_reason = Some(crate::domain::RelationReason::OwnerNamedTest);
-    unreached.miss = Some(RelatedTestMiss::NoCallPath);
-    open.related_tests.insert(0, unreached);
+    let mut other_value = open.related_tests[0].clone();
+    other_value.name = "listed_first".to_string();
+    other_value.line = 3;
+    other_value.relation_reason = Some(crate::domain::RelationReason::HelperOwnerCall);
+    other_value.miss = Some(RelatedTestMiss::AssertionNotObserving);
+    open.related_tests.insert(0, other_value);
     let text = rendered(&output(vec![open.clone()]));
     assert!(text.contains("\nopen="), "{text}");
     assert!(
@@ -763,10 +836,7 @@ fn the_open_row_names_a_weak_row_that_can_observe_the_change() {
     );
     open.related_tests[0].miss = Some(RelatedTestMiss::WeakAssertion);
     let text = rendered(&output(vec![open]));
-    assert!(
-        text.contains("\nt1=tests/t.rs:3 named_after_the_owner "),
-        "{text}"
-    );
+    assert!(text.contains("\nt1=tests/t.rs:3 listed_first "), "{text}");
 }
 
 /// #11825: more open findings than `MAX_GAP_LINES` print the cap and an
@@ -888,21 +958,22 @@ fn all_no_static_path_run_matches_the_human_surface_route() {
     );
 }
 
-/// #12058 negative: an unrelated weak test that is related only by file or
-/// module proximity does not make a reach-limited finding open; it stays
-/// `stop=`. The same row bound to the owner (a direct call or an owner-named
-/// test) still opens it. #13238: the stopped proximity case still gets the
-/// bounded record and drill-in; only `open=` is withheld.
+/// #12058: a weak row must be bound to the changed owner to open the finding.
+/// Without that binding, keep the limit and its drill-in.
 #[test]
-fn reach_limit_with_a_proximity_only_weak_row_keeps_stop() {
+fn reach_limit_with_an_unbound_weak_row_keeps_stop() {
     use crate::domain::RelationReason;
     for reason in [
-        RelationReason::SameTestFile,
-        RelationReason::SameModule,
-        RelationReason::WeakTokenSubstring,
+        None,
+        Some(RelationReason::SameTestFile),
+        Some(RelationReason::SameModule),
+        Some(RelationReason::WeakTokenSubstring),
+        Some(RelationReason::OwnerNamedTest),
+        Some(RelationReason::SeamCalleeCall),
     ] {
         let mut limited = reach_limited_weak("probe:unrelated", 264);
-        limited.related_tests[0].relation_reason = Some(reason);
+        limited.related_tests[0].file = PathBuf::from("src/lib.rs");
+        limited.related_tests[0].relation_reason = reason;
         let text = rendered(&output(vec![limited]));
         assert!(text.contains("\nstop="), "{reason:?}: {text}");
         assert!(!text.contains("open="), "{reason:?}: {text}");
@@ -916,7 +987,6 @@ fn reach_limit_with_a_proximity_only_weak_row_keeps_stop() {
     for reason in [
         RelationReason::DirectOwnerCall,
         RelationReason::HelperOwnerCall,
-        RelationReason::OwnerNamedTest,
     ] {
         let mut limited = reach_limited_weak("probe:bound", 264);
         limited.related_tests[0].relation_reason = Some(reason);
@@ -1200,6 +1270,77 @@ fn every_test_picker_agrees_with_the_test_row_on_the_error_variant_repro() {
     assert_eq!(fix_site, "accepts_short_names");
 }
 
+/// A one-row context window and the three check formats must use the same
+/// producer-selected test even when a higher-strength row appears first.
+#[test]
+fn check_formats_and_capped_packet_select_the_same_observer() {
+    let mut finding = weak_gap("probe:headline", 12);
+    let mut other = finding.related_tests[0].clone();
+    other.name = "different_sink".to_string();
+    other.line = 9;
+    other.oracle_strength = OracleStrength::Strong;
+    finding.related_tests[0].name = "observes_change".to_string();
+    finding.related_tests[0].miss = None;
+    finding
+        .evidence
+        .push("related_test_observer: tests/t.rs:3".to_string());
+    finding.related_tests.insert(0, other);
+
+    let packet = crate::domain::context_packet::ContextPacket::from_finding(
+        &finding,
+        1,
+        Vec::new(),
+        std::path::Path::new("."),
+    );
+    assert_eq!(packet.related_tests.len(), 1);
+    assert_eq!(packet.related_tests[0].name, "observes_change");
+    assert_eq!(packet.related_tests_total, 2);
+    let check = output(vec![finding]);
+    let human = crate::output::human::render(&check);
+    assert!(
+        human
+            .lines()
+            .any(|line| line.contains("Related test (1 of 2 matched rows)")
+                && line.contains("observes_change")),
+        "{human}"
+    );
+    let agent = rendered(&check);
+    assert!(
+        agent.contains("\nt1=tests/t.rs:3 observes_change "),
+        "{agent}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&crate::output::json::render(&check)).unwrap_or_default();
+    assert_eq!(json["findings"][0]["oracle_strength"], "weak");
+}
+
+/// A capped packet still exposes the proximity row for navigation while its
+/// public JSON renderer states that the row cannot identify an observer.
+#[test]
+fn rendered_packet_preserves_proximity_only_disclosure() -> Result<(), String> {
+    use crate::domain::RelationReason;
+    let mut finding = weak_gap("probe:proximity", 12);
+    finding.related_tests[0].relation_reason = Some(RelationReason::SameTestFile);
+    let packet_text = crate::output::json::render_context_packet(
+        &finding,
+        1,
+        &RiprConfig::default(),
+        std::path::Path::new("."),
+    );
+    let packet: serde_json::Value =
+        serde_json::from_str(&packet_text).map_err(|err| err.to_string())?;
+    assert_eq!(packet["related_tests"][0]["name"], "discount_runs");
+    let reasons = packet["missing"]
+        .as_array()
+        .ok_or("expected missing evidence")?;
+    assert!(reasons.iter().any(|reason| {
+        reason
+            .as_str()
+            .is_some_and(|text| text.contains("no established test path"))
+    }));
+    Ok(())
+}
+
 /// #14338: an `error_path` and a `return_value` probe on one changed line
 /// with the same class, expression, missing value, test and stages print as
 /// one row; `gaps=` counts the row and `folded_gaps=` the extra finding. Any
@@ -1414,6 +1555,98 @@ fn explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next() {
     );
 }
 
+/// A `missing=-` gap (no concrete discriminator, one related test): the row
+/// lacks the owner and the pre-change text, so the explain projection prints
+/// them and drops the `next=` pointer to a JSON packet that would add nothing.
+fn undiscriminated_gap() -> Finding {
+    let mut gap = weak_gap("probe:a", 2);
+    gap.activation.missing_discriminators.clear();
+    gap.probe.owner = Some(crate::domain::SymbolId(
+        "src/lib.rs::round_to_nickel".to_string(),
+    ));
+    gap.probe.before = Some("cents / 5 * 5".to_string());
+    gap.probe.expression = "(cents + 2) / 5 * 5".to_string();
+    gap
+}
+
+#[test]
+fn explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context() {
+    let text = explained(&undiscriminated_gap());
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.contains(&"owner=round_to_nickel"), "{text}");
+    assert!(lines.contains(&"before=cents / 5 * 5"), "{text}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("open=a test-side")),
+        "{text}"
+    );
+    assert!(!text.contains("next="), "{text}");
+}
+
+#[test]
+fn explain_agent_keeps_context_pointer_when_the_packet_holds_more() {
+    // A concrete missing discriminator: its reason and observed inputs live
+    // only in the packet.
+    let mut with_missing = undiscriminated_gap();
+    with_missing.activation.missing_discriminators =
+        weak_gap("probe:a", 2).activation.missing_discriminators;
+    assert!(explained(&with_missing).contains("\nnext=ripr context "));
+    // More than one related test: the packet lists the rest.
+    let mut many = undiscriminated_gap();
+    many.related_tests_matched_total = Some(3);
+    assert!(explained(&many).contains("\nnext=ripr context "));
+    // A finding that is not an open test-side gap keeps the pointer.
+    let mut done = finding("probe:ok", ExposureClass::Exposed, 4);
+    done.probe.owner = Some(crate::domain::SymbolId("src/lib.rs::f".to_string()));
+    assert!(explained(&done).contains("\nnext=ripr context "));
+}
+
+#[test]
+fn explain_agent_prints_observed_inputs_only_when_it_drops_the_context_pointer() {
+    let fact_in = |value: &str, context| crate::domain::ValueFact {
+        line: 3,
+        text: format!("f({value})"),
+        value: value.to_string(),
+        context,
+    };
+    let fact = |value: &str| fact_in(value, crate::domain::ValueContext::FunctionArgument);
+    let mut gap = undiscriminated_gap();
+    assert!(!explained(&gap).contains("seen="), "no values, no line");
+    // An assertion expectation is labeled apart from an exercised input.
+    gap.activation.observed_values = vec![
+        fact("cents = 7"),
+        fact_in("6", crate::domain::ValueContext::AssertionArgument),
+    ];
+    let text = explained(&gap);
+    assert!(
+        text.lines()
+            .any(|l| l == "seen=cents = 7 (function_argument); 6 (assertion_argument)"),
+        "{text}"
+    );
+    assert!(!text.contains("next="), "{text}");
+    gap.activation.observed_values = (0..8).map(|n| fact(&n.to_string())).collect();
+    let text = explained(&gap);
+    assert!(
+        text.lines().any(|l| l
+            == "seen=0 (function_argument); 1 (function_argument); 2 (function_argument); \
+                3 (function_argument); 4 (function_argument); 5 (function_argument) (+2 more)"),
+        "{text}"
+    );
+    // When the pointer stays, the packet carries the values; no seen= line.
+    gap.related_tests_matched_total = Some(3);
+    let text = explained(&gap);
+    assert!(!text.contains("seen="), "{text}");
+    assert!(text.contains("\nnext=ripr context "), "{text}");
+}
+
+#[test]
+fn explain_agent_before_line_is_omitted_when_it_repeats_the_expression() {
+    let mut gap = undiscriminated_gap();
+    gap.probe.before = Some(gap.probe.expression.clone());
+    assert!(!explained(&gap).contains("before="));
+    gap.probe.owner = None;
+    assert!(!explained(&gap).contains("owner="));
+}
+
 #[test]
 fn explain_agent_exposed_finding_is_done_not_open() {
     let text = explained(&finding("probe:ok", ExposureClass::Exposed, 4));
@@ -1439,6 +1672,49 @@ fn explain_agent_limited_finding_stops_and_names_the_limit_without_a_gap_claim()
     // value must not be offered as something to assert.
     assert!(!text.contains("|missing=pct == 50|"), "{text}");
     assert!(!text.contains("open="), "{text}");
+}
+
+#[test]
+fn explain_agent_reach_limit_requires_exact_contributing_weak_test_binding() {
+    use crate::domain::{RelatedTestRole, RelationReason};
+
+    let mut limited = reach_limited_weak("probe:binding", 264);
+    limited.related_tests[0].name = "unrelated_same_file".to_string();
+    limited.related_tests[0].file = PathBuf::from("src/lib.rs");
+    let mut bound = limited.related_tests[0].clone();
+    bound.name = "discount_smoke".to_string();
+    bound.oracle = Some("assert!(discount(10, 100).is_ok());".to_string());
+    bound.oracle_kind = OracleKind::SmokeOnly;
+    bound.oracle_strength = OracleStrength::Smoke;
+    bound.relation_reason = Some(RelationReason::DirectOwnerCall);
+    bound.role = RelatedTestRole::ExaminedOnly;
+    limited.related_tests.push(bound);
+
+    for reason in [
+        None,
+        Some(RelationReason::SameTestFile),
+        Some(RelationReason::OwnerNamedTest),
+        Some(RelationReason::SeamCalleeCall),
+    ] {
+        limited.related_tests[0].relation_reason = reason;
+        let text = explained(&limited);
+        assert!(text.contains("\nstop="), "{reason:?}: {text}");
+        assert!(!text.contains("\nopen="), "{reason:?}: {text}");
+        assert!(
+            text.contains("\nlimit=rust_transitive_reach_unresolved\n"),
+            "{text}"
+        );
+    }
+
+    limited.related_tests[1].role = RelatedTestRole::Contributing;
+    let text = explained(&limited);
+    assert!(
+        text.contains("\nopen=a static limit leaves reach unconfirmed"),
+        "{text}"
+    );
+    assert!(!text.contains("\nstop="), "{text}");
+    assert!(text.contains(" discount_smoke "), "{text}");
+    assert!(!text.contains("unrelated_same_file"), "{text}");
 }
 
 #[test]
@@ -2034,6 +2310,25 @@ fn explain_agent_non_current_findings_fail_closed_with_a_currentness_stop() {
     }
 }
 
+/// #15335: the `stop=` reason names the old-file line of removed code and
+/// stays a `stop=` line.
+#[test]
+fn explain_agent_stop_names_the_old_line_of_removed_code() {
+    let mut f = weak_gap("probe:old", 5);
+    f.source_currentness = SourceCurrentness::BaseDeleted;
+    let without = explained(&f);
+    assert!(!without.contains("old line"), "{without}");
+    f.base_line = Some(15);
+    let text = explained(&f);
+    assert!(
+        text.contains(
+            "not a candidate edit target (old line 15)); nothing is offered from the test side"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("done=") && !text.contains("open="), "{text}");
+}
+
 #[test]
 fn explain_agent_suppressed_gap_is_not_open_but_unsuppressed_is() {
     let gap = weak_gap("probe:a", 2);
@@ -2169,7 +2464,7 @@ fn a_done_line_names_the_pinning_test_over_a_smoke_only_direct_caller() {
     done.related_tests[0].name = "exact_pin".to_string();
     done.related_tests[0].oracle_strength = OracleStrength::Strong;
     done.related_tests[0].miss = None;
-    done.related_tests[0].relation_reason = Some(RelationReason::SameTestFile);
+    done.related_tests[0].relation_reason = Some(RelationReason::HelperOwnerCall);
     done.related_tests[0].relation_confidence = Some(RelationConfidence::Medium);
     done.related_tests.insert(0, caller);
     let text = explained(&done);
@@ -2178,9 +2473,7 @@ fn a_done_line_names_the_pinning_test_over_a_smoke_only_direct_caller() {
     assert!(!text.contains("caller_smoke"), "{text}");
 
     // #14483: a strong pin the producer marked `no_call_path` is never the
-    // noticer while a reaching test is listed. Only the recorded miss moves
-    // the noticer: the relation alone (the file-location pin above, which
-    // records no miss) decides nothing.
+    // noticer while a reaching test is listed, even with a helper-call relation.
     let mut unreached = done.clone();
     unreached.related_tests[1].relation_reason = Some(RelationReason::OwnerNamedTest);
     unreached.related_tests[1].miss = Some(RelatedTestMiss::NoCallPath);
@@ -2870,4 +3163,33 @@ fn unreferenced_owner_rows_fold_on_the_printed_owner_hint() {
         unreferenced_owner_finding("probe:b", 5),
     ]));
     assert!(text.contains(" gaps=1 folded_gaps=1 "), "{text}");
+}
+
+/// An incomplete run still names the explain drill-in for the finding the
+/// human `Next:` and the JSON `canonical_next_action` select, so `--format
+/// agent` is not the one surface without a route on a partial run.
+/// Control: the complete-outcome run names the same finding.
+#[test]
+fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind::{
+        CompleteWithFindings, PartialWithLimitations,
+    };
+    for kind in [PartialWithLimitations, CompleteWithFindings] {
+        let output = outcome_output(
+            kind,
+            vec![finding("probe:limited", ExposureClass::StaticUnknown, 4)],
+        )?;
+        let text = render(
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        assert!(
+            text.contains("\nnext=ripr explain --format agent probe:limited\n"),
+            "{kind:?}: {text}"
+        );
+        assert!(!text.contains("\ndone="), "{kind:?}: {text}");
+    }
+    Ok(())
 }

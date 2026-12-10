@@ -26,12 +26,13 @@ fn boundary_label(old: Option<&str>, new: &str) -> Option<String> {
 fn second_comparison_edit_names_the_changed_comparison_not_the_neighbour() -> Result<(), String> {
     let new =
         TWO_COMPARISONS_OLD.replace("readingCount >= concurrency", "readingCount > concurrency");
-    // Fixture: the line really holds a neighbouring `>=` comparison, and the
-    // whole-line reading is the neighbour the issue reported.
-    assert_eq!(
-        typescript_boundary_discriminator(&new).as_deref(),
-        Some("headIndex == backpressure")
-    );
+    // Fixture: the line really holds a neighbouring `>=` comparison. The
+    // whole-line reading used to name its truncated `headIndex ==
+    // backpressure` (#10399); that neighbour's left side is the computed
+    // `total - headIndex`, so the whole-line reading now names nothing
+    // (#17329) and only the changed-clause reading below names a boundary.
+    assert!(TWO_COMPARISONS_OLD.contains("total - headIndex >= backpressure"));
+    assert_eq!(typescript_boundary_discriminator(&new), None);
     assert_eq!(
         boundary_label(Some(TWO_COMPARISONS_OLD), &new).as_deref(),
         Some("readingCount == concurrency")
@@ -312,8 +313,10 @@ fn regex_literal_contents_are_not_comparison_sites() {
     let new = "  if (/[/>=]\\/x/.test(t) || a > b) {";
     assert_eq!(boundary_label(Some(old), new), None);
     // Division after an operand is not a regex.
-    let text = boundary_text(Some("  if (a / 2 > b / 3) {"), "  if (a / 2 >= b / 3) {");
-    assert!(text.contains(">= b / 3"), "{text}");
+    assert_eq!(
+        boundary_label(Some("if (a / 2 && b > c) {"), "if (a / 2 && b >= c) {").as_deref(),
+        Some("b == c")
+    );
 }
 
 #[test]
@@ -483,6 +486,17 @@ fn computed_comparison_operands_refuse_truncated_labels() {
     for (old, new) in [
         ("if (arr[i] >= n || c > d) {", "if (arr[i] > n || c > d) {"),
         ("if (a >= arr[i] || c > d) {", "if (a > arr[i] || c > d) {"),
+    ] {
+        assert_eq!(boundary_label(Some(old), new), None, "{new}");
+    }
+}
+
+#[test]
+fn arithmetic_on_either_side_has_no_truncated_boundary() {
+    for (old, new) in [
+        ("if (x / 2 > 5) {", "if (x / 2 >= 5) {"),
+        ("if (5 < -2 + x) {", "if (5 <= -2 + x) {"),
+        ("if (x + y > 5) {", "if (x + y >= 5) {"),
     ] {
         assert_eq!(boundary_label(Some(old), new), None, "{new}");
     }
@@ -891,5 +905,57 @@ fn single_token_edit_in_a_line_with_an_added_neighbour_clause_names_no_boundary(
     assert_eq!(
         boundary_label(Some("  if (a > 1) {"), "  if (a >= 1 && b < 2) {"),
         None
+    );
+}
+
+/// #17329: a negative literal keeps its sign. Splitting the operand at `-`
+/// used to turn `n < -1` into the repair target `n == 1`.
+#[test]
+fn negative_literal_operands_keep_their_sign() {
+    for (line, expected) in [
+        ("  if (n < -1) {", "n == -1"),
+        ("  if (n <= - 1) {", "n == -1"),
+        ("  if (-1 < n) {", "-1 == n"),
+        ("  if (ready && -2.5 >= total) {", "-2.5 == total"),
+        ("  return x === -1;", "x == -1"),
+    ] {
+        assert_eq!(
+            typescript_boundary_discriminator(line).as_deref(),
+            Some(expected),
+            "{line}"
+        );
+    }
+    assert_eq!(
+        boundary_label(Some("  if (n < -1) {"), "  if (n <= -1) {").as_deref(),
+        Some("n == -1")
+    );
+}
+
+/// #17329: an operand that continues into arithmetic, an index or a call is
+/// a computed value; naming only its nearest token would name an input the
+/// guard never compares (`n < b - 1` is not `n == b`).
+#[test]
+fn computed_operands_name_no_truncated_boundary() {
+    for line in [
+        "  if (n < b - 1) {",
+        "  if (b - 1 < n) {",
+        "  if (2 * n < 10) {",
+        "  if (arr[i] < 3) {",
+        "  if (n < a.b * 2) {",
+        "  if (n < x & mask) {",
+        "  if (n < x | 0) {",
+        "  if (x << 2 > n) {",
+    ] {
+        assert_eq!(typescript_boundary_discriminator(line), None, "{line}");
+    }
+    // Discriminating controls: plain operands, and operands beside a
+    // logical `&&`/`||`, still name the boundary.
+    assert_eq!(
+        typescript_boundary_discriminator("  if (n < b) {").as_deref(),
+        Some("n == b")
+    );
+    assert_eq!(
+        typescript_boundary_discriminator("  if (n < b && ok) {").as_deref(),
+        Some("n == b")
     );
 }

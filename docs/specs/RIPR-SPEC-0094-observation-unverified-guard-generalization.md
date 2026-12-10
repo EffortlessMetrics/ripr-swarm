@@ -17,6 +17,7 @@ Linked issues:
 - #7820
 - #7966
 - #12234
+- #13037
 
 Linked PRs:
 
@@ -326,6 +327,11 @@ method dispatch does not itself establish that an equality observes the changed
 effect; this slice neither rules out that dispatch nor resolves value flow.
 This is separate from #7778's predicate/string-literal guard and preserves
 #3161's broader propagation limits.
+
+For an implicit shared-sink assertion, an empty destructor on a different bare
+type in a separate leaf file may coexist with credit (#9407). A destructor in
+the owner, dispatch or test file, a possible parent module, a nonempty or
+unresolved destructor, or an unknown expansion still withholds that credit.
 
 Proof: `sibling_effect_oracle` public API metamorphic and direct-effect controls,
 loop/operator preservation and free/inherent-name refusal controls,
@@ -656,7 +662,22 @@ parameter (`storage` in the shorthand `HirLet { storage }`), and an
 assertion naming a test `let` bound from an owner call counts as calling
 the owner, but only while the test never rebinds that name: a later `let`, a
 destructuring pattern, a `for` variable or an assignment drops it (#6973), so
-the assertion is not credited. Effect families keep their existing token rule.
+the assertion is not credited. A wildcard `let _ = tax(..)` discards the
+result and binds no identifier: an unrelated `Some(_)` pattern in an assertion
+cannot stand for that result. Named underscore bindings such as `_amount`
+remain ordinary identifiers. A wildcard's type annotation cannot shadow a
+value binding: `let _: amount = ...` preserves an earlier owner-result local
+named `amount`, even when a type alias uses the same spelling. Effect families
+keep their existing token rule.
+
+Proof for the wildcard distinction:
+`owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
+`discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.
+The public producer fixtures `wildcard_owner_discard` and `wildcard_owner_named`
+retain one finding and an extracted assertion each. Their independent
+RIPR-SPEC-0108 cases pin weak discarded-result credit and exposed named-binding
+credit, including the related test identity. The discarded assertion accepts
+both tax rates; the named assertion rejects the old nine-percent rate.
 
 The owner-return pin (#4478) is then the path that credits an exact pin
 such as `assert_eq!(sku_family("BOLT-M8"), "BOLT")`. Its return-path gate
@@ -692,6 +713,49 @@ test that never runs the owner activates, observes and discriminates
 nothing. These
 rules govern diff-mode reveal; repo exposure grading (`test_grip_evidence`)
 does not apply them yet.
+
+An equality that compares one stable value read with a copy of itself
+(#13037) is not credited as a discriminator. Both operands must be the same
+place, a binding with optional field or tuple-index projections (`b.0`,
+`cfg.limits.max`), up to a leading borrow and trailing `.clone()`,
+`.to_owned()` or `.to_vec()` calls (`assert_eq!(b.0, b.0.clone())`). An
+operand with a call is not one value read twice (`counter.next()` runs twice
+and can observe a state change), and a literal, index, macro or operator is
+not a place, so those keep their reading. Spacing inside a place is ignored
+(`b.0.clone ()`), but two adjacent words are not a place (`&mut x`). The
+bracket and brace forms of a whole-statement `assert_eq!` or
+`debug_assert_eq!` (`assert_eq![a, b]`) read like the parenthesized form.
+
+This is a conservative heuristic, not a claim that such an assertion can never
+fail. It passes for any value whose equality is reflexive and whose copy
+preserves it, and ripr does not establish when that holds. Where it does not
+(a float place that can become NaN, a hand-written `PartialEq` or `Clone`),
+the assertion can discriminate and ripr underclaims it (#16227); the
+`self_comparison_float_nan_stays_weak` fixture is that contrast, a test that
+fails at runtime on the changed `x / x` and still reads weak. The reading
+matches a self-computed expected value: probe-relative strength at most
+`weak`, observation never confirmed, for every family, whether or not either
+side calls the owner. The one exception is the #6692 clone-field pin, which
+establishes the derived `PartialEq` and the hand-written `Clone::clone` it
+tests: the owner-return pin has admitted `assert_eq!(recv.clone(), recv)`, so
+that comparison keeps its credit. Proof:
+`comparison_with_own_copy_is_weak_and_unconfirmed`, the
+`collection_argument_computed_expected` fixture (row `exact_value` / `weak`),
+`self_comparison_float_nan_stays_weak` and
+`clone_field_pin_self_comparison_keeps_credit`.
+
+Because the cap records what ripr did not establish, not a shown weakness,
+the output says so. A `weak_assertion` row whose assertion is a self-comparison
+explains that it compares a value with its own copy and that static analysis
+did not establish that it discriminates the changed behavior, instead of the
+generic "assertion too weak" sentence. When every strongest contributing row
+of a `weakly_exposed` finding is such a row, the next step names that test and
+says to verify the changed behavior with the test runner or assert against an
+independent expected value, instead of the family's "strengthen the assertion"
+template. The `miss` token, class and strength are unchanged. Proof:
+`self_comparison_weak_row_says_not_established`,
+`self_comparison_rows_name_what_was_not_established` and the two fixtures
+above that read weak.
 
 Proof: `owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner`,
 `a_type_qualified_expected_call_reaches_only_through_its_own_type`, the
@@ -806,6 +870,101 @@ the test would fail on a wrong one.
 Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
 and `crates/ripr/tests/predicate_owner_value_masked.rs` through
 `check_workspace` (every row of the issue's two tables).
+
+## A shared name beside a discarded owner value (#17327)
+
+A `return_value` probe is confirmed by a token match (Part A): an assertion
+that shares an identifier with the changed expression. The token can name an
+input of the owner instead of its result. For `Version::is_stable` changed to
+`self.major >= 1 && self.pre.is_empty()`, this test read `exposed` and the
+agent format reported `verify=complete_with_limits`, though it passes for
+either version:
+
+```rust
+let v = version("1.2.3");
+let _ = v.is_stable();      // the changed value is dropped
+assert_eq!(v.major, 1);     // `major` is the receiver's field
+```
+
+A local the test names `major` (`let major = 1; assert_eq!(major, 1);`) is the
+same coincidence.
+
+Rule, for `ProbeFamily::ReturnValue` in a test related by `direct_owner_call`
+whose body spells a call of the owner: a token match confirms observation
+only when the assertion's compared operands name a call of the owner or a
+local that may hold such a call's value where the assertion runs. An
+assertion with no such connection keeps its strength, but its shared name no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it.
+
+A call of the owner is `.owner(..)` on any receiver, a bare `owner(..)`, or a
+path call qualified by the owner's type, `Self` or a lowercase module segment
+(also with a turbofish). A local named like the owner (`let is_stable = 1;`)
+or a same-named function of another type (`Other::is_stable(v.major)`) is not.
+
+A local may hold the value when a store that starts before the assertion, or
+sits in a loop that also holds it, takes from a source naming an owner call
+or another such local: a `let` pattern from its initializer; an assignment's
+place root from its right side; a method call's receiver root and any `&mut`
+argument root from the call's arguments (`seen.push(v.is_stable())`,
+`record(&mut r, v.is_stable())`); a `for`, `if let`, `while let` or `match`
+pattern from its iterable or scrutinee; a closure parameter from the receiver
+and arguments of the call the closure is passed to. A store after the
+assertion (`assert_eq!(seen.len() as u64 + v.major, 1); seen.push(..)`) and a
+parameter of a closure nothing feeds do not count. A body the parser cannot
+read keeps today's reading; an assertion whose text the body does not hold
+exactly once is read with every store counted.
+
+The rule withdraws credit only where no data connection is visible. Whether a
+connected operand really carries the value (a mask or discard inside the
+assertion) is not judged here; for predicates that stays with the #14206
+rule above. A first draft used that rule's `Absent` reading and flipped the
+#5397 wildcard fixtures (`let value = score(1); assert!(matches!(value, 2));`),
+because a macro operand hides the `let` from it.
+
+Not covered, on purpose: a test that reaches the owner through a helper, an
+operator or a trait method it never names. There the owner's value is not in
+the test's hands, and an assertion on what the helper returns may carry it;
+the token reading is unchanged. The predicate family keeps its own masked-value
+rule (#14206) above.
+
+Static evidence only: a visible connection says the syntax may carry the
+value, not that the test would fail on a wrong one.
+
+Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
+`check_workspace`, and the honesty-corpus fixtures
+`fixtures/return_value_discarded_shared_field_name` (must stay
+`weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
+(must stay `exposed`).
+
+## Repo-scope owner-value masking (#15071)
+
+The `predicate_boundary` and `return_value` seams on an unconditional
+boolean tail consult the same
+`owner_field_value_flow` owner for the whole returned value. `Masked` refuses
+strong discrimination and caps the assertion's related-test strength at weak;
+`Absent` and `Reaches` retain existing evidence. Both the full report and the
+compact repo reading use this rule. An observing assertion beside a masked
+one retains its own credit, regardless of assertion order.
+
+For `over(qty)` returning `qty >= 10`,
+`assert_eq!(Some(over(10)).is_some(), true)` leaves both seams weakly gripped;
+`assert_eq!(Some(over(10)), Some(true))` keeps both strongly gripped. The
+return seam follows the same rule because the discarded payload is precisely
+the owner's returned value. The existing `BooleanBoundaryPin` selects this
+scope for both seams. Other return shapes retain their own admission, including
+explicitly polled futures and predicates whose tests observe a Result branch.
+A literal `false` on either side of `&&` or a literal `true` on either side of
+`||` forces the result and masks the owner value. The identity literals
+(`true` for `&&` and `false` for `||`) carry the other operand’s value.
+This is whole-owner value flow, not new field
+projection or alias resolution. Static evidence only; no runtime claim.
+
+Proof: the `repo_*` controls in
+`crates/ripr/tests/predicate_owner_value_masked.rs`, and the regenerable
+`rust_repo_owner_value_masked` / `rust_repo_owner_value_observed` honesty-corpus
+cases. Their selectors cover both seams, and the public API tests require
+exactly one predicate and one return seam.
 
 ## A predicate that sets one field of the returned record (#14562)
 
@@ -1097,6 +1256,90 @@ in `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs`,
 `unindexed_doc_assertion_prompts_inspection_without_credit_or_gap_claim` in
 `crates/ripr/tests/unindexed_guidance.rs`.
 
+## A constant of another pure function observes nothing (#15476)
+
+A predicate probe needs no token confirmation (Part A), so any exact
+assertion in a related test confirmed it, even one about another function:
+
+```rust
+fn smoke() {
+    let _ = discount(50);              // the changed owner, result discarded
+    assert_eq!(label(0), "zero");      // another function, constant arguments
+}
+```
+
+The finding read `observe: yes` and `discriminate: yes` (agent `stages=`, the
+JSON `ripr` object and `evidence_stages`), while the human card re-derived
+"assertion missing". `label(0)` is the same value on every run whatever
+`discount` does, so the assertion is a constant, like `assert!(true)`.
+
+Rule, for every family, beside the #14968 literal rule. In a related test that
+may supply the oracle and is tied to the owner by a reach relation (a direct
+or helper call, not a name-only or same-file/module proximity relation), an
+assertion that is an unconditional top-level statement of the test body (the
+same position test as #14968) is dropped from the assertions reveal credits
+when its compared operands (never its message arguments) are built only from
+literals, `!`, `-`, parentheses, binary operators, and at least one call of a
+plain function path (`label`, `crate::label`, `demo::label`, `super::label`,
+no turbofish, type qualifier or raw identifier) on arguments of the same
+grammar, where every called function
+(`TransitiveReachIndex::assertion_calls_closed_constant`):
+
+- is the only indexed function of its name, a free function, not the owner,
+  and has no name path to the owner;
+- is the function the assertion's call resolves to under the shared binding
+  authority (`assertion_names_candidate` for a bare call; the targeted path
+  reader and owner call identity for a qualified one), with no same-name
+  import, cross-package namesake or test-local shadow of a bare name;
+- has a body inside the closed primitive grammar of the opposite-kind check
+  (#11552): its primitive parameters, literals, operators, `if` and `match`
+  over them and closed enum values, with no call, binding, item, macro or
+  non-literal pattern;
+- returns a primitive or `&'static str` (with no item named `str` in its
+  file), so the comparison runs no user code.
+
+The dropped assertion counts toward the single-assertion fallback exactly as
+a dropped literal does, and the #14968 invariant holds: it never removes
+credit another assertion supplies (`assert_eq!(label(0), "zero");
+assert_eq!(discount(201), 191)` keeps `exposed`). A test whose only
+assertions are dropped constants is listed with `assertion_not_observing`;
+the issue's example now reads `reachable_unrevealed` with `observe: no` and
+`discriminate: no` on every surface, in agreement with the human card.
+
+Fail-closed toward the existing credit. A binding, field, method call,
+reference, nested macro or index in the operand, a helper that reads a
+`static` or calls anything, an ambiguous or unresolved callee, implicit
+dispatch toward the owner, or a nested position (an `if` the owner's value
+selects) leaves the assertion as it was.
+
+Known limits:
+
+- A test related only by name or by file/module proximity keeps its listed
+  oracle row, so a finding whose tests never reach the owner keeps its
+  "No test reaches the changed owner" reading.
+- A constant computed through a test-local binding (`let n = 0;
+  assert_eq!(label(n), "zero")`) keeps its earlier credit; the rule reads the
+  assertion's syntax, not the test's data flow.
+- An assertion on another function that is not provably constant (a helper
+  that reads global state, a method of a test-built value) keeps its earlier
+  credit. Telling it apart from an observation of the owner's effect needs
+  value flow the classifier does not have.
+- The #14968 reach-limit carry-over (`asserts_only_dropped_literals`) reads
+  only literal-only assertions; a proximity-only finding whose tests assert
+  only dropped constants does not keep the weak reading's limit.
+
+Static evidence only.
+
+Proof: `closed_call_assertions_are_constants_only_on_literal_arguments` in
+`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/tests/predicate_constant_assertion.rs` through `check_workspace`
+(the issue's constant rows, an owner assertion beside a constant, and the
+global-state helper and binding-argument controls). The fixture
+`fixtures/predicate_constant_of_other_function` is registered in the
+evidence-promotion honesty corpus as
+`rust_predicate_constant_of_other_function`, so re-blessing its golden back to
+`weakly_exposed` fails `cargo xtask check-evidence-promotion-honesty`.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/classify/reveal.rs` unit tests for all new families.
@@ -1109,6 +1352,11 @@ in `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs`,
   `fixtures/match_arm_proximity_confirmation_not_credited` and its control
   `fixtures/match_arm_proximity_wrapper_confirms`, registered in the honesty
   corpus.
+- A predicate assertion that discards the owner call's value (#14206):
+  `fixtures/rust_predicate_owner_value_masked_is_some`,
+  `fixtures/rust_predicate_owner_value_masked_tuple_projection` and their
+  control `fixtures/rust_predicate_owner_value_observed_payload`, registered in
+  the honesty corpus (#14346).
 - 9 new golden fixtures (see traceability.toml for the full list).
 - `crates/ripr/src/analysis/classifier.rs` — 2 existing tests updated.
 

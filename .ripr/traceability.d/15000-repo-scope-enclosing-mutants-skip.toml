@@ -4,10 +4,10 @@
 [[extend]]
 id = "RIPR-SPEC-0005"
 tests = [
-  "crates/ripr/src/analysis/owner_opt_out.rs::tests::repo_decision_honors_enclosing_scopes_but_not_siblings",
-  "crates/ripr/src/analysis/owner_opt_out.rs::tests::repo_decision_honors_a_file_level_inner_skip",
-  "crates/ripr/src/analysis/owner_opt_out.rs::tests::repo_and_diff_scope_decisions_agree",
-  "crates/ripr/src/analysis/owner_opt_out.rs::tests::repo_decision_answers_only_for_the_functions_it_decided",
+  "crates/ripr/src/analysis/owner_opt_out/tests.rs::repo_decision_honors_enclosing_scopes_but_not_siblings",
+  "crates/ripr/src/analysis/owner_opt_out/tests.rs::repo_decision_honors_a_file_level_inner_skip",
+  "crates/ripr/src/analysis/owner_opt_out/tests.rs::repo_and_diff_scope_decisions_agree",
+  "crates/ripr/src/analysis/owner_opt_out/tests.rs::repo_decision_answers_only_for_the_functions_it_decided",
   "crates/ripr/tests/repo_scope_enclosing_mutants_skip.rs::repo_scope_withholds_a_seam_inside_a_skipped_impl",
   "crates/ripr/tests/repo_scope_enclosing_mutants_skip.rs::repo_scope_withholds_a_seam_inside_a_skipped_trait",
   "crates/ripr/tests/repo_scope_enclosing_mutants_skip.rs::repo_scope_withholds_a_seam_inside_a_skipped_inline_module",

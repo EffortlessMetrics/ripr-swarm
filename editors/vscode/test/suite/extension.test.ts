@@ -8,11 +8,18 @@ import {
   RiprClientRuntime,
   RiprAgentLoopCommandTarget,
   RiprWorkspaceRootState,
+  lspConfigurationForResource,
   readActionableGapQueueStatus,
   readFirstPrPacketStatus,
   validatedAgentLoopCommand
 } from '../../src/client';
-import { explicitSetting } from '../../src/config';
+import { explicitSetting, getConfig } from '../../src/config';
+import { configurationChangeRequiresRestart } from '../../src/extension';
+import {
+  SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
+  WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
+  withheldFindingsCodeActions
+} from '../../src/withheldFindingsAction';
 import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
@@ -350,23 +357,28 @@ suite('Extension Smoke', () => {
   });
 
   test('forwards seam diagnostic settings through LSP initialization options', async () => {
-    await withControllerTestContext({ seamDiagnostics: false, diagnosticProfile: 'full' }, async (context) => {
-      await context.controller.start();
+    await withControllerTestContext(
+      { checkMode: 'fast', includeUnchangedTests: false, seamDiagnostics: false, diagnosticProfile: 'full' },
+      async (context) => {
+        await context.controller.start();
 
-      const initializationOptions = context.client.receivedInitializationOptions;
-      assert.deepStrictEqual(
-        {
-          includeUnchangedTests: initializationOptions?.includeUnchangedTests,
-          seamDiagnostics: initializationOptions?.seamDiagnostics,
-          diagnosticProfile: initializationOptions?.diagnosticProfile
-        },
-        {
-          includeUnchangedTests: true,
-          seamDiagnostics: false,
-          diagnosticProfile: 'full'
-        }
-      );
-    });
+        const initializationOptions = context.client.receivedInitializationOptions;
+        assert.deepStrictEqual(
+          {
+            checkMode: initializationOptions?.checkMode,
+            includeUnchangedTests: initializationOptions?.includeUnchangedTests,
+            seamDiagnostics: initializationOptions?.seamDiagnostics,
+            diagnosticProfile: initializationOptions?.diagnosticProfile
+          },
+          {
+            checkMode: 'fast',
+            includeUnchangedTests: false,
+            seamDiagnostics: false,
+            diagnosticProfile: 'full'
+          }
+        );
+      }
+    );
   });
 
   test('leaves unset seam diagnostic settings to ripr.toml', async () => {
@@ -379,7 +391,102 @@ suite('Extension Smoke', () => {
       const initializationOptions = context.client.receivedInitializationOptions ?? {};
       assert.strictEqual(JSON.parse(JSON.stringify(initializationOptions)).seamDiagnostics, undefined);
       assert.strictEqual(JSON.parse(JSON.stringify(initializationOptions)).diagnosticProfile, undefined);
+      // The same rule for ripr.toml [analysis] (#15897): a forwarded
+      // manifest default overrode `mode` and `include_unchanged_tests`.
+      assert.strictEqual(JSON.parse(JSON.stringify(initializationOptions)).checkMode, undefined);
+      assert.strictEqual(JSON.parse(JSON.stringify(initializationOptions)).includeUnchangedTests, undefined);
     });
+  });
+
+  test('reports a setting sent at initialize that was later unset', async () => {
+    const options: ControllerTestOptions = { includeUnchangedTests: false, seamDiagnostics: false };
+    await withControllerTestContext(options, async (context) => {
+      await context.controller.start();
+      assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
+
+      // Changing a value keeps the key in the configuration pull, so the
+      // server applies it live.
+      options.includeUnchangedTests = true;
+      assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
+
+      // Removing it leaves the server on the initialize value until a restart.
+      options.includeUnchangedTests = undefined;
+      assert.strictEqual(context.controller.initializedSettingWasUnset(), true);
+    });
+
+    // A key the session never sent has no initialize value to go stale.
+    const unset: ControllerTestOptions = {};
+    await withControllerTestContext(unset, async (context) => {
+      await context.controller.start();
+      unset.seamDiagnostics = false;
+      unset.seamDiagnostics = undefined;
+      assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
+    });
+  });
+
+  test('restarts for a removed session setting but not for a changed one', () => {
+    const affecting = (...sections: string[]) => (section: string) => sections.includes(section);
+    const unset = () => true;
+    const stillSet = () => false;
+    for (const section of ['ripr.includeUnchangedTests', 'ripr.seamDiagnostics', 'ripr.diagnosticProfile']) {
+      assert.strictEqual(configurationChangeRequiresRestart(affecting(section), unset), true, section);
+      // A changed value reaches the server through the configuration pull.
+      assert.strictEqual(configurationChangeRequiresRestart(affecting(section), stillSet), false, section);
+    }
+    for (const section of ['ripr.enabled', 'ripr.server', 'ripr.check', 'ripr.baseRef']) {
+      assert.strictEqual(configurationChangeRequiresRestart(affecting(section), stillSet), true, section);
+    }
+    // An unrelated change never restarts, whatever the session state.
+    assert.strictEqual(configurationChangeRequiresRestart(affecting('ripr.trace'), unset), false);
+    assert.strictEqual(configurationChangeRequiresRestart(affecting('editor.fontSize'), unset), false);
+  });
+
+  test('reads check mode and unchanged-test settings only from a settings layer', async () => {
+    const manifestDefault = (key: string, defaultValue: unknown) =>
+      ({ inspect: () => ({ key, defaultValue }) }) as unknown as vscode.WorkspaceConfiguration;
+    assert.strictEqual(explicitSetting<string>(manifestDefault('ripr.check.mode', 'draft'), 'check.mode'), undefined);
+    assert.strictEqual(
+      explicitSetting<boolean>(manifestDefault('ripr.includeUnchangedTests', true), 'includeUnchangedTests'),
+      undefined
+    );
+
+    // The real settings read: an unset key is undefined, not the manifest
+    // default, so ripr.toml [analysis] applies; a workspace value is
+    // forwarded (#15897).
+    const uri = workspaceFileUri('src/lib.rs');
+    const inspect = () =>
+      vscode.workspace.getConfiguration('ripr', uri).inspect<boolean>('includeUnchangedTests');
+    const previous = inspect()?.workspaceValue;
+    const update = (value: unknown) =>
+      vscode.workspace
+        .getConfiguration('ripr', uri)
+        .update('includeUnchangedTests', value, vscode.ConfigurationTarget.Workspace);
+    try {
+      await update(undefined);
+      assert.strictEqual(inspect()?.defaultValue, true);
+      assert.strictEqual(getConfig(uri).includeUnchangedTests, inspect()?.globalValue);
+      await update(false);
+      assert.strictEqual(getConfig(uri).includeUnchangedTests, false);
+
+      // The configuration pull as the server receives it: a set value is on
+      // the wire, and removing it drops the key instead of sending the
+      // manifest default.
+      const pulled = () =>
+        JSON.parse(JSON.stringify(lspConfigurationForResource(uri.toString()))) as Record<string, unknown>;
+      assert.strictEqual(pulled().includeUnchangedTests, false);
+      await update(true);
+      assert.strictEqual(pulled().includeUnchangedTests, true);
+      await update(undefined);
+      assert.strictEqual(pulled().includeUnchangedTests, inspect()?.globalValue);
+      assert.strictEqual('includeUnchangedTests' in pulled(), inspect()?.globalValue !== undefined);
+      const mode = vscode.workspace.getConfiguration('ripr', uri).inspect<string>('check.mode');
+      assert.strictEqual(
+        pulled().checkMode,
+        mode?.workspaceFolderValue ?? mode?.workspaceValue ?? mode?.globalValue
+      );
+    } finally {
+      await update(previous);
+    }
   });
 
   test('explicitSetting ignores manifest defaults and returns user layers', () => {
@@ -445,9 +552,7 @@ suite('Extension Smoke', () => {
       assert.deepStrictEqual(delegatedSections, ['other.setting']);
       assert.strictEqual((result[1] as string), 'delegated:other.setting');
       assert.strictEqual(typeof (result[0] as Record<string, unknown>).diagnosticProfile, 'string');
-      assert.strictEqual(typeof (result[0] as Record<string, unknown>).includeUnchangedTests, 'boolean');
       assert.strictEqual(typeof (result[2] as Record<string, unknown>).diagnosticProfile, 'string');
-      assert.strictEqual(typeof (result[2] as Record<string, unknown>).includeUnchangedTests, 'boolean');
     });
   });
 
@@ -1697,6 +1802,200 @@ suite('Extension Smoke', () => {
     }
   });
 
+  const blockedFindingStarts = [
+    {
+      name: 'names the full refresh for a finding whose seams were deferred (#13636)',
+      code: 'seam_evidence_deferred',
+      reason: 'The last save ran a quick analysis that skips repair spots, so there is no repair start here yet; run "ripr: Refresh Full Analysis", then check this finding again.',
+    },
+    {
+      name: 'names the settings when the profile builds no repair spots (#13636)',
+      code: 'seam_inventory_not_enabled',
+      reason: 'Your ripr settings skip repair spots, so there is no repair start here; set ripr.diagnosticProfile to "full" and ripr.seamDiagnostics to true in your editor settings (diagnostic_profile and seam_diagnostics under [lsp] in ripr.toml apply only where no editor setting overrides them, and "rust" must be enabled under [languages]), then run "ripr: Refresh Full Analysis".',
+    },
+    undefined,
+  ];
+  for (const [index, blockedStart] of blockedFindingStarts.entries()) {
+    const blocked = blockedStart !== undefined;
+    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'keeps the no-gap message for a finding the server names no blocker for'}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const reason = blockedStart?.reason ?? '';
+      const context = createControllerTestContext({
+        lspResult: blockedStart
+          ? [{
+            title: 'Start repair: copy repair command',
+            kind: 'quickfix.ripr.inspect',
+            disabled: { reason },
+            data: { action_name: 'copy_agent_repair_command', disabled_reason: blockedStart.code },
+          }]
+          : [],
+      });
+      const relativePath = `src/start-blocked-finding-${index}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-deferred-finding');
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        // A finding diagnostic alone: no gap record and no seam diagnostic,
+        // as after a save that skipped repair spots.
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'weakly exposed',
+          vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'weakly_exposed';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { finding_id: 'probe:near:1:predicate' };
+        // An overlapping exposed finding listed first must neither be chosen
+        // nor sent along: the server answers for the first finding it gets.
+        const exposed = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'exposed',
+          vscode.DiagnosticSeverity.Information
+        );
+        exposed.source = 'ripr';
+        exposed.code = 'exposed';
+        (exposed as vscode.Diagnostic & { data?: unknown }).data = { finding_id: 'probe:near:1:exposed' };
+        collection.set(uri, [exposed, diagnostic]);
+
+        await context.controller.start();
+        await context.controller.startCurrentRepair();
+
+        const request = context.client.requests.find((entry) => entry.method === 'textDocument/codeAction');
+        assert.ok(request, `the controller must ask the server about the finding: ${JSON.stringify(context.client.requests)}`);
+        const sent = request.params as { context: { diagnostics: Array<{ data?: unknown }> } };
+        assert.deepStrictEqual(
+          sent.context.diagnostics.map((wire) => (wire.data as { finding_id?: string } | undefined)?.finding_id),
+          ['probe:near:1:predicate'],
+          JSON.stringify(sent.context.diagnostics)
+        );
+        assert.ok(!context.runRiprCalls.some((call) => call.args[0] === 'agent' && call.args[1] === 'repair'));
+        if (blocked) {
+          assert.ok(
+            context.infoMessages.some((message) => message === `ripr cannot start this repair yet. ${reason}`),
+            context.infoMessages.join(' | ')
+          );
+          assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')));
+        } else {
+          assert.ok(
+            context.infoMessages.some((message) => message === 'No current ripr repair gap is available near the active selection.'),
+            context.infoMessages.join(' | ')
+          );
+        }
+      } finally {
+        collection.dispose();
+        await context.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+      }
+    });
+  }
+
+  for (const blocked of [true, false]) {
+    test(`startCurrentRepair ${blocked ? 'names the server reason for an inert seam start (#13636)' : 'falls back to the related test when the server names no blocker'}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const seamId = '67fc764ba37d77bd';
+      const commit = 'git -C /repo --literal-pathspecs commit -m "<message>" -- src/lib.rs';
+      const reason = `Commit your uncommitted source files first, then run the repair start again; it refuses to begin while they are uncommitted. Commit command: ${commit}`;
+      const context = createControllerTestContext({
+        lspResult: blocked
+          ? [{
+            title: 'Start repair: copy repair command',
+            kind: 'quickfix.ripr.inspect',
+            disabled: { reason },
+            data: { action_name: 'copy_agent_repair_command', disabled_reason: 'uncommitted_production_change' },
+          }]
+          : [],
+      });
+      const relativePath = `src/start-blocked-repair-${blocked ? 'named' : 'unnamed'}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-blocked-repair');
+      let provider: vscode.Disposable | undefined;
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        // A seam diagnostic alone (no gap record): Start Current Repair must
+        // still reach the seam's start or its blocked reason.
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'weakly gripped seam',
+          vscode.DiagnosticSeverity.Information
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'ripr-seam-weakly-gripped';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { seam_id: seamId };
+        collection.set(uri, [diagnostic]);
+
+        // The editor-visible actions carry no enabled start, but a start
+        // candidate is still there (a real eligible seam keeps its
+        // related-test action); a copy-packet candidate makes its run
+        // observable on the clipboard.
+        provider = vscode.languages.registerCodeActionsProvider(
+          { language: 'rust', scheme: 'file' },
+          {
+            provideCodeActions() {
+              const action = new vscode.CodeAction('Agent handoff: copy packet command', vscode.CodeActionKind.QuickFix);
+              action.command = { title: 'Agent handoff: copy packet command', command: 'ripr.copyAgentPacketCommand', arguments: [] };
+              const fallback = new vscode.CodeAction('Copy repair instructions for an AI agent', vscode.CodeActionKind.QuickFix);
+              fallback.command = {
+                title: 'Copy repair instructions for an AI agent',
+                command: 'ripr.copyContext',
+                arguments: [{ label: 'first_repair_packet', packet: 'fallback repair packet' }],
+              };
+              return [action, fallback];
+            },
+          }
+        );
+
+        await context.controller.start();
+        await writeClipboardText('start-blocked-repair-sentinel');
+        await waitForCodeAction(uri, diagnostic.range, (action) => action.title === 'Copy repair instructions for an AI agent');
+        await context.controller.startCurrentRepair();
+
+        const request = context.client.requests.find((entry) => entry.method === 'textDocument/codeAction');
+        assert.ok(request, `the controller must ask the server directly: ${JSON.stringify(context.client.requests)}`);
+        const sent = request.params as { textDocument: { uri: string }; context: { diagnostics: Array<{ code?: unknown; data?: unknown }> } };
+        assert.strictEqual(sent.textDocument.uri, uri.toString());
+        assert.ok(
+          sent.context.diagnostics.some((wire) => wire.code === 'ripr-seam-weakly-gripped' && (wire.data as { seam_id?: string } | undefined)?.seam_id === seamId),
+          JSON.stringify(sent.context.diagnostics)
+        );
+        assert.ok(!context.runRiprCalls.some((call) => call.args[0] === 'agent' && call.args[1] === 'repair'));
+        if (blocked) {
+          assert.ok(
+            context.infoMessages.some((message) => message === `ripr cannot start this repair yet. ${reason}`),
+            context.infoMessages.join(' | ')
+          );
+          assert.ok(!context.infoMessages.some((message) => message.includes('Refresh saved-workspace analysis')));
+          // The blocked start wins: the fallback candidate never ran.
+          assert.strictEqual(await vscode.env.clipboard.readText(), 'start-blocked-repair-sentinel');
+        } else {
+          // No server reason: the fallback candidate runs as before.
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'fallback repair packet'),
+            'fallback repair packet'
+          );
+          assert.ok(
+            !context.infoMessages.some((message) =>
+              message.includes('cannot start this repair') || message.includes('Refresh saved-workspace analysis')
+            ),
+            context.infoMessages.join(' | ')
+          );
+        }
+      } finally {
+        provider?.dispose();
+        collection.dispose();
+        await context.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+      }
+    });
+  }
+
   test('copyRepairPacketAtCursor uses only the packet action for the containing diagnostic', async function (this: Mocha.Context) {
     skipUnlessTrustedTestHost(this);
     const relativePath = 'src/copy-repair-packet-at-cursor.rs';
@@ -1909,6 +2208,36 @@ suite('Extension Smoke', () => {
       assert.ok(context.status.text.includes('ripr: failed'));
       await context.controller.showStatus();
       assert.ok(context.outputLines.join('\n').includes('analysis refresh failed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('profile-filtered status reports a started server and current evidence (#17214 review)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        attempt_id: '9',
+        snapshot_id: 'snapshot:9',
+        run_status: 'full',
+        withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
+      });
+      assert.ok(context.status.text.includes('ripr: findings hidden'), context.status.text);
+      const tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('2 finding(s) are hidden'), tooltip);
+      assert.ok(tooltip.includes('Server started: yes'), tooltip);
+      assert.ok(!tooltip.includes('server stopped'), tooltip);
+      assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
+      // The editor setting wins over ripr.toml, so the TOML route is
+      // qualified, and no hover route is promised.
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(!tooltip.includes('hover a changed line'), tooltip);
     } finally {
       await context.dispose();
     }
@@ -2563,6 +2892,101 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('the withheld-findings hint offers one quick fix that opens ripr.diagnosticProfile (#17414)', () => {
+    const range = new vscode.Range(2, 0, 2, 10);
+    const hint = new vscode.Diagnostic(range, 'ripr: 1 finding not shown', vscode.DiagnosticSeverity.Hint);
+    hint.source = 'ripr';
+    hint.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    const [action, ...rest] = withheldFindingsCodeActions([hint]);
+    assert.ok(action, 'the hint must offer an action');
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(action.title, SHOW_WITHHELD_FINDINGS_ACTION_TITLE);
+    assert.ok(action.kind?.contains(vscode.CodeActionKind.QuickFix), String(action.kind?.value));
+    assert.deepStrictEqual(action.diagnostics, [hint]);
+    assert.strictEqual(action.command?.command, 'workbench.action.openSettings');
+    assert.deepStrictEqual(action.command?.arguments, ['ripr.diagnosticProfile']);
+    assert.ok(action.title.includes('ripr.diagnosticProfile'), action.title);
+
+    // The code arrives as `{ value, target }` when the server links it.
+    const linked = new vscode.Diagnostic(range, 'linked', vscode.DiagnosticSeverity.Hint);
+    linked.source = 'ripr';
+    linked.code = { value: WITHHELD_FINDINGS_DIAGNOSTIC_CODE, target: vscode.Uri.parse('https://example.invalid/code') };
+    assert.strictEqual(withheldFindingsCodeActions([linked]).length, 1);
+
+    // Controls: a ripr finding, a foreign source with the same code, and an
+    // empty context offer nothing.
+    const finding = new vscode.Diagnostic(range, 'weak', vscode.DiagnosticSeverity.Information);
+    finding.source = 'ripr';
+    finding.code = 'weakly_exposed';
+    const foreign = new vscode.Diagnostic(range, 'other', vscode.DiagnosticSeverity.Hint);
+    foreign.source = 'rust-analyzer';
+    foreign.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    assert.deepStrictEqual(withheldFindingsCodeActions([finding, foreign]), []);
+    assert.deepStrictEqual(withheldFindingsCodeActions([]), []);
+  });
+
+  test('limited status with every component complete names the static limit, not a retry', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      // The payload shape a real server sends when a finding carries a static
+      // limit (an integration-test call path ripr cannot trace, observed on
+      // the semver crate): no component degraded, the seam inventory only
+      // deferred by the interactive refresh.
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        run_status: 'limited',
+        attempt_id: 'run-static-limit',
+        snapshot_id: 'snapshot:run-static-limit',
+        components: [
+          {
+            component: 'diff',
+            state: 'complete',
+            kind: null,
+            message: null,
+            findings_trustworthy: true,
+            recovery: null,
+            snapshot_identity: 'snapshot:run-static-limit'
+          },
+          {
+            component: 'cache',
+            state: 'complete',
+            kind: null,
+            message: null,
+            findings_trustworthy: true,
+            recovery: null,
+            snapshot_identity: 'snapshot:run-static-limit'
+          },
+          {
+            component: 'seam_inventory',
+            state: 'deferred',
+            kind: 'interactive_refresh_deferral',
+            message: null,
+            findings_trustworthy: true,
+            recovery: 'run ripr.refresh (workspace/executeCommand) for the full spot inventory',
+            snapshot_identity: 'snapshot:run-static-limit'
+          }
+        ]
+      });
+
+      assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
+      const tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('beyond what ripr can trace statically'), tooltip);
+      assert.ok(tooltip.includes('Running the analysis again gives the same result.'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Run ripr: Show Main Analysis Limit'), tooltip);
+      // Retrying re-derives the same finding-level limit; the canned retry
+      // text and its "findings may be missing" claim must not appear.
+      assert.ok(!tooltip.includes('retry the analysis'), tooltip);
+      assert.ok(!tooltip.includes('findings may be missing'), tooltip);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('limited partial scope keeps the budget remedy alongside the component recovery (#5004)', async () => {
     const context = createControllerTestContext({});
     try {
@@ -3104,8 +3528,12 @@ suite('Extension Smoke', () => {
       'npx --no-install jest tests/discount.test.ts',
       'pnpm exec vitest run src/util.test.ts',
       'yarn ava tests/math.test.ts',
+      'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
-      'npm test -- tests/math.test.ts'
+      'npm test -- tests/math.test.ts',
+      // The one option a producer emits (#17346).
+      'npx --no-install jest --coverage=false tests/discount.test.ts',
+      'pnpm exec jest --coverage=false tests/token.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -3117,6 +3545,9 @@ suite('Extension Smoke', () => {
       'npx --no-install jest ../outside/discount.test.ts',
       'python -m pytest ../outside/test_pricing.py',
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',
       'node --test /tmp/outside.test.js',
@@ -4371,54 +4802,63 @@ suite('Extension Smoke', () => {
         status: 'stale',
         actionKind: 'refresh_evidence',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Refresh stale evidence before acting'
       },
       {
         status: 'missing_required_artifact',
         actionKind: 'generate_missing_artifact',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Generate the missing first-action input'
       },
       {
         status: 'unchanged_after_attempt',
         actionKind: 'revise_focused_test',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Revise the focused test'
       },
       {
         status: 'baseline_only',
         actionKind: 'acknowledge_baseline',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Acknowledge baseline debt'
       },
       {
         status: 'already_improved',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Static evidence already improved'
       },
       {
         status: 'no_actionable_seam',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'No actionable seam'
       },
       {
         status: 'waived',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Waived by existing review state'
       },
       {
         status: 'suppressed',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Suppressed by repo policy'
       },
       {
         status: 'acknowledged',
         actionKind: 'acknowledge_baseline',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Acknowledged for this review'
       },
     ];
@@ -4435,7 +4875,7 @@ suite('Extension Smoke', () => {
         await context.controller.start();
 
         assert.ok(context.status.text.includes(entry.icon), `${entry.status} should use ${entry.icon}`);
-        assert.ok(context.status.text.includes('ripr: first action'));
+        assert.ok(context.status.text.endsWith(entry.words), `${entry.status} should read ${entry.words}`);
         assert.ok(String(context.status.tooltip).includes(`Status: ${entry.status}`));
         assert.ok(String(context.status.tooltip).includes(`Action: ${entry.actionKind}`));
         assert.ok(String(context.status.tooltip).includes(entry.title));
@@ -4666,6 +5106,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+      analysisFiltered: true,
       analysisLimited: true,
       languageNotEnabled: true,
       gapActionable: true,
@@ -6363,6 +6804,7 @@ suite('Start or Continue Repair shell (#2928 / #4647)', () => {
 interface ControllerTestOptions {
   enabled?: boolean;
   serverVersionWarning?: string;
+  checkMode?: 'instant' | 'draft' | 'fast' | 'deep' | 'ready';
   includeUnchangedTests?: boolean;
   seamDiagnostics?: boolean;
   diagnosticProfile?: 'actionable' | 'full';
@@ -6822,9 +7264,9 @@ function createControllerTestContext(options: ControllerTestOptions) {
         autoDownload: false,
         serverVersion: '',
         downloadBaseUrl: '',
-        checkMode: 'draft',
+        checkMode: options.checkMode,
         baseRef: options.baseRef ?? 'origin/main',
-        includeUnchangedTests: options.includeUnchangedTests ?? true,
+        includeUnchangedTests: options.includeUnchangedTests,
         seamDiagnostics: options.seamDiagnostics,
         diagnosticProfile: options.diagnosticProfile,
         traceServer: 'off'

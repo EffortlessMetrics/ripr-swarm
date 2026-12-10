@@ -11,6 +11,7 @@
 
 use super::admission::PythonAssertionAdmission;
 use super::module_constants::mentions_identifier;
+use super::oracles::constant_truth;
 use super::owners_tests::{decorator_names, test_imports};
 use super::related_tests::{import_source_module_matches_owner, test_body_binds_local};
 use super::source_utils::{SourceText, text_for_range};
@@ -19,7 +20,7 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, parse};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Most resolved fixture definitions attached to one test.
@@ -41,7 +42,7 @@ pub(super) fn collect_fixture_defs(
         // decorated def rebinds the name (#10473), and starts again when a
         // later pytest import binds it.
         update_aliases_for_binding(stmt, &mut aliases);
-        update_asyncio_aliases(stmt, &aliases, &mut asyncio_aliases);
+        update_asyncio_aliases(stmt, source, &aliases, &mut asyncio_aliases);
         let (name, decorators, body, range) = match stmt {
             Stmt::FunctionDef(function) => (
                 function.name.as_str(),
@@ -77,6 +78,7 @@ pub(super) fn collect_fixture_defs(
                     literal_params: None,
                     isolated: false,
                     scope_imports: Vec::new(),
+                    client_fixture_chain: Vec::new(),
                 });
             }
             continue;
@@ -118,6 +120,7 @@ pub(super) fn collect_fixture_defs(
             ),
             isolated: false,
             scope_imports: Vec::new(),
+            client_fixture_chain: Vec::new(),
         });
     }
     defs
@@ -127,7 +130,46 @@ pub(super) fn collect_fixture_defs(
 /// `pytest_asyncio.fixture` at this point of the module
 /// (`from pytest_asyncio import fixture as afx`). Any other binding of the
 /// name, including `from pytest import fixture as afx`, ends it.
-fn update_asyncio_aliases(stmt: &Stmt, aliases: &[String], asyncio_aliases: &mut Vec<String>) {
+fn update_asyncio_aliases(
+    stmt: &Stmt,
+    source: &str,
+    aliases: &[String],
+    asyncio_aliases: &mut Vec<String>,
+) {
+    // A conditional re-import can revoke an existing provider. Keep it only
+    // when it survives every possible arm. A read of the alias binds nothing.
+    if let Stmt::If(branch) = stmt {
+        let condition = constant_truth(&branch.test);
+        for (suite, reachable) in [
+            (&branch.body, condition != Some(false)),
+            (&branch.orelse, condition != Some(true)),
+        ] {
+            if reachable && !suite.is_empty() && !asyncio_aliases.is_empty() {
+                let mut possible = asyncio_aliases.clone();
+                for child in suite {
+                    let mut child_aliases = aliases.to_vec();
+                    update_aliases_for_binding(child, &mut child_aliases);
+                    update_asyncio_aliases(child, source, &child_aliases, &mut possible);
+                }
+                asyncio_aliases.retain(|alias| possible.contains(alias));
+            }
+        }
+    }
+    if matches!(
+        stmt,
+        Stmt::Try(_)
+            | Stmt::TryStar(_)
+            | Stmt::For(_)
+            | Stmt::AsyncFor(_)
+            | Stmt::With(_)
+            | Stmt::AsyncWith(_)
+            | Stmt::While(_)
+            | Stmt::Match(_)
+            | Stmt::Delete(_)
+    ) {
+        let text = text_for_range(source, stmt.range());
+        asyncio_aliases.retain(|alias| !mentions_identifier(&text, alias));
+    }
     if let Stmt::ImportFrom(import) = stmt {
         let from_asyncio = import.level.is_none_or(|level| level.to_u32() == 0)
             && import
@@ -679,6 +721,7 @@ pub(super) fn mark_isolated_fixture_defs(
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
+    let module_files = ModuleFiles::new(side_by_file);
     // Tests of one file share a scope, so the answer is per (file, fixture).
     type Scope = (bool, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
@@ -705,9 +748,20 @@ pub(super) fn mark_isolated_fixture_defs(
                             }
                             if let Some(side) = side_by_file.get(&file) {
                                 scope_modules.extend(side.imported_modules.iter().cloned());
+                                // An import whose workspace modules define no
+                                // fixture cannot bring one into the scope, so
+                                // the owner check need not see it.
                                 scope_imports.extend(
                                     side.from_imports
                                         .iter()
+                                        .filter(|import| {
+                                            !import_brings_no_fixture(
+                                                import,
+                                                defs_by_file,
+                                                side_by_file,
+                                                &module_files,
+                                            )
+                                        })
                                         .map(|import| (file.clone(), import.clone())),
                                 );
                                 if side.opaque
@@ -742,6 +796,7 @@ pub(super) fn mark_isolated_fixture_defs(
                                 class,
                                 defs_by_file,
                                 side_by_file,
+                                &module_files,
                             )
                         });
                     (isolated, scope_imports)
@@ -751,6 +806,173 @@ pub(super) fn mark_isolated_fixture_defs(
             def.scope_imports = scope_imports;
         }
     }
+}
+
+/// Public top-level modules of the Python standard library (CPython 3.13
+/// `sys.stdlib_module_names`, without the interpreter's own `test` package
+/// and the bundled applications). None of them defines a pytest fixture.
+const STDLIB_MODULES: &str = "\
+    __future__ abc argparse array ast asyncio atexit base64 bdb binascii bisect builtins \
+    bz2 cProfile calendar cmath cmd code codecs codeop collections colorsys compileall \
+    concurrent configparser contextlib contextvars copy copyreg csv ctypes curses \
+    dataclasses datetime dbm decimal difflib dis doctest email encodings ensurepip enum \
+    errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc \
+    genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html \
+    http imaplib importlib inspect io ipaddress itertools json keyword linecache locale \
+    logging lzma mailbox marshal math mimetypes mmap modulefinder msvcrt multiprocessing \
+    netrc nt ntpath nturl2path numbers opcode operator optparse os pathlib pdb pickle \
+    pickletools pkgutil platform plistlib poplib posix posixpath pprint profile pstats \
+    pty pwd py_compile pyclbr pydoc pyexpat queue quopri random re readline reprlib \
+    resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal \
+    site smtplib socket socketserver sqlite3 sre_compile sre_constants sre_parse ssl \
+    stat statistics string stringprep struct subprocess symtable sys sysconfig syslog \
+    tabnanny tarfile tempfile termios textwrap threading time timeit tkinter token \
+    tokenize tomllib trace traceback tracemalloc tty turtle types typing unicodedata \
+    unittest urllib uuid venv warnings wave weakref webbrowser winreg winsound wsgiref \
+    xml xmlrpc zipapp zipfile zipimport zlib zoneinfo";
+
+/// Whether `head`, the first segment of a dotted module, names a
+/// standard-library module.
+pub(super) fn is_stdlib_module(head: &str) -> bool {
+    STDLIB_MODULES
+        .split_ascii_whitespace()
+        .any(|module| module == head)
+}
+
+/// The workspace files that a dotted module name can load, indexed once per
+/// run. A file answers to module `a.b` when its normalized path is, or ends
+/// in `/` followed by, `a/b.py` or `a/b/__init__.py`. The import-closure walks
+/// below resolve thousands of module names, and rescanning every workspace
+/// file for each one made a large workspace's warm check about five times
+/// slower (pandas: 3.7 s to 20 s).
+pub(super) struct ModuleFiles<'f> {
+    by_module: HashMap<String, Vec<&'f PathBuf>>,
+}
+
+impl<'f> ModuleFiles<'f> {
+    pub(super) fn new(side_by_file: &'f BTreeMap<PathBuf, FixtureSideEffects>) -> Self {
+        let mut by_module: HashMap<String, Vec<&'f PathBuf>> = HashMap::new();
+        for file in side_by_file.keys() {
+            let normalized = super::normalized_path(file);
+            // The whole path and every part after a `/`: the suffixes a
+            // module path may equal or end the file's path at.
+            let tails = std::iter::once(normalized.as_str()).chain(
+                normalized
+                    .match_indices('/')
+                    .map(|(at, _)| &normalized[at + 1..]),
+            );
+            for tail in tails {
+                let paths = [tail.strip_suffix("/__init__.py"), tail.strip_suffix(".py")];
+                // A module's dots all become `/`, so a path part holding a
+                // dot answers to no module name.
+                for path in paths
+                    .into_iter()
+                    .flatten()
+                    .filter(|path| !path.contains('.'))
+                {
+                    let files = by_module.entry(path.replace('/', ".")).or_default();
+                    if files.last() != Some(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+        Self { by_module }
+    }
+
+    /// The files `module` loads, in the workspace map's order.
+    pub(super) fn files(&self, module: &str) -> &[&'f PathBuf] {
+        self.by_module.get(module).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Most workspace modules read behind one scope import before the read gives
+/// up and leaves the import to the owner check.
+const MAX_FIXTURE_FREE_MODULES: usize = 256;
+
+/// Whether `from M import y` cannot bring a pytest fixture into the scope:
+/// `M` is an absolute import that resolves to a workspace module, and neither
+/// it, `M.y`, nor any workspace module they import in turn defines a fixture,
+/// imports pytest (the only way to build one), or is opaque. A fixture pytest
+/// registers from an imported name is a fixture some module defined, so a
+/// closure without one hands the conftest plain objects only. A
+/// standard-library module no workspace file shadows brings none either.
+/// Fails closed for an unresolved relative import, any other module outside
+/// the workspace (named by the scope import or anywhere in the closure, since a
+/// third-party module can hand a fixture on), and a closure larger than
+/// [`MAX_FIXTURE_FREE_MODULES`].
+fn import_brings_no_fixture(
+    import: &PythonImport,
+    defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
+    side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
+    module_files: &ModuleFiles<'_>,
+) -> bool {
+    let root = import.source_module.as_str();
+    if root.is_empty() || root.starts_with('.') || import.imported == "*" {
+        return false;
+    }
+    let files_of = |module: &str| module_files.files(module);
+    // A standard-library name no workspace file answers to is the standard
+    // library's module, which defines no pytest fixture.
+    let unshadowed_stdlib = |module: &str| {
+        let head = module.split('.').next().unwrap_or(module);
+        is_stdlib_module(head) && files_of(head).is_empty() && files_of(module).is_empty()
+    };
+    if files_of(root).is_empty() {
+        return unshadowed_stdlib(root);
+    }
+    let submodule = format!("{root}.{}", import.imported);
+    let mut pending: Vec<&str> = vec![root, submodule.as_str()];
+    let mut seen_modules: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_files: BTreeSet<&PathBuf> = BTreeSet::new();
+    while let Some(module) = pending.pop() {
+        if module.is_empty() || !seen_modules.insert(module) {
+            continue;
+        }
+        if seen_modules.len() > MAX_FIXTURE_FREE_MODULES {
+            return false;
+        }
+        let head = module.trim_start_matches('.');
+        let head = head.split('.').next().unwrap_or(head);
+        if head.starts_with("pytest") || head.starts_with("_pytest") || head == "conftest" {
+            return false;
+        }
+        let files = files_of(module);
+        if files.is_empty() {
+            // `M.name` for a name `M` binds is read with `M`. Any other
+            // module is outside the workspace: only the standard library is
+            // known to hand over no fixture.
+            let parent_in_workspace = module
+                .rsplit_once('.')
+                .is_some_and(|(parent, _)| !files_of(parent).is_empty());
+            if !parent_in_workspace && !unshadowed_stdlib(module) {
+                return false;
+            }
+        }
+        // Loading `a.b.c` runs `a/__init__.py` and `a/b/__init__.py` first,
+        // and a name read off a parent package is whatever they bound.
+        // A parent with no fixture facts of its own has nothing to read.
+        let mut parent = module;
+        while let Some((prefix, _)) = parent.rsplit_once('.') {
+            if !files_of(prefix).is_empty() {
+                pending.push(prefix);
+            }
+            parent = prefix;
+        }
+        for &file in files {
+            if !seen_files.insert(file) {
+                continue;
+            }
+            let Some(side) = side_by_file.get(file) else {
+                continue;
+            };
+            if side.opaque || defs_by_file.get(file).is_some_and(|defs| !defs.is_empty()) {
+                return false;
+            }
+            pending.extend(side.imported_modules.iter().map(String::as_str));
+        }
+    }
+    true
 }
 
 /// Whether a workspace module the scope imports, directly or through the
@@ -765,6 +987,7 @@ fn imported_modules_may_touch_fixture(
     class: &str,
     defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
+    module_files: &ModuleFiles<'_>,
 ) -> bool {
     let mut pending: Vec<&str> = modules.iter().map(String::as_str).collect();
     let mut seen_modules = BTreeSet::new();
@@ -781,15 +1004,11 @@ fn imported_modules_may_touch_fixture(
         {
             continue;
         }
-        let path = module.replace('.', "/");
-        let names_module = |file: &Path| {
-            let file = super::normalized_path(file);
-            [format!("{path}.py"), format!("{path}/__init__.py")]
-                .iter()
-                .any(|suffix| file == *suffix || file.ends_with(&format!("/{suffix}")))
-        };
-        for (file, side) in side_by_file {
-            if !names_module(file) || !seen_files.insert(file) {
+        for &file in module_files.files(module) {
+            let Some(side) = side_by_file.get(file) else {
+                continue;
+            };
+            if !seen_files.insert(file) {
                 continue;
             }
             if side.opaque
@@ -943,8 +1162,10 @@ pub(super) fn inert_tool_fixture(test: &PythonTest, fixture: &str) -> bool {
 }
 
 /// Whether the test's signature takes `fixture` as a parameter pytest
-/// injects: a positional or keyword parameter without a default. pytest
-/// leaves `account=FakeAccount(100)` alone, so the default is what runs.
+/// injects: a required positional-or-keyword or keyword-only parameter. The
+/// fixture argument reader skips positional-only parameters for a test as it
+/// does for a fixture, and it leaves `account=FakeAccount(100)` alone, so the
+/// default is what runs.
 pub(super) fn injected_parameter(test: &PythonTest, fixture: &str) -> bool {
     let Ok(Mod::Module(module)) = parse(&test.body_text, Mode::Module, "<python-test-signature>")
     else {
@@ -955,9 +1176,8 @@ pub(super) fn injected_parameter(test: &PythonTest, fixture: &str) -> bool {
         Some(Stmt::AsyncFunctionDef(function)) => &function.args,
         _ => return false,
     };
-    args.posonlyargs
+    args.args
         .iter()
-        .chain(&args.args)
         .chain(&args.kwonlyargs)
         .any(|arg| arg.def.arg.as_str() == fixture && arg.default.is_none())
 }
@@ -987,8 +1207,110 @@ pub(super) fn attach_fixture_defs(
                 attached.push(def.clone());
             }
         }
+        for def in &mut attached {
+            def.client_fixture_chain =
+                client_fixture_chain(def, &test.file, defs_by_file, &test.direct_parametrized);
+        }
         test.fixture_defs = attached;
     }
+}
+
+/// Whether `name` is a parameter pytest injects into the fixture whose
+/// definition text is `body_text`: a required positional-or-keyword or
+/// keyword-only parameter. pytest's fixture argument reader skips
+/// positional-only parameters, and it leaves a defaulted parameter
+/// (`def client(items_app=other)`) at its default, so neither requests a
+/// fixture of that name.
+fn fixture_injects_parameter(body_text: &str, name: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse(body_text, Mode::Module, "<python-fixture-signature>")
+    else {
+        return false;
+    };
+    let args = match module.body.first() {
+        Some(Stmt::FunctionDef(function)) => &function.args,
+        Some(Stmt::AsyncFunctionDef(function)) => &function.args,
+        _ => return false,
+    };
+    args.args
+        .iter()
+        .chain(&args.kwonlyargs)
+        .any(|arg| arg.def.arg.as_str() == name && arg.default.is_none())
+}
+
+/// The fixture definitions a route-client fixture's application parameter
+/// resolves through, in order (#14141): the client fixture's unrebound
+/// parameter names another fixture, that fixture's returned name may name
+/// a further fixture, and so on, capped at
+/// [`super::route_client::MAX_CLIENT_FIXTURE_CHAIN`]. Dependencies resolve
+/// from the requesting test's scope first (its module, then the conftest
+/// chain from there), as pytest resolves a fixture dependency for the test
+/// that ultimately requests it, falling back to the requesting fixture's
+/// file and its conftest chain. A dependency the test directly parametrizes
+/// is supplied by pytest rather than by its fixture, and a parameter with
+/// a default is never injected, so either ends the chain. An unresolved,
+/// cyclic or over-cap link ends the chain; the reader in
+/// `related_tests.rs` then fails closed.
+fn client_fixture_chain(
+    start: &PythonFixtureDef,
+    test_file: &Path,
+    defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
+    direct_parametrized: &[String],
+) -> Vec<PythonFixtureDef> {
+    let mut chain: Vec<PythonFixtureDef> = Vec::new();
+    let mut current = start.clone();
+    let mut is_client = true;
+    for _ in 0..super::route_client::MAX_CLIENT_FIXTURE_CHAIN {
+        let candidate = if is_client {
+            super::route_client::fixture_client_app_name(&current.body_text)
+        } else {
+            super::route_client::fixture_returned_name(&current.body_text)
+        };
+        is_client = false;
+        let Some(candidate) = candidate else {
+            break;
+        };
+        if direct_parametrized.iter().any(|name| name == &candidate)
+            || !fixture_injects_parameter(&current.body_text, &candidate)
+            || !super::route_client::is_unrebound_parameter(&current.body_text, &candidate)
+        {
+            break;
+        }
+        let Some(next) = resolve(test_file, &candidate, defs_by_file)
+            .or_else(|| resolve_from_fixture(&current.file, &candidate, defs_by_file))
+        else {
+            break;
+        };
+        if chain
+            .iter()
+            .any(|def: &PythonFixtureDef| def.name == next.name && def.file == next.file)
+            || (next.name == start.name && next.file == start.file)
+        {
+            break;
+        }
+        let mut next = next.clone();
+        next.client_fixture_chain = Vec::new();
+        chain.push(next.clone());
+        current = next;
+    }
+    chain
+}
+
+/// Resolve fixture `name` as pytest would for a fixture defined in
+/// `fixture_file`: that file first, then conftests up its chain.
+fn resolve_from_fixture<'a>(
+    fixture_file: &Path,
+    name: &str,
+    defs_by_file: &'a BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
+) -> Option<&'a PythonFixtureDef> {
+    let find = |file: &Path| {
+        defs_by_file
+            .get(file)
+            .and_then(|defs| defs.iter().rev().find(|def| def.name == name))
+    };
+    if let Some(def) = find(fixture_file) {
+        return Some(def);
+    }
+    conftest_chain(fixture_file).find_map(|conftest| find(&conftest))
 }
 
 fn resolve<'a>(

@@ -52,7 +52,10 @@ starts servers elsewhere.
 claude mcp add --scope project ripr -- ripr mcp --stdio
 # or let ripr write it (keeps your other servers): ripr init --mcp
 
-# Codex: adds an entry to its user config
+# Codex: writes a shareable .codex/config.toml (keeps your other settings);
+# Codex loads it once you trust the project
+ripr init --agents codex --mcp
+# or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
 # Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
@@ -62,12 +65,14 @@ ripr init --agents cursor --mcp
 Cursor reads the same `mcpServers` entry from `.cursor/mcp.json`; see the
 [agent quickstart](../AGENT_QUICKSTART.md) for the matching Cursor rule file.
 
-Equivalent Codex `config.toml` entry:
+Equivalent Codex `config.toml` entry (project `.codex/config.toml` or user
+`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.ripr]
 command = "ripr"
 args = ["mcp", "--stdio"]
+env = { RIPR_MCP_TOOLS_LIST = "slim" }
 ```
 
 A registered server still needs the client's own approval step before its
@@ -85,7 +90,9 @@ Every `ripr_refresh` result carries a top-level `fresh_for_working_tree`
 (`true` for a saved-worktree snapshot or a committed one with no uncommitted
 edits outside the analysis; `false` after a failed attempt or with edits the
 analysis cannot see; `null` with no snapshot) and a `verify` block naming
-`ripr_refresh {"source": "worktree"}` as the re-check after editing tests. ripr
+`ripr_refresh {"source": "worktree"}` as the re-check after editing tests,
+except a failed refresh with no snapshot, which analyzed nothing and so
+omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
 `last_known_good` snapshot. `ripr_get_gap` bounds
@@ -155,9 +162,19 @@ limitation instead of leaving that to the first failed refresh. The field is a
 bounded marker probe, not a Git invocation, and is absent when a plausible
 marker exists: absence does not mean Git accepted it.
 
+When a worktree refresh found changed files but no behavior candidate
+(`no_behavioral_candidates` with zero items; most often only tests were edited
+after the production change was committed onto the base), `ripr_refresh` adds a
+`worktree_base_hint` (`why`, `pass_base`, #13096). `pass_base` names the retry:
+`base` set to a commit before the production change with the worktree source
+kept, for example `{"source": "worktree", "base": "HEAD~1"}`. The server names
+it and never infers or widens the base.
+`ripr check` prints the matching hint for the same state.
+
 When a committed refresh analyzed nothing (`no_scope`, `no_changed_lines` or
 `no_behavioral_candidates` with zero items), `ripr_refresh` adds an
-`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213): the default base
+`empty_scope_hint` (`why`, `pass_base`, `pass_source`, #11213; a deletion-only
+diff omits `pass_base`, see below): the default base
 may have resolved to the analyzed commit (detached HEAD, `origin/HEAD` at HEAD),
 and `base` or `source: "worktree"` widen the diff. The hint never changes the
 outcome kind and an empty result is not an all-clear. For a base-less
@@ -165,6 +182,11 @@ outcome kind and an empty result is not an all-clear. For a base-less
 `pass_base_last_commit`, which names `{"source": "committed", "base": "HEAD~1"}` as the retry when the
 change under review is the last commit (#13096); the server names it but never
 infers it.
+When that committed diff only deleted files (`no_scope`, at least one deleted
+file and no other file section, not even an added empty file), a base retry cannot help, so the hint
+carries `why` (the diff only deleted files, naming them with the same wording
+as the `ripr check` stderr note), `deleted_file_count` and `pass_source`, and
+omits `pass_base` and `pass_base_last_commit` (#16977).
 
 `ripr_refresh` is read-only with respect to source, but the shared analysis
 writes its warm cache under the root's `target/ripr/`. Cargo projects normally
@@ -274,8 +296,8 @@ MCP envelope byte budget. Follow `continuation.next_page.arguments`, which pins
 `inventory_id` and advances by the number actually returned. The identity binds
 root, observed HEAD and all summary rows. Changed observations return typed
 `stale_inventory` with `current_inventory_id`; restart at offset zero without
-the old identity. A missing store is an empty inventory, an unavailable root is
-`workspace_unavailable`, and a store-level read refusal is `attempt_invalid`.
+the old identity. A missing store is an empty inventory, an unavailable root (never
+started, or deleted after start) is `workspace_unavailable` with restart recovery, and a store-level read refusal is `attempt_invalid`.
 
 This is a live observation, not an atomic filesystem snapshot. Output is bounded;
 canonical validation still reads the whole store. Receipt status retains the
@@ -359,7 +381,27 @@ established producer-custody agreement, withheld with the cause
 otherwise). `ripr_get_repair_card` re-verifies, on every read, the captured
 digests of the files the card's evidence is bound to: an edit or commit after
 `ripr_refresh` (the server does not watch the worktree) refuses with
-`stale_snapshot`, names the path and says to run `ripr_refresh` again. A committed refresh whose findings and checkout Rust files were not
+`stale_snapshot`, names the path and says to run `ripr_refresh` again.
+`ripr_prepare_repair` runs the same shared check before it creates or replays
+a transaction, ahead of the ineligible (negative) documents, and refuses with
+the same typed `stale_snapshot` (#15240) when a checked file changed or was
+deleted. `ripr_get_gap`, `ripr_get_top_limitation` and their
+`ripr://gap/{canonical_id}` resources run the same check over the same files
+and refuse the same way (#17439), so evidence for a test the agent already
+edited is never served as current; `ripr_list_gaps` and status do not re-read
+files. The check is point-in-time: the server does not lock workspace
+files, so an edit that lands after the check is caught by a later call. The checked files are those with a captured digest among the bound
+seam's evidence files plus, for every item, its own file and fix-site file.
+Seam evidence paths are compared in their native spelling; rendered item and
+fix-site paths drop a leading `./` and decode stable path text, so on Unix a
+literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
+and only on Windows is it a separator. A ready Rust item whose own file, or an
+existing test its fix site names, has no captured digest (an absolute or
+`..` path, or an unavailable capture) is refused with `stale_snapshot`,
+`data.custody: "not_verifiable"` and a recovery that does not promise
+`ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
+no captured digest are not custody-checked; a ready packet says so in
+`limitations`. A committed refresh whose findings and checkout Rust files were not
 shown to agree (a consumed file edited, staged, deleted or changed during the
 refresh, or any uncommitted or untracked Rust source or test file, including
 one outside the diff) likewise withholds repair cards (`incomplete_inventory`)
@@ -378,10 +420,42 @@ roots at equivalent inputs share one portable identity, while the concrete
 root evidence stays a separate
 host-local hash), `failed` with a typed failure code and bounded detail (the
 last-known-good snapshot is kept), `in_flight`, or `workspace_unavailable`.
+A failed attempt's `recovery` follows the cause: for a failure the analysis reports, a deleted root says do not retry and restart the server with
+a valid `--root`, a failure naming a missing merge base on a shallow clone says fetch history before retrying, an oversized diff scope says do not retry the same call and pick a nearer base after the current merge base (the comparison already starts at the merge base) or raise the limit, and only a failure with no
+such cause says to retry `ripr_refresh`. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
 An attempt runs to a terminal state; cancelling the MCP request never rolls
 an attempt back or manufactures a snapshot. A cancelled attempt still commits
 as a completed snapshot when it finishes and only transport teardown abandons
 one before it commits, while a superseded attempt is never committed.
+A refresh costs what `ripr check` costs on the same input, which on a large
+repository can be minutes (#15983). While a refresh runs the stdio transport
+keeps reading input and answers, one at a time, the requests whose answer
+does not depend on that attempt: `ripr_workspace_status` (and
+`ripr://workspace/status`), which reports `attempt_state: "in_flight"`,
+`ping`, and the `tools/list`, `resources/list` and `resources/templates/list`
+catalog. A refresh that omits `source` is already in flight while Git checks
+for saved tracked edits. A `ripr_refresh` written while another runs is refused with
+`analysis_in_flight` and starts no second analysis, even when the first
+attempt ends before the repeat is dispatched. Every other request (a snapshot
+or repair read) is held, with nothing read behind it, until the refresh reply
+is flushed, so a request written straight after `ripr_refresh` reads the
+state that refresh leaves: its snapshot on success. Nothing written behind a
+held request is answered early, a status call included, so poll status before
+sending evidence reads. A client-side timeout stops nothing: the attempt
+still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
+`ripr_workspace_status` until `attempt_state` leaves `in_flight`. It then
+reports that attempt's outcome: the committed snapshot, or the typed failure
+(with its own recovery, which may be to refresh again) and the earlier
+snapshot kept. A typed `notifications/cancelled` for the running refresh is
+read: the SDK then sends no reply for it and the attempt still runs. After
+that cancellation nothing holds later requests, so a snapshot or repair read
+is answered `analysis_in_flight` until the attempt ends, and end of input
+ends the session without a refresh reply; an attempt still running at that
+teardown is abandoned before it commits. Without a cancellation, end of input
+read during a refresh ends the session after the refresh reply is flushed.
+For large repositories raise the client's
+per-tool timeout (for example `tool_timeout_sec` for the server entry in
+Codex's `config.toml`, or `MCP_TOOL_TIMEOUT` for Claude Code).
 The workspace's own `ripr.toml` is honored (#6825): refresh resolves it
 through the same `load_for_root` the CLI uses — a loaded config runs (the
 session profile discloses `loaded` with its `config_identity` and enabled
@@ -406,10 +480,13 @@ typed `outcome` block (`kind`, a plain label, and the outcome limitation
 kinds), so a `partial_with_limitations` run never reads as clean; v4 adds the
 independently windowed omission disclosure (`omitted_page`, `omitted_offset`); v5
 adds optional `outcome.analysis_status` (`not_analyzed`) and `outcome.clean`
-(`false`), present only for a committed zero-item `no_scope`, `no_changed_lines`
+(`false`), present only for a zero-item `no_scope`, `no_changed_lines`
 or `no_behavioral_candidates` snapshot, so zero items from an unexamined scope
-never read as a clean result (a complete-clean snapshot and a worktree snapshot never carry them;
-the fields describe the snapshot, so they appear regardless of filter or offset). Strict v1
+never read as a clean result (a complete-clean snapshot never carries them;
+the fields describe the snapshot's outcome, not its capture source, so a
+worktree-source empty-scope snapshot carries them too, while the
+committed-specific `empty_scope_hint` stays committed-only; they appear
+regardless of filter or offset). Strict v1
 readers must rediscover `tools/list`, accept v5 explicitly and validate
 against the `outputSchema` advertised under `RIPR_MCP_TOOLS_LIST=full`
 (see Slim `tools/list`); callers may still omit all filter
@@ -443,10 +520,10 @@ commit-time repair-readiness projection (`repair_packet_ready` with its typed
 `repair_ineligibility` reason, `null` when ready) — the same
 `repair_packet_ready` fact the item's `ripr_get_gap` readiness block reports,
 so actionable items sort without one evidence call per candidate. `file` is
-the finding location in the one spelling every surface renders
-(`./src/lib.rs`, #5996); the path inside `canonical_id` is the plain
-repository-relative form (`src/lib.rs`), and the `file` filter accepts
-either. Selection
+the same bare workspace-relative spelling as `ripr_get_gap`'s
+`location.file` and the path inside `canonical_id` (for example,
+`src/lib.rs`). A location outside the root retains its full stable spelling.
+The `file` filter accepts both `src/lib.rs` and `./src/lib.rs`. Selection
 is the shared CLI/LSP diagnostic-budget authority over the snapshot's
 canonical items; eligibility is the producer's candidate-actionability
 predicate captured at projection time, so non-actionable items appear as
@@ -459,7 +536,11 @@ with `stale_snapshot` and the current identity.
 Optional `file`, `class`, `language`, and `repair_ready` narrow the stored
 selection over already-projected commit-time facts before paging
 (conjunctive): `file` matches exact, prefix, or trailing-segment paths after
-ignoring one leading `./` on both sides, `class` takes an exposure-class wire
+ignoring one leading `./` on both sides. Item paths are relative to the
+repository root; an absolute `file` under the workspace root is rewritten to
+that relative form (the `filters.file` echo shows the path applied), and any
+other absolute path is an `invalid_argument` failure naming the relative form
+instead of an empty page. `class` takes an exposure-class wire
 token (for example `exposed`), `language` takes a language wire string (for
 example `rust`), and `repair_ready: true` (or `false`) selects the
 commit-time readiness projection. `selected` stays the full stored-selection
@@ -472,8 +553,11 @@ default applies under `repair_ready: false` too). An `exposed` item that is
 repair-ready, or unready for any other cause (for example
 `seam_inventory_truncated` or `worktree_source_not_committed`), stays listed:
 missing or limited evidence is never read as "no action needed". `total`, `eligible`,
-`selected` and `outcome` still describe the whole snapshot, and
-`class: "exposed"` lists them. An unknown
+`selected` and the typed outcome `kind` still describe the whole snapshot, and
+`class: "exposed"` lists them. When every selected item is such an
+already-gripped item the list is empty because the gap is closed, and
+`outcome.label` says `no test gap found: every finding is already gripped by
+existing tests` instead of `findings below` (the `kind` is unchanged). An unknown
 `file` value is an empty disclosed page; an unknown `class` or `language` is
 an `invalid_argument` tool failure (`isError: true`, see "Argument errors" below)
 naming the accepted tokens in `failure.data.allowed` (the echoed token is
@@ -504,7 +588,8 @@ Optional tool fields must be omitted to use their defaults: explicit `null`
 is invalid for `snapshot_id`, `offset`, `limit`, `file`, `class`,
 `language`, and `repair_ready` (#7314). The server
 returns an `invalid_argument` tool failure naming the field (`failure.data.argument`);
-correct the argument or omit it and retry on the same connection.
+a null refusal says to omit the field. Correct the argument or omit it and
+retry on the same connection.
 `offset` must be a whole JSON integer (no fraction or exponent
 form) in `0..=M` where `M` is the platform's `usize` width, and `limit` a whole
 integer in `1..=500`, the working-set bound `budget.max_items_per_workspace_response`
@@ -621,7 +706,10 @@ listed, and says `missing: none listed` when neither exists. A gap with no
 related test says `test: none related`, and a document with neither the
 related-test array nor its count says `test: ?`. An absent value is `?`, an
 explicit `null` (`static_limitation`, a test's `miss`) is `none`, and an absent
-`next` step is left out rather than written. Identities (`canonical_id`,
+`next` step is left out rather than written. For a finding on removed code
+whose document carries `base_line`, the old-file line of that code, `source`
+reads `<currentness> (old line N)`; `location.line` stays the current-file
+position. Identities (`canonical_id`,
 `snapshot_id`, file paths) are escaped but never clipped, so they can be passed
 back to a tool. Other strings are clipped at 200 characters like the digest.
 The following stay in `structuredContent` only: observed values, evidence
@@ -691,9 +779,9 @@ including the older explicit `slim`, keeps the slim default. The tool
 descriptions were also cut to purpose, when to call, safety boundary and
 failure codes. Measured over stdio (whole `tools/list` response line):
 45,938 bytes before #13803 with schemas, 11,884 by default after it, and
-40,955 with `full`. With every tool argument described (#9360) and the later
-full-listing disclosures, they measure 12,075 and 42,266. With the schemas
-gone by default, each description names the failure codes an agent most needs before calling; the complete `code`
+40,955 with `full`. For the approximate cost of the current default listing, see the
+[agent quickstart](../AGENT_QUICKSTART.md). With the schemas gone by default,
+each description names the failure codes an agent most needs before calling; the complete `code`
 enum stays in the full listing's `outputSchema`. An unrecognized value
 (for example a misspelled `full`) is not diagnosed: it serves the slim
 listing, so a validating host should check that `outputSchema` is present.
@@ -722,12 +810,15 @@ before/after, delta kind, probe family, and for a head-only match arm the
 owner, behavior kind, probe kind, normalized discriminator), discriminator
 availability and the producer's observed/missing evidence, related tests with
 oracle kind and strength, the nonnegative `related_tests_total` before the
-producer's retained-row cap, and typed limitation states for anything the
-producer did not establish. The readiness block reports the committed
-producer repair-readiness facts (candidate actionability, an established
-discriminator, and a strong directly-related test fix site on a test
+retained-row cap (the first eight rows in producer order, as in check JSON),
+the producer's `evidence` lines without the per-test lines of rows the cap
+omits, with `evidence_omitted` counting the dropped lines, and typed
+limitation states for anything the producer did not establish. The readiness
+block reports the committed producer repair-readiness facts (candidate
+actionability, an established discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
-weak directly-related test the repair extends) with the typed first-failing-gate reason when not ready — this
+weak directly-related test the repair targets; the new test goes beside it
+and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
 evidence never authorizes an edit by itself — and the repair boundary is
 `none_declared` until `ripr_prepare_repair` binds a session transaction;
 then the repair-attempt link names that transaction instead of staying an
@@ -748,12 +839,22 @@ admits both forms while keeping the packet's top level closed. The packet also
 carries the edit-cage `must_not_change` statements, stop conditions, the
 before-evidence identity, an empty `command_routes` list with the typed
 limitation (concrete typed `CommandSpec` routes are published only by the
-durable CLI before phase), the shared non-claims, and the resource links. `inline_test_module`
+durable CLI before phase), the shared non-claims, and the resource links. A
+ready packet's `next` (`kind: edit_focused_test`) names the route that closes
+the item: `test_goal` carries `missing_discriminator` and
+`suggested_assertion`, the same goal `ripr_get_repair_card` projects as
+`exact_blocker` and `assertion_goal_detail` (null when the producer names none; `discriminator`
+stays the normalized causal token); `after_editing_tests` names `ripr_refresh`
+with `source: worktree` and the snapshot's base; and `close_out` names
+`ripr_get_gap` on the same `canonical_id`, whose class shows whether the edit
+moved the gap. That refresh replaces the prepared snapshot, so the session
+attempt then reads `superseded` by design. `inline_test_module`
 remains optional in the output schema because an ineligible packet omits it.
 An ineligible item returns `isError: true` with `repair_packet_ready: false`,
 the typed ineligibility reason, `attempt: null` and a machine-readable `next`
 object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `change_policy`,
-`commit_then_refresh`, `await_producer_fact`, or `terminal_static_limit`; the
+`commit_then_refresh`, `await_producer_fact`, `terminal_static_limit`, or
+`resume_durable_attempt`; the
 `reason`; an `mcp` route or `null`; and, only for `write_test_by_hand`,
 `after_editing_tests`; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
@@ -766,7 +867,7 @@ item that carries a typed producer static limit: `static_limit` holds the limit,
 `mcp` names `ripr_get_top_limitation` and there is no edit-and-recheck route. It
 applies only where the route would have been `write_test_by_hand` or
 `await_producer_fact`; `change_policy` (seam budget) and `commit_then_refresh`
-keep their own routes. `isError` is true exactly when no transaction exists. The reasons
+keep their own routes. `isError` is true exactly when no transaction exists. `nothing_to_do` (an `exposed` seam already gripped) is the closed-gap success state: `isError` stays true by this contract because no repair transaction was created, and the `next.detail` says so; read `next.kind`, not `isError`, to tell it from a failure. The limitation recovery for the same item says nothing remains to do. The reasons
 the shared seam-level repair gate behind `ripr repair` contributes are
 `seam_already_gripped` (the seam's existing tests already check it),
 `seam_gate_refused` (route not ready, cross-language limits, policy
@@ -796,6 +897,31 @@ completeness fact and, like `ripr agent card`, fails with the typed
 `incomplete_inventory` code (and no card) while the inventory is truncated or
 its completeness could not be established, so it never reports
 `readiness.repair_ready` true over a truncated inventory (#9231).
+
+The same applies to a seam whose inline test target has uncommitted changes:
+the shared repair gate refuses it (`seam_gate_refused`), `ripr_get_repair_card`
+refuses with `incomplete_inventory` naming the file instead of reporting
+`readiness.repair_ready` true, and `ripr_prepare_repair`'s `next` is
+`commit_then_refresh` (commit or stash that file, then refresh). An item whose
+`probe:` finding id names no seam is resolved once more by its readable gap id,
+the identity `ripr repair` and the card accept (#15307).
+
+`ripr_prepare_repair` creates no session transaction while a live durable
+attempt exists for the item's seam (the CLI rule `ripr repair` uses: awaiting
+its edit at the current HEAD). It answers the refusal shape with
+`ineligibility.reason: durable_attempt_awaiting`, `attempt: null`, an
+`existing_attempt` block and links naming the durable attempt, and
+`next.mcp` routing to `ripr_get_repair_attempt`; a session transaction would
+be superseded by the refresh that follows the edit, and only a durable
+attempt can reach `improved` (#15244).
+A ready
+item whose seam binding is missing, or whose HEAD or durable store cannot be
+read, fails closed (`no_snapshot`, `seam_not_found`, or `analysis_failed`) and
+creates no session transaction, because a rival attempt could not be ruled out.
+A store holding a manifest the inventory cannot read refuses the same way
+(`analysis_failed`, naming the unreadable manifests), since its seam cannot be
+told. The store is read without holding the session lock; a snapshot replaced
+meanwhile refuses with `stale_snapshot` before anything is created.
 
 `ripr_get_repair_attempt` (and `ripr://repair-attempt/{attempt_id}`) reads
 one transaction by identity: session transactions answer first; otherwise
@@ -827,11 +953,13 @@ boundary even when CLI recovery prose can describe starting new work.
 Session transactions and supersession resolve under the session lock; durable
 filesystem and Git fallback reads run on a blocking worker after releasing it.
 The supported stdio transport admits one request until its reply is flushed,
-so a refresh queued behind a durable read starts after that reply. The session
-`analysis_in_flight` guard is evaluated at read admission. Offloading preserves
-the async executor for timers and teardown; it does not establish a concurrent
-public transport or cancellation of an already running Git read before its
-existing deadline.
+so a refresh queued behind a durable read starts after that reply, and a
+durable read written during a refresh is held until the refresh reply is
+flushed (only status, liveness, the catalog and a repeated refresh are
+answered beside a running refresh). The session `analysis_in_flight` guard is
+evaluated at read admission. Offloading preserves the async executor for
+timers and teardown; it does not establish concurrent reads or cancellation
+of an already running Git read before its existing deadline.
 
 `ripr_get_receipt_status` (and `ripr://receipt/{receipt_id}`) projects the
 current receipt state for one attempt identity (receipt ids are
@@ -858,6 +986,20 @@ an otherwise actionable status to `stale`; unknown HEAD weakens it to `limited`.
 Existing invalid, stale or limited producer states retain their refusal.
 RIPR performs no verification and issues no receipt: the external client owns
 the edit, the verification execution, and the receipt under its own authority.
+A finished durable attempt whose issued receipt records `verification_not_run`
+also carries an optional `test_run` object (#16251): the same object `ripr
+agent status --attempt <id> --json` emits, read from the same retained record.
+It is `not_recorded` when the caller reported no focused run and
+`caller_reported` (with `file`, `ran`, `passed`, `failed` and `next_step`) when
+the finish retained one; a reported failure is named in `next_step`, and
+`edited_test` (#16311) says whether the reported tests included one the
+attempt's edit added or changed (`covered`, `not_covered` or `unknown`). It never
+changes `status`, and session transactions omit it. The output schema types
+every field but does not tie the counts to `status` (no `oneOf`, to keep the
+opt-in full listing small): one shared producer emits both shapes, so a
+`caller_reported` object always carries the counts and a `not_recorded` object
+never does. A consumer that validates that pairing itself should key on
+`status`.
 
 The `ripr://snapshot/{snapshot_id}` resource returns bounded snapshot
 evidence: the snapshot identity, the typed `AnalysisOutcome`, the full
@@ -874,8 +1016,13 @@ repository head and the diff-scoped classified seam inventory (each retained
 seam owner-discriminated bound to a snapshot item, with its evidence-scope
 dirty-state currentness probe) are bound when `ripr_refresh` commits the
 snapshot — the adapter never launches git per read — so the card binds the
-analyzed head and the commit-time currentness of its snapshot, and edits
-after the refresh are visible only after the next one. The durable attempt
+analyzed head and the commit-time currentness of its snapshot. Each read
+re-checks the captured digests of the files the card's evidence is bound to
+and refuses with `stale_snapshot` when one changed after the refresh; a HEAD
+move or an edit elsewhere waits for the next `ripr_refresh` (#17485). The
+document's `currentness.basis` says this, and its one `limitations` entry
+points back to these comparison rules rather than repeating them on every
+card. The durable attempt
 store is plain filesystem state and is re-read live at card-read time, so the
 card's attempt block matches `ripr agent status` at that moment; in-memory
 session transactions never ride a card. The next-action display binds the
@@ -893,6 +1040,12 @@ the card names CLI routes (`ripr agent packet`, `ripr explain`, `ripr check`),
 `mcp_detail_routes` pairs each unchanged CLI string with `ripr_get_gap` and the
 `canonical_id`, which carries finding-level evidence over MCP (not the
 unbounded CLI packet). None of these fields changes readiness or any verdict.
+When the snapshot was refreshed with an explicit `base`, the `ripr explain`
+and `ripr check` routes carry it (`ripr explain --base <base> <finding>`,
+`ripr check --base <base> --json`, the base quoted like every printed
+drill-in), so they replay that analysis in a checkout with no default base;
+a default-base snapshot keeps the short routes (#16981). Routes never enter
+the card's identity.
 
 ## Typed failures
 
@@ -917,7 +1070,8 @@ Before the first successful refresh the evidence tools fail with
 bound to a snapshot that is no longer current (a transaction still held in
 memory carries `data.canonical_id`, `data.item_in_current_snapshot` and a
 `data.next` route: `prepare_again` through `ripr_prepare_repair` while the item
-is in the current snapshot, `item_no_longer_listed` through `ripr_list_gaps`
+is in the current snapshot, with `close_out` naming `ripr_get_gap` for judging
+a test edit, `item_no_longer_listed` through `ripr_list_gaps`
 otherwise), while superseded tombstones
 older than the 64-entry session bound read `attempt_not_found` instead
 (oldest-first eviction); `attempt_invalid` reports a
@@ -930,9 +1084,26 @@ truncated or unverified repo-wide seam inventory). The card uses the CLI-pinned
 `seam_inventory_truncated`. `policy_omitted` is reachable on the same read
 (#10718): the card applies the repository's agent policy to the seam's class
 exactly like `ripr agent card`, so an already-gripped seam the policy omits
-refuses with `policy_omitted`, and an item the repair-subject resolver maps to
+refuses with `policy_omitted` (for a `strongly_gripped` seam the detail and recovery say the change is already pinned and nothing remains to do, not that the policy is misconfigured), and an item the repair-subject resolver maps to
 no seam (for example a Python finding, since the seam inventory covers Rust
 files only) refuses with `seam_not_found` carrying the CLI's own cause text.
+Because the card read resolves the item in the current snapshot first, such an
+id is never stale there (an id the snapshot does not hold refuses earlier with
+`item_not_found`, which keeps the `ripr_list_gaps`-then-retry recovery). A
+non-Rust item or a `static_unknown` finding keeps the CLI's terminal cause; a
+listed Rust id the seam inventory resolves to no seam (for example a compound
+`while`/`if` condition whose inventory seams name only its sub-expressions,
+#16996) is described as current rather than stale. An item the resolver maps
+to one seam that the shared repair gate refuses, or to several seams, but that
+no seam owner-discriminated binds, keeps `seam_not_found` with the detail
+`ripr agent card` gives: the refused seam and the gate's reason (the item's
+list row reads `seam_gate_refused`), or the candidate seams (`seam_ambiguous`),
+never a bare "no seam binds"; for an `exposed` item whose seam the existing
+tests already check, it says the gap is closed and nothing remains to do (#18039). Every other such
+`seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
+route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
+re-listing or calling the card again changes nothing
+(`remedy.retry_stated: false`).
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those
@@ -983,6 +1154,16 @@ names one. Still JSON-RPC errors: an unknown tool name, a `tools/call` whose
 `arguments` is not an object or whose `name` is missing, a missing `_meta`, a
 catalog `cursor`, and resource-read errors, because in those cases no tool ran.
 
+A tool's `snapshot_id` that is not of the form `snapshot:sha256:<64 lowercase
+hex>` is an `invalid_argument` failure naming that form (ahead of the escaped
+value, so the bounded detail keeps it); a well-formed identity
+that is not current stays `stale_snapshot` (resource reads keep their stale
+handling). Every caller-supplied value echoed into a failure `detail`
+(`canonical_id`, `class`, `language`, `snapshot_id`, `attempt_id`) goes through
+one escaping rule: control characters, line and paragraph separators, and bidi
+or zero-width format characters appear as visible escapes (`\n`, `\u{202e}`), and the echo is capped at 256
+characters (32 for `class` and `language`).
+
 Unknown argument names are echoed exactly up to 128 Unicode scalar values.
 Longer names use that prefix in `failure.data.argument`, with
 `failure.data.argument_truncated: true` and `failure.data.argument_bytes`
@@ -1023,7 +1204,7 @@ only it is the mapping, not an observed `resources/read` response.
 | `no_snapshot` | `-32603` | retryable after refresh | call `ripr_refresh`, then retry |
 | `stale_snapshot` | `-32603` | retryable after refresh | re-read with the `current_snapshot_id` in `error.data` or refresh; a card refused because a bound source file changed since refresh needs `ripr_refresh` (the id alone still refuses) |
 | `analysis_in_flight` | `-32603` | retryable after wait | another attempt is running; wait and retry |
-| `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; refresh and re-prepare |
+| `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; after a test edit read the gap (`ripr_get_gap`), re-prepare only to start another repair |
 | `result_too_large` | `-32603` | bound; narrow the request where a narrower read exists | pageable lists: page or filter. Single-item resources and status/repair documents can have no narrower MCP read; follow `error.data.recovery`, which is authoritative. Retrying unchanged cannot succeed |
 | `budget_overflow` | `-32603` | bound; narrow the request | the card exceeds its detail budget; use `ripr agent card` |
 | `incomplete_inventory` | `-32603` | state; not retryable as-is | the repo-wide seam inventory is truncated or unverified |
@@ -1112,6 +1293,19 @@ JSON-serialized form is at most 16 KiB. Otherwise the reply carries
 answers `-32600` and continues reading the session. An over-cap input
 message is discarded and answered with `-32600`, retaining its ID only
 when it can be recovered from the first 4 KiB; otherwise the ID is null.
+The oversize reply states the limit in bytes (`262144`).
+
+A request before the handshake that lacks the inline `_meta` keys answers
+`-32602` naming the missing keys and both lifecycles: send `initialize`
+(then `notifications/initialized`) or put the keys in `params._meta`. A
+malformed `initialize` names the offending field (`protocolVersion`,
+`capabilities` or `clientInfo`) instead, before or after a handshake. A
+`tools/call` without a string `name` or with non-object `arguments`, and a
+`resources/read` without a string `uri`, answer `-32602` saying what to pass.
+An `initialize`, `tools/call` or `resources/read` whose `params` is present,
+not `null` and not an object (for example an array) stays `-32600` with its
+request id, and the message names the object shape to send. `params: null`
+decodes as absent params and gets the `-32602` reply above.
 
 Incoming messages are capped at 256 KiB. The complete serialized JSON
 response is capped at 128 KiB, with its newline delimiter appended

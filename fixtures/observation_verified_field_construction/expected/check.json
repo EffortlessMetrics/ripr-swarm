@@ -96,6 +96,7 @@
       "recommended_next_step": "",
       "suggested_next_action": "",
       "language": "rust",
+      "base_line": 9,
       "source_currentness": "base_deleted"
     },
     {

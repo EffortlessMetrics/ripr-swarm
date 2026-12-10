@@ -40,6 +40,7 @@ fn decide(
         .ok_or("no changed line")?
         + 1;
     let probe = Probe {
+        before_condition: None,
         id: ProbeId("probe:src_lib_rs:let".to_string()),
         location: SourceLocation::new("src/lib.rs", line, 1),
         owner: Some(SymbolId("src/lib.rs::score".to_string())),
@@ -65,6 +66,7 @@ fn decide(
         },
         &[source.as_str()],
         &std::collections::BTreeSet::new(),
+        None,
     ))
 }
 
@@ -181,6 +183,7 @@ fn a_duplicate_owner_name_is_unreadable() -> Result<(), String> {
         .ok_or("no changed line")?
         + 1;
     let probe = Probe {
+        before_condition: None,
         id: ProbeId("probe:src_lib_rs:let".to_string()),
         location: SourceLocation::new("src/lib.rs", line, 1),
         owner: Some(SymbolId("src/lib.rs::score".to_string())),
@@ -205,6 +208,7 @@ fn a_duplicate_owner_name_is_unreadable() -> Result<(), String> {
                 .count(),
             &[source.as_str()],
             &std::collections::BTreeSet::new(),
+            None,
         ),
         None
     );

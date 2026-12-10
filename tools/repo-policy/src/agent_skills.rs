@@ -4,6 +4,8 @@ use std::path::Path;
 
 use serde_json::json;
 
+mod root_contract;
+
 const SKILLS: [&str; 7] = [
     "build-candidate",
     "deliver-goal",
@@ -184,9 +186,11 @@ const PROVIDERS: [(&str, &str, &str, &str, Option<&str>); 3] = [
 
 pub fn check() -> Result<(), String> {
     let mut findings = Vec::new();
+    root_contract::validate(&mut findings);
     validate_architecture_maps(&mut findings);
     validate_agents_operating_contract(&mut findings);
     validate_shared_review_conversation_route(&mut findings);
+    validate_gemini_route(&mut findings);
     for (provider, instructions, root, other_root, override_path) in PROVIDERS {
         let text = match fs::read_to_string(instructions) {
             Ok(text) => text,
@@ -357,11 +361,11 @@ pub fn check() -> Result<(), String> {
         "status": status,
         "findings": findings,
         "not_enforced": [
-            "prose identity", "section-order symmetry", "equal agent counts",
+            "prose identity outside the shared evidence block", "section-order symmetry", "equal agent counts",
             "equal model choices", "one role per pass",
             "one provider as generated canonical source", "mandatory separate reviewer identity",
             "semantic truth of declared review and operating contract markers",
-            "full prose identity beyond the checked operating markers",
+            "full prose identity beyond the checked operating markers and shared evidence block",
             "provider runtime loading and compliance"
         ]
     });
@@ -373,7 +377,8 @@ pub fn check() -> Result<(), String> {
     )?;
     let mut markdown = format!("# Agent skill structure\n\n- Status: {status}\n\n");
     markdown.push_str(
-        "Scope: checked files, declared markers, and routes only. This is not proof of \
+        "Scope: checked files, declared markers, routes, required precommit inventories, \
+         and shared evidence-block equality. This is not proof of \
          semantic consistency, provider runtime loading, or agent compliance.\n\n",
     );
     if findings.is_empty() {
@@ -544,6 +549,43 @@ fn shared_finish_pr_route_findings(skill_text: &str) -> Vec<String> {
     .filter(|route| !skill_text.contains(**route))
     .map(|route| format!("is missing shared finish-pr route `{route}`"))
     .collect()
+}
+
+// This is a source-level check. Gemini's actual context and skill loading
+// still require a runtime observation.
+fn validate_gemini_route(findings: &mut Vec<String>) {
+    match gemini_route_inputs() {
+        Ok((pointer, competing_paths)) => {
+            if !matches!(pointer.as_slice(), b"@./AGENTS.md\n" | b"@./AGENTS.md\r\n") {
+                findings.push("gemini: GEMINI.md must contain only @./AGENTS.md".into());
+            }
+            for path in competing_paths {
+                findings.push(format!(
+                    "gemini: {path} conflicts with the shared AGENTS.md and .agents/skills route"
+                ));
+            }
+        }
+        Err(error) => findings.push(error),
+    }
+}
+
+pub(crate) fn gemini_route_inputs() -> Result<(Vec<u8>, Vec<&'static str>), String> {
+    let metadata = fs::symlink_metadata("GEMINI.md")
+        .map_err(|error| format!("gemini: GEMINI.md unreadable: {error}"))?;
+    if !metadata.is_file() {
+        return Err("gemini: GEMINI.md must be a regular file".into());
+    }
+    let pointer =
+        fs::read("GEMINI.md").map_err(|error| format!("gemini: GEMINI.md unreadable: {error}"))?;
+    let mut competing_paths = Vec::new();
+    for path in [".gemini/settings.json", ".gemini/skills"] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => competing_paths.push(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("gemini: cannot inspect {path}: {error}")),
+        }
+    }
+    Ok((pointer, competing_paths))
 }
 
 fn validate_shared_review_conversation_route(findings: &mut Vec<String>) {

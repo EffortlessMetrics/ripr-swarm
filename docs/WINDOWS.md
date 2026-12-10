@@ -36,6 +36,23 @@ shell family of the host that printed them. On Windows:
   platform.
 - Git is the authority for what changed. Diffs from Git for Windows work as
   they do elsewhere.
+- A diff saved with `git diff > change.diff` in Windows PowerShell 5.1 is
+  UTF-16 with a byte-order mark. `ripr check --diff change.diff` reads it.
+  PowerShell 5.1 re-encodes git's output on the way, so non-ASCII text inside
+  changed lines may already be altered in that file;
+  `git diff --output=change.diff` writes git's own bytes.
+- A ripr JSON artifact saved with `>` in Windows PowerShell 5.1 (UTF-16
+  with a byte-order mark), or with `-Encoding utf8` (UTF-8 with a
+  byte-order mark), is read as the plain UTF-8 file wherever ripr reads
+  check output, a gap ledger, a repo-exposure snapshot, review guidance, a
+  receipt, an agent result or a report input from a path you name. A
+  command that hashes its input still hashes the file as written.
+- `agent verify` snapshots and the `agent receipt --verify-json` document
+  carry an integrity check over their exact text, and a PowerShell 5.1
+  redirect also rewrites line ends to CRLF, so such a file is refused by
+  that check. Write these with `cmd /c "ripr ... > before.json"`, which
+  keeps ripr's bytes. When CRLF line ends are the only difference, the
+  refusal says so and names this route.
 
 ## Line endings
 
@@ -50,6 +67,14 @@ Windows refuses a process working directory longer than 258 UTF-16 units
 (`MAX_PATH`), even with `LongPathsEnabled=1`. If the workspace root is over that
 limit, ripr stops with "clone or move the repository to a shorter path". Move the
 repository to a shorter path closer to the drive root.
+
+`cargo install --git https://github.com/EffortlessMetrics/ripr-swarm ripr`
+checks the repository out under `%USERPROFILE%\.cargo\git\checkouts`. Every
+path in the repository is at most 165 UTF-16 code units, so with a user name of
+up to 20 characters that checkout fits under the 260-unit limit without
+`core.longpaths`; `cargo xtask check-file-policy` refuses a longer path. A
+`CARGO_HOME` deeper than the default can still need
+`git config --global core.longpaths true`.
 
 ## Editor
 

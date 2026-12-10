@@ -108,7 +108,9 @@ to completion.
 
 An enabled preview adapter skips changed files under its excluded directories
 (for TypeScript/JavaScript: `vendor/`, `node_modules/`, `dist/`, `build/`,
-`coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` for diff and repo analysis (the workspace walk still indexes it); for
+`coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` and tool configuration scripts such as
+`jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs` for diff and repo
+analysis (the workspace walk still reads them; #15947); for
 Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`) and generated names
 (`*.generated.*`, generated Python such as `*_pb2.py`). Those files are not
 counted in `file_count` and are never presented as analyzed. They are still
@@ -300,6 +302,19 @@ enabled adapter with a matching non-success `language_runs` entry carries
 - This spec does NOT promote TypeScript, JavaScript, or Python to a higher
   support tier.
 - This spec does NOT change the exit code or the pass/fail gate authority.
+
+When the selected configuration explicitly sets `languages.enabled`, the human
+hint names only the missing adapters to append to that array. An inherited or
+candidate configuration keeps all of its existing choices, including adapters
+unavailable in this binary. Without an explicit array, the hint supplies the
+field for an existing languages table (including inline tables) or a new table
+when TOML permits adding its header. A child header such as `[languages.rust]`
+leaves the parent implicit and accepts the new table at the end of the file.
+When top-level dotted keys already define the parent, the hint places a dotted
+assignment at the start of the file. The report identifies the selected configuration. Tests: `the_hint_for_an_existing_list_applies_as_printed` (sets the
+line as printed, runs `ripr config validate`, and reruns the check),
+`the_hint_for_a_table_without_a_list_is_a_line_to_set` and
+`the_hint_without_a_list_is_a_block_to_add` in the same file.
 
 ## Non-Goals
 

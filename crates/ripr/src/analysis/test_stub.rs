@@ -26,7 +26,7 @@ use super::repair_route::{
 use super::seams::{RepoSeam, RequiredDiscriminator, SeamKind};
 use super::syntax::fn_signature::{
     OwnerContainer, OwnerParam, OwnerReceiver, OwnerSignature, field_init_is_returned,
-    identifier_offsets, owner_signature_at, single_comparison,
+    identifier_offsets, owner_signature_at, single_comparison, single_logical,
 };
 use super::syntax::{
     GovernedCfgTestModule, governed_cfg_test_modules, has_test_attribute,
@@ -125,6 +125,9 @@ pub(crate) struct RustTestStub {
     /// #8361: how the receiver was built when ripr could name a constructor
     /// (`subject = TokenBucket::new(5), as in the existing test ...`).
     pub(crate) receiver_setup: Option<String>,
+    /// #8361: the inputs copied from an existing test's call
+    /// (`amount = 10_000, as in the existing test ...`).
+    pub(crate) input_setup: Option<String>,
 }
 
 /// Typed reason no stub was produced. Every refusal names what blocked it.
@@ -206,7 +209,7 @@ impl TestStubRefusal {
                 "the owner's impl has type or const generics (its own parameters or its self type's arguments) the stub cannot choose; lifetime-only generics are supported"
             }
             Self::ParameterUnsupported => {
-                "a parameter or the return type uses `impl Trait`, an unnamed pattern, or a module-relative path the test cannot reach"
+                "a parameter or the return type uses `impl Trait`, an unnamed pattern, a module-relative path the test cannot reach, or an associated type the stub cannot name through this impl"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -235,6 +238,17 @@ pub(crate) fn rust_test_stub_for_classified_seam(
     if !entry.class.is_headline_eligible() {
         return Err(TestStubRefusal::NotAGap);
     }
+    rust_test_stub_for_selected_classified_seam(root, entry, source)
+}
+
+/// Placement for a successfully selected explicit scaffold, including a seam
+/// already discriminated by tests. This does not establish a gap or admit a
+/// repair transaction; those callers retain their separate eligibility checks.
+pub(crate) fn rust_test_stub_for_selected_classified_seam(
+    root: &Path,
+    entry: &ClassifiedSeam,
+    source: &str,
+) -> Result<RustTestStub, TestStubRefusal> {
     if cross_language_test_target_unresolved(entry) {
         return Err(TestStubRefusal::CrossLanguage);
     }
@@ -249,7 +263,10 @@ pub(crate) fn rust_test_stub_for_classified_seam(
         // The repair packet's edit cage allows only this existing integration
         // file, so the stub goes there rather than into the production file.
         RepairTargetSelection::Existing(existing)
-            if existing.test_kind() == TestKind::Integration =>
+            if matches!(
+                existing.test_kind(),
+                TestKind::Integration | TestKind::DeclaredIntegration
+            ) =>
         {
             let file = existing.file().to_path_buf();
             let crate_name = library_crate_name_for_root_file(root, entry.seam.file(), Some(&file));
@@ -520,7 +537,16 @@ fn rust_test_stub_for_target(
             let separator = if source.ends_with('\n') { "\n" } else { "\n\n" };
             format!("{separator}#[cfg(test)]\nmod ripr_tests {{\n{test_fn}}}\n")
         }
-        TestStubPlacement::NewIntegrationFile { .. } => test_fn,
+        // #16061: a 2015-edition integration test names the library only
+        // after `extern crate`; the new file is its crate root.
+        TestStubPlacement::NewIntegrationFile { file } => match integration_crate {
+            Some(krate)
+                if package_root.is_some_and(|root| placed_file_is_edition_2015(root, file)) =>
+            {
+                format!("extern crate {krate};\n\n{test_fn}")
+            }
+            _ => test_fn,
+        },
         TestStubPlacement::ExistingIntegrationFile { .. } => format!("\n{test_fn}"),
     };
     Ok(RustTestStub {
@@ -531,7 +557,38 @@ fn rust_test_stub_for_target(
         fill_ins: body.fill_ins,
         derived_inputs: body.derived_inputs,
         receiver_setup: body.receiver_setup,
+        input_setup: body.input_setup,
     })
+}
+
+/// Whether the package that owns the new integration file `file` (relative
+/// to `root`) is positively on edition 2015. The owner is the nearest
+/// `Cargo.toml` with a `[package]` table at or above the file's directory,
+/// not stopping above `root`, so a workspace member decides for itself. Its
+/// edition is the written one, the `[workspace.package]` edition it inherits
+/// (`edition.workspace = true`, from the nearest manifest above with a
+/// `[workspace]` table), or Cargo's default 2015 when none is written. An
+/// unreadable or unresolved edition is not 2015.
+fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
+    // The owning package is the nearest manifest with a `[package]` table at
+    // or above the placed file, inside the analysis root; its effective
+    // edition comes from the same resolver test-target registration uses
+    // (#17235), so an explicit `package.workspace` pointer is honored.
+    let Some(file_dir) = file.parent() else {
+        return false;
+    };
+    let Some((manifest, package)) = file_dir.ancestors().find_map(|dir| {
+        let manifest = dir.join("Cargo.toml");
+        let parsed = std::fs::read_to_string(root.join(&manifest))
+            .ok()?
+            .parse::<toml::Table>()
+            .ok()?;
+        let package = parsed.get("package")?.as_table()?.clone();
+        Some((manifest, package))
+    }) else {
+        return false;
+    };
+    package_edition(root, &manifest, &package) == Some(2015)
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function
@@ -627,10 +684,11 @@ fn check_signature(signature: &OwnerSignature) -> Result<(), TestStubRefusal> {
     if signature.has_type_generics {
         return Err(TestStubRefusal::OwnerGeneric);
     }
-    if signature
-        .params
-        .iter()
-        .any(|param| param.ty.trim().is_empty() || is_unsupported_impl(&param.ty))
+    if signature.has_unnameable_parameter_projection
+        || signature
+            .params
+            .iter()
+            .any(|param| param.ty.trim().is_empty() || is_unsupported_impl(&param.ty))
     {
         return Err(TestStubRefusal::ParameterUnsupported);
     }
@@ -778,6 +836,7 @@ struct StubBody {
     fill_ins: Vec<String>,
     derived_inputs: Vec<String>,
     receiver_setup: Option<String>,
+    input_setup: Option<String>,
 }
 
 /// Where the test sits relative to the owner's module, which decides how
@@ -882,6 +941,8 @@ fn stub_body(
     let mut lines = vec![scope_import.to_string()];
     let mut fill_ins = Vec::new();
     let mut derived_inputs = Vec::new();
+    // `(binding, value)` for each input written as a concrete value.
+    let mut written_inputs: Vec<(String, String)> = Vec::new();
     let mut receiver_setup = None;
     let mut boundary = boundary_inputs(seam, signature);
     if matches!(path_scope, PathScope::Integration(_)) {
@@ -895,15 +956,98 @@ fn stub_body(
         });
     }
 
+    // #8361: a boundary on a `&str` parameter's length writes a string of
+    // exactly that length (a literal, so it holds in either test scope).
+    if boundary.is_empty() {
+        boundary = length_inputs::length_inputs(seam, signature, source);
+    }
+
+    // #8361: a match-arm stub writes the value the changed arm's own pattern
+    // names (`Event::Fail`, `2`) for each parameter it decides.
+    // The receiver state the arm also needs is named on the receiver line.
+    let mut arm_state = Vec::new();
+    if seam.kind() == SeamKind::MatchArm {
+        let arm = match_inputs::match_arm_inputs(
+            seam,
+            signature,
+            source,
+            matches!(path_scope, PathScope::ChildModule),
+        );
+        boundary.extend(arm.inputs);
+        arm_state = arm.state;
+    }
+    // #15281: a boundary over receiver state (`self.len >= MAX`) is only
+    // discriminated when the receiver sits on it; a constructed default
+    // (`len == 0`) passes under both comparisons.
+    let state_note = if arm_state.is_empty() {
+        receiver_boundary_state(seam, signature, subject)
+            .map(|state| format!("; for this case, set it so {state}"))
+    } else {
+        Some(format!(
+            "; for this arm, set it so {}",
+            arm_state.join(" and ")
+        ))
+    };
+
     // #11402: the pushed-into buffer starts empty, so the contents check
     // below reads exactly what this one call pushed.
     let pushed = pushed_buffer_parameter(seam, signature, source);
 
+    // #8361: a boundary stub on a free function copies the parameters the
+    // comparison does not read from an existing test's literal call, so the
+    // stub runs on one concrete case.
+    let bindings: Vec<String> = signature
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            param
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("arg{}", index + 1))
+        })
+        .collect();
+    let reused = (seam.kind() == SeamKind::PredicateBoundary
+        && !boundary.is_empty()
+        && signature.receiver.is_none()
+        && self_type.is_none()
+        && qualified_self.is_none()
+        && matches!(path_scope, PathScope::ChildModule))
+    .then(|| {
+        let open: Vec<String> = bindings
+            .iter()
+            .filter(|binding| {
+                !boundary.iter().any(|(name, _)| name == *binding)
+                    && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
+            })
+            .cloned()
+            .collect();
+        reused_inputs::reused_inputs(
+            signature,
+            &bindings,
+            &open,
+            &boundary,
+            seam.byte_offset(),
+            scope,
+        )
+    })
+    .flatten();
+    let input_setup = reused.as_ref().map(|reused| {
+        let values = reused
+            .values
+            .iter()
+            .map(|(binding, value)| format!("{binding} = {value}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{values}, as in the existing test `{}`", reused.test)
+    });
+
     let receiver = match (signature.receiver, self_type) {
         (Some(receiver), Some(self_type)) => {
             let label = format!(
-                "ripr: build the `{self_type}` that `{}` runs on",
-                signature.name
+                "ripr: build the `{self_type}` that `{}` runs on{}",
+                signature.name,
+                state_note.as_deref().unwrap_or_default()
             );
             let keyword = if receiver == OwnerReceiver::RefMut {
                 "let mut"
@@ -925,20 +1069,26 @@ fn stub_body(
                 .flatten();
             match construction {
                 Some(construction) => {
-                    lines.push(format!("// {}", construction.comment()));
+                    lines.push(format!(
+                        "// {}{}",
+                        construction.comment(),
+                        state_note.as_deref().unwrap_or_default()
+                    ));
                     lines.push(format!(
                         "{keyword} {subject}: {self_type} = {};",
                         construction.expression
                     ));
                     receiver_setup = Some(format!(
-                        "{subject} = {}, {}",
+                        "{subject} = {}, {}{}",
                         construction.expression,
-                        construction.origin_text()
+                        construction.origin_text(),
+                        state_note.as_deref().unwrap_or_default()
                     ));
                 }
                 None => {
                     lines.push(format!(
-                        "{keyword} {subject}: {self_type} = todo!(\"{label}\");"
+                        "{keyword} {subject}: {self_type} = todo!(\"{}\");",
+                        escape(&label)
                     ));
                     fill_ins.push(label);
                 }
@@ -949,12 +1099,59 @@ fn stub_body(
         (None, _) => None,
     };
 
+    // A `fmt` method of `Display`, `Debug` or another `std::fmt` trait takes
+    // a `&mut Formatter`, which a test cannot build on stable Rust and whose
+    // written text it cannot read back. The text leaves through formatting
+    // the value, so the stub formats `subject` and compares the string.
+    if let (Some(subject), Some(spec)) = (
+        receiver,
+        format_trait_spec(
+            signature,
+            owner_trait,
+            signature.return_type.as_deref().unwrap_or_default(),
+            source,
+            seam.byte_offset(),
+        ),
+    ) {
+        // `std::format!` behind a block-scoped `extern crate std;` compiles
+        // in a `#![no_std]` crate's test too, and the format string reaches
+        // the trait impl even when an inherent `fn to_string(&self)` would
+        // shadow `ToString::to_string`.
+        let rendered = format!("std::format!(\"{{{subject}{spec}}}\")");
+        lines.insert(0, "extern crate std;".to_string());
+        let label = format!(
+            "ripr: write the exact text `{rendered}` should produce{}",
+            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+        );
+        lines.push(format!(
+            "let expected: &str = todo!(\"{}\");",
+            escape(&label)
+        ));
+        lines.push(format!("assert_eq!({rendered}, expected);"));
+        fill_ins.push(label);
+        return Ok(StubBody {
+            lines,
+            fill_ins,
+            derived_inputs,
+            receiver_setup,
+            input_setup,
+        });
+    }
+
+    if let Some(reused) = &reused {
+        let names = reused
+            .values
+            .iter()
+            .map(|(binding, _)| format!("`{binding}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "// ripr: {names} as in the existing test `{}`; change it if this case needs another value",
+            reused.test
+        ));
+    }
     let mut arguments = Vec::new();
-    for (index, param) in signature.params.iter().enumerate() {
-        let binding = param
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("arg{}", index + 1));
+    for (param, binding) in signature.params.iter().zip(bindings) {
         let declared = impl_stand_in(&param.ty).unwrap_or_else(|| param.ty.clone());
         let ty = rebase_paths(
             &concrete_type(&declared, owner_self, owner_trait),
@@ -973,6 +1170,9 @@ fn stub_body(
             .as_ref()
             .filter(|(name, _)| name == &binding)
             .map(|(_, empty)| empty);
+        let copied = reused
+            .as_ref()
+            .and_then(|reused| reused.values.iter().find(|(name, _)| name == &binding));
         match (empty, boundary.iter().find(|(name, _)| name == &binding)) {
             (Some(empty), _) => {
                 lines.push(format!("{keyword} {binding}: {binding_ty} = {empty};"));
@@ -980,6 +1180,12 @@ fn stub_body(
             (None, Some((_, value))) => {
                 lines.push(format!("{keyword} {binding}: {binding_ty} = {value};"));
                 derived_inputs.push(format!("{binding} = {value}"));
+                written_inputs.push((binding.clone(), value.clone()));
+            }
+            (None, None) if copied.is_some() => {
+                let value = copied.map(|(_, value)| value.as_str()).unwrap_or_default();
+                lines.push(format!("{keyword} {binding}: {binding_ty} = {value};"));
+                written_inputs.push((binding.clone(), value.to_string()));
             }
             (None, None) => {
                 let label = format!("ripr: choose `{binding}`{}", input_hint(seam, &binding));
@@ -992,6 +1198,26 @@ fn stub_body(
         }
         arguments.push(argument);
     }
+    // The inputs the test chooses, named in the fill-in guidance. A `&mut`
+    // parameter is an output the call writes into, not a chosen input; a
+    // `&mut self` receiver is still built by the test, so it stays.
+    let input_names: Vec<String> = receiver
+        .map(str::to_string)
+        .into_iter()
+        .chain(
+            signature
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, param)| strip_mut_reference(&param.ty).is_none())
+                .map(|(index, param)| {
+                    param
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("arg{}", index + 1))
+                }),
+        )
+        .collect();
 
     let call = match (&qualified_self, receiver, self_type) {
         (Some(qualified), receiver, _) => {
@@ -1065,12 +1291,37 @@ fn stub_body(
         // A value seam, or an error seam whose variant is not a nameable
         // path: assert the whole value the developer writes.
         None => {
-            let hint = if derived_inputs.is_empty() {
-                discriminator_hint(seam)
-            } else {
-                format!(" for {}", derived_inputs.join(", "))
-            };
             let traits = value_traits(&return_type, source);
+            // #8361: when the written inputs decide the owner's path to a
+            // constant, the label names what the changed code (and, for a
+            // relational boundary, its neighbor operator) returns there. The
+            // value is never written as `expected`: the change may be the bug.
+            let value_hint = matches!(traits, ValueTraits::PartialEqAndDebug)
+                .then(|| {
+                    expected_value::expected_value(
+                        seam,
+                        signature,
+                        source,
+                        &written_inputs,
+                        matches!(path_scope, PathScope::ChildModule),
+                    )
+                })
+                .flatten();
+            let hint = if !derived_inputs.is_empty() {
+                format!(" for {}", inputs_text(&written_inputs))
+            } else if value_hint.is_some()
+                && matches!(
+                    seam.required_discriminator(),
+                    RequiredDiscriminator::ReturnValue { .. }
+                )
+            {
+                // The value note below already says what the changed code
+                // returns, so the changed code is not quoted twice.
+                chosen_inputs_text(&input_names)
+            } else {
+                discriminator_hint(seam, &input_names)
+            };
+            let hint = before_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1081,6 +1332,20 @@ fn stub_body(
                     signature.name
                 ),
             };
+            let hint = value_hint;
+            let label = match hint {
+                Some(hint) => {
+                    let neighbor = hint
+                        .neighbor
+                        .map(|(op, value)| format!("; with `{op}` it returns {value}"))
+                        .unwrap_or_default();
+                    format!(
+                        "{label} (the changed code returns {}{neighbor}; keep the intended one)",
+                        hint.changed
+                    )
+                }
+                None => label,
+            };
             match traits {
                 ValueTraits::PartialEqAndDebug => {
                     lines.push(format!(
@@ -1089,17 +1354,14 @@ fn stub_body(
                     ));
                     let observed = if inline_call { call.as_str() } else { "actual" };
                     lines.push(format!("assert_eq!({observed}, expected);"));
+                    fill_ins.push(label);
                 }
-                // `PartialEq` or `Debug` is not visible for the return
-                // type, so no generated comparison is sure to compile (a
-                // Debug-text comparison also needs `format!`, which no_std
-                // crates lack): the assertion itself is the fill-in.
                 ValueTraits::Unknown => {
                     lines.push("let _ = &actual;".to_string());
                     lines.push(format!("todo!(\"{}\");", escape(&label)));
+                    fill_ins.push(label);
                 }
             }
-            fill_ins.push(label);
         }
     }
     if unit_return {
@@ -1125,10 +1387,11 @@ fn stub_body(
             targets.push((binding, ty));
         }
         let hint = if derived_inputs.is_empty() {
-            discriminator_hint(seam)
+            discriminator_hint(seam, &input_names)
         } else {
-            format!(" for {}", derived_inputs.join(", "))
+            format!(" for {}", inputs_text(&written_inputs))
         };
+        let hint = before_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -1162,6 +1425,7 @@ fn stub_body(
         fill_ins,
         derived_inputs,
         receiver_setup,
+        input_setup,
     })
 }
 
@@ -1259,6 +1523,15 @@ fn pushed_buffer_parameter(
     Some((receiver.to_string(), empty.to_string()))
 }
 
+/// `name = value` for each written input, for a fill-in label.
+fn inputs_text(inputs: &[(String, String)]) -> String {
+    inputs
+        .iter()
+        .map(|(binding, value)| format!("{binding} = {value}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Concrete boundary inputs from a single comparison over integer
 /// parameters. `x OP 10` sets `x = 10`; `a OP b` sets both to `100`; `x OP
 /// LIMIT` sets `x = LIMIT`. Anything else stays a `todo!()`.
@@ -1316,13 +1589,13 @@ fn crate_public_const_declared(source: &str, name: &str) -> bool {
         .filter_map(ast::Const::cast)
         .any(|constant| {
             crate_root_pub_visibility(constant.syntax())
-                && !const_has_cfg_gate(&constant)
+                && !has_cfg_gate(&constant)
                 && constant.name().is_some_and(|bound| bound.text() == name)
         })
 }
 
-fn const_has_cfg_gate(constant: &ast::Const) -> bool {
-    ast::HasAttrs::attrs(constant).any(|attr| {
+fn has_cfg_gate(item: &impl ast::HasAttrs) -> bool {
+    item.attrs().any(|attr| {
         let text = attr
             .syntax()
             .text()
@@ -1556,10 +1829,9 @@ fn impl_stand_in(ty: &str) -> Option<String> {
     let ty = ty.trim();
     let (head, rest) = if let Some(rest) = ty.strip_prefix("impl Into<") {
         ("", rest)
-    } else if let Some(rest) = ty.strip_prefix("impl AsRef<") {
-        ("&", rest)
     } else {
-        return None;
+        let rest = ty.strip_prefix("impl AsRef<")?;
+        ("&", rest)
     };
     let inner = rest.strip_suffix('>')?.trim();
     let plain = !inner.is_empty()
@@ -1754,7 +2026,7 @@ fn input_hint(seam: &RepoSeam, binding: &str) -> String {
         RequiredDiscriminator::BoundaryValue { description }
             if description.contains(binding) && !description.trim().is_empty() =>
         {
-            match relational_boundary(seam) {
+            match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" so that {boundary}"),
                 None => format!(" so that {}", one_line(description)),
             }
@@ -1861,16 +2133,141 @@ fn relational_boundary(seam: &RepoSeam) -> Option<String> {
     })
 }
 
-fn discriminator_hint(seam: &RepoSeam) -> String {
+/// #15281: the receiver state a relational boundary over `self` needs,
+/// respelled on the stub's receiver binding (`subject.len == MAX`). `None`
+/// when the comparison does not read the receiver, or when it also reads a
+/// parameter: that parameter's own fill-in (`choose n so that self.tokens ==
+/// n`) already reaches the boundary without changing the receiver.
+fn receiver_boundary_state(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    subject: &str,
+) -> Option<String> {
+    if seam.kind() != SeamKind::PredicateBoundary {
+        return None;
+    }
+    let comparison = single_comparison(seam.expression())?;
+    if !matches!(comparison.op.as_str(), "<" | "<=" | ">" | ">=") {
+        return None;
+    }
+    let state = format!(
+        "{} == {}",
+        one_line(comparison.lhs.trim()),
+        one_line(comparison.rhs.trim())
+    );
+    // A parameter is read only by an unqualified mention: `self.len` names a
+    // field, not a `len` parameter.
+    let reads_parameter = signature
+        .params
+        .iter()
+        .filter_map(|param| param.name.as_deref())
+        .any(|name| {
+            word_offsets(&state, name)
+                .into_iter()
+                .any(|at| !state[..at].ends_with(['.', ':']))
+        });
+    if reads_parameter {
+        return None;
+    }
+    // Only a receiver path (`self.len`) is respelled; `self::MAX` names the
+    // module and stays as written.
+    let receiver_reads = word_offsets(&state, "self")
+        .into_iter()
+        .filter(|&at| {
+            !state[..at].ends_with(['.', ':']) && state[at + "self".len()..].starts_with('.')
+        })
+        .collect::<Vec<_>>();
+    if receiver_reads.is_empty() {
+        return None;
+    }
+    let mut respelled = state.clone();
+    for at in receiver_reads.into_iter().rev() {
+        respelled.replace_range(at..at + "self".len(), subject);
+    }
+    Some(format!("`{respelled}`"))
+}
+
+/// Byte offsets where `word` occurs in `text` as a whole identifier (the
+/// boundary rule of [`replace_word`]).
+fn word_offsets(text: &str, word: &str) -> Vec<usize> {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            !text[..at].chars().next_back().is_some_and(ident)
+                && !text[at + word.len()..].chars().next().is_some_and(ident)
+        })
+        .collect()
+}
+
+/// #15281: the input condition that tells `a && b` from `a || b`. The two
+/// agree when both operands are true or both are false, so inputs that
+/// merely satisfy the changed predicate (`in_stock || paid` with both true)
+/// pass under either; the discriminating inputs make exactly one true.
+fn logical_split(seam: &RepoSeam) -> Option<String> {
+    if seam.kind() != SeamKind::PredicateBoundary {
+        return None;
+    }
+    let logical = single_logical(seam.expression())?;
+    let neighbor = if logical.op == "&&" { "||" } else { "&&" };
+    Some(format!(
+        "exactly one of `{}` and `{}` is true (where `{}` and `{neighbor}` differ)",
+        one_line(logical.lhs.trim()),
+        one_line(logical.rhs.trim()),
+        logical.op
+    ))
+}
+
+/// " for `a`, `b` and `c`": the inputs a return-value test chooses, or
+/// nothing when it chooses none.
+fn chosen_inputs_text(inputs: &[String]) -> String {
+    match inputs {
+        [] => String::new(),
+        [only] => format!(" for `{only}`"),
+        [rest @ .., last] => format!(
+            " for {} and `{last}`",
+            rest.iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// A predicate change alters which branch the written inputs reach, so the
+/// value the developer writes is the one the code returned before the change.
+/// The label says so instead of letting it read as the changed code's result.
+fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+    if seam.kind() == SeamKind::PredicateBoundary {
+        format!("{hint} before the predicate change")
+    } else {
+        hint
+    }
+}
+
+/// The tail of a "write the value `owner` should return" fill-in. A boundary
+/// names the condition that tells the change apart (`when total == 100`). A
+/// changed return value only names the changed code, so the tail names the
+/// inputs the test chooses and quotes the change after them: "should return
+/// when 43" or "should return when self.items.sum() >= self.limit" does not
+/// read as a sentence and suggests a condition the change does not state.
+fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
     match seam.required_discriminator() {
-        RequiredDiscriminator::BoundaryValue { description }
-        | RequiredDiscriminator::ReturnValue { description }
-            if !description.trim().is_empty() =>
-        {
-            match relational_boundary(seam) {
+        RequiredDiscriminator::BoundaryValue { description } if !description.trim().is_empty() => {
+            match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" when {boundary}"),
                 None => format!(" when {}", one_line(description)),
             }
+        }
+        RequiredDiscriminator::ReturnValue { description } if !description.trim().is_empty() => {
+            format!(
+                "{} (the changed code is `{}`)",
+                chosen_inputs_text(inputs),
+                one_line(description)
+            )
         }
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" when the `{}` arm runs", one_line(arm))
@@ -1880,6 +2277,317 @@ fn discriminator_hint(seam: &RepoSeam) -> String {
         }
         _ => format!(" for these inputs (`{}`)", one_line(seam.expression())),
     }
+}
+
+/// The format spec (`""` for `Display`, `":?"` for `Debug`, ...) when the
+/// owner is the `fmt` method of a `std::fmt` formatting trait: `&self`, one
+/// `&mut Formatter` parameter, returning `fmt::Result`. A bare trait name
+/// (`impl Display for T`) counts only when the file neither declares a trait
+/// of that name nor imports it from outside `std::fmt`/`core::fmt`.
+fn format_trait_spec(
+    signature: &OwnerSignature,
+    owner_trait: Option<&str>,
+    return_type: &str,
+    source: &str,
+    offset: usize,
+) -> Option<&'static str> {
+    if signature.name != "fmt" || signature.receiver != Some(OwnerReceiver::Ref) {
+        return None;
+    }
+    let [param] = signature.params.as_slice() else {
+        return None;
+    };
+    let formatter = strip_generic_arguments(strip_mut_reference(&param.ty)?);
+    if !matches!(
+        formatter,
+        "Formatter" | "fmt::Formatter" | "std::fmt::Formatter" | "core::fmt::Formatter"
+    ) || !matches!(
+        return_type.trim(),
+        "Result" | "fmt::Result" | "std::fmt::Result" | "core::fmt::Result"
+    ) {
+        return None;
+    }
+    let trait_path = strip_generic_arguments(owner_trait?);
+    let trait_name = ["std::fmt::", "core::fmt::", "fmt::"]
+        .iter()
+        .find_map(|prefix| trait_path.strip_prefix(prefix))
+        .unwrap_or(trait_path);
+    let spec = match trait_name {
+        "Display" => "",
+        "Debug" => ":?",
+        "LowerHex" => ":x",
+        "UpperHex" => ":X",
+        "Octal" => ":o",
+        "Binary" => ":b",
+        "LowerExp" => ":e",
+        "UpperExp" => ":E",
+        "Pointer" => ":p",
+        _ => return None,
+    };
+    // A file that does not parse cleanly fails closed, and so does one that
+    // rebinds `std`, `core` or `alloc` (`mod std`, `use mine as core`).
+    let parse = parse_clean_source_file(source)?;
+    let root = parse.tree();
+    if !std_roots_are_real_in(&root, &roots_reached(&root, trait_path, trait_name)) {
+        return None;
+    }
+    // Only the imports of the module that holds the impl can bind a name in
+    // its header; one in a sibling module does not.
+    let scope = impl_scope_uses(&root, offset)?;
+    let names_std_trait = match trait_path.strip_prefix("fmt::") {
+        // `fmt::Display` is the std trait only when `fmt` is the std module.
+        Some(_) => fmt_module_is_std_in(&root) && scope_imports_std_fmt(&scope),
+        None if trait_name == trait_path => bare_name_is_std_fmt_trait(&root, &scope, trait_name),
+        None => true,
+    };
+    names_std_trait.then_some(spec)
+}
+
+const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
+
+/// The crate roots (`std`, `core`, `alloc`) the impl's trait is reached
+/// through: the trait path's own first segment, or, for a `fmt::` or bare
+/// path, the first segment of each import that binds `fmt` or the name.
+fn roots_reached(root: &ast::SourceFile, trait_path: &str, trait_name: &str) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut add = |path: &str| {
+        let first = path.split("::").next().unwrap_or_default();
+        if STD_ROOTS.contains(&first) && !roots.iter().any(|seen| seen == first) {
+            roots.push(first.to_string());
+        }
+    };
+    // A path that already starts at a root (`std::fmt::Display`) does not
+    // resolve through any import.
+    let first = trait_path.split("::").next().unwrap_or_default();
+    if STD_ROOTS.contains(&first) {
+        return vec![first.to_string()];
+    }
+    for tree in root
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+    {
+        let full = full_use_path(&tree);
+        let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+        let bound = match tree.rename().and_then(|rename| rename.name()) {
+            Some(alias) => alias.text().to_string(),
+            None => full.rsplit("::").next().unwrap_or_default().to_string(),
+        };
+        if bound == "fmt" || bound == trait_name {
+            add(&full);
+        }
+    }
+    roots
+}
+
+/// Whether each of `roots` names the real crate in this file: no `mod std`,
+/// no `extern crate other as core`, and no `use` that binds the name to
+/// another path. A root the impl does not reach is not checked, so a
+/// crate's own `mod core` does not refuse `impl fmt::Display`.
+fn std_roots_are_real_in(root: &ast::SourceFile, roots: &[String]) -> bool {
+    let checked = |name: &str| roots.iter().any(|reached| reached == name);
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| module.name().is_some_and(|n| checked(n.text())));
+    let renamed_crate = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::ExternCrate::cast)
+        .any(|krate| {
+            let alias = krate
+                .rename()
+                .and_then(|rename| rename.name())
+                .map(|alias| alias.text().to_string());
+            let crate_name = krate.name_ref().map(|name| name.text().to_string());
+            alias.is_some_and(|alias| checked(&alias) && Some(&alias) != crate_name.as_ref())
+        });
+    let rebound_by_use = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        .any(|tree| {
+            let full = full_use_path(&tree);
+            let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+            let bound = match tree.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => full.rsplit("::").next().unwrap_or_default().to_string(),
+            };
+            checked(&bound) && full != bound
+        });
+    !declares && !renamed_crate && !rebound_by_use
+}
+
+/// Whether a bare `name` in an impl header can be the `std::fmt` trait: the
+/// file declares no `trait name`, any `fmt` it names is the std module, and
+/// the impl's own module imports `name`, every such import being that same
+/// trait from `std::fmt`, `core::fmt`, `alloc::fmt` or a std `fmt`. With no
+/// such import the name is unresolved (a glob such as `use custom::*` or a
+/// parent module may supply a user trait), so it does not count.
+fn bare_name_is_std_fmt_trait(root: &ast::SourceFile, scope: &[ast::UseTree], name: &str) -> bool {
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Trait::cast)
+        .any(|declared| declared.name().is_some_and(|n| n.text() == name));
+    if declares || !fmt_module_is_std_in(root) {
+        return false;
+    }
+    let imports: Vec<String> = scope
+        .iter()
+        .map(use_binding)
+        .filter(|(_, bound)| bound == name)
+        .map(|(full, _)| full)
+        .collect();
+    // `use std::fmt::Debug as Display` binds `Display` to `Debug`: the spec
+    // is chosen from the bound name, so only an import of that same trait
+    // counts.
+    !imports.is_empty()
+        && imports.iter().all(|full| {
+            ["std::fmt::", "core::fmt::", "alloc::fmt::"]
+                .iter()
+                .any(|prefix| full.strip_prefix(prefix) == Some(name))
+                || (full.strip_prefix("fmt::") == Some(name) && scope_imports_std_fmt(scope))
+        })
+}
+
+/// Whether the impl's module imports `fmt`, and only as `std::fmt`,
+/// `core::fmt` or `alloc::fmt`. Without such an import `fmt` may come from a
+/// glob or a parent module, so it does not count.
+fn scope_imports_std_fmt(scope: &[ast::UseTree]) -> bool {
+    let imports: Vec<String> = scope
+        .iter()
+        .map(use_binding)
+        .filter(|(_, bound)| bound == "fmt")
+        .map(|(full, _)| full)
+        .collect();
+    !imports.is_empty()
+        && imports
+            .iter()
+            .all(|full| matches!(full.as_str(), "std::fmt" | "core::fmt" | "alloc::fmt"))
+}
+
+/// The leaf `use` trees declared directly in the module that holds the impl
+/// at `offset` (the file root for a top-level impl): the imports that can
+/// bind a name in that impl's header. `None` when no impl holds `offset` or
+/// any of those imports is cfg-gated.
+fn impl_scope_uses(root: &ast::SourceFile, offset: usize) -> Option<Vec<ast::UseTree>> {
+    use ra_ap_syntax::ast::HasModuleItem;
+    let offset = ra_ap_syntax::TextSize::try_from(offset).ok()?;
+    let owner = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Impl::cast)
+        .filter(|item| item.syntax().text_range().contains_inclusive(offset))
+        .min_by_key(|item| item.syntax().text_range().len())?;
+    let items: Vec<ast::Item> = match owner.syntax().ancestors().find_map(ast::Module::cast) {
+        Some(module) => module.item_list()?.items().collect(),
+        None => root.items().collect(),
+    };
+    let imports: Vec<ast::Use> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            ast::Item::Use(import) => Some(import),
+            _ => None,
+        })
+        .collect();
+    // A cfg-gated import binds its name only in some builds, and which one a
+    // plain `cargo test` sees is not known here: refuse rather than guess.
+    if imports.iter().any(has_cfg_gate) {
+        return None;
+    }
+    Some(
+        imports
+            .into_iter()
+            .filter_map(|import| import.use_tree())
+            .flat_map(|tree| {
+                tree.syntax()
+                    .descendants()
+                    .filter_map(ast::UseTree::cast)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+            .collect(),
+    )
+}
+
+/// The full imported path (without a trailing `::self`) and the name a leaf
+/// `use` tree binds.
+fn use_binding(tree: &ast::UseTree) -> (String, String) {
+    let full = full_use_path(tree);
+    let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+    let bound = match tree.rename().and_then(|rename| rename.name()) {
+        Some(alias) => alias.text().to_string(),
+        None => full.rsplit("::").next().unwrap_or_default().to_string(),
+    };
+    (full, bound)
+}
+
+/// Whether a `fmt` path segment in this file can be the `std::fmt` module:
+/// the file declares no `mod fmt` or `extern crate .. as fmt`, and a `use`
+/// binds `fmt` (directly or renamed) only from `std::fmt`, `core::fmt` or
+/// `alloc::fmt`.
+fn fmt_module_is_std_in(root: &ast::SourceFile) -> bool {
+    let declares = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| module.name().is_some_and(|n| n.text() == "fmt"));
+    // `extern crate fmt;` or `extern crate other as fmt;` names a crate.
+    let extern_fmt = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::ExternCrate::cast)
+        .any(|krate| {
+            let bound = match krate.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => krate
+                    .name_ref()
+                    .map(|name| name.text().to_string())
+                    .unwrap_or_default(),
+            };
+            bound == "fmt"
+        });
+    if declares || extern_fmt {
+        return false;
+    }
+    root.syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        .filter_map(|tree| {
+            // `use std::fmt::{self}` binds `fmt` through `self`.
+            let full = full_use_path(&tree);
+            let full = full.strip_suffix("::self").unwrap_or(&full).to_string();
+            let bound = match tree.rename().and_then(|rename| rename.name()) {
+                Some(alias) => alias.text().to_string(),
+                None => full.rsplit("::").next().unwrap_or_default().to_string(),
+            };
+            (bound == "fmt").then_some(full)
+        })
+        .all(|full| matches!(full.as_str(), "std::fmt" | "core::fmt" | "alloc::fmt"))
+}
+
+/// The full imported path of a leaf `use` tree, from the outermost tree
+/// inward, without whitespace or a leading `::`.
+fn full_use_path(tree: &ast::UseTree) -> String {
+    let mut segments: Vec<String> = tree
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter_map(|ancestor| ancestor.path())
+        .map(|path| path.syntax().text().to_string())
+        .collect();
+    segments.reverse();
+    let full: String = segments
+        .join("::")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    full.trim_start_matches("::").to_string()
 }
 
 fn name_suffix(kind: SeamKind) -> &'static str {
@@ -1976,7 +2684,34 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod expected_value;
+mod length_inputs;
+mod match_inputs;
 mod receiver;
+mod reused_inputs;
 
 #[cfg(test)]
 mod tests;
+
+/// The package's effective edition year: its own `edition`, or the workspace
+/// root's `[workspace.package] edition` for `edition.workspace = true`, or 2015
+/// when absent. `None` when it cannot be resolved.
+pub(crate) fn package_edition(root: &Path, manifest: &Path, package: &toml::Table) -> Option<u32> {
+    let parse = |value: &toml::Value| value.as_str()?.trim().parse::<u32>().ok();
+    match package.get("edition") {
+        None => Some(2015),
+        Some(value @ toml::Value::String(_)) => parse(value),
+        Some(toml::Value::Table(table)) if table.get("workspace")?.as_bool()? => {
+            let start = manifest.parent().unwrap_or(Path::new(""));
+            super::workspace::inherited_workspace_edition(start, package, |dir| {
+                crate::bounded_input::read_metadata_toml(root.join(dir).join("Cargo.toml"))
+                    .ok()?
+                    .parse::<toml::Table>()
+                    .ok()
+            })
+        }
+        Some(_) => None,
+    }
+}
+
+pub(crate) use super::workspace::normalize_components;

@@ -253,6 +253,7 @@ all renderers.
 - `crates/ripr/tests/cli_smoke.rs::diff_json_unresolvable_base_emits_refusal_envelope`
 - `crates/ripr/tests/cli_smoke.rs::diff_json_outside_work_tree_emits_refusal_envelope`
 - `crates/ripr/tests/cli_smoke.rs::rerun_json_unreadable_gap_ledger_emits_refusal_envelope`
+- `crates/ripr/tests/refusal_envelope_schemas.rs::context_json_refusals_conform_to_the_published_schema`
 - `crates/ripr/tests/cli_smoke.rs::context_json_missing_artifact_emits_refusal_envelope`
 - `crates/ripr/tests/cli_smoke.rs::context_json_fresh_analysis_preserves_base_failures`
 - `crates/ripr/tests/cli_smoke.rs::context_json_fresh_analysis_preserves_repository_root_failure`
@@ -292,7 +293,7 @@ all renderers.
 - `crates/ripr/src/cli/rerun.rs::run_refusing`
 - `crates/ripr/src/cli/commands/context.rs` (refusal wiring)
 - `crates/ripr/src/cli/commands/agent.rs::{refuse_agent_brief, refuse_agent_packet}`
-- `crates/ripr/src/app/check_artifact.rs::load_findings_for_reuse_core`
+- `crates/ripr/src/app/check_artifact.rs::load_for_reuse`
 - `crates/ripr/src/cli/rerun.rs::rerun_gap` (typed ledger errors)
 
 ## Amendment (#10720): preserve fresh context analysis failures
@@ -414,7 +415,11 @@ Every refusal in the envelope also carries its next step as data. Each
 gains an optional `remedy` object, additive and without a schema-version bump:
 `kind` (`command`, `mcp_tool`, `flags` or an explicit `none`), the stated
 `command`, `alternatives`, `tool`, `flags`, `fill_in` placeholders and
-`retry_stated` (what the message says, not a promise an unchanged retry succeeds), `env`, `conditional` (the only stated step is a fallback) and `prose_has_more` (the command omits flags or environment prerequisites the prose states). The prose in `message` is the source of truth: the owner
+`retry_stated` (what the message says, not a promise an unchanged retry succeeds),
+`env`, `conditional` (the only stated step is a fallback) and `prose_has_more`
+(a stated step has flags or environment prerequisites elsewhere in the message,
+or a flags-only remedy exceeds the 16-distinct-flag cap). The prose in `message`
+is the source of truth: the owner
 (`RefusalRemedy::from_prose`, derived once in `CoreError::refusal_notice`)
 copies only a backticked `ripr ...` command, an MCP tool name or a flag the
 message states, and yields `none` otherwise. The renderer serializes it and
@@ -511,9 +516,10 @@ Under an explicit JSON request, a `ripr repair`, `ripr continue` or
 writes the minimal `cli_refusal` document on stdout. Its `error.code` is that
 `RepairRefusalCode`, the added `error.disposition` is that code's
 disposition (`retryable`, `terminal`, `needs_selection`, `not_started`), and
-`error.message` is the prose without the code line. `error.next` is always
-`null`: these steps can quote a user-supplied item or selector, so the
-document never lifts one into a runnable field. The context that
+`error.message` is the prose without the code line. `error.next` is `null`
+except `no_current_attempt`, whose owner composes `ripr status --root <root>`
+from the bound root (#15260): these steps can quote a user-supplied item or
+selector, so the document never lifts one into a runnable field. The context that
 `repair_needs_item` (its next-action block) and `attempt_baseline_blocked`
 (the attempt status) print above their prose stays on stderr only; the
 selection codes carry theirs as `choices` (amendment #14980). The façade's before-phase

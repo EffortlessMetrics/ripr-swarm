@@ -275,6 +275,14 @@ function resolveNativeExecutable(options) {
     throw new LauncherError("native_executable_not_executable", `native package ${selected.package}@${contract.version} executable is not executable: ${nativeMetadata.executable}; restore ${nativeMetadata.executable} from the matching native package tarball with executable permissions preserved, or reinstall ${LAUNCHER_NAME}@${contract.version} in its owning npm environment with optional dependencies enabled`);
   }
 
+  if (stat.size === 0) {
+    throw new LauncherError(
+      "native_executable_empty",
+      `native package ${selected.package}@${contract.version} contains an empty executable: ${nativeMetadata.executable}; ` +
+        `restore it from the matching native package tarball or reinstall ${LAUNCHER_NAME}@${contract.version} with optional dependencies enabled`,
+    );
+  }
+
   return Object.freeze({ executablePath: realExecutable, contract, selected, nativeManifestPath, nativeRoot });
 }
 

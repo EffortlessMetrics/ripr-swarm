@@ -173,7 +173,63 @@ pub(crate) fn plain_internal_wording(text: &str) -> String {
             plain = plain.replace(internal, replacement);
         }
     }
-    plain
+    plain_static_limit_labels(&plain)
+}
+
+/// The producer prefix that names a Python static limitation by its wire
+/// token (`Static limit `missing_import_graph`: ...`).
+const STATIC_LIMIT_LABEL_PREFIX: &str = "Static limit `";
+
+/// Plain words for a static-limitation wire token in human text. JSON
+/// `static_limit_kind`, `missing` and `evidence` keep the token; a reader of
+/// `ripr check` gets what ripr could not see instead of a snake_case code.
+/// Tokens without an entry fall back to their words with spaces.
+pub(crate) fn plain_static_limit(token: &str) -> String {
+    let plain = match token {
+        "dynamic_dispatch" => "call target chosen at run time",
+        "metaprogramming" => "code generated at run time",
+        "missing_import_graph" => "imports not followed",
+        "decorator_indirection" => "a decorator or framework wrapper in between",
+        "dynamic_route_registration" => "route registered at run time",
+        "mocked_module" => "a test mocks or replaces the module",
+        "opaque_custom_assertion_helper" => "a custom assertion helper ripr cannot read",
+        "property_based_test" => "test inputs generated at run time",
+        "unresolved_pytest_fixture" => "a pytest fixture ripr cannot read",
+        "unsupported_syntax" => "syntax ripr does not model",
+        other => return other.replace('_', " "),
+    };
+    plain.to_string()
+}
+
+/// Rewrite each `Static limit `token`` producer label to `Analysis limit
+/// (plain words)`. Display only: the text after the label is unchanged.
+fn plain_static_limit_labels(text: &str) -> String {
+    if !text.contains(STATIC_LIMIT_LABEL_PREFIX) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(STATIC_LIMIT_LABEL_PREFIX) {
+        let after = &rest[start + STATIC_LIMIT_LABEL_PREFIX.len()..];
+        let Some(end) = after.find('`') else {
+            break;
+        };
+        let token = &after[..end];
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        {
+            out.push_str(&rest[..start + STATIC_LIMIT_LABEL_PREFIX.len()]);
+            rest = after;
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(&format!("Analysis limit ({})", plain_static_limit(token)));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Render-only plain wording for a repair-route stop condition (#12214).
@@ -519,7 +575,22 @@ fn evidence_path<T>(
                 > 1
         })
         .unwrap_or(false);
+    // #15421: `ripr explain` prints the Weakness reason's `observed <name>
+    // values: ...` right below, so a function-argument row it already lists is
+    // the same fact twice. Skipped only in explain wording and only while the
+    // window is not truncated, so `showing N of M` stays true.
+    let skip_restated = wording == JsonPointerWording::ExplainNamesCheck
+        && observed_values_total <= MAX_OBSERVED_VALUES_SHOWN;
+    // A skipped row still counts as a source-value row for the literal
+    // evidence fallback below, so dropping it never brings the literals back.
+    let mut skipped_restated = false;
     for (index, value) in shown_values.into_iter().enumerate() {
+        if skip_restated
+            && value_restated_by_discriminator(value, &finding.activation.missing_discriminators)
+        {
+            skipped_restated = true;
+            continue;
+        }
         let file = files.and_then(|files| files[index].as_deref());
         lines.push(project(
             if name_files {
@@ -557,7 +628,7 @@ fn evidence_path<T>(
         ), EvidenceSource::Window));
     }
 
-    if lines.len() == 5 && !finding.evidence.is_empty() {
+    if lines.len() == 5 && !skipped_restated && !finding.evidence.is_empty() {
         lines.extend(
             finding
                 .evidence
@@ -581,6 +652,41 @@ fn evidence_path<T>(
     }
 
     lines
+}
+
+/// Whether a missing-discriminator reason already lists this function-argument
+/// fact as `observed <name> values: ..., <value>`. The fact's `name = value`
+/// spelling is the typed ValueFact value; the reason is the producer's prose,
+/// which carries no typed observed-value list, so only its fixed
+/// `observed <name> values:` segment is read, up to the next `;`.
+fn value_restated_by_discriminator(
+    fact: &crate::domain::ValueFact,
+    discriminators: &[crate::domain::MissingDiscriminatorFact],
+) -> bool {
+    if fact.context != crate::domain::ValueContext::FunctionArgument {
+        return false;
+    }
+    let Some((name, value)) = fact.value.split_once(" = ") else {
+        return false;
+    };
+    let (name, value) = (name.trim(), value.trim());
+    if name.is_empty() || value.is_empty() {
+        return false;
+    }
+    let needle = format!("observed {name} values: ");
+    discriminators.iter().any(|discriminator| {
+        discriminator
+            .reason
+            .match_indices(&needle)
+            .any(|(start, _)| {
+                let rest = &discriminator.reason[start + needle.len()..];
+                let segment = rest.split(';').next().unwrap_or(rest);
+                segment
+                    .trim_end_matches('.')
+                    .split(", ")
+                    .any(|item| item.trim() == value)
+            })
+    })
 }
 
 pub(super) fn weakness_lines(finding: &Finding) -> Vec<String> {
@@ -672,35 +778,4 @@ fn is_duplicate_discriminator_missing(missing: &str, discriminator_values: &[&st
 }
 
 #[cfg(test)]
-mod tests {
-    use super::strip_state_token_prefix;
-
-    #[test]
-    fn a_leading_state_token_label_is_dropped_from_the_default_line() {
-        let producer = "propagation_unknown: changed value sinks to the owner return value or \
-                        constructed object (`5`); all strong assertions observe an unrelated \
-                        expression, not the changed sink; propagation unknown";
-        let plain = strip_state_token_prefix(producer);
-        assert!(!plain.contains("propagation_unknown"), "{plain}");
-        assert!(
-            plain.starts_with("changed value sinks to the owner return value"),
-            "{plain}"
-        );
-        assert!(plain.ends_with("propagation unknown"), "{plain}");
-    }
-
-    #[test]
-    fn a_token_that_is_not_a_leading_label_is_left_alone() {
-        // The prose tail keeps the plain words; only the label form is rewritten.
-        let prose = "changed value sinks to a non-escaping call effect; propagation unknown";
-        assert_eq!(strip_state_token_prefix(prose), prose);
-        // A token inside a sentence is not a label.
-        let inline = "the class is propagation_unknown here";
-        assert_eq!(strip_state_token_prefix(inline), inline);
-        // A token without the separator is not a label.
-        assert_eq!(
-            strip_state_token_prefix("propagation_unknown"),
-            "propagation_unknown"
-        );
-    }
-}
+mod tests;

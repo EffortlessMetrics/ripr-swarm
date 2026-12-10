@@ -30,16 +30,7 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_ranking_noise_control/input && python -m pytest tests/test_discount.py::test_calculate_discount_smoke) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `amount == threshold`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `calculate_discount`
     - infection yes: Changed Python predicate can alter branch selection: `if amount >= threshold:`
     - 5 more detail line(s) in --format human-full
@@ -49,12 +40,24 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/python_ranking_noise_control/input --diff <cwd>/fixtures/python_ranking_noise_control/diff.patch --mode fast probe:src_c_discount.py:python_preview:91995184
   ripr context --root <cwd>/fixtures/python_ranking_noise_control/input --diff <cwd>/fixtures/python_ranking_noise_control/diff.patch --mode fast --at probe:src_c_discount.py:python_preview:91995184
   no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/c_discount.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Hidden:
   3 lower-priority finding(s) omitted from default human output (Python preview: 3).
     - src/b_observed.py:2 (exposed); kind: return_value; reason: Related Python test reaches `calculate_fee` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check.
-    - src/d_isolated.py:2 (no path); kind: return_value; reason: No Python test references `isolated_total(`; add a pytest or unittest test that calls the changed owner.
-    - src/a_dynamic.py:2 (unknown: static analysis limited); kind: return_value; reason: Dynamic dispatch (trait objects or virtual calls) hides which implementation runs, so ripr cannot statically resolve whether a test reaches this change.
+    - src/d_isolated.py:2 (no path); kind: return_value; reason: ripr found no Python test that references `isolated_total(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding…
+    - src/a_dynamic.py:2 (unknown: static analysis limited); kind: return_value; reason: Dynamic dispatch (the call target is chosen at runtime) hides which implementation runs, so ripr cannot statically resolve whether a test reaches this change.
   Hidden classes:
     exposed = tests appear to notice the change
     no path = no test path was found

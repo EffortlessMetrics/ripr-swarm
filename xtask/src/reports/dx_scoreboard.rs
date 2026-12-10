@@ -14,7 +14,8 @@
 //!   close, reported as `below_target`, and never fails the command.
 //! - **regression**: worse than a committed baseline by more than the
 //!   metric's margin. With `--gate` this exits nonzero. Wall-time and memory
-//!   metrics compare only against a baseline from the same runner class.
+//!   metrics compare only against a baseline from the same runner class;
+//!   measured speed also requires matching recorded build compilers.
 //!
 //! Metrics measured elsewhere (the hand-checked verdict corpus, the scripted
 //! first-run journey) arrive through `--ingest <file>` in the
@@ -30,9 +31,11 @@
 //! meets / below / not-measured / failed / uncompared counts.
 //! `pass_with_gaps` does not exit nonzero; only `fail` does.
 
+mod compiler;
 mod input;
 mod measure;
 mod muse_plugin;
+mod pilot_pairing;
 mod population;
 mod workloads;
 
@@ -43,6 +46,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Other native gate tests use the same package/target/completion identity
+/// checks as the scoreboard's owned Cargo build, without guessing its layout.
+#[cfg(test)]
+pub(super) fn cargo_build_executable(stdout: &str, manifest: &Path) -> Result<PathBuf, String> {
+    compiler::owned_build(stdout, manifest).map(|built| built.path)
+}
 
 pub(crate) const SCHEMA_VERSION: &str = "ripr-dx-scoreboard-v1";
 const CONFIG_SCHEMA_VERSION: &str = "ripr-dx-scoreboards-v1";
@@ -266,9 +276,32 @@ pub(crate) struct Options {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sample {
     pub(crate) metric: String,
-    pub(crate) repo: Option<String>,
+    pub(crate) repo: Option<SampleRepo>,
     pub(crate) outcome: SampleOutcome,
     pub(crate) detail: String,
+}
+
+/// Identity attached to a repository sample. Pilot ranking pools one corpus
+/// under one scoring rule; other instruments only name the repository.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SampleRepo {
+    name: String,
+    scoring_rule_id: Option<String>,
+}
+
+impl SampleRepo {
+    fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            scoring_rule_id: None,
+        }
+    }
+}
+
+impl Sample {
+    fn repo_name(&self) -> Option<&str> {
+        self.repo.as_ref().map(|repo| repo.name.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -775,7 +808,7 @@ fn ceiling_breaches(
 ) -> Vec<Value> {
     let mut breaches = Vec::new();
     for entry in &config.corpus {
-        let of_row = |sample: &&Sample| sample.repo.as_deref() == Some(entry.id.as_str());
+        let of_row = |sample: &&Sample| sample.repo_name() == Some(entry.id.as_str());
         let selected = context
             .corpus
             .iter()
@@ -967,6 +1000,7 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
     }
     if value["schema_version"].as_str() == Some(MUTATION_SPOT_CHECK_SCHEMA_VERSION) {
         let converted = mutation_spot_check_to_input(value)?;
+        let converted = project_declared_optional_rows(converted, config);
         return parse_ingest(&converted, config);
     }
     if value["schema_version"].as_str() == Some(MUTATION_SPOT_CHECK_V1_SCHEMA_VERSION) {
@@ -1001,6 +1035,11 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
         .as_str()
         .filter(|source| !source.is_empty())
         .ok_or("ingest file needs a non-empty `source`")?;
+    let scoring_rule_id = if source == "pilot-ranking" {
+        value["scoring_rule_id"].as_str()
+    } else {
+        None
+    };
     let evidence_default = value["evidence"].as_str().unwrap_or_default();
     let rows = value["metrics"]
         .as_array()
@@ -1037,7 +1076,10 @@ pub(crate) fn parse_ingest(value: &Value, config: &Config) -> Result<Vec<Sample>
             .to_string();
         samples.push(Sample {
             metric: id.to_string(),
-            repo: row["repo"].as_str().map(str::to_string),
+            repo: row["repo"].as_str().map(|name| SampleRepo {
+                name: name.to_owned(),
+                scoring_rule_id: scoring_rule_id.map(str::to_owned),
+            }),
             outcome: if completed {
                 SampleOutcome::Value(number)
             } else {
@@ -1726,7 +1768,10 @@ fn spot_check_population(row: &Value) -> Option<Value> {
 /// different population than its baseline, so every row is incomplete (lost
 /// completion to the gate) rather than a rate compared as like for like.
 pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
-    let corpus = value["corpus_version"].as_str().unwrap_or("unknown");
+    let version = value["corpus_version"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty());
+    let corpus = version.unwrap_or("unknown");
     let unavailable = value["unavailable_repos"]
         .as_u64()
         .ok_or("pilot-ranking receipt needs unavailable_repos as a non-negative integer")?;
@@ -1837,7 +1882,7 @@ pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
         // reported uncompared instead of compared as the same population.
         rows.push(json!({
             "id": metric,
-            "repo": format!("pilot-ranking corpus {corpus}"),
+            "repo": version.map(|v| format!("pilot-ranking corpus {v}")),
             "value": rate.unwrap_or(0.0),
             "completed": complete && rate.is_some(),
             "evidence": evidence,
@@ -1846,6 +1891,7 @@ pub(crate) fn pilot_ranking_to_input(value: &Value) -> Result<Value, String> {
     Ok(json!({
         "schema_version": INPUT_SCHEMA_VERSION,
         "source": "pilot-ranking",
+        "scoring_rule_id": value["scoring_rule_id"],
         "evidence": format!("ripr-pilot-ranking-v1 receipt, corpus {corpus}, {total} repositories"),
         "metrics": rows,
     }))
@@ -1900,7 +1946,14 @@ fn pilot_tier_split(pilot: &Value) -> String {
 ///   to a seam by `seam_id` or span containment;
 /// - pilot top-recommendation precision: of `ripr pilot`'s top seams that a
 ///   real mutant scores, the share where a mutant was missed (receipts written
-///   before the pilot section existed simply omit the row).
+///   before the pilot section existed simply omit the row);
+/// - recall of missed: of runtime-missed mutants, the share ripr flagged
+///   ungripped (strict) and the share flagged as a gap or honest unknown
+///   (`ungripped`, `weakly_gripped`, `activation_unknown`, `opaque`), computed
+///   from the receipt's `recall_of_missed` counts (#12900);
+/// - no-seam coverage: of every recorded mutant, the share with no containing
+///   static seam, computed from the receipt's `seam_coverage` counts (#12900).
+///   Receipts written before those sections existed simply omit the rows.
 ///
 /// Rates pool every repository, so each row's evidence ends with the
 /// population it measured (every repository's name, revision, cargo-mutants
@@ -2024,6 +2077,66 @@ pub(crate) fn mutation_spot_check_to_input(value: &Value) -> Result<Value, Strin
             ),
         }));
     }
+    // Recall-of-missed and no-seam rows are generated from the receipt's own
+    // counts, never copied from its rounded shares: a hand-derived share that
+    // disagrees with the counts fails ingest instead of trending (#12900).
+    let ungripped_row = spot_check_ratio(
+        &value["recall_of_missed"],
+        "ungripped_missed",
+        "missed_total",
+        "ungripped_share_of_missed",
+        "recall_of_missed",
+    )?;
+    let flagged_row = spot_check_ratio(
+        &value["recall_of_missed"],
+        "flagged_or_unknown_missed",
+        "missed_total",
+        "flagged_or_unknown_share_of_missed",
+        "recall_of_missed",
+    )?;
+    // The producer's flagged-or-unknown class includes ungripped, so a
+    // receipt that counts more ungripped than flagged-or-unknown is
+    // contradictory even when each ratio is internally consistent.
+    if let (Some((_, ungripped, _)), Some((_, flagged, _))) = (ungripped_row, flagged_row)
+        && ungripped > flagged
+    {
+        return Err(format!(
+            "mutation spot-check `recall_of_missed` counts {ungripped} ungripped of {flagged} flagged-or-unknown; the flagged-or-unknown class includes ungripped, so it cannot be smaller"
+        ));
+    }
+    if let Some((share, ungripped, missed)) = ungripped_row {
+        rows.push(json!({
+            "id": "trust.mutation_recall_of_missed",
+            "value": share,
+            "evidence": format!(
+                "{MUTATION_SPOT_CHECK_SCHEMA_VERSION}: {ungripped} of {missed} runtime-missed mutants flagged ungripped"
+            ),
+        }));
+    }
+    if let Some((share, flagged, missed)) = flagged_row {
+        rows.push(json!({
+            "id": "trust.mutation_recall_flagged_or_unknown",
+            "value": share,
+            "evidence": format!(
+                "{MUTATION_SPOT_CHECK_SCHEMA_VERSION}: {flagged} of {missed} runtime-missed mutants flagged as a gap or honest unknown"
+            ),
+        }));
+    }
+    if let Some((share, no_seam, total)) = spot_check_ratio(
+        &value["seam_coverage"],
+        "no_containing_seam",
+        "mutants_total",
+        "no_containing_seam_share",
+        "seam_coverage",
+    )? {
+        rows.push(json!({
+            "id": "trust.mutation_no_seam_share",
+            "value": share,
+            "evidence": format!(
+                "{MUTATION_SPOT_CHECK_SCHEMA_VERSION}: {no_seam} of {total} mutants have no containing static seam"
+            ),
+        }));
+    }
     // Rates pool every repository, and a repository run with extra
     // cargo-mutants arguments is not a default run, so every row says how
     // many were: ingest publishes a row's own evidence, not the top-level one.
@@ -2061,6 +2174,87 @@ pub(crate) fn mutation_spot_check_to_input(value: &Value) -> Result<Value, Strin
         "evidence": evidence,
         "metrics": rows,
     }))
+}
+
+/// The three trust rows #12900 generates from a spot-check receipt. A
+/// `--config` written before they existed never declared them, and ingest
+/// rejects an undeclared metric, so a receipt that carries the new sections
+/// would otherwise fail to load against an older configuration.
+const GENERATED_RECALL_ROWS: [&str; 3] = [
+    "trust.mutation_recall_of_missed",
+    "trust.mutation_recall_flagged_or_unknown",
+    "trust.mutation_no_seam_share",
+];
+
+/// Drop a generated #12900 row the selected configuration does not declare.
+///
+/// Only these three rows are optional. Every other row a receipt names stays
+/// in the projection, so an undeclared metric still fails ingest instead of
+/// disappearing from the scoreboard.
+fn project_declared_optional_rows(mut input: Value, config: &Config) -> Value {
+    let Some(rows) = input["metrics"].as_array_mut() else {
+        return input;
+    };
+    rows.retain(|row| {
+        let Some(id) = row["id"].as_str() else {
+            return true;
+        };
+        !GENERATED_RECALL_ROWS.contains(&id) || config.metric.iter().any(|metric| metric.id == id)
+    });
+    input
+}
+
+/// One generated ratio from a spot-check receipt section's counts.
+/// Returns `(share, numerator, denominator)`, or `None` when the section is
+/// absent (older receipts omit the row) or both counts are zero (no figure
+/// is claimed). A present section with missing, impossible (including a
+/// positive numerator over a zero denominator) or share-inconsistent counts
+/// is an error, never a silent omission.
+fn spot_check_ratio(
+    section: &Value,
+    numerator_key: &str,
+    denominator_key: &str,
+    share_key: &str,
+    section_name: &str,
+) -> Result<Option<(f64, u64, u64)>, String> {
+    if section.is_null() {
+        return Ok(None);
+    }
+    if !section.is_object() {
+        return Err(format!(
+            "mutation spot-check `{section_name}` must be a JSON object"
+        ));
+    }
+    let count = |key: &str| {
+        section[key].as_u64().ok_or_else(|| {
+            format!("mutation spot-check `{section_name}` needs {key} as a non-negative integer")
+        })
+    };
+    let numerator = count(numerator_key)?;
+    let denominator = count(denominator_key)?;
+    if numerator > denominator {
+        return Err(format!(
+            "mutation spot-check `{section_name}` counts {numerator} of only {denominator} for {numerator_key}"
+        ));
+    }
+    if denominator == 0 {
+        return Ok(None);
+    }
+    let share = numerator as f64 / denominator as f64;
+    // The receipt's stored share is rounded to three decimals; a larger gap
+    // means the share was hand-derived from different counts.
+    if let Some(stored) = section[share_key].as_f64() {
+        if !(0.0..=1.0).contains(&stored) || (stored - share).abs() > 0.001 {
+            return Err(format!(
+                "mutation spot-check `{section_name}` {share_key} {stored} disagrees with {numerator}/{denominator}"
+            ));
+        }
+    } else {
+        return Err(format!(
+            "mutation spot-check `{section_name}` needs {share_key} between 0 and 1"
+        ));
+    }
+    Ok(Some((share, numerator, denominator)))
 }
 
 /// Metrics read from committed receipts (`file:<path>#<json.path>`) or from
@@ -2207,6 +2401,9 @@ pub(crate) struct RunContext {
     pub(crate) revision: String,
     pub(crate) analyzer_version: String,
     pub(crate) runner_class: String,
+    /// Recorded by the Cargo build supplying this run's binary. An explicit
+    /// --ripr-bin remains unrecorded.
+    pub(crate) rustc: Option<String>,
     pub(crate) binary: String,
     pub(crate) corpus: Vec<Value>,
 }
@@ -2284,25 +2481,18 @@ pub(crate) fn build_report_with_options(
         .iter()
         .filter(|row| row["baseline"]["regressed"].as_bool() == Some(true))
         .map(|row| {
-            json!({
+            let comparison = &row["baseline"];
+            let mut entry = json!({
                 "metric": row["id"],
-                "baseline": row["baseline"]["value"],
-                // The compared value: the baseline plus the delta over the
-                // repositories both runs measured, not the overall worst,
-                // which may come from a repository new to this run.
-                "current": if !row["baseline"]["current"].is_null() {
-                    row["baseline"]["current"].clone()
-                } else { match (
-                    row["baseline"]["value"].as_f64(),
-                    row["baseline"]["delta"].as_f64(),
-                ) {
-                    (Some(base), Some(delta)) => json!(round(base + delta)),
-                    _ => row["value"].clone(),
-                } },
-                "allowed_worsening": row["baseline"]["allowed_worsening"],
-                "reason": row["baseline"]["reason"],
-                "regressed_repos": row["baseline"]["regressed_repos"],
-            })
+                "reason": comparison["reason"],
+                "regressed_repos": comparison["regressed_repos"],
+            });
+            if comparison["current"].is_number() {
+                entry["baseline"] = comparison["value"].clone();
+                entry["current"] = comparison["current"].clone();
+                entry["allowed_worsening"] = comparison["allowed_worsening"].clone();
+            }
+            entry
         })
         .collect();
     // Metrics the baseline measured that this run could not compare, such as
@@ -2494,6 +2684,7 @@ pub(crate) fn build_report_with_options(
         "revision": context.revision,
         "analyzer_version": context.analyzer_version,
         "runner_class": context.runner_class,
+        "rustc": context.rustc,
         "binary": context.binary,
         "corpus_version": config.corpus_version,
         "corpus": context.corpus,
@@ -2509,6 +2700,7 @@ pub(crate) fn build_report_with_options(
             "counts": gate_counts,
             "baseline_revision": baseline.map(|b| b["revision"].clone()).unwrap_or(Value::Null),
             "baseline_runner_class": baseline.map(|b| b["runner_class"].clone()).unwrap_or(Value::Null),
+            "baseline_rustc": baseline.map(|b| b["rustc"].clone()).unwrap_or(Value::Null),
             "regressions": regressions,
             "failed_instruments": failed,
             "failed_comparisons": comparison_failures,
@@ -2519,7 +2711,7 @@ pub(crate) fn build_report_with_options(
             "review": review,
             "uncompared": uncompared,
         },
-        "claim_boundary": "Numbers hold for the recorded revision, binary, runner class and pinned corpus only. Targets are proposed bars, not product guarantees. Wall-time and memory metrics are compared only against a baseline from the same runner class; peak memory is sampled from /proc every 10 ms on Linux and is a lower bound. Static verdict metrics do not claim runtime mutation outcomes.",
+        "claim_boundary": "Numbers hold for the recorded revision, binary, runner class, build compiler and pinned corpus only. Targets are proposed bars, not product guarantees. Wall-time and memory metrics require the same runner class; measured speed also requires a matching recorded build compiler. Supplied binaries and historical reports without compiler evidence remain uncompared for measured speed. Peak memory is sampled from /proc every 10 ms on Linux and is a lower bound. Static verdict metrics do not claim runtime mutation outcomes.",
     })
 }
 
@@ -2613,11 +2805,18 @@ fn metric_row(def: &MetricDef, samples: &[&Sample]) -> Value {
         .map(|sample| {
             let (value, status) = sample_value_status(def, &sample.outcome);
             let mut rendered = json!({
-                "repo": sample.repo,
+                "repo": sample.repo_name(),
                 "value": value,
                 "status": status,
                 "detail": sample.detail,
             });
+            if let Some(rule) = sample
+                .repo
+                .as_ref()
+                .and_then(|repo| repo.scoring_rule_id.as_ref())
+            {
+                rendered["scoring_rule_id"] = json!(rule);
+            }
             if let SampleOutcome::Corpus(population) = &sample.outcome {
                 rendered["population"] = json!(population);
             }
@@ -2777,9 +2976,9 @@ fn repo_regressions(
             (worsening(def, *before, current) > allowed).then(|| {
                 json!({
                     "repo": repo,
-                    "baseline": round(*before),
-                    "current": round(current),
-                    "allowed_worsening": round(allowed),
+                    "baseline": before,
+                    "current": current,
+                    "allowed_worsening": allowed,
                 })
             })
         })
@@ -3015,6 +3214,16 @@ pub(crate) fn compare_with_baseline(
         }
         return population::compare(def, row, base_row);
     }
+    if def.source == "ingest:pilot-ranking" {
+        if baseline["metrics"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().filter(|r| r["id"] == def.id).count() != 1)
+        {
+            return json!({"comparable": false, "value": base_row["value"],
+                "reason": "duplicate pilot ranking metric in baseline"});
+        }
+        return pilot_pairing::compare(def, row, base_row, context, baseline);
+    }
     if def.source == "ingest:mutation-spot-check" {
         if !from_spot_check_v2(base_row) {
             return json!({
@@ -3052,6 +3261,16 @@ pub(crate) fn compare_with_baseline(
             ),
         });
     }
+    compare_sample_rows(def, row, base_row, context, baseline)
+}
+
+fn compare_sample_rows(
+    def: &MetricDef,
+    row: &Value,
+    base_row: &Value,
+    context: &RunContext,
+    baseline: &Value,
+) -> Value {
     // Samples with a repository are judged per repository below.
     let incomplete = |r: &Value| {
         r["samples"].as_array().is_some_and(|samples| {
@@ -3066,12 +3285,16 @@ pub(crate) fn compare_with_baseline(
     let workloads = workloads::pair(def, row, base_row, context, baseline);
     let missing = missing_repos(row, base_row);
     let lost = repo_completion_losses(row, base_row, &workloads);
+    let compiler_issue = (def.board == "speed" && def.source == "measured")
+        .then(|| compiler::comparison_issue(context.rustc.as_deref(), baseline["rustc"].as_str()))
+        .flatten();
     if !lost.is_empty() || (incomplete(row) && !incomplete(base_row)) {
         // Repositories that completed but got worse would otherwise be hidden
         // behind the lost completion; list them too where values compare.
         let mut lost = lost;
-        if !def.runner_dependent
-            || baseline["runner_class"].as_str() == Some(context.runner_class.as_str())
+        if compiler_issue.is_none()
+            && (!def.runner_dependent
+                || baseline["runner_class"].as_str() == Some(context.runner_class.as_str()))
         {
             for regression in repo_regressions(def, row, base_row, &workloads) {
                 if !lost.iter().any(|entry| entry["repo"] == regression["repo"]) {
@@ -3081,11 +3304,9 @@ pub(crate) fn compare_with_baseline(
         }
         return workloads.retain_exclusions(json!({
             "comparable": true,
-            "value": base_row["value"],
             "delta": Value::Null,
-            "allowed_worsening": 0.0,
             "regressed": true,
-            "reason": "a repository stopped completing or regressed; see each repository below",
+            "reason": "a sample did not complete; no aggregate value comparison",
             "regressed_repos": lost,
             "missing_repos": missing,
             "recovered_repos": recovered_repos(row, base_row, &workloads),
@@ -3102,6 +3323,14 @@ pub(crate) fn compare_with_baseline(
                 baseline["runner_class"].as_str().unwrap_or("unknown"),
                 context.runner_class
             ),
+            "missing_repos": missing,
+        }));
+    }
+    if let Some(reason) = compiler_issue {
+        return workloads.retain_exclusions(json!({
+            "comparable": false,
+            "value": base_row["value"],
+            "reason": reason,
             "missing_repos": missing,
         }));
     }
@@ -3135,23 +3364,29 @@ pub(crate) fn compare_with_baseline(
     let by_repo = repo_regressions(def, row, base_row, &workloads);
     // Each repository's own verdict decides a growth-allowance metric: the
     // worst values compared above can come from different repositories.
-    let aggregate_regressed = worsening(def, base, current) > allowed;
-    let regressed = if def.pick_growth_allowance && growth.is_some() {
-        !by_repo.is_empty()
-    } else {
-        aggregate_regressed || !by_repo.is_empty()
-    };
-    workloads.retain_exclusions(json!({
+    let aggregate_regressed =
+        !(def.pick_growth_allowance && growth.is_some()) && worsening(def, base, current) > allowed;
+    let regressed = aggregate_regressed || !by_repo.is_empty();
+    let mut comparison = json!({
         "comparable": true,
-        "value": round(base),
+        "value": base,
         "delta": round(current - base),
-        "allowed_worsening": round(allowed),
+        "allowed_worsening": allowed,
         "regressed": regressed,
         "regressed_repos": by_repo,
         "new_repos": new_repos,
         "missing_repos": missing,
         "recovered_repos": recovered,
-    }))
+    });
+    if aggregate_regressed {
+        comparison["current"] = json!(current);
+        if comparison["delta"] == 0.0 {
+            comparison["delta"] = json!(current - base);
+        }
+    } else if regressed {
+        comparison["reason"] = json!("a repository exceeded its own regression allowance");
+    }
+    workloads.retain_exclusions(comparison)
 }
 
 /// Repositories the baseline measured that this run has no value for. Their
@@ -3249,6 +3484,18 @@ pub(crate) fn partially_measured(metric: &Value) -> bool {
     metric["partial"] == true && metric["value"].as_f64().is_some()
 }
 
+fn repo_regression_message(repo: &Value) -> String {
+    let id = repo["repo"].as_str().unwrap_or("?");
+    if let Some(reason) = repo["reason"].as_str() {
+        format!("{id}: {reason}")
+    } else {
+        format!(
+            "{id}: baseline {} -> current {} (allowed worsening {})",
+            repo["baseline"], repo["current"], repo["allowed_worsening"],
+        )
+    }
+}
+
 fn gate_failure_message(report: &Value) -> String {
     let header = match report["gate"]["failure_kind"].as_str() {
         Some(kind) => format!("dx-scoreboard gate failed ({kind}):"),
@@ -3274,20 +3521,7 @@ fn gate_failure_message(report: &Value) -> String {
             .into_iter()
             .flatten()
         {
-            if let Some(reason) = repo["reason"].as_str() {
-                lines.push(format!(
-                    "    {}: {reason}",
-                    repo["repo"].as_str().unwrap_or("?")
-                ));
-                continue;
-            }
-            lines.push(format!(
-                "    {}: baseline {} -> current {} (allowed worsening {})",
-                repo["repo"].as_str().unwrap_or("?"),
-                repo["baseline"],
-                repo["current"],
-                repo["allowed_worsening"],
-            ));
+            lines.push(format!("    {}", repo_regression_message(repo)));
         }
     }
     for metric in report["gate"]["failed_instruments"]
@@ -3364,10 +3598,11 @@ pub(crate) fn render_markdown(report: &Value) -> String {
         format!(", {partial_count} partially measured")
     };
     out.push_str(&format!(
-        "Revision `{}` · {} · runner `{}`\n\n",
+        "Revision `{}` · {} · runner `{}` · {}\n\n",
         report["revision"].as_str().unwrap_or("unknown"),
         report["analyzer_version"].as_str().unwrap_or("unknown"),
         report["runner_class"].as_str().unwrap_or("unknown"),
+        compiler::description(report["rustc"].as_str()),
     ));
     out.push_str(&format!(
         "**Rollup:** {} meet target{partial_note}, {} below target, {} not measured, {} failed, {} regressed, {} not compared. Gate: `{}`.\n\n",
@@ -3625,11 +3860,17 @@ fn baseline_cell(baseline: &Value) -> String {
             baseline["common"]["current"]["numerator"],
             baseline["common"]["current"]["denominator"],
             if baseline["comparable"] != true {
-                baseline["reason"].as_str().unwrap_or("comparison failed")
+                baseline["reason"]
+                    .as_str()
+                    .unwrap_or("comparison failed")
+                    .to_string()
             } else if baseline["regressed"] == true {
-                "**regressed**"
+                format!(
+                    "**regressed** (allowed worsening {})",
+                    baseline["allowed_worsening"]
+                )
             } else {
-                "ok"
+                "ok".to_string()
             },
             baseline["new_cases"].as_array().map_or(0, Vec::len),
             baseline["added"]["numerator"],
@@ -3651,11 +3892,22 @@ fn baseline_cell(baseline: &Value) -> String {
         let new_note = repo_note(baseline, "new_repos", "not in baseline")
             + &repo_note(baseline, "recovered_repos", "completed again")
             + &workloads::comparison_note(baseline);
-        format!(
-            "{} (Δ {}) {verdict}{new_note}",
-            display_value(&baseline["value"]),
-            display_value(&baseline["delta"])
-        )
+        let base = display_value(&baseline["value"]);
+        let mut summary = if let Some(reason) = baseline["reason"].as_str() {
+            reason.to_owned()
+        } else if baseline["current"].is_number() && base == display_value(&baseline["current"]) {
+            format!(
+                "{} → {} (allowed worsening {}) {verdict}",
+                baseline["value"], baseline["current"], baseline["allowed_worsening"]
+            )
+        } else {
+            format!("{base} (Δ {}) {verdict}", display_value(&baseline["delta"]))
+        };
+        for repo in baseline["regressed_repos"].as_array().into_iter().flatten() {
+            summary.push_str("; ");
+            summary.push_str(&repo_regression_message(repo));
+        }
+        summary + &new_note
     } else {
         baseline["reason"]
             .as_str()
@@ -3718,6 +3970,8 @@ mod eval_guard_tests {
             revision: "rev-now".to_string(),
             analyzer_version: "0.11.0".to_string(),
             runner_class: "linux-x64".to_string(),
+            // Both sides of these completeness controls use the same compiler.
+            rustc: Some("rustc-v1|1.95.0|59807616e1fa2540724bfbac14d7976d7e4a3860|x86_64-unknown-linux-gnu|22.1.2".to_string()),
             binary: "ripr".to_string(),
             corpus: Vec::new(),
         }
@@ -3785,13 +4039,13 @@ mod eval_guard_tests {
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-1".to_string()),
+                repo: Some(SampleRepo::named("repo-1")),
                 outcome: SampleOutcome::Value(50.0),
                 detail: "ok".to_string(),
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-2".to_string()),
+                repo: Some(SampleRepo::named("repo-2")),
                 outcome: SampleOutcome::NotMeasured,
                 detail: "missing".to_string(),
             },
@@ -3821,13 +4075,13 @@ mod eval_guard_tests {
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-1".to_string()),
+                repo: Some(SampleRepo::named("repo-1")),
                 outcome: SampleOutcome::Value(150.0),
                 detail: "below target".to_string(),
             },
             Sample {
                 metric: "speed.b".to_string(),
-                repo: Some("repo-2".to_string()),
+                repo: Some(SampleRepo::named("repo-2")),
                 outcome: SampleOutcome::NotMeasured,
                 detail: "missing".to_string(),
             },

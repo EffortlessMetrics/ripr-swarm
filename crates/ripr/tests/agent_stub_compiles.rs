@@ -18,6 +18,40 @@ pub fn price(amount: u32, threshold: u32) -> u32 {
     if amount >= threshold { amount - 10 } else { amount }
 }
 
+mod sealed {
+    pub trait Sealed { type Buffer; }
+    impl Sealed for u128 { type Buffer = u32; }
+}
+
+trait Number: sealed::Sealed {
+    type Output;
+    const N: usize = 3;
+    fn inherited(self, buf: &mut Self::Buffer) -> u32;
+    fn declared(self, buf: &mut Self::Output) -> u32;
+    // A trait signature cannot use `Self::N` as a length; the impl can.
+    fn defaulted(self, buf: [u8; 3]) -> u32;
+    const BITS: u32 = 3;
+    fn shadowed(self, buf: [u8; 128]) -> u32;
+}
+
+impl Number for u128 {
+    type Output = u32;
+    fn inherited(self, buf: &mut Self::Buffer) -> u32 {
+        if self != 71 { *buf + 4 } else { *buf }
+    }
+    fn declared(self, buf: &mut Self::Output) -> u32 {
+        if self != 72 { *buf + 4 } else { *buf }
+    }
+    // `N` is the trait's own default, not restated here.
+    fn defaulted(self, buf: [u8; Self::N]) -> u32 {
+        if self != 73 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
+    // `Self::BITS` here is the inherent `u128::BITS` (128), not the trait's 3.
+    fn shadowed(self, buf: [u8; Self::BITS as usize]) -> u32 {
+        if self != 74 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
+}
+
 pub struct Opaque(u32);
 
 pub fn wrap(n: u32) -> Opaque {
@@ -308,6 +342,57 @@ impl Counter {
     }
 }
 
+pub fn tier(qty: u32) -> (u32, &'static str) {
+    if qty > 30 { (20, "bulk") } else { (0, "retail") }
+}
+
+pub const MIN_NAME: usize = 3;
+
+pub fn name_ok(s: &str) -> bool {
+    let n = s.chars().count();
+    n > MIN_NAME
+}
+
+pub fn longer<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() > b.len() { a } else { b }
+}
+
+pub fn fee(amount: i64, rate: u32) -> i64 {
+    if rate > 500 { amount } else { 0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum State {
+    Idle,
+    Running,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Event {
+    Start,
+    Fail,
+}
+
+pub struct Machine {
+    state: State,
+}
+
+impl Machine {
+    pub fn new() -> Self {
+        Machine { state: State::Idle }
+    }
+
+    pub fn step(&mut self, ev: Event) -> State {
+        self.state = match (self.state, ev) {
+            (State::Idle, Event::Start) => State::Running,
+            (State::Running, Event::Fail) => State::Failed,
+            (state, _) => state,
+        };
+        self.state
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +416,11 @@ mod tests {
         let mut b = Bucket::new(5);
         assert!(b.allow(2));
     }
+
+    #[test]
+    fn charges() {
+        assert_eq!(fee(-3, 900), -3);
+    }
 }
 "#;
 
@@ -340,6 +430,9 @@ enum Expect {
     /// As `StopsAtRiprTodo`, and the stub text holds this receiver line, so
     /// the run proves the constructor call compiled and ran before the todo.
     BuildsReceiver(&'static str),
+    /// As `StopsAtRiprTodo`, and the stub text holds this input value, so the
+    /// run proves the arm's pattern compiled as an argument (#8361).
+    WritesInput(&'static str),
     /// No stub; the refusal names this kind.
     Refused(&'static str),
 }
@@ -411,9 +504,13 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // `impl Into<String>` / `impl AsRef<str>` parameters are declared
         // with the concrete `String` / `&str` the argument accepts (#8361).
         ("n > 15", Expect::StopsAtRiprTodo),
-        // A trait method with a `&self` receiver is called through
-        // `<Parser as std::fmt::Display>::fmt(&subject, ..)`.
+        // A `Display::fmt` owner is observed by formatting the value
+        // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
+        ("self != 71", Expect::Refused("parameter_unsupported")),
+        ("self != 72", Expect::StopsAtRiprTodo),
+        ("self != 73", Expect::StopsAtRiprTodo),
+        ("self != 74", Expect::Refused("parameter_unsupported")),
     ]
     .map(|(needle, expect)| (FIXTURE, needle, expect));
     let cases_5471 = [
@@ -424,7 +521,11 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // `impl<'a> Parser<'a>` with a `&mut self` method.
         ("end > start", Expect::StopsAtRiprTodo, Some("more_tests")),
         // `impl FromStr for Unit` returning `Result<Self, Self::Err>`.
-        ("\"m\" =>", Expect::StopsAtRiprTodo, Some("more_tests")),
+        (
+            "\"m\" =>",
+            Expect::WritesInput("\"m\";"),
+            Some("more_tests"),
+        ),
         // A field of the struct literal the owner returns.
         (
             "minor: self.minor + 1",
@@ -447,6 +548,29 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         (
             "sum > cap",
             Expect::BuildsReceiver("let subject: Ledger = Ledger::empty();"),
+        ),
+        // The written input decides the path to a constant: the expected
+        // fill-in names both candidates and still stops the test (#8361).
+        (
+            "qty > 30",
+            Expect::WritesInput(
+                r#"the changed code returns (0, \"retail\"); with `>=` it returns (20, \"bulk\")"#,
+            ),
+        ),
+        // A boundary on a `&str` length writes a string of that length,
+        // through a local bound from `.chars().count()` or between two
+        // parameters (#8361).
+        (
+            "n > MIN_NAME",
+            Expect::WritesInput("let s: &str = \"xxx\";"),
+        ),
+        ("a.len() > b.len()", Expect::WritesInput("= \"cd\";")),
+        // The boundary's other input comes from an existing test's call.
+        ("rate > 500", Expect::WritesInput("let amount: i64 = -3;")),
+        // A match arm's own pattern names the event that reaches it.
+        (
+            "(State::Running, Event::Fail) =>",
+            Expect::WritesInput("Event::Fail;"),
         ),
         // `#[derive(Default)]` beside an inherent `default(hits)`.
         (
@@ -498,7 +622,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     "{needle}: a refusal must not touch the file"
                 );
             }
-            Expect::StopsAtRiprTodo | Expect::BuildsReceiver(_) => {
+            Expect::StopsAtRiprTodo | Expect::BuildsReceiver(_) | Expect::WritesInput(_) => {
                 assert!(output.status.success(), "{needle}: {stdout}{stderr}");
                 let ready: serde_json::Value =
                     serde_json::from_str(&stdout).map_err(|error| error.to_string())?;
@@ -517,6 +641,10 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                         !text.contains("that `"),
                         "{needle}: no receiver todo remains:\n{text}"
                     );
+                }
+                if let Expect::WritesInput(value) = expect {
+                    let text = document["text"].as_str().unwrap_or_default();
+                    assert!(text.contains(value), "{needle}: input `{value}`:\n{text}");
                 }
                 if fixture == FIXTURE_5471 {
                     // Two inline test modules: one is picked, not refused.
@@ -2078,6 +2206,65 @@ fn ambiguous_at_tied_seams_refuse_without_weakening_nested_selection() -> Result
 }
 
 #[test]
+fn same_line_match_arms_use_parser_spans_for_ambiguity() -> Result<(), String> {
+    const SOURCE: &str = "pub fn classify(n: u8) -> u8 {\n    match n {\n        10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 => 1, _ => 0,\n    }\n}\n";
+    let control = SOURCE.replace("1, _ =>", "1,\n        _ =>");
+    let scratch = kind_refusal_crate(&control)?;
+    let result = (|| {
+        let root = &scratch.directory;
+        let at = "src/lib.rs:3";
+        let selected = run_bounded(
+            kind_refusal_command(root, at, Some("match_arm")),
+            root,
+            "single-match-arm",
+            Duration::from_mins(2),
+        )?;
+        assert!(
+            selected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&selected.stderr)
+        );
+        let ready: serde_json::Value =
+            serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
+        assert_eq!(ready["state"], "ready");
+        assert_eq!(ready["owner"], "src/lib.rs::classify");
+        assert_eq!(ready["test_name"], "classify_match_arm_discriminator");
+        assert_eq!(ready["written"], false);
+
+        std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
+        let before = fixture_files(root)?;
+        let mut command = kind_refusal_command(root, at, Some("match_arm"));
+        command.arg("--write");
+        let refused = run_bounded(command, root, "ambiguous-seams", Duration::from_mins(2))?;
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let stdout = String::from_utf8_lossy(&refused.stdout);
+        assert_eq!(refused.status.code(), Some(3), "{stdout}{stderr}");
+        let (envelope, _) = split_refusal_envelope(&stdout, &stderr)?;
+        assert_selector_refusal(&envelope, "selector_ambiguous");
+        let reason = envelope["refusal"]["reason"]
+            .as_str()
+            .ok_or("missing refusal reason")?;
+        assert!(
+            reason.starts_with("src/lib.rs:3 holds more than one match_arm seam"),
+            "{reason}"
+        );
+        let ids = reason
+            .split("--seam-id ")
+            .skip(1)
+            .map(|id| id.trim_end_matches(", "))
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        let control_id = ready["seam_id"].as_str().ok_or("missing control seam ID")?;
+        assert!(ids.contains(&control_id), "{reason}");
+        assert_eq!(fixture_files(root)?, before);
+        Ok(())
+    })();
+    let cleanup = scratch.cleanup();
+    result.and(cleanup)
+}
+
+#[test]
 fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), String> {
     let scratch = kind_refusal_crate(KIND_REFUSAL_SOURCE)?;
     let root = &scratch.directory;
@@ -2943,7 +3130,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let lib = root.join("src/lib.rs");
     let source = |op: &str| {
         format!(
-            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n }}\n}}\n"
+            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n + 1 }}\n}}\n"
         )
     };
     std::fs::write(&lib, source(">")).map_err(|error| error.to_string())?;
@@ -3019,7 +3206,10 @@ pub mod extra {
         .position(|text| text.contains("amount >= LIMIT"))
         .map(|index| index + 1)
         .ok_or_else(|| "fixture has `amount >= LIMIT`".to_string())?;
-    let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    // #13383: the selector emitted by check must share classified placement,
+    // while the generated placeholder still fails as an unfinished test.
+    stub.args(["--kind", "predicate"]);
     let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -3217,15 +3407,25 @@ fn existing_target_scratch(
 /// `[[test]]` exists, so the file is not a registered target and no command is
 /// offered; edition 2018+ still auto-discovers, and `autotests = true` restores
 /// discovery in 2015. The human output says the file is not a registered target.
+/// #15877: Cargo never builds the undiscovered `tests/discount.rs`, so it is not
+/// a related test and the stub proposes a new file, which is equally unregistered.
 #[test]
 fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), String> {
     let other = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    // The fourth field leaves the root package out of `default-members`
+    // (#17235): the printed run must name it with `-p` or Cargo looks for
+    // the target in the default member instead.
     let cases = [
-        ("2015", other.to_string(), false),
-        ("2015", format!("autotests = true\n{other}"), true),
-        ("2018", other.to_string(), true),
+        ("2015", other.to_string(), false, false),
+        ("2015", format!("autotests = true\n{other}"), true, false),
+        ("2018", other.to_string(), true, false),
+        ("2015", other.to_string(), false, true),
+        // #17260: an edition inherited from `[workspace.package]` resolves
+        // to 2015 the same way, so the unrelated `[[test]]` turns discovery
+        // off and the undiscovered tests/discount.rs is not a target.
+        ("workspace 2015", other.to_string(), false, false),
     ];
-    for (edition, tail, registered) in cases {
+    for (edition, tail, registered, outside_defaults) in cases {
         let scratch = existing_target_scratch(
             &tail,
             "src/lib.rs",
@@ -3238,24 +3438,76 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
         std::fs::write(
             &manifest,
-            text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            match edition.strip_prefix("workspace ") {
+                Some(inherited) => text
+                    .replace("edition = \"2024\"", "edition.workspace = true")
+                    .replace(
+                        "\n[workspace]\n",
+                        &format!(
+                            "\n[workspace]\n\n[workspace.package]\nedition = \"{inherited}\"\n"
+                        ),
+                    ),
+                None => text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            },
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("tests/other.rs"), "#[test]\nfn unrelated() {}\n")
             .map_err(|error| error.to_string())?;
+        if outside_defaults {
+            let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            std::fs::write(
+                &manifest,
+                text.replace(
+                    "\n[workspace]\n",
+                    "\n[workspace]\nmembers = [\"tools\"]\ndefault-members = [\"tools\"]\n",
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(root.join("tools/src")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                root.join("tools/Cargo.toml"),
+                "[package]\nname = \"tools\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(root.join("tools/src/lib.rs"), "").map_err(|error| error.to_string())?;
+        }
+        let mut registered_run = None;
         if !registered {
             let human = ripr_stub(root, "src/lib.rs:2");
             let out = run_bounded(human, root, "human-stub", Duration::from_mins(2))?;
             let text = String::from_utf8_lossy(&out.stdout).to_string();
             assert!(
                 out.status.success()
-                    && text.contains("tests/discount.rs is not a registered cargo test target"),
+                    && text.contains(
+                        "tests/discount_boundary.rs is not a registered cargo test target"
+                    ),
                 "{edition}: {text}"
             );
+            // #16061: the line names the `[[test]]` entry that makes the
+            // placed file build and the command that runs it afterwards.
+            for expected in [
+                "\n  [[test]]\n  name = \"discount_boundary\"\n  path = \"tests/discount_boundary.rs\"\n",
+                "Then run it: cargo test --manifest-path ",
+            ] {
+                assert!(text.contains(expected), "{edition}: {expected:?} in {text}");
+            }
+            registered_run = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Then run it: "))
+                .map(ToString::to_string);
+            let selects_package = registered_run
+                .as_deref()
+                .is_some_and(|run| run.contains(" -p stub_existing "));
+            assert_eq!(selects_package, outside_defaults, "{edition}: {text}");
         }
         let document = stub_json(root, "src/lib.rs:2")?;
-        let case = format!("{edition} {tail}: {document}");
-        assert_eq!(document["placement"]["file"], "tests/discount.rs", "{case}");
+        let case = format!("{edition} {tail} outside_defaults={outside_defaults}: {document}");
+        let placed = if registered {
+            "tests/discount.rs"
+        } else {
+            "tests/discount_boundary.rs"
+        };
+        assert_eq!(document["placement"]["file"], placed, "{case}");
         if registered {
             let run = document["run_command"].as_str().ok_or(case.clone())?;
             assert!(run.contains("--test discount "), "{case}");
@@ -3276,6 +3528,42 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
             );
         } else {
             assert!(document["run_command"].is_null(), "{case}");
+            // #16061: a 2015 integration file is its own crate root and names
+            // the library only after `extern crate`.
+            assert!(
+                document["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("extern crate stub_existing;\n")),
+                "{case}"
+            );
+            // #16061: following the printed registration makes the placed
+            // stub build and run under the printed command.
+            let run = registered_run
+                .ok_or_else(|| format!("{case}: the human stub printed no registered run line"))?;
+            let manifest_text =
+                std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            std::fs::write(
+                &manifest,
+                format!(
+                    "{manifest_text}\n[[test]]\nname = \"discount_boundary\"\npath = \"tests/discount_boundary.rs\"\n"
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            let out = run_bounded(
+                cargo_from_run_command(&run, root)?,
+                root,
+                "cargo-test-registered",
+                Duration::from_mins(2),
+            )?;
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                text.contains("not yet implemented: ripr:"),
+                "{case}: {run}: {text}"
+            );
         }
         scratch.cleanup()?;
     }
