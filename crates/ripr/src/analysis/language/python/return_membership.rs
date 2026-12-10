@@ -2,22 +2,26 @@
 //! This evidence only withholds a repair. Membership alone cannot prove that
 //! the selected container distinguishes the two revisions.
 
-use super::PythonOwner;
 use super::admission::dotted_name;
 use super::imported_call_operator::same_expression;
 use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
-use super::source_utils::{normalized_path, test_body, text_for_range};
+use super::source_utils::{normalized_path, test_body};
+use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, parse};
 
-pub(super) fn key_membership_assertion(
+pub(super) fn key_membership_test(
     old_line: Option<&str>,
     new_line: &str,
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
-) -> Option<(String, String)> {
-    if owner.owner_kind != Some(OwnerKind::Function) || !new_line.contains("type") {
+) -> Option<String> {
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || !["tuple", "map", "type"]
+            .iter()
+            .all(|token| new_line.contains(token))
+    {
         return None;
     }
     let (old_prefix, old_args, old_tail) = type_tagged_return(old_line?)?;
@@ -27,7 +31,7 @@ pub(super) fn key_membership_assertion(
     }
     candidates
         .iter()
-        .filter(|c| c.relation.uses_oracle())
+        .filter(|candidate| candidate.relation.uses_oracle())
         .find_map(|candidate| {
             let test = candidate.test;
             let callees = owner_module_callees(test, owner);
@@ -39,7 +43,7 @@ pub(super) fn key_membership_assertion(
                 .iter()
                 .enumerate()
                 .find_map(|(index, statement)| {
-                    let (member, collection) = membership_operands(statement)?;
+                    let (member, collection, contained) = membership_operands(statement, test)?;
                     let Expr::Call(call) = member else {
                         return None;
                     };
@@ -48,16 +52,15 @@ pub(super) fn key_membership_assertion(
                         || !independent_collection(
                             collection,
                             member,
+                            contained,
                             &callees,
                             &statements[..index],
+                            test,
                         )
                     {
                         return None;
                     }
-                    Some((
-                        format!("{} in {}", test.name, normalized_path(&test.file)),
-                        text_for_range(&test.body_text, statement.range()),
-                    ))
+                    Some(format!("{} in {}", test.name, normalized_path(&test.file)))
                 })
         })
 }
@@ -117,7 +120,10 @@ fn type_tagged_return(line: &str) -> Option<(Expr, String, bool)> {
     Some((sum.left.as_ref().clone(), args.to_string(), tail))
 }
 
-fn membership_operands(statement: &Stmt) -> Option<(&Expr, &Expr)> {
+fn membership_operands<'a>(
+    statement: &'a Stmt,
+    test: &PythonTest,
+) -> Option<(&'a Expr, &'a Expr, bool)> {
     match statement {
         Stmt::Assert(check) => {
             let Expr::Compare(cmp) = check.test.as_ref() else {
@@ -126,7 +132,11 @@ fn membership_operands(statement: &Stmt) -> Option<(&Expr, &Expr)> {
             if !matches!(cmp.ops.as_slice(), [ast::CmpOp::In | ast::CmpOp::NotIn]) {
                 return None;
             }
-            Some((&cmp.left, cmp.comparators.first()?))
+            Some((
+                &cmp.left,
+                cmp.comparators.first()?,
+                matches!(cmp.ops[0], ast::CmpOp::In),
+            ))
         }
         Stmt::Expr(statement) => {
             let Expr::Call(check) = statement.value.as_ref() else {
@@ -136,14 +146,14 @@ fn membership_operands(statement: &Stmt) -> Option<(&Expr, &Expr)> {
                 return None;
             };
             if !matches!(method.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")
-                || !matches!(method.attr.as_str(), "assertIn" | "assertNotIn")
+                || !test.has_standard_membership_assertion(method.attr.as_str())
             {
                 return None;
             }
             let [member, collection, ..] = check.args.as_slice() else {
                 return None;
             };
-            Some((member, collection))
+            Some((member, collection, method.attr.as_str() == "assertIn"))
         }
         _ => None,
     }
@@ -154,8 +164,10 @@ fn membership_operands(statement: &Stmt) -> Option<(&Expr, &Expr)> {
 fn independent_collection(
     collection: &Expr,
     member: &Expr,
+    contained: bool,
     callees: &[String],
     before: &[Stmt],
+    test: &PythonTest,
 ) -> bool {
     let value = if let Expr::Name(local) = collection {
         let Some(initializer) = before.iter().rev().find_map(|statement| {
@@ -184,8 +196,29 @@ fn independent_collection(
             if same_expression(entry, member) {
                 return false;
             }
-            possible |= matches!(entry, Expr::Tuple(_))
-                || matches!(entry, Expr::Call(call) if dotted_name(&call.func).is_some_and(|name| callees.contains(&name)));
+            match entry {
+                Expr::Tuple(_) => possible = true,
+                Expr::Call(key)
+                    if dotted_name(&key.func).is_some_and(|name| callees.contains(&name)) =>
+                {
+                    // Another import spelling can call the same owner with
+                    // the same arguments; its key follows the change too.
+                    if let Expr::Call(subject) = member
+                        && key.keywords.is_empty()
+                        && subject.keywords.is_empty()
+                        && key.args.len() == subject.args.len()
+                        && key
+                            .args
+                            .iter()
+                            .zip(&subject.args)
+                            .all(|(a, b)| same_expression(a, b))
+                    {
+                        return false;
+                    }
+                    possible = true;
+                }
+                _ => {}
+            }
         }
         possible
     }
@@ -194,14 +227,47 @@ fn independent_collection(
         Expr::List(list) => has_independent_key(list.elts.iter(), member, callees),
         Expr::Tuple(tuple) => has_independent_key(tuple.elts.iter(), member, callees),
         Expr::Dict(dict) => has_independent_key(dict.keys.iter().flatten(), member, callees),
-        // A project cache may be constructed here and populated by the code
-        // under test before the membership assertion (tkem/cachetools).
-        Expr::Call(call) => {
-            matches!(collection, Expr::Name(_))
-                && !call.args.is_empty()
-                && call.args.iter().all(|arg| matches!(arg, Expr::Constant(_)))
-                && call.keywords.is_empty()
+        // In the cachetools test the project's opaque cache is populated by a
+        // wrapper. The adjacent checks require it to contain the int key and
+        // to exclude the numerically equal float key. A constructor alone
+        // says nothing about what was stored.
+        Expr::Call(factory) if matches!(factory.func.as_ref(), Expr::Attribute(attr) if matches!(attr.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")) => {
+            before
+                .last()
+                .and_then(|previous| membership_operands(previous, test))
+                .is_some_and(|(other_member, other_collection, prev_contained)| {
+                    contained != prev_contained
+                        && same_expression(collection, other_collection)
+                        && contrasting_number_keys(member, other_member)
+                })
         }
         _ => false,
     }
+}
+
+/// A single int and float can compare equal while their type tags differ.
+/// Small integers convert exactly to f64.
+fn contrasting_number_keys(left: &Expr, right: &Expr) -> bool {
+    let (Expr::Call(left), Expr::Call(right)) = (left, right) else {
+        return false;
+    };
+    let ([Expr::Constant(a)], [Expr::Constant(b)]) = (left.args.as_slice(), right.args.as_slice())
+    else {
+        return false;
+    };
+    if !left.keywords.is_empty()
+        || !right.keywords.is_empty()
+        || !same_expression(&left.func, &right.func)
+    {
+        return false;
+    }
+    let (integer, float) = match (&a.value, &b.value) {
+        (ast::Constant::Int(i), ast::Constant::Float(f))
+        | (ast::Constant::Float(f), ast::Constant::Int(i)) => (i, *f),
+        _ => return false,
+    };
+    integer
+        .to_string()
+        .parse::<i32>()
+        .is_ok_and(|i| f64::from(i) == float)
 }

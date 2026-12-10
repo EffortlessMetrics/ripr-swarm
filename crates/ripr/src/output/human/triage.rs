@@ -171,12 +171,8 @@ pub(crate) fn unresolved_boundary_operand(missing: &[String]) -> Option<String> 
 /// run that test first instead of prescribing a new one, so it agrees with the
 /// Missing check. Shared with the gap ledger so the two wordings cannot drift.
 pub(crate) fn uncredited_boundary_test(evidence: &[String]) -> Option<String> {
-    named_assertion_test(evidence, "uncredited_boundary_assertion: ")
-}
-
-fn named_assertion_test(evidence: &[String], prefix: &str) -> Option<String> {
     evidence.iter().find_map(|line| {
-        let rest = line.strip_prefix(prefix)?;
+        let rest = line.strip_prefix("uncredited_boundary_assertion: ")?;
         let (_, test) = rest.rsplit_once(" (")?;
         let test = test.strip_suffix(')')?.trim();
         (!test.is_empty()).then(|| test.to_string())
@@ -202,7 +198,10 @@ pub(crate) fn uncredited_assertion_reason_and_step(
     if let Some(test) = uncredited_boundary_test(evidence) {
         return Some(uncredited_boundary_reason_and_step(&test));
     }
-    let test = named_assertion_test(evidence, "uncredited_key_membership: ")?;
+    let test = evidence.iter().find_map(|line| {
+        line.strip_prefix("uncredited_key_membership: ")
+            .filter(|test| !test.is_empty())
+    })?;
     Some((
         format!("`{test}` already checks membership of the returned key"),
         "run that test against the change before considering another assertion",

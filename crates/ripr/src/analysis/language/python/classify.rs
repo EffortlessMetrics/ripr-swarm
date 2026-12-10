@@ -2594,14 +2594,14 @@ fn classify_change_for_owner_inner<'a>(
         )
     })
     .flatten();
-    let membership_assertion = (static_limit.is_none()
+    let membership_test = (static_limit.is_none()
         && matches!(class, ExposureClass::WeaklyExposed)
         && matches!(family, ProbeFamily::ReturnValue)
         && module_read.is_none()
         && !unproven_list_equality
         && !imported_literal_gap)
         .then(|| {
-            super::return_membership::key_membership_assertion(
+            super::return_membership::key_membership_test(
                 old_line_text,
                 line_text,
                 owner,
@@ -2609,10 +2609,10 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .flatten();
-    let repair_withheld = uncredited_boundary_assertion.is_some() || membership_assertion.is_some();
-    if let Some((test_name, assertion)) = &membership_assertion {
+    let repair_withheld = uncredited_boundary_assertion.is_some() || membership_test.is_some();
+    if let Some(test_name) = &membership_test {
         missing.clear();
-        missing.push(format!("`{test_name}` already checks the returned key in `{assertion}`. Run that test against the change to see whether the membership check distinguishes the key."));
+        missing.push(format!("`{test_name}` already checks returned keys for membership. Run the test against the change to see whether it already fails."));
     } else if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
@@ -2873,9 +2873,9 @@ fn classify_change_for_owner_inner<'a>(
             indefinite_article(strongest_kind.as_str()),
             strongest_kind.as_str()
         )
-    } else if let Some((_, assertion)) = &membership_assertion {
+    } else if let Some(test) = &membership_test {
         format!(
-            "`{assertion}` checks membership of the returned key. Static evidence cannot establish whether that check distinguishes the change."
+            "`{test}` checks returned keys for membership. Static evidence cannot establish whether the test distinguishes the change."
         )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // Strength alone cannot override the classifier's alignment, error-path,
@@ -2911,7 +2911,7 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         family.clone()
     };
-    let recommended = if let Some((test, _)) = &membership_assertion {
+    let recommended = if let Some(test) = &membership_test {
         Some(format!(
             "Python preview: run the existing membership test `{test}` against the change before considering another assertion."
         ))
@@ -2993,8 +2993,8 @@ fn classify_change_for_owner_inner<'a>(
             "uncredited_boundary_assertion: {assertion} ({test_name})"
         ));
     }
-    if let Some((test, assertion)) = &membership_assertion {
-        evidence.push(format!("uncredited_key_membership: {assertion} ({test})"));
+    if let Some(test) = &membership_test {
+        evidence.push(format!("uncredited_key_membership: {test}"));
     }
     for discriminator in &missing_discriminators {
         evidence.push(format!("missing_discriminator: {}", discriminator.value));

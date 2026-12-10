@@ -89,6 +89,28 @@ fn unrelated_or_mutation_blind_membership_keeps_the_repair() -> Result<(), Strin
             "{check}"
         );
     }
+    let foreign = "import pkg.keys
+import other
+
+def test_cache():
+    cache = {pkg.keys.typedkey(1): 0}
+    assert other.typedkey(1.0) not in cache
+";
+    let wrong_owner = classify_key(AFTER, foreign)?;
+    assert!(
+        wrong_owner
+            .evidence
+            .iter()
+            .all(|s| !s.starts_with("uncredited_key_membership: "))
+    );
+    let alias = "from pkg.keys import typedkey as key\nimport pkg.keys\n\ndef test_cache():\n    assert pkg.keys.typedkey(1.0) in {key(1.0)}\n";
+    let recomputed = classify_key(AFTER, alias)?;
+    assert!(
+        recomputed
+            .evidence
+            .iter()
+            .all(|s| !s.starts_with("uncredited_key_membership: "))
+    );
     let other_edit = classify_key(
         "    return args + tuple(map(str, args))",
         &unittest("self.assertNotIn(pkg.keys.typedkey(1.0), cache)"),
@@ -99,5 +121,36 @@ fn unrelated_or_mutation_blind_membership_keeps_the_repair() -> Result<(), Strin
             .iter()
             .all(|s| !s.starts_with("uncredited_key_membership: "))
     );
+    Ok(())
+}
+
+#[test]
+fn an_opaque_project_cache_needs_the_contrasting_key_checks() -> Result<(), String> {
+    let opaque = unittest("self.assertNotIn(pkg.keys.typedkey(1.0), cache)")
+        .replace("{pkg.keys.typedkey(1): 0}", "self.cache(3)");
+    let range = opaque.replace("self.cache(3)", "range(3)");
+    for test in [&opaque, &range] {
+        let finding = classify_key(AFTER, test)?;
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|s| !s.starts_with("uncredited_key_membership: ")),
+            "{test}"
+        );
+    }
+    let contrasted = opaque.replace(
+        "        self.assertNotIn(",
+        "        self.assertIn(pkg.keys.typedkey(1), cache)\n        self.assertNotIn(",
+    );
+    let finding = classify_key(AFTER, &contrasted)?;
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|s| s.starts_with("uncredited_key_membership: "))
+    );
+    assert!(finding.missing.iter().any(|s| s.contains("Run the test")));
+    assert!(finding.missing.iter().all(|s| !s.contains("assertIn(")));
     Ok(())
 }
