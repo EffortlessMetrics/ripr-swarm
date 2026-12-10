@@ -5,4 +5,5 @@
   complete empty scope that exits 0 and still says nothing was analyzed. A
   changed binary file is still refused. A valid deletion-only or empty
   `--diff` input no longer prints "if the diff file is not a valid unified
-  diff" (#17359).
+  diff"; an empty `--diff` file or stdin now says it was empty and that
+  nothing was analyzed (#17359).
