@@ -1265,6 +1265,67 @@ fn kind_ranks_the_matching_seam_ahead_of_a_nearer_one() -> Result<(), String> {
     Ok(())
 }
 
+/// #18472: `--at` names the changed line, but a seam's `display_line` is
+/// where its expression starts. A predicate written across two lines starts
+/// on the first one, so the seam whose span contains the named line is the
+/// one the finding means; a seam that merely starts there is not.
+#[test]
+fn at_prefers_the_seam_whose_span_contains_the_named_line() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-stub-span-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"span\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    // `self.limit >= amount` starts on line 7 and continues on line 8, where
+    // the one-line predicate `amount > 0` also lives. `positive` holds a
+    // one-line predicate of its own on line 16.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Limit {\n    limit: u32,\n}\n\nimpl Limit {\n    pub fn allows(&self, amount: u32) -> bool {\n        if self.limit\n            >= amount && amount > 0 {\n            true\n        } else {\n            false\n        }\n    }\n\n    pub fn positive(amount: u32) -> bool {\n        amount > 0\n    }\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let config = RiprConfig::default();
+    let resolved_line = |line: usize, kind: Option<&str>| -> Result<(bool, usize), String> {
+        let resolution = resolve_at_location(&root, &config, "src/lib.rs", line, kind, &mut None)
+            .map_err(|error| format!("{error:?}"))?;
+        if resolution.outcome.is_err() {
+            return Ok((false, 0));
+        }
+        let seams =
+            analysis::scoped_file_seams(&root, &config, Path::new("src/lib.rs"), &mut None)?;
+        let seam = seams
+            .iter()
+            .find(|seam| seam.id().as_str() == resolution.seam_id)
+            .ok_or("resolved seam is in the file")?;
+        Ok((true, seam.display_line()))
+    };
+    // The two-line predicate: line 8 is inside the span of the seam that
+    // starts on line 7, so `--at 8 --kind predicate` routes there.
+    let (resolved, start) = resolved_line(8, Some("predicate"))?;
+    assert!(resolved, "the two-line predicate resolves to a seam");
+    assert_eq!(
+        start, 7,
+        "the seam whose span contains line 8 is the one that starts on line 7"
+    );
+    // The control: a one-line predicate still routes to its own line.
+    let (resolved, start) = resolved_line(16, Some("predicate"))?;
+    assert!(resolved, "the one-line predicate resolves to a seam");
+    assert_eq!(
+        start, 16,
+        "a one-line predicate still routes to its own line"
+    );
+    Ok(())
+}
+
 #[test]
 fn scoped_file_names_only_a_file_under_the_root() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!(
