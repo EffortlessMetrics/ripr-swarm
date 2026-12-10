@@ -1210,16 +1210,21 @@ fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), 
     Ok(())
 }
 
-/// A digit shared with a different literal does not make the returned arm ambiguous.
+/// A digit shared with a different literal, or the condition's own threshold,
+/// does not make the returned arm ambiguous. Only the other returned arm can.
 #[test]
 fn a_digit_inside_another_literal_is_not_a_repeated_arm() -> Result<(), String> {
-    for (other, input, expected, class) in [
-        (17, 9, 11, ExposureClass::Exposed),
-        (17, 6, 17, ExposureClass::WeaklyExposed),
-        (7, 9, 11, ExposureClass::WeaklyExposed),
+    for (threshold, other, input, expected, class) in [
+        (6, 17, 9, 11, ExposureClass::Exposed),
+        (6, 17, 6, 17, ExposureClass::WeaklyExposed),
+        (6, 7, 9, 11, ExposureClass::WeaklyExposed),
+        // The new arm `7` repeats the threshold, which is never returned.
+        (7, 17, 9, 11, ExposureClass::Exposed),
+        (7, 17, 6, 17, ExposureClass::WeaklyExposed),
     ] {
-        let before =
-            format!("pub fn fee(n: i32) -> i32 {{ if n > 6 {{ 11 }} else {{ {other} }} }}");
+        let before = format!(
+            "pub fn fee(n: i32) -> i32 {{ if n > {threshold} {{ 11 }} else {{ {other} }} }}"
+        );
         let after = before.replace("{ 11 }", "{ 7 }");
         let test = format!(
             "use invisible::fee;\n#[test]\nfn price() {{\n    assert_eq!(fee({input}), {expected});\n}}\n"

@@ -578,11 +578,11 @@ fn inline_tail_if_arm_edit(
             range: usize::from(range.start())..usize::from(range.end()),
             removed: old_text,
             whole_function: (!prefix.trim().is_empty()).then(|| {
-                // A digit in another literal is not a second occurrence of the arm.
-                let repeated = tail_if.syntax().descendants().any(|node| {
-                    node.kind() == new.syntax().kind()
-                        && node.text_range() != range
-                        && node.text() == new_text.as_str()
+                // Only the other returned arm can repeat the value. The
+                // condition (`n > 7` beside a new `7`) and a digit inside
+                // another literal are never returned.
+                let repeated = new_arms.iter().any(|arm| {
+                    arm.syntax().text_range() != range && arm.syntax().text() == new_text.as_str()
                 });
                 if repeated {
                     super::WholeFunctionArm::RepeatedValue
