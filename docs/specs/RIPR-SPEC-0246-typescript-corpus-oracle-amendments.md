@@ -775,13 +775,16 @@ and the rejected alternative.
 
 ### Query getter string inputs (#13726)
 
-A getter that builds native `URLSearchParams` by iterating a receiver field
-may append array items individually and serialize other non-string values with
-`JSON.stringify`. Replacing only its `typeof value === "string"` selector with
-`true` reads `weakly_exposed` when each related test directly checks the full
-query string and then checks literal string or string-array entries on the same
-constructed receiver. Every expected query component must be accounted for in
-order. A partial field matcher in isolation supplies no such evidence.
-Unrecognized encodings, extra observations, a changed serializer, and the
-opposite mutation keep their existing verdicts. The analyzer does not infer the
-runtime contents of a constructor's input from its declared type.
+A getter that builds native `URLSearchParams` from a receiver field may append
+array items individually and serialize other non-string values. Replacing only
+its `typeof value === "string"` selector with `true` reads `infection_unknown`
+when the related tests show literal construction and direct property assertions,
+and the simple string entries observed on the receiver account for the complete
+expected query string. The constructor's runtime values at the type check
+remain unresolved. RIPR does not infer a stable map or an untaken branch from
+field types, a partial matcher or the relative position of two assertions.
+
+The bounded reader examines the complete callback. A computed access, a write,
+an accessor, an unrecognized observer or setup, and the opposite mutation keep
+their earlier verdicts. An additional test that assigns an object value and
+checks its serialized form also preserves the existing exposure.

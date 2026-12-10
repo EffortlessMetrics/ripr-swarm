@@ -11287,7 +11287,6 @@ pub(crate) fn classify_resolved_owner(
         && !fan_in_limited_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
-        sources,
         single_line_replacement: context.single_line_replacement,
         all_tests,
         line,
@@ -11438,6 +11437,34 @@ pub(crate) fn classify_resolved_owner(
                     "No related call lets the default of `{}` apply: {}.",
                     unused.parameter, unused.observed
                 ),
+            });
+        } else if exposed
+            && context.single_line_replacement
+            && matches!(probe_shape.family, ProbeFamily::SideEffect)
+            && owner.method_kind == TypeScriptMethodKind::Getter
+            && let Some(field) = old_line_text.and_then(|old| {
+                super::getter_query_guard::unwitnessed_string_branch(
+                    owner,
+                    old,
+                    line_text,
+                    related_candidates,
+                    sources?,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+        {
+            verdict.class = ExposureClass::InfectionUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            let reason = format!(
+                "A related test constructs the receiver and checks its query string. The observed strings in `{field}` account for that output, but the constructor's runtime field values at the changed type check are unresolved."
+            );
+            verdict.missing = vec![reason.clone()];
+            infection = Some(TsInfectionVerdict {
+                state: StageState::Unknown,
+                shape: "query_getter_field_type",
+                summary: reason,
             });
         } else if let Some(shape) =
             super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
@@ -12153,7 +12180,6 @@ struct TsLadderVerdict {
 
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
-    sources: Option<&'a std::collections::HashMap<PathBuf, String>>,
     single_line_replacement: bool,
     /// Every parsed test, so a file-level reader can blank its test bodies.
     all_tests: &'a [TypeScriptTest],
@@ -12211,29 +12237,6 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![format!(
             "The change to `{}` only replaces the returned `{subject}` with a copy of itself (or a copy with the original); structural matchers such as `toEqual` and `deepEqual` pass on both. Add an identity assertion such as `expect(result).toBe(input)` or `assert.strictEqual(result, input)`.",
             context.owner.name
-        )];
-        return;
-    }
-    if context.single_line_replacement
-        && matches!(context.probe_shape.family, ProbeFamily::SideEffect)
-        && context.owner.method_kind == TypeScriptMethodKind::Getter
-        && let Some(field) = context.old_line_text.and_then(|old| {
-            super::getter_query_guard::unwitnessed_string_branch(
-                context.owner,
-                old,
-                context.line_text,
-                context.candidates,
-                context.sources?,
-                context.alias_map,
-                context.workspace_root,
-            )
-        })
-    {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The asserted query string from `{}` is accounted for by the observed strings in `{}`. No related assertion shows a non-string value whose serialization changes when the type check is removed. Exercise the getter with a value whose serialized form differs.",
-            context.owner.name, field
         )];
         return;
     }

@@ -1,4 +1,4 @@
 <!-- section: Fixed -->
-- TypeScript preview reports a weak discriminator when the complete asserted
-  query string is explained by string entries on the same instance and the edit
-  removes the getter's non-string serialization branch (#13726).
+- TypeScript preview reports unresolved infection when a query getter's type
+  check is removed and the observed strings do not establish which values the
+  constructor supplied at that check (#13726).

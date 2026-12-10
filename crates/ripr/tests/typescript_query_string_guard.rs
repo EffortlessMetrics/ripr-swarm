@@ -109,7 +109,15 @@ fn finding(
 fn string_observation_does_not_discriminate_the_removed_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
     let collapsed = finding(SOURCE, STRING_CASE, "true")?;
-    assert_eq!(collapsed["classification"], "weakly_exposed", "{collapsed}");
+    assert_eq!(
+        collapsed["classification"], "infection_unknown",
+        "{collapsed}"
+    );
+    assert!(
+        collapsed["evidence"]
+            .to_string()
+            .contains("query_getter_field_type")
+    );
     assert_eq!(
         collapsed["related_tests"][0]["relation_reason"],
         "re_export_chain_followed"
@@ -155,6 +163,17 @@ fn incomplete_or_disconnected_query_evidence_keeps_the_previous_verdict()
         (
             SOURCE.to_owned(),
             STRING_CASE.replace("q: 'term'", "q: { nested: true }"),
+            "true",
+        ),
+        (
+            SOURCE.to_owned(),
+            STRING_CASE.replace("\n});", "\nsubject.entries = { o: { nested: true } }; expect(subject['para'+'meters'].get('o')).toBe('{\"nested\":true}'); });"),
+            "true",
+        ),
+        (
+            SOURCE.to_owned(),
+            STRING_CASE.replace("expect(subject.parameters", "let reads = 0; const special = { toJSON(){return 7;}, toString(){return 'different';} }; subject.entries = { get q(){return ++reads===1 ? special : '7';} }; expect(subject.parameters")
+             .replace("q=term&n=1&n=2","q=7").replace("q: 'term', n: ['1','2']", "q: '7'"),
             "true",
         ),
         (

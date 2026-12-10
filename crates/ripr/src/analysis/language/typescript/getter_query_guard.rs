@@ -31,7 +31,7 @@ pub(super) fn unwitnessed_string_branch(
         let test = candidate.test;
         // Another read (including a computed-name read) may observe a
         // genuinely different value. An opaque test also keeps its verdict.
-        if !candidate.relation.uses_oracle() || test.body_text.matches(&owner.name).count() != 1 {
+        if !candidate.relation.uses_oracle() {
             return None;
         }
         let receiver = observed_string_entries(&test.file, &test.body_text, &owner.name, &field)?;
@@ -72,6 +72,11 @@ fn plain_globals(source: &str) -> bool {
                     | "eval"
                     | "with"
                     | "Function"
+                    | "Proxy"
+                    | "Reflect"
+                    | "defineProperty"
+                    | "defineProperties"
+                    | "setPrototypeOf"
             )
         })
 }
@@ -202,20 +207,11 @@ fn observed_string_entries(file: &Path, test: &str, getter: &str, field: &str) -
         if !tree.errors.is_empty() {
             return None;
         }
-        let [Statement::ExpressionStatement(stmt)] = tree.program.body.as_slice() else {
+        let [registration] = tree.program.body.as_slice() else {
             return None;
         };
-        let Expression::CallExpression(registration) = &stmt.expression else {
-            return None;
-        };
-        let [
-            Argument::StringLiteral(_),
-            Argument::ArrowFunctionExpression(callback),
-        ] = registration.arguments.as_slice()
-        else {
-            return None;
-        };
-        callback.body.statements.windows(2).find_map(|pair| {
+        let statements = helper_inline::test_callback_body(registration)?;
+        statements.windows(2).find_map(|pair| {
             let [value, map] = pair else { return None };
             let (actual, expected) = assertion(value, &["toEqual", "toBe", "toStrictEqual"])?;
             let Expression::CallExpression(stringify) = actual else {
@@ -250,11 +246,109 @@ fn observed_string_entries(file: &Path, test: &str, getter: &str, field: &str) -
             {
                 return None;
             }
-            (string_entries(fields)? == output.value.as_str()).then(|| receiver.to_owned())
+            if string_entries(fields)? != output.value.as_str()
+                || !only_constructor_and_observations(statements, receiver, value, map, &getter)
+            {
+                return None;
+            }
+            Some(receiver.to_owned())
         })
     })
     .ok()
     .flatten()
+}
+
+/// Inspect the entire callback, not just occurrences of the getter's name.
+/// A computed getter read, field write, accessor, helper or additional setup
+/// could exercise a different value than the one characterized by the pair.
+/// Ordinary property reads can still execute user code. This check warrants
+/// unknown infection; it does not prove that the backing field is immutable.
+fn only_constructor_and_observations(
+    statements: &[Statement<'_>],
+    receiver: &str,
+    observed: &Statement<'_>,
+    backing: &Statement<'_>,
+    getter: &str,
+) -> bool {
+    let mut strings = Vec::new();
+    let mut constructed = false;
+    for stmt in statements {
+        if let Statement::VariableDeclaration(decl) = stmt {
+            let [d] = decl.declarations.as_slice() else {
+                return false;
+            };
+            let (BindingPattern::BindingIdentifier(name), Some(init)) = (&d.id, &d.init) else {
+                return false;
+            };
+            if constructed || decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+                return false;
+            }
+            if name.name == receiver {
+                let Expression::NewExpression(new) = init else {
+                    return false;
+                };
+                if !matches!(new.callee, Expression::Identifier(_))
+                    || !new.arguments.iter().all(|arg| matches!(arg, Argument::StringLiteral(_)) ||
+                        matches!(arg, Argument::Identifier(id) if strings.contains(&id.name.as_str()))) {
+                    return false;
+                }
+                constructed = true;
+            } else if matches!(init, Expression::StringLiteral(_)) {
+                strings.push(name.name.as_str());
+            } else {
+                return false;
+            }
+            continue;
+        }
+        if !constructed {
+            return false;
+        }
+        if std::ptr::eq(stmt, observed) || std::ptr::eq(stmt, backing) {
+            continue;
+        }
+        let Some((actual, expected)) =
+            assertion(stmt, &["toEqual", "toBe", "toStrictEqual", "toMatchObject"])
+        else {
+            return false;
+        };
+        // A matcher on the receiver may itself read a getter by key.
+        if actual.is_specific_id(receiver) {
+            let Expression::ObjectExpression(object) = expected else {
+                return false;
+            };
+            if object.properties.iter().any(|p| matches!(p, ObjectPropertyKind::ObjectProperty(prop) if prop.key.static_name().as_deref() == Some(getter))) { return false; }
+        }
+        if !passive_value(actual, receiver, getter, &strings)
+            || !passive_value(expected, receiver, getter, &strings)
+        {
+            return false;
+        }
+    }
+    constructed
+}
+
+fn passive_value(expr: &Expression<'_>, receiver: &str, getter: &str, strings: &[&str]) -> bool {
+    if oracle::safe_mock_expected_object_value(expr)
+        || oracle::is_literal_container_expression(expr)
+    {
+        return true;
+    }
+    match expr {
+        Expression::Identifier(id) => id.name == receiver || strings.contains(&id.name.as_str()),
+        Expression::StaticMemberExpression(member)
+            if !member.optional && member.property.name != getter =>
+        {
+            member.object.is_specific_id(receiver)
+                || matches!(&member.object, Expression::StaticMemberExpression(base)
+                    if !base.optional && base.property.name != getter && base.object.is_specific_id(receiver))
+        }
+        Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
+            matches!(&call.callee, Expression::StaticMemberExpression(method) if !method.optional
+                && method.object.is_specific_id(receiver)
+                && matches!(method.property.name.as_str(), "toString" | "toJSON") && method.property.name != getter)
+        }
+        _ => false,
+    }
 }
 
 fn assertion<'s, 'a>(
