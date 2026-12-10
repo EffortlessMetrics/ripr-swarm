@@ -45,6 +45,20 @@ fn strict_equality_against_a_scalar_literal_is_an_exact_value_oracle() {
             "true",
             "assert(... === ...)",
         ),
+        // Rule 9b keeps an equality inside the compared side exact.
+        (
+            "  assert((get(o, 'a') === 2) === true);",
+            "(get(o, 'a') === 2)",
+            "true",
+            "assert(... === ...)",
+        ),
+        // A projection compared with a non-boolean literal is not rule 9b.
+        (
+            "  assert(Boolean(get(o, 'a')) === 1);",
+            "Boolean(get(o, 'a'))",
+            "1",
+            "assert(... === ...)",
+        ),
     ] {
         let assertions = assertions(body);
         assert_eq!(assertions.len(), 1, "{body}: {assertions:?}");
@@ -81,6 +95,13 @@ fn other_truthiness_arguments_keep_the_smoke_reading() {
         "  assert((get(o, 'a') === 1, true));",
         "  assert(get(o, 'a'));",
         "  assert.ok(get(o, 'a'), get(o, 'b') === 1);",
+        // RIPR-SPEC-0243 rule 9b (#18871): a boolean projection compared
+        // with `true` / `false` pins the projection, not the value.
+        "  assert(Boolean(get(o, 'a')) === true);",
+        "  assert((get(o, 'a') > 0) === true);",
+        "  assert(!get(o, 'a') === false);",
+        "  assert(true === Number.isInteger(get(o, 'a')));",
+        "  assert.ok(('a' in get(o, 'a')) === true);",
     ] {
         let assertions = assertions(body);
         assert_eq!(assertions.len(), 1, "{body}: {assertions:?}");

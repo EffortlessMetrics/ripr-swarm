@@ -166,49 +166,59 @@ fn the_whole_call_and_its_value_preserving_forms_witness() -> Result<(), String>
 }
 
 /// The boundary input reaches the owner, but the asserted value is not the
-/// owner result: present, not discriminated.
+/// owner result: present, not discriminated. A boolean projection compared
+/// with `true` / `false` (a comparison, a negation) is read as a relational or
+/// truthiness oracle (#18871, RIPR-SPEC-0243 rule 9b), which leaves the row
+/// `Unresolved` instead of `ReachedWithoutDiscriminator`; neither is witnessed.
 #[test]
 fn an_operator_around_the_call_does_not_witness() -> Result<(), String> {
-    for (label, imports, body) in [
+    for (label, imports, body, activation) in [
         (
             "comparison",
             NAMED_IMPORT,
             "  expect(discount(100) > 0).toBe(true);",
+            A::Unresolved,
         ),
         (
             "strict equality",
             NAMED_IMPORT,
             "  expect(discount(100) === 100).toBe(true);",
+            A::ReachedWithoutDiscriminator,
         ),
         (
             "arithmetic",
             NAMED_IMPORT,
             "  expect(discount(100) + 0).toBe(100);",
+            A::ReachedWithoutDiscriminator,
         ),
         (
             "negation",
             NAMED_IMPORT,
             "  expect(!discount(100)).toBe(false);",
+            A::Unresolved,
         ),
         (
             "template",
             NAMED_IMPORT,
             "  expect(`${discount(100)}`).toBe('100');",
+            A::ReachedWithoutDiscriminator,
         ),
         // The type ends at `number`; `> 0` is a runtime comparison.
         (
             "comparison after a type assertion",
             NAMED_IMPORT,
             "  expect(discount(100) as number > 0).toBe(true);",
+            A::Unresolved,
         ),
         (
             "namespace comparison",
             NAMESPACE_IMPORT,
             "  expect(d.discount(100) > 0).toBe(true);",
+            A::Unresolved,
         ),
     ] {
         let row = evaluate(imports, body, label)?;
-        assert_eq!(row.activation, A::ReachedWithoutDiscriminator, "{label}");
+        assert_eq!(row.activation, activation, "{label}");
     }
     Ok(())
 }

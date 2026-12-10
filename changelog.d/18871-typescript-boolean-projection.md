@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript preview: an equality assertion whose actual side is a boolean projection of the changed value and whose expected value is `true` or `false` (`assert.strictEqual(Boolean(get(x)), true)`, `assert(Boolean(get(x)) === true)`, `expect(get(x) > 0).toBe(true)`, `!x`, `in`, `instanceof`, `Number.isInteger(x)`) no longer reads as an exact-value check, so a finding it alone covered reads `weakly_exposed` instead of `exposed`; a top-level `===` against a literal and a bare boolean owner call keep their credit (#18871).

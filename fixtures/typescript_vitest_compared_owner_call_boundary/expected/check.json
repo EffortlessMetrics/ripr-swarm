@@ -45,7 +45,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related test(s) found for owner `discount`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `total == 100`.", "related test test/price.test.ts:5 discount keeps a 100 order positive uses strong exact value oracle: expect(...).toBe(...)", "related test test/price.test.ts:9 discount adds a flat fee uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator total == 100: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 2 related test(s) found for owner `discount`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `total == 100`.", "related test test/price.test.ts:9 discount adds a flat fee uses strong exact value oracle: expect(...).toBe(...)", "related test test/price.test.ts:5 discount keeps a 100 order positive uses weak relational check oracle: expect(...).toBe(...)", "missing discriminator total == 100: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator"],
       "flow_sinks": [
       ],
       "evidence": ["owner: discount", "missing_discriminator: total == 100", "typescript_oracle_observed: discount(50) /* discount(100) */ + 40", "typescript_oracle_expected: 90", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/price.test.ts:10", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/price.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_price.ts:typescript_preview:9795f3c2;owner=discount", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/price.test.ts"],
@@ -75,18 +75,6 @@
       "related_tests_total": 2,
       "related_tests": [
         {
-          "name": "discount keeps a 100 order positive",
-          "file": "test/price.test.ts",
-          "line": 5,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "expect(...).toBe(...)",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "the preview adapter could not confirm that this assertion observes the changed behavior"
-        },
-        {
           "name": "discount adds a flat fee",
           "file": "test/price.test.ts",
           "line": 9,
@@ -97,6 +85,18 @@
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
           "why": "the preview adapter could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "discount keeps a 100 order positive",
+          "file": "test/price.test.ts",
+          "line": 5,
+          "oracle_strength": "weak",
+          "oracle_kind": "relational_check",
+          "oracle": "expect(...).toBe(...)",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
         }
       ],
       "typescript_preview_card": {
@@ -119,8 +119,8 @@
         "probe_family": "predicate",
         "related_test": {
           "file": "test/price.test.ts",
-          "line": 5,
-          "name": "discount keeps a 100 order positive"
+          "line": 9,
+          "name": "discount adds a flat fee"
         },
         "repair_packet_ready": false,
         "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
@@ -166,8 +166,8 @@
         "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `discount(50)` does not reach the missing check `total == 100`"
       },
       "stop_reasons": [],
-      "oracle_kind": "unknown",
-      "oracle_strength": "none",
+      "oracle_kind": "relational_check",
+      "oracle_strength": "weak",
       "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `total == 100`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `total == 100`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "language": "typescript",
