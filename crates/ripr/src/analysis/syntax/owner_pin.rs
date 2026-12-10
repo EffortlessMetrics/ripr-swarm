@@ -7915,8 +7915,10 @@ fn eager_path(
             }
             // `[rows].iter().for_each(|row| ..)` over a non-empty literal
             // array runs the closure once per row, like a `for` table
-            // (RIPR-SPEC-0197 rule 8, #14215).
-            if let Some(table) = for_each_table(&closure, rows_reach_the_loop) {
+            // (RIPR-SPEC-0197 rule 8, #14215). Only constant rows are admitted:
+            // [`opaque_row_names`] reads `for` patterns only, so a row computed
+            // by a call could otherwise compare the owner with itself.
+            if let Some(table) = for_each_table(&closure, constant_rows) {
                 return eager_path(table.call.syntax().clone(), function, false, first_return);
             }
             if let Some(call) = closure_invocation(&closure, function, first_return) {
@@ -8092,6 +8094,22 @@ fn for_each_table(
                 | ra_ap_syntax::SyntaxKind::CONTINUE_EXPR
                 | ra_ap_syntax::SyntaxKind::YIELD_EXPR
                 | ra_ap_syntax::SyntaxKind::CLOSURE_EXPR
+        )
+    }) {
+        return None;
+    }
+    // Macro arguments are token trees, not parsed expressions, so an early
+    // exit inside `assert_eq!(..)` is only visible as a token.
+    if body.syntax().descendants_with_tokens().any(|element| {
+        matches!(
+            element.kind(),
+            ra_ap_syntax::SyntaxKind::RETURN_KW
+                | ra_ap_syntax::SyntaxKind::QUESTION
+                | ra_ap_syntax::SyntaxKind::BREAK_KW
+                | ra_ap_syntax::SyntaxKind::CONTINUE_KW
+                | ra_ap_syntax::SyntaxKind::YIELD_KW
+                | ra_ap_syntax::SyntaxKind::PIPE
+                | ra_ap_syntax::SyntaxKind::PIPE2
         )
     }) {
         return None;

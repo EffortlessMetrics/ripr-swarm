@@ -1,4 +1,4 @@
-//! Public-API controls for RIPR-SPEC-0197 rule 8 and example 14 (#14215): a
+//! Public-API controls for RIPR-SPEC-0197 rule 8 and acceptance example 10 (#14215): a
 //! closure applied to literal rows reads like the `for` table and the
 //! helper `fn`.
 //!
@@ -235,6 +235,18 @@ fn cases() -> Vec<(&'static str, String, String, bool)> {
             "for_each after skip",
             String::new(),
             table(".iter().skip(1)", "[(10, true), (9, false)]"),
+            false,
+        ),
+        (
+            "for_each with a row computed by the owner",
+            String::new(),
+            table(".iter()", "[(10, over(10)), (9, false)]"),
+            false,
+        ),
+        (
+            "for_each with an early return inside the assertion macro",
+            String::new(),
+            "        [(10, true), (9, false)].iter().for_each(|(q, e)| assert_eq!(over(*q), if *e { return } else { false }));".to_string(),
             false,
         ),
         (
