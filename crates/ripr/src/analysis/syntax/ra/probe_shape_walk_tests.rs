@@ -627,6 +627,9 @@ fn a_call_outside_an_err_construction_gets_no_payload_shape() -> Result<(), Stri
     // error-path shape of their own.
     let text = "pub enum E { Code(u32) }\nfn ok(x: u32) -> Result<E, u32> {\n    Ok(E::Code(x))\n}\nfn two(x: u32) -> (u32, E) {\n    pair(x, E::Code(x))\n}\nfn wrap(x: u32) -> E {\n    MyErr(E::Code(x))\n}\nfn other(x: u32) -> Outcome {\n    Outcome::Err(E::Code(x))\n}\n";
     let facts = equivalent_file_facts(text)?;
+    // The fixture parsed: all four functions are present, so the absence
+    // below is not vacuous.
+    assert_eq!(facts.functions.len(), 4);
     assert!(
         !facts
             .probe_shapes

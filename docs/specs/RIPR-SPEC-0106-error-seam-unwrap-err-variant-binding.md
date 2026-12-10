@@ -16,6 +16,7 @@ Linked issues:
 Linked PRs:
 
 - #6786
+- #18690
 
 Support-tier impact:
 
@@ -305,9 +306,9 @@ text contained `Error::` got that shape, so a multi-line
 `Oops` or `Failure`, and on the payload call when it was named `PayError`. The
 same source now classifies the same way under every name: an exact pin that
 goes red on the edit reads `exposed`, and `is_err()` or a sibling-variant pin
-stays below it. An `Ok(..)` payload, a second argument and a callee merely
-ending in `Err` (`MyErr(..)`) and another enum's `Err` variant
-(`Outcome::Err(..)`) get no such shape.
+stays below it. The argument of an `Ok(..)` payload, of a two-argument call,
+of a callee merely ending in `Err` (`MyErr(..)`) and of another enum's `Err`
+variant (`Outcome::Err(..)`) gets no payload shape of its own.
 
 ## Non-Goals
 
