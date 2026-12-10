@@ -2609,29 +2609,54 @@ const UNCALLED_CLOSURE_ERR: &str = "pub fn pay(amount: u32) -> Result<u32, PayEr
 
 #[test]
 fn an_error_built_in_a_closure_or_async_block_is_not_the_owners() {
-    assert!(error_in_deferred_body(UNCALLED_CLOSURE_ERR, 3), "closure payload line");
-    assert!(!error_in_deferred_body(UNCALLED_CLOSURE_ERR, 7), "the owner's own return");
+    assert!(
+        error_in_deferred_body(UNCALLED_CLOSURE_ERR, 3),
+        "closure payload line"
+    );
+    assert!(
+        !error_in_deferred_body(UNCALLED_CLOSURE_ERR, 7),
+        "the owner's own return"
+    );
 
     let inline = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || Err::<u32, PayError>(PayError::Code(8));\n    Ok(amount)\n}";
-    assert!(error_in_deferred_body(inline, 1), "inline closure on an owner line");
+    assert!(
+        error_in_deferred_body(inline, 1),
+        "inline closure on an owner line"
+    );
     // The diff probe carries only the changed construction, not the line.
     assert!(deferred_body::error_built_in_closure_or_async_block(
-        &probe(ProbeFamily::ErrorPath, "Err::<u32, PayError>(PayError::Code(8))", 2),
+        &probe(
+            ProbeFamily::ErrorPath,
+            "Err::<u32, PayError>(PayError::Code(8))",
+            2
+        ),
         Some(&function(inline)),
     ));
 
     let async_block = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = async {\n        return Err::<u32, PayError>(\n            PayError::Code(8),\n        );\n    };\n    Ok(amount)\n}";
-    assert!(error_in_deferred_body(async_block, 3), "async block payload line");
+    assert!(
+        error_in_deferred_body(async_block, 3),
+        "async block payload line"
+    );
 
     let nested_ok = "pub fn pay(amount: u32) -> Result<Result<u32, PayError>, ()> {\n    let _f = || -> Result<Result<u32, PayError>, ()> {\n        return Ok(Err(\n            PayError::Code(8),\n        ));\n    };\n    Ok(Ok(amount))\n}";
-    assert!(error_in_deferred_body(nested_ok, 3), "Ok(Err(..)) payload in a closure");
+    assert!(
+        error_in_deferred_body(nested_ok, 3),
+        "Ok(Err(..)) payload in a closure"
+    );
 }
 
 #[test]
 fn an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading() {
     let direct = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
-    assert!(!error_in_deferred_body(direct, 3), "split payload in the owner");
-    assert!(!error_in_deferred_body(direct, 2), "the owner's own return line");
+    assert!(
+        !error_in_deferred_body(direct, 3),
+        "split payload in the owner"
+    );
+    assert!(
+        !error_in_deferred_body(direct, 2),
+        "the owner's own return line"
+    );
 
     // Plain blocks, match arms and loop bodies still return from the owner.
     let blocks = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    match amount {\n        0 => {\n            return Err(PayError::Code(8));\n        }\n        _ => {}\n    }\n    loop {\n        return Err(PayError::Other);\n    }\n}";
@@ -2684,7 +2709,10 @@ fn closure_error_path_has_no_owner_sink_and_unknown_propagation() {
     let (sinks, evidence) = read(UNCALLED_CLOSURE_ERR, 4);
     assert_eq!(sinks.len(), 1, "{sinks:?}");
     assert_eq!(sinks[0].kind, FlowSinkKind::Unknown, "{sinks:?}");
-    assert!(sinks[0].text.contains("closure or async block"), "{sinks:?}");
+    assert!(
+        sinks[0].text.contains("closure or async block"),
+        "{sinks:?}"
+    );
     assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
 
     let direct = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";

@@ -51,7 +51,11 @@ pub(super) fn error_built_in_closure_or_async_block(
     let anchor = line
         .find("Err(")
         .or_else(|| line.find("Err::<"))
-        .or_else(|| (!expression.is_empty()).then(|| line.find(expression)).flatten())
+        .or_else(|| {
+            (!expression.is_empty())
+                .then(|| line.find(expression))
+                .flatten()
+        })
         .or_else(|| line.find(|ch: char| !ch.is_whitespace()));
     let Some(anchor) = anchor else {
         return false;
@@ -87,5 +91,7 @@ pub(super) fn error_built_in_closure_or_async_block(
     // through `?`. Which calls run their argument is not resolved here, so
     // those keep the existing reading; only a body bound or left on its own
     // (`let _f = || ..`, `let fut = async { .. }`) is withheld.
-    !scope.parent().is_some_and(|parent| ast::ArgList::can_cast(parent.kind()))
+    !scope
+        .parent()
+        .is_some_and(|parent| ast::ArgList::can_cast(parent.kind()))
 }
