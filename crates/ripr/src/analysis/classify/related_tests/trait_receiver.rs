@@ -35,6 +35,7 @@ pub(super) fn typed_receiver_runs_trait_impl(
     let FunctionContainer::TraitImpl {
         trait_path,
         self_ty,
+        ..
     } = &owner.item.container
     else {
         return false;
@@ -383,7 +384,7 @@ fn generic_arguments(self_ty: &str) -> Option<Vec<String>> {
 fn the_type_derefs(impl_type: &str, index: &RustIndex) -> bool {
     index.functions().iter().any(|function| {
         function.name == "deref"
-            && matches!(&function.item.container, FunctionContainer::TraitImpl { trait_path, self_ty }
+            && matches!(&function.item.container, FunctionContainer::TraitImpl { trait_path, self_ty, .. }
                 if impl_trait_name_from_path(trait_path) == "Deref"
                     && on_the_same_type(self_ty, impl_type, index))
     })
@@ -490,6 +491,7 @@ fn another_method_may_take_the_call(
             FunctionContainer::TraitImpl {
                 trait_path,
                 self_ty,
+                ..
             } if impl_trait_name_from_path(trait_path) == owner_trait => {
                 compact_impl_type_name(self_ty).is_none_or(|rival| {
                     rival == impl_type

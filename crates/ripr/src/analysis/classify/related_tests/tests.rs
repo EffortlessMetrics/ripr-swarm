@@ -7247,6 +7247,7 @@ fn inherent_type_path_call_on_narrowed_index_fails_closed() {
     trait_owner.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
         trait_path: "Read".to_string(),
         self_ty: "Gauge".to_string(),
+        impl_generics: None,
     };
     assert!(
         narrowed_gauge_related(&trait_owner, DIRECT_IMPORT, Vec::new(), &[SPARE], false).is_empty()
