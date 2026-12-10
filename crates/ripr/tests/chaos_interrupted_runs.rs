@@ -12,11 +12,17 @@
 //! fixture, asserting before any interruption that the seam-facts,
 //! compact-classified and corpus-fingerprint layers exist, in both the
 //! single-entry shape and the sharded-generation shape (a lowered shard
-//! ceiling). The corrupt, terminated, publish-window and concurrent/snapshot
-//! oracles each cover all of those layers. Not covered: park/restore of a
+//! ceiling). The corrupt and concurrent/snapshot oracles touch every one of
+//! those layers; the delay-based terminated sweep lands wherever its timing
+//! falls; the publish-window kill targets the first publish of each layer
+//! (for a sharded layer, its first shard). The corpus fingerprint is computed
+//! only on Unix, so elsewhere its assertions and its window kill are skipped.
+//! Not covered: the manifest
+//! commit and a mid-generation kill (some shards published, no manifest);
+//! corrupting one file while the others stay intact; park/restore of a
 //! competing single entry during a sharded publish, which no command line
 //! reaches without a concurrent writer holding the single entry under the same
-//! key (store unit tests own it), and the other layers (scoped-classified,
+//! key (store unit tests own it); and the other layers (scoped-classified,
 //! module-tree scans, TypeScript/Python facts).
 //!
 //! The delay-based termination sweeps cannot say where in a write the kill
@@ -250,11 +256,14 @@ impl Fixture {
     /// directories must hold no published entry, so a mode that quietly wrote
     /// the wrong shape fails here.
     fn assert_seam_layers_written(&self, mode: SeamMode) {
-        let fingerprint = self.layer_entries("repo-corpus-fingerprint");
-        assert!(
-            !fingerprint.is_empty(),
-            "no corpus-fingerprint entry was written"
-        );
+        // The corpus fingerprint is computed only on Unix.
+        if cfg!(unix) {
+            let fingerprint = self.layer_entries("repo-corpus-fingerprint");
+            assert!(
+                !fingerprint.is_empty(),
+                "no corpus-fingerprint entry was written"
+            );
+        }
         for (single, sharded) in [
             ("repo-seam-facts", "repo-seam-facts-sharded"),
             (
@@ -2556,7 +2565,11 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             killed_layer: "repo-compact-classified-seams-sharded",
         },
     ];
-    for kill in kills {
+    // No corpus fingerprint is written off Unix, so there is no window to hit.
+    for kill in kills
+        .into_iter()
+        .filter(|kill| cfg!(unix) || kill.killed_layer != "repo-corpus-fingerprint")
+    {
         let SeamWindowKill {
             label,
             mode,
