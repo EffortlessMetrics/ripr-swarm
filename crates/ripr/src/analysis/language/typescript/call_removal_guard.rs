@@ -630,50 +630,68 @@ fn module_bindings_are_exported(
             return None;
         }
         let mut owner_exported = false;
+        let mut receiver_seen = false;
         // Parameter receivers are established by the test-local object instead.
         let mut receiver_method = (!require_receiver).then_some(true);
+        let mut guarded = vec![owner_name.as_str()];
+        if require_receiver {
+            guarded.push(receiver.as_str());
+        }
+        let mut load = super::module_siblings::LoadOrder::new(&parsed.program);
         for statement in &parsed.program.body {
-            let Statement::ExportNamedDeclaration(export) = statement else {
+            // Comments are not statements. Other statements sit beside the
+            // owner only when they are inert and never name the owner or the
+            // receiver object (#18313).
+            if let Statement::ExportNamedDeclaration(export) = statement {
+                match &export.declaration {
+                    Some(Declaration::FunctionDeclaration(function))
+                        if function
+                            .id
+                            .as_ref()
+                            .is_some_and(|id| id.name == owner_name.as_str()) =>
+                    {
+                        let span = function.span();
+                        if owner_exported
+                            || source.get(span.start as usize..span.end as usize)
+                                != Some(
+                                    owner_source
+                                        .trim()
+                                        .strip_prefix("export ")
+                                        .unwrap_or(owner_source.trim()),
+                                )
+                        {
+                            return None;
+                        }
+                        owner_exported = true;
+                        continue;
+                    }
+                    Some(Declaration::VariableDeclaration(declaration))
+                        if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                            && export.source.is_none()
+                            && export.specifiers.is_empty()
+                            && declaration.declarations.iter().any(|declarator| {
+                                super::owners::binding_identifier_name(&declarator.id)
+                                    == Some(receiver.as_str())
+                            }) =>
+                    {
+                        let [declaration] = declaration.declarations.as_slice() else {
+                            return None;
+                        };
+                        let Some(Expression::ObjectExpression(object)) = &declaration.init else {
+                            return None;
+                        };
+                        if receiver_seen || !plain_object(object) {
+                            return None;
+                        }
+                        receiver_seen = true;
+                        receiver_method = Some(object_method_witness(object, &method)?);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if !load.admit(statement, source, &guarded) {
                 return None;
-            };
-            match &export.declaration {
-                Some(Declaration::FunctionDeclaration(function)) => {
-                    let span = function.span();
-                    if function
-                        .id
-                        .as_ref()
-                        .is_none_or(|id| id.name != owner_name.as_str())
-                    {
-                        return None;
-                    }
-                    owner_exported |= source.get(span.start as usize..span.end as usize)
-                        == Some(
-                            owner_source
-                                .trim()
-                                .strip_prefix("export ")
-                                .unwrap_or(owner_source.trim()),
-                        );
-                }
-                Some(Declaration::VariableDeclaration(declaration))
-                    if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const =>
-                {
-                    let [declaration] = declaration.declarations.as_slice() else {
-                        return None;
-                    };
-                    if super::owners::binding_identifier_name(&declaration.id)
-                        != Some(receiver.as_str())
-                    {
-                        return None;
-                    }
-                    let Some(Expression::ObjectExpression(object)) = &declaration.init else {
-                        return None;
-                    };
-                    if !plain_object(object) {
-                        return None;
-                    }
-                    receiver_method = Some(object_method_witness(object, &method)?);
-                }
-                _ => return None,
             }
         }
         if owner_exported {
