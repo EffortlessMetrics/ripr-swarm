@@ -2895,7 +2895,7 @@ mod tests {
                     Ok(fake.clone())
                 }
             },
-            |repo, options, binary, child_env| run_ripr_check(repo, options, binary, child_env),
+            run_ripr_check,
         )?;
         let moved_head = run_git_output(&repo, &["rev-parse", "HEAD"])?;
         assert_ne!(
