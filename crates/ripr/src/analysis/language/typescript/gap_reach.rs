@@ -324,6 +324,17 @@ impl ConfigHiding {
     }
 }
 
+/// Whether any config under `root` may remap a module specifier where the
+/// loaded tsconfig alias map cannot see it: a Vite/Vitest `resolve.alias`, a
+/// Jest `moduleNameMapper` / `modulePaths` / `moduleDirectories`, a babel or
+/// bundler alias plugin, `baseUrl`, or a tsconfig the map did not load. The
+/// off-path mock walk (#17574) then reads an unresolved bare specifier as
+/// possibly any module, since `@data` can name `src/store.ts`.
+pub(crate) fn resolution_may_be_remapped(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || !hiding.dirs.is_empty()
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded

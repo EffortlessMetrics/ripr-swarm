@@ -1244,7 +1244,12 @@ impl TypeScriptAdapter {
             sources: &source_cache,
             alias_map: alias_map_ref,
             workspace_root: Some(&options.root),
-            aliases_modeled: options.resolve_tsconfig_paths && alias_load_gap.is_none(),
+            // Only tsconfig `paths` are modelled. A bundler or runner alias
+            // (`@data` -> src/store.ts) can name any module, so its presence
+            // makes every unresolved bare specifier unknown (#18253 review).
+            aliases_modeled: options.resolve_tsconfig_paths
+                && alias_load_gap.is_none()
+                && !gap_reach::resolution_may_be_remapped(&options.root, alias_map_ref),
         };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {

@@ -53,8 +53,9 @@ pub(crate) struct ModuleGraphInputs<'a> {
     pub(crate) sources: &'a HashMap<PathBuf, String>,
     pub(crate) alias_map: Option<&'a TsAliasMap>,
     pub(crate) workspace_root: Option<&'a Path>,
-    /// tsconfig `paths` were read (or there are none to read): an unresolved
-    /// bare specifier without an alias-like prefix is then a package.
+    /// tsconfig `paths` were read (or there are none to read) and no bundler,
+    /// runner or unloaded config can remap a specifier: an unresolved bare
+    /// specifier without an alias-like prefix is then a package.
     pub(crate) aliases_modeled: bool,
 }
 

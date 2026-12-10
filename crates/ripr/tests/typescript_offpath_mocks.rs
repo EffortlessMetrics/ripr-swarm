@@ -321,3 +321,48 @@ fn a_mock_a_glob_load_on_the_owner_path_may_reach_keeps_the_limit() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn a_mock_of_a_module_the_owner_imports_through_an_unnamed_runner_alias_keeps_the_limit()
+-> Result<(), String> {
+    // `kinds.ts` imports the store through `@data`, which `vitest.config.ts`
+    // maps to `src/store.ts`. The specifier's last segment does not name the
+    // module, so only the runner config shows the edge; Vitest applies
+    // `vi.mock("./store")` to the aliased import (#18253 review).
+    const KINDS_ALIASED: &str = "import { trimmed } from \"./labels\";\nimport { loadKinds } from \"@data\";\nexport function normalize(kind: string): string {\n  return loadKinds().includes(kind) ? trimmed(kind).toLowerCase() : kind;\n}\n";
+    const VITEST_CONFIG: &str = "import { defineConfig } from \"vitest/config\";\nimport { fileURLToPath } from \"node:url\";\nexport default defineConfig({\n  resolve: { alias: { \"@data\": fileURLToPath(new URL(\"./src/store.ts\", import.meta.url)) } },\n});\n";
+    // tsconfig `paths` are read and carry no `@data` key.
+    const PATHS_ONLY: &str = "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n";
+    let finding = owner_finding_with(
+        "runner-alias",
+        Some("./store"),
+        &[
+            ("src/kinds.ts", KINDS_ALIASED),
+            ("tsconfig.json", PATHS_ONLY),
+            ("vitest.config.ts", VITEST_CONFIG),
+        ],
+    )?;
+    if finding.static_limit.as_deref() != Some("mocked_module")
+        || finding.actionability != "mocked_module"
+    {
+        return Err(format!(
+            "a mock of a module the owner imports through a runner alias must keep the mocked_module limit, got {finding:?}"
+        ));
+    }
+    // Control: without the runner config only tsconfig resolves, nothing maps
+    // `@data`, and the store mock is off the owner's path.
+    let finding = owner_finding_with(
+        "runner-alias-absent",
+        Some("./store"),
+        &[
+            ("src/kinds.ts", KINDS_ALIASED),
+            ("tsconfig.json", PATHS_ONLY),
+        ],
+    )?;
+    if finding.static_limit.as_deref() == Some("mocked_module") {
+        return Err(format!(
+            "control: with no alias config the store mock is off the owner's path, got {finding:?}"
+        ));
+    }
+    Ok(())
+}
