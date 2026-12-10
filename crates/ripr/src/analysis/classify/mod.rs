@@ -82,6 +82,7 @@ mod stop_reason_contract;
 mod targeted_calls;
 mod text;
 mod transitive_reach;
+mod tuple_operand_read;
 mod unary_tail;
 mod unpolled_future;
 mod value_transfer;
