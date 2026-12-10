@@ -185,7 +185,16 @@ pub(crate) struct ParserProbeShape<'a> {
     /// (`Some(x)` before `None`), when the arm shares its line with the
     /// unchanged condition. A text cut cannot place it when the new arm's
     /// text repeats on the line (`{ None } else { None }`).
-    pub(crate) removed_arm: Option<String>,
+    pub(crate) removed_arm: Option<RemovedArm>,
+}
+
+/// #15274: the old text of a changed one-line tail `if` arm, and (#17463) the
+/// new arm's 1-based character column on its line, so a classifier can tell
+/// which arm changed when the new arm's text repeats on the line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemovedArm {
+    pub(crate) text: String,
+    pub(crate) column: usize,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -371,6 +380,12 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
             let Some(text) = facts.source.get(arm.range.clone()) else {
                 continue;
             };
+            let Some(column) = source_line_byte_range(&facts.source, line)
+                .and_then(|range| facts.source.get(range.start..arm.range.start))
+                .map(|prefix| prefix.chars().count() + 1)
+            else {
+                continue;
+            };
             selected.push((
                 ParserProbeShape {
                     family: ProbeFamily::ReturnValue,
@@ -380,7 +395,10 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
                     standalone_call: true,
                     unsafe_boundary: None,
                     unsafe_interior: false,
-                    removed_arm: Some(arm.removed),
+                    removed_arm: Some(RemovedArm {
+                        text: arm.removed,
+                        column,
+                    }),
                 },
                 None,
             ));
