@@ -1985,10 +1985,28 @@ are read: a dropped element or replace is observed by any tested input it
 matched, which is a different witness. An element that is not a plain string
 literal, an array that is returned or mapped rather than searched, an
 appended call that is not a replace, and an added `&&` / `||` operand (the
-#16969 rule) keep the ladder verdict. A search callback that does not compare
-the element's text with the input (`(p) => s.length > p.length`) can be
-activated without that text, so that rare shape may read `weakly_exposed`
-where a test does discriminate; the rule never credits.
+#16969 rule) keep the ladder verdict. The rule reads only shapes whose
+activating input must hold the activating text (#17589), because a withdrawn
+credit on any other shape takes credit from a test that does discriminate.
+A value search (`includes`, `indexOf`, `lastIndexOf`) is read only when its
+single argument is an identifier or member path, since a transformed argument
+such as `s.toLowerCase()` is activated by an input that differs from the
+element. A predicate search is read only when its single argument is an arrow
+of the form `(p) => s.startsWith(p)`, `s.endsWith(p)`, `s.includes(p)`,
+`p === s` or `s === p` (`==` alike), with `s` an identifier or member path; the
+reversed `(p) => p.startsWith(s)` is activated by input `...` for an added
+`".../"`. An index-returning search (`indexOf`, `lastIndexOf`, `findIndex`,
+`findLastIndex`) is read only for an element appended at the end: an element
+inserted before others shifts the index of every later match, so
+`["a", "b"].indexOf(x)` becoming `["c", "a", "b"].indexOf(x)` changes the
+result for `"b"`. An appended replace is read only when the chain before it
+starts at an identifier or member path and holds only `trim` / `trimStart` /
+`trimEnd` calls and replace calls whose replacement is a plain string without
+`$` that holds no needle (case folded under the added pattern's `i` flag);
+with any earlier replace, every needle must also be one character, because a
+removal joins its neighbors into longer text. `s.replace(/&/g, "&amp;")`
+gaining `.replace(/;/g, "")` changes `"a&b"` without a `;` in the input, so it
+keeps the ladder verdict.
 
 ### Static limits
 
@@ -3924,7 +3942,10 @@ keys); do not take the next number.
   `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
   pins the reader (appended, leading and middle elements, literal regex,
   character-class and string replace patterns, the unreadable pattern, and
-  the returned, mapped, non-literal, dropped, non-replace and `||` refusals);
+  the returned, mapped, non-literal, dropped, non-replace and `||` refusals,
+  and the #17589 narrowing: index searches only for an appended element,
+  predicates an activating input must satisfy by holding the element, and
+  replace chains whose earlier steps cannot write the needle);
   `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on the
   issue shapes (an added search element and an appended replace), each
   `weakly_exposed` and not packet-ready with no activating input and `exposed`
@@ -3934,6 +3955,11 @@ keys); do not take the next number.
   `typescript_vitest_appended_replace_unactivated` and the control
   `typescript_vitest_added_search_element_activated_control` pin the
   production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+  The #17589 controls `typescript_vitest_inserted_index_element_control`,
+  `typescript_vitest_appended_replace_chain_written_control` and
+  `typescript_vitest_reverse_prefix_predicate_control` are `must_promote`
+  honesty-corpus cases whose tested input changes the result without holding
+  the added text.
 
 - #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
   runs `ripr check` on a chaining-identity test whose local is initialized

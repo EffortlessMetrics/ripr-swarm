@@ -168,3 +168,155 @@ fn limitation_names_the_added_element_and_activating_input() -> Result<(), Strin
     assert!(line.contains("an input holding `.../`"), "{line}");
     Ok(())
 }
+
+#[test]
+fn index_search_reads_only_an_element_appended_last() {
+    // #17589: `["c", "a", "b"].indexOf("b")` is 2, not 1, for an input that
+    // does not hold `c`, so an inserted-before element stays on the ladder.
+    for method in ["indexOf", "lastIndexOf"] {
+        assert_eq!(
+            ts_added_alternative(
+                &format!(r#"return ["a", "b"].{method}(x);"#),
+                &format!(r#"return ["c", "a", "b"].{method}(x);"#)
+            ),
+            None,
+            "{method} leading"
+        );
+        assert_eq!(
+            ts_added_alternative(
+                &format!(r#"return ["a", "b"].{method}(x);"#),
+                &format!(r#"return ["a", "c", "b"].{method}(x);"#)
+            ),
+            None,
+            "{method} middle"
+        );
+        assert_eq!(
+            needles(
+                &format!(r#"return ["a", "b"].{method}(x);"#),
+                &format!(r#"return ["a", "b", "c"].{method}(x);"#)
+            ),
+            Some(vec!["c".to_string()]),
+            "{method} appended"
+        );
+    }
+    for method in ["findIndex", "findLastIndex"] {
+        assert_eq!(
+            ts_added_alternative(
+                &format!(r#"return ["a", "b"].{method}((p) => s.startsWith(p));"#),
+                &format!(r#"return ["c", "a", "b"].{method}((p) => s.startsWith(p));"#)
+            ),
+            None,
+            "{method} leading"
+        );
+        assert_eq!(
+            needles(
+                &format!(r#"return ["a", "b"].{method}((p) => s.startsWith(p));"#),
+                &format!(r#"return ["a", "b", "c"].{method}((p) => s.startsWith(p));"#)
+            ),
+            Some(vec!["c".to_string()]),
+            "{method} appended"
+        );
+    }
+}
+
+#[test]
+fn only_predicates_an_activating_input_must_hold_are_read() {
+    let read = |predicate: &str| {
+        needles(
+            &format!(r#"return ["./", "../"].some({predicate});"#),
+            &format!(r#"return ["./", "../", ".../"].some({predicate});"#),
+        )
+    };
+    let holding = Some(vec![".../".to_string()]);
+    for predicate in [
+        "(p) => s.startsWith(p)",
+        "p => s.endsWith(p)",
+        "(p: string) => opts.path.includes(p)",
+        "(p) => p === s",
+        "(p) => (s == p)",
+    ] {
+        assert_eq!(read(predicate), holding, "{predicate}");
+    }
+    // #17589: input `...` activates `.../` here without holding it.
+    for predicate in [
+        "(p) => p.startsWith(s)",
+        "(p) => s.toLowerCase().startsWith(p)",
+        "(p) => s.startsWith(p) || other",
+        "(p) => p !== s",
+        "isPrefix",
+        "(p) => { return s.startsWith(p); }",
+    ] {
+        assert_eq!(read(predicate), None, "{predicate}");
+    }
+    // A value search reads only a plain argument: `["a"].includes(s.toLowerCase())`
+    // is activated by `A`.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["b"].includes(s.toLowerCase());"#,
+            r#"return ["b", "a"].includes(s.toLowerCase());"#
+        ),
+        None
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["b"].includes(s, 1);"#,
+            r#"return ["b", "a"].includes(s, 1);"#
+        ),
+        None
+    );
+}
+
+#[test]
+fn appended_replace_needs_a_chain_that_cannot_write_its_needle() {
+    // #17589: the earlier replacement writes the `;` the appended call removes.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return s.replace(/&/g, "&amp;");"#,
+            r#"return s.replace(/&/g, "&amp;").replace(/;/g, "");"#
+        ),
+        None
+    );
+    // Case-insensitive needle against the replacement text.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return s.replace(/&/g, "AMP");"#,
+            r#"return s.replace(/&/g, "AMP").replace(/a/gi, "");"#
+        ),
+        None
+    );
+    // A removal joins its neighbors: `axb` becomes `ab` without holding it.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return s.replace(/x/g, "");"#,
+            r#"return s.replace(/x/g, "").replace("ab", "-");"#
+        ),
+        None
+    );
+    // `$&` and `$1` copy input text the reader does not follow.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return s.replace(/&/g, "$&");"#,
+            r#"return s.replace(/&/g, "$&").replace(/~/g, "");"#
+        ),
+        None
+    );
+    // A base that is not the input itself can write anything.
+    for base in ["encode(s)", "s.toLowerCase()", "`${s}`", "(a + b)"] {
+        assert_eq!(
+            ts_added_alternative(
+                &format!(r#"return {base};"#),
+                &format!(r#"return {base}.replace(/~/g, "");"#)
+            ),
+            None,
+            "{base}"
+        );
+    }
+    // A dotted base and a trim step keep the read.
+    assert_eq!(
+        needles(
+            r#"return opts.text.trim().replace(/&/g, "&amp;");"#,
+            r#"return opts.text.trim().replace(/&/g, "&amp;").replace(/~/g, "");"#
+        ),
+        Some(vec!["~".to_string()])
+    );
+}
