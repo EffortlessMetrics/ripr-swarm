@@ -2503,6 +2503,10 @@ group('suite', it => { it('active', t => t.check(true)); });"#;
             "const register = (label, body)",
             "const register = (label, body, vIt)",
         ),
+        source.replace(
+            "vIt(label, () => body({ check: Boolean }));",
+            "vIt(() => label, false);",
+        ),
         "import { it as vIt } from 'vitest'; vIt('indexed', () => {});".to_string(),
     ] {
         let tests = extract_tests(file, &control);

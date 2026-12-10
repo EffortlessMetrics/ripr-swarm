@@ -6151,12 +6151,10 @@ impl UnextractedTestFinder<'_> {
             // test index. Preserve the callback-parameter, skip and option
             // fences, and use the lexical runner binding for the alias.
             let runner_alias = matches!(&call.callee, Expression::Identifier(_))
-                && call.arguments.iter().any(|arg| {
-                    matches!(
-                        arg,
-                        Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-                    )
-                })
+                && matches!(
+                    call.arguments.get(declaration_callback_index(call)),
+                    Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
+                )
                 && self
                     .bindings
                     .active(&call.callee, TestDeclarationRoot::Test)
