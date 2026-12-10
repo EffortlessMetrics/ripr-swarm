@@ -91,3 +91,63 @@ fn flags_and_identity_are_order_stable() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn letter_case_note(scope: &DiffScopeFilter, paths: &[&str]) -> Option<String> {
+    let misses = LetterCaseMisses::default();
+    for path in paths {
+        misses.observe(scope, Path::new(path));
+    }
+    misses.note()
+}
+
+#[test]
+fn a_pattern_missing_only_by_letter_case_is_named_and_still_does_not_match() -> Result<(), String> {
+    // #17936: matching stays exact; the note says which file was meant.
+    let scope = filter(&["SRC/EVAL.RS"], &[])?;
+    assert!(!scope.admits(Path::new("src/eval.rs")));
+    assert_eq!(
+        letter_case_note(&scope, &["src/other.rs", "src/eval.rs"]).as_deref(),
+        Some(
+            "`--path SRC/EVAL.RS` differs only in letter case from src/eval.rs; patterns match letter case exactly, so spell the path as Git lists it"
+        )
+    );
+    // A directory and a glob miss the same way, and `--exclude` is named by
+    // its own flag: that miss removes nothing, so the note is its only signal.
+    let scope = filter(&["Crates/Api"], &["SRC/**"])?;
+    assert!(!scope.admits(Path::new("crates/api/src/lib.rs")));
+    let note = letter_case_note(&scope, &["crates/api/src/lib.rs", "src/eval.rs"])
+        .ok_or("both patterns miss by case")?;
+    assert!(
+        note.contains("`--exclude SRC/**` differs only in letter case from src/eval.rs")
+            && note.contains(
+                "`--path Crates/Api` differs only in letter case from crates/api/src/lib.rs"
+            ),
+        "{note}"
+    );
+    Ok(())
+}
+
+#[test]
+fn letter_case_is_not_reported_when_the_spelling_is_right_or_unrelated() -> Result<(), String> {
+    // An exact match is no miss.
+    let scope = filter(&["src/eval.rs"], &["vendor"])?;
+    assert_eq!(
+        letter_case_note(&scope, &["src/eval.rs", "src/lib.rs"]),
+        None
+    );
+    // A pattern that differs by more than case stays an ordinary miss.
+    let scope = filter(&["SRC/EVALS.RS"], &[])?;
+    assert_eq!(letter_case_note(&scope, &["src/eval.rs"]), None);
+    // A tree that really holds both spellings: the pattern matched its own
+    // file, so the differently cased sibling is not a typo to report.
+    let scope = filter(&[], &["SRC/**"])?;
+    assert_eq!(
+        letter_case_note(&scope, &["src/eval.rs", "SRC/gen.rs"]),
+        None
+    );
+    assert_eq!(
+        letter_case_note(&scope, &["SRC/gen.rs", "src/eval.rs"]),
+        None
+    );
+    Ok(())
+}
