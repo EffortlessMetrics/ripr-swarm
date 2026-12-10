@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Gitignored build-tool caches such as Playwright component-test bundles under `playwright/.cache/`, and `.next/`, `.nuxt/`, `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`, are no longer listed as gitignored source files with advice to force-add them with `git add -f -N`. Every run regenerates them, as with `node_modules/` and a root `dist/` (#17575).

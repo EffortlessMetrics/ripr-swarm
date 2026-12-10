@@ -64,6 +64,43 @@ fn a_clean_pull_request_gets_no_comment() {
 }
 
 #[test]
+fn unlisted_preview_language_files_start_no_comment_but_are_never_called_clean()
+-> Result<(), String> {
+    // #17884: the review report lists Rust seams only. Changed Python or
+    // TypeScript files give this comment no row to show, so they start no
+    // comment; an existing comment must not turn into a clean statement.
+    let mut preview = guidance(vec![]);
+    preview["warnings"] = json!([{
+        "kind": "other",
+        "message": "preview_language_findings_not_projected: findings for the changed preview-language files (app.py) are not projected",
+    }]);
+    let fresh = summary_request(&preview, &json!([]), "7", "ab", RUN, &GateState::default());
+    assert_eq!(fresh, None);
+    let pages = json!([[{
+        "id": 41, "body": format!("{SUMMARY_MARKER}\nold"),
+        "user": { "login": "github-actions[bot]", "type": "Bot" }
+    }]]);
+    let update = summary_request(&preview, &pages, "7", "ab", RUN, &GateState::default())
+        .ok_or("expected the earlier comment to be updated")?;
+    let body = update.payload["body"].as_str().ok_or("body")?;
+    assert!(body.contains("not a clean result for them"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    // Discriminating alternate: the same update without the warning is clean.
+    let clean = summary_request(
+        &guidance(vec![]),
+        &pages,
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected the earlier comment to be updated")?;
+    let body = clean.payload["body"].as_str().ok_or("body")?;
+    assert!(body.contains("found no weak-evidence"), "{body}");
+    Ok(())
+}
+
+#[test]
 fn an_incomplete_analysis_is_never_reported_as_clean() -> Result<(), String> {
     let incomplete = json!({ "comments": [], "summary": { "summary_only": 0 }, "analysis_outcome": { "analysis_complete": false } });
     let request = summary_request(
