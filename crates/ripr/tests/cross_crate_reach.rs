@@ -1537,6 +1537,10 @@ fn a_member_crate_in_a_gen_directory_is_analyzed() -> Result<(), String> {
 const MEMBER_ROOT_TOML: &str =
     "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/other\"]\n";
 const MEMBER_MK_TOML: &str = "[package]\nname = \"mk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nother = { path = \"../other\" }\n";
+/// `mk`'s manifest with a dependency on `other` keyed by the library's own
+/// name as well: the manifests alone then say `mk` is not the member's library
+/// for the test crate (`MemberCrates::resolve` reads it as a shadow).
+const MEMBER_MK_TOML_REBOUND: &str = "[package]\nname = \"mk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nother = { path = \"../other\" }\nmk = { path = \"../other\", package = \"other\" }\n";
 const MEMBER_OTHER_TOML: &str =
     "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
 
@@ -1554,10 +1558,14 @@ fn member_other_lib(type_name: &str) -> String {
 }
 
 fn member_method_case(other_lib: String, test: &str) -> Case {
+    member_method_case_with_manifest(other_lib, test, MEMBER_MK_TOML)
+}
+
+fn member_method_case_with_manifest(other_lib: String, test: &str, mk_manifest: &str) -> Case {
     Case {
         files: vec![
             ("Cargo.toml", MEMBER_ROOT_TOML.to_string()),
-            ("crates/mk/Cargo.toml", MEMBER_MK_TOML.to_string()),
+            ("crates/mk/Cargo.toml", mk_manifest.to_string()),
             ("crates/mk/src/lib.rs", member_meta_lib(1)),
             ("crates/mk/tests/it.rs", test.to_string()),
             ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
@@ -1625,26 +1633,33 @@ fn a_member_integration_test_calling_another_crates_receiver_does_not_reach_the_
     // same-named `Meta`, a differently named `Flag`, and `mk::Meta` where the
     // test file rebinds `mk` to `other`, whose `Meta` is a renamed re-export
     // of `Flag` (no second `Meta` declaration, so only the crate-name
-    // shadow reading refuses it).
+    // shadow reading refuses it). The last is the same rebinding written in
+    // the member's own manifest, where the test file spells nothing unusual:
+    // only the manifests say `mk` is not the member's library there.
     let renamed = format!(
         "{}\npub use self::Flag as Meta;\n",
         member_other_lib("Flag")
     );
-    for (other_lib, test) in [
+    let rebound = "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n}\n";
+    for (other_lib, test, mk_manifest) in [
         (
             member_other_lib("Meta"),
             "#[test]\nfn method_call() {\n    let m = other::Meta::new(1);\n    assert!(m.is_event());\n}\n",
+            MEMBER_MK_TOML,
         ),
         (
             member_other_lib("Flag"),
             "#[test]\nfn method_call() {\n    let m = other::Flag::new(1);\n    assert!(m.is_event());\n}\n",
+            MEMBER_MK_TOML,
         ),
         (
-            renamed,
+            renamed.clone(),
             "use other as mk;\n\n#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n}\n",
+            MEMBER_MK_TOML,
         ),
+        (renamed, rebound, MEMBER_MK_TOML_REBOUND),
     ] {
-        let case = member_method_case(other_lib, test);
+        let case = member_method_case_with_manifest(other_lib, test, mk_manifest);
         let (reach, reason) = member_method_reach(&case, "method_call")?;
         assert!(
             reach != "yes" && reason != "direct_owner_call",
