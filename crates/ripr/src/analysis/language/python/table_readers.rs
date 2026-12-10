@@ -166,7 +166,10 @@ pub(super) fn table_reader_candidates<'a>(
     ),
 ) -> Vec<PythonRelatedCandidate<'a>> {
     let mut found: Vec<PythonRelatedCandidate<'a>> = Vec::new();
-    let mut push = |test: &'a PythonTest| {
+    let mut push = |test: &'a PythonTest, reader: &PythonOwner| {
+        if !calls_with_string_or_named_arguments(&test.body_text, &reader.name) {
+            return;
+        }
         if !found
             .iter()
             .any(|candidate| std::ptr::eq(candidate.test, test))
@@ -181,14 +184,50 @@ pub(super) fn table_reader_candidates<'a>(
         let (direct, callers) = scan(reader);
         for candidate in direct {
             if candidate.relation.uses_oracle() {
-                push(candidate.test);
+                push(candidate.test, reader);
             }
         }
         for helper in callers {
             if !helper.cross_module {
-                push(helper.candidate.test);
+                push(helper.candidate.test, reader);
             }
         }
     }
     found
+}
+
+/// Whether every direct call of `reader` in `body` passes arguments that may be
+/// table keys: a string literal, a name or no argument. A number, bool, `None`
+/// or container literal is a key type the table's rows are not matched
+/// against (`price(True)` selects the integer entry 1, `price(5)` raises), so
+/// the reach to the edited row is not established and the reader is not
+/// followed (#16975). A caller of a reader is checked by the same text rule on
+/// the reader's name only, which is the conservative direction: a test that
+/// never spells the reader is not refused.
+fn calls_with_string_or_named_arguments(body: &str, reader: &str) -> bool {
+    let needle = format!("{reader}(");
+    body.match_indices(&needle).all(|(at, _)| {
+        let preceded_by_name = body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        if preceded_by_name {
+            return true;
+        }
+        let rest = body[at + needle.len()..].trim_start();
+        let Some(first) = rest.chars().next() else {
+            return false;
+        };
+        if first == ')' || first == '"' || first == '\'' {
+            return true;
+        }
+        if !(first.is_alphabetic() || first == '_') {
+            return false;
+        }
+        let word: String = rest
+            .chars()
+            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .collect();
+        !matches!(word.as_str(), "True" | "False" | "None")
+    })
 }

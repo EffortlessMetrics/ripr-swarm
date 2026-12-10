@@ -12,7 +12,7 @@ The silver entry changes from 5 to 6.
 
 ## Then
 
-The finding reads `weakly_exposed` (reach only, #16975; was `static_unknown`). Import links are read from whole statements, so the bridge connects to the table module and the reflective store is in its component.
+The finding reads `static_unknown`. Import links are read from whole statements, so the bridge connects to the table module and the reflective store is in its component.
 
 ## Must Not
 

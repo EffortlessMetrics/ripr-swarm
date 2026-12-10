@@ -217,16 +217,3 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
-
-## Pending — python_table_bool_key_get_fallback (19)
-
-Reason:
-RIPR-SPEC-0028: #16975 a changed table row read by a tested same-module function is reached (weakly_exposed, reach only); the edited row is not observed, so no exposed credit
-
-Command:
-`cargo xtask goldens bless python_table_bool_key_get_fallback --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`

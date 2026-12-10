@@ -12,7 +12,7 @@ The fallback entry for key 2 changes from 5 to 6.
 
 ## Then
 
-The finding reads `weakly_exposed` (reach only, #16975; was `static_unknown`). `True` selects key 1, so the changed fallback is never read and the assertion holds before and after. The analyzer must treat a key type it cannot evaluate as unknown, not as a missing key.
+The finding reads `static_unknown`. `True` selects key 1, so the changed fallback is never read and the assertion holds before and after. The analyzer must treat a key type it cannot evaluate as unknown, not as a missing key.
 
 ## Must Not
 

@@ -12,7 +12,7 @@ The silver entry changes from 5 to 6.
 
 ## Then
 
-The finding reads `weakly_exposed` (reach only, #16975; was `static_unknown`). The helper names neither the table nor its module, but the test connects them: the helper's import component reaches the table module.
+The finding reads `static_unknown`. The helper names neither the table nor its module, but the test connects them: the helper's import component reaches the table module.
 
 ## Must Not
 

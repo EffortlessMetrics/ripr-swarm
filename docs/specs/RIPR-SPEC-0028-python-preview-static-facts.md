@@ -2742,12 +2742,15 @@ selects is reached, not credited, and exact-value credit stays with the
 module-value evaluator. A reader may iterate the table or test membership (`for row in NAME`,
 `x in NAME`) and may add rows (`NAME.insert`, `append`, `extend`); an alias,
 `pop`, `remove`, `clear`, item store or other use of the bare name withdraws
-the reach. A foreign file that rebinds, writes or names the table, a test that
+the reach. A foreign file that rebinds, writes or names the table, any workspace
+file whose code (not comments or strings) spells a name-writing reflective
+construct (`getattr`, `setattr`, `exec`, `importlib`, ...), a test that
 replaces a reader's code, and a reflective spelling in the table's own file
-withdraw it too; a reflective file elsewhere that never names the table does
-not (a Sphinx `sys.path` edit must not disable a whole project), which is the
-known residual: a reflective store that builds the table name at runtime is
-reached, not detected, and still reads at most `weakly_exposed`.
+withdraw it too. A `sys.path` edit alone (a Sphinx `conf.py`) does not. A test
+that calls a reader with a number, bool, `None` or container literal argument
+is not followed, since the key it selects is not a string row key. Matching
+the 2026-12 independent corpus, the reflective, bool-key and scalar-receiver
+table fixtures keep `static_unknown`.
 A table no function reads, a reader no test reaches, a
 shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with

@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_table_reflection_helper_argument/input
 config: <cwd>/fixtures/python_table_reflection_helper_argument/input/ripr.toml
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  python:rates/table.py::<module>
-  gap id (for scripts): gap:python:rates/table.py:<module>:predicate_boundary:predicate:rates=silver_6
 
 Language
   language: python
@@ -35,23 +34,36 @@ Language
   owner kind: module_function
 
 Static exposure
-  weakly_exposed (note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
+  static_unknown (note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `<module>`; relation is uncertain
-  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `RATES = {"silver": 6}`
-  - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
+  - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (imports not followed) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
-  - local flow reaches unknown sink: RATES = {"silver": 6} (line 1) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - discriminator unknown: Analysis limit (imports not followed) prevents a safe Python discriminator claim
   - related test tests/test_table.py:8 test_silver_price uses no oracle
 
 Weakness
-  - Only heuristic Python test links were found for `<module>`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion
+  - Analysis limit (imports not followed): the changed line is a module-level statement (a constant, decorator argument or conditional definition) that runs when a test imports the module; related tests are linked only by a name heuristic and the preview adapter does not follow top-level values into their use sites, so it does not grade this edit as a gap
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Static limitation
+  missing_import_graph — The import graph could not be resolved (for example a relative or dynamic import), so ripr cannot connect a test to this change.
+  Next: Import the owner in the test by a static, absolute path (not a dynamic, computed or unresolved relative import) so ripr can connect the test to it.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_table_reflection_helper_argument/input --diff <cwd>/fixtures/python_table_reflection_helper_argument/diff.patch --mode fast probe:rates_table.py:python_preview:742c3f98
   ripr context --root <cwd>/fixtures/python_table_reflection_helper_argument/input --diff <cwd>/fixtures/python_table_reflection_helper_argument/diff.patch --mode fast --at probe:rates_table.py:python_preview:742c3f98
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 1 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

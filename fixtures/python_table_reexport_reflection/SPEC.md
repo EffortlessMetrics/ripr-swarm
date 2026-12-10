@@ -12,7 +12,7 @@ The silver entry changes from 5 to 6.
 
 ## Then
 
-The finding reads `weakly_exposed` (reach only, #16975; was `static_unknown`). The owner module is named only in the bridge and the reflective spelling only in the store, so no single file names both. A file that is reflective and imports modules may reach any table through an alias, and the credit is withheld.
+The finding reads `static_unknown`. The owner module is named only in the bridge and the reflective spelling only in the store, so no single file names both. A file that is reflective and imports modules may reach any table through an alias, and the credit is withheld.
 
 ## Must Not
 
