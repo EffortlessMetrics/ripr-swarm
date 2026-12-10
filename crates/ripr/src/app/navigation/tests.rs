@@ -612,7 +612,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && terminal.contains("Python finding in `pricing/core.py`")
             && terminal.contains("manual route")
             && terminal.contains("no spot to start a repair from")
-            && terminal.contains("If it names a missing check, add it by hand")
+            && terminal.contains("add the missing check to that test")
             && !terminal.contains("seam")
             && !terminal.contains("discriminator")
             && !terminal.contains("ripr repair probe:one"),

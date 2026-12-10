@@ -4287,7 +4287,9 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     } else {
         ("seam inventory", "seam", "discriminator")
     };
-    let manual = if language == "Python" {
+    // The identity-only command has no finding or test placement. The check
+    // screen has already explained unresolved operands and absent paths.
+    let manual = if language == "Python" && !plain {
         format!(
             "Follow the finding's safe next action in `ripr check`. If it names a missing {missing}, add it by hand. When it names a test, run the printed verify command."
         )
