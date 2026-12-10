@@ -1,0 +1,200 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_boundary_setup_side_calls_unread/input
+config: <cwd>/fixtures/python_boundary_setup_side_calls_unread/input/ripr.toml
+
+Summary: 4 changed behavior(s) checked: 0 exposed, 4 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 4 of 4 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 8 changed line(s), 4 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
+
+WARNING src/retries.py:2
+  id: probe:src_retries.py:python_preview:12afe94b
+
+Changed
+  after:      if retries <= 0:
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/retries.py::module_level
+  gap id (for scripts): gap:python:src/retries.py:module_level:predicate_boundary:predicate:retries<=0
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `module_level`
+  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: if retries <= 0: (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_module_level.py:6 test_positive_count uses strong exact value oracle: assert module_level(2) == 2
+  - source function argument value retries = 2 at line 7
+
+Weakness
+  - A strong Python oracle reaches `module_level`, but static evidence does not place a related test input at the changed predicate boundary. code outside the test functions of tests/test_module_level.py (module scope, a class body, a setup hook, a fixture or a helper) names `module_level`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`
+
+Repair placement
+  suggested file: tests/test_module_level.py
+  suggested test: test_positive_count
+  pytest node: tests/test_module_level.py::test_positive_count
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/test_module_level.py::test_positive_count) (high)
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:12afe94b
+  ripr context --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast --at probe:src_retries.py:python_preview:12afe94b
+
+WARNING src/retries.py:8
+  id: probe:src_retries.py:python_preview:f0c9e5e1
+
+Changed
+  after:      if retries <= 0:
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/retries.py::setup_hook
+  gap id (for scripts): gap:python:src/retries.py:setup_hook:predicate_boundary:predicate:retries<=0
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `setup_hook`
+  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: if retries <= 0: (line 8) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_setup_hook.py:10 test_positive_count uses strong exact value oracle: self.assertEqual(setup_hook(2), 2)
+  - source function argument value retries = 2 at line 11
+
+Weakness
+  - A strong Python oracle reaches `setup_hook`, but static evidence does not place a related test input at the changed predicate boundary. code outside the test functions of tests/test_setup_hook.py (module scope, a class body, a setup hook, a fixture or a helper) names `setup_hook`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`
+
+Repair placement
+  suggested file: tests/test_setup_hook.py
+  suggested test: test_positive_count
+  suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_setup_hook.SetupHookTest.test_positive_count
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:f0c9e5e1
+  ripr context --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast --at probe:src_retries.py:python_preview:f0c9e5e1
+
+WARNING src/retries.py:14
+  id: probe:src_retries.py:python_preview:9b67bcae
+
+Changed
+  after:      if retries <= 0:
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/retries.py::same_file_fixture
+  gap id (for scripts): gap:python:src/retries.py:same_file_fixture:predicate_boundary:predicate:retries<=0
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 2 related Python test(s) found for owner `same_file_fixture`
+  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: if retries <= 0: (line 14) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_same_file_fixture.py:11 test_positive_count uses strong exact value oracle: assert same_file_fixture(2) == 2
+  - related test tests/test_same_file_fixture.py:15 test_zero_count uses no oracle
+  - source function argument value retries = 2 at line 12
+
+Weakness
+  - A strong Python oracle reaches `same_file_fixture`, but static evidence does not place a related test input at the changed predicate boundary. code outside the test functions of tests/test_same_file_fixture.py (module scope, a class body, a setup hook, a fixture or a helper) names `same_file_fixture`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`
+
+Repair placement
+  suggested file: tests/test_same_file_fixture.py
+  suggested test: test_positive_count
+  pytest node: tests/test_same_file_fixture.py::test_positive_count
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/test_same_file_fixture.py::test_positive_count) (high)
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:9b67bcae
+  ripr context --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast --at probe:src_retries.py:python_preview:9b67bcae
+
+WARNING src/retries.py:20
+  id: probe:src_retries.py:python_preview:48234c32
+
+Changed
+  after:      if retries <= 0:
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/retries.py::conftest_fixture
+  gap id (for scripts): gap:python:src/retries.py:conftest_fixture:predicate_boundary:predicate:retries<=0
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 2 related Python test(s) found for owner `conftest_fixture`
+  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: if retries <= 0: (line 20) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/conftest_case/test_conftest_fixture.py:4 test_positive_count uses strong exact value oracle: assert conftest_fixture(2) == 2
+  - related test tests/conftest_case/test_conftest_fixture.py:8 test_zero_count uses no oracle
+  - source function argument value retries = 2 at line 5
+
+Weakness
+  - A strong Python oracle reaches `conftest_fixture`, but static evidence does not place a related test input at the changed predicate boundary. `test_zero_count` in tests/conftest_case/test_conftest_fixture.py requests a fixture that calls `conftest_fixture`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`
+
+Repair placement
+  suggested file: tests/conftest_case/test_conftest_fixture.py
+  suggested test: test_positive_count
+  pytest node: tests/conftest_case/test_conftest_fixture.py::test_positive_count
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/conftest_case/test_conftest_fixture.py::test_positive_count) (high)
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:48234c32
+  ripr context --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast --at probe:src_retries.py:python_preview:48234c32
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
