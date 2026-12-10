@@ -75,6 +75,11 @@ The report must:
 
 ## Behavior
 
+Without `--root`, `ripr zero status` resolves the workspace root the way
+`ripr check` does (#18180); the default and relative `--out` / `--out-md` paths
+are written under that root, never the invocation directory. Supplied input
+paths are read as typed.
+
 The report reads existing artifacts and writes a repo-level RIPR Zero status
 summary. It should:
 
@@ -434,6 +439,8 @@ The report must not hide acknowledged, suppressed, stale, invalid, or
 missing-input entries.
 
 ## Test Mapping
+
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::zero_status_anchors_reports_to_the_resolved_root` pins root-anchored report paths from a foreign directory and a subdirectory (#18180).
 
 The implementation adds tests for:
 

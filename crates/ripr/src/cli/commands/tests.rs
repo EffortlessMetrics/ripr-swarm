@@ -360,6 +360,8 @@ fn ripr_zero_status_parses_option_surface() {
             "target/ripr/reports/ripr-zero-status.md",
         ])),
         Ok(RiprZeroStatusOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             baseline: Some(PathBuf::from(".ripr/gate-baseline.json")),
             delta: PathBuf::from("target/ripr/reports/baseline-debt-delta.json"),
             gap_ledger: Some(PathBuf::from(
@@ -373,6 +375,40 @@ fn ripr_zero_status_parses_option_surface() {
             out: PathBuf::from("target/ripr/reports/ripr-zero-status.json"),
             out_md: PathBuf::from("target/ripr/reports/ripr-zero-status.md"),
         })
+    );
+}
+#[test]
+fn ripr_zero_status_and_pr_ledger_parse_root() {
+    let zero = parse_ripr_zero_status_options(&args(&["--delta", "d.json", "--root", "repo"]));
+    assert_eq!(
+        zero.map(|options| (options.root, options.root_explicit)),
+        Ok((PathBuf::from("repo"), true))
+    );
+    let zero = parse_ripr_zero_status_options(&args(&["--delta", "d.json"]));
+    assert_eq!(
+        zero.map(|options| (options.root, options.root_explicit)),
+        Ok((PathBuf::from("."), false))
+    );
+    assert_eq!(
+        parse_ripr_zero_status_options(&args(&["--delta", "d.json", "--root", "a", "--root", "b"]))
+            .map(|_| ()),
+        Err("zero status takes --root once (got 'a' and 'b')".to_string())
+    );
+    let ledger = parse_pr_evidence_ledger_options(&args(&[
+        "--pr-number",
+        "1",
+        "--base",
+        "a",
+        "--head",
+        "b",
+        "--gate",
+        "g.json",
+        "--root",
+        "repo",
+    ]));
+    assert_eq!(
+        ledger.map(|options| (options.root, options.root_explicit)),
+        Ok((PathBuf::from("repo"), true))
     );
 }
 #[test]
@@ -1696,6 +1732,8 @@ fn pr_evidence_ledger_parses_option_surface() {
             "target/ripr/reports/pr-evidence-ledger.md",
         ])),
         Ok(PrEvidenceLedgerOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             pr_number: "123".to_string(),
             base: "base".to_string(),
             head: "head".to_string(),
@@ -1862,7 +1900,8 @@ fn pr_evidence_ledger_requires_identity_and_evidence() {
             "gap-ledger.json",
             "--out-jsonl",
             "gap-ledger.json",
-        ])),
+        ]))
+        .and_then(|options| refuse_pr_ledger_output_naming_input(&options)),
         Err(
             "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                 .to_string()

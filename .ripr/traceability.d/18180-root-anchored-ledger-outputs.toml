@@ -1,0 +1,23 @@
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::baseline_commands_anchor_outputs_to_the_resolved_root",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0017"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::zero_status_anchors_reports_to_the_resolved_root",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0018"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::pr_ledger_record_anchors_reports_to_the_resolved_root",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0239"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::plus_anchors_the_receipt_to_the_resolved_root",
+]

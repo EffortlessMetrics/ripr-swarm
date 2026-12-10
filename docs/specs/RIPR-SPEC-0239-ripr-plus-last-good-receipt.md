@@ -35,6 +35,11 @@ skipped every `indeterminate` receipt kept nothing `ripr plus` itself wrote.
 
 ## Behavior
 
+- `ripr plus` takes `--root` and, without it, resolves the workspace root the
+  way `ripr check` does (#18180). The receipt, its last-good copy and the git
+  HEAD it records all use that root, not the invocation directory, and the
+  regeneration hints in its messages name that root. The artifact paths are read
+  as typed.
 - "Last good" means the last receipt a run actually composed.
 - Before a read or compose failure overwrites `ripr-plus.json`, the receipt
   there is copied to `ripr-plus.last-good.json` when its `status` is not
@@ -103,6 +108,7 @@ skipped every `indeterminate` receipt kept nothing `ripr plus` itself wrote.
 
 ## Test Mapping
 
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::plus_anchors_the_receipt_to_the_resolved_root` — root-anchored receipt and root-bound hints (#18180).
 - `crates/ripr/src/app/ripr_plus.rs::tests` — keep rule, message branches and
   blocked destinations.
 - `crates/ripr/tests/cli_smoke.rs::plus_failed_run_keeps_the_composed_receipt_and_check_keeps_none`
