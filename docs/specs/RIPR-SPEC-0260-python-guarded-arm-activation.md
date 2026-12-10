@@ -102,13 +102,20 @@ bind:
   that are equal under NFKC as one name, so a mathematical-script or
   fullwidth spelling of `kind` binds `kind` without containing its text.
   The cost is stated plainly: one non-ASCII identifier between the owner's
-  header and the guard (anywhere in the owner when a loop encloses the
-  guard) makes this gate stay silent for every name in that owner. The
+  header and the guard makes every reader of this scan stay silent for
+  every name in that owner (this gate, the `match`-arm and `.get`-default
+  readings, the guard atoms, and the guard-entry reading that awards
+  credit, which then withholds it). When an earlier, less indented `for` or
+  `while` line precedes the guard, the scan runs to the end of the file, as
+  the ASCII scan does, so non-ASCII code anywhere below counts. The
   bare-parameter condition of a conditional expression refuses the same way
   on non-ASCII code anywhere in the owner's body. Non-ASCII text in a
   string, docstring or comment is not code and binds nothing; when the
-  string reader cannot follow an f-string to the end of the text, such text
-  counts as code (#13769).
+  string reader cannot follow an f-string somewhere in the module to the end
+  of the text, such text counts as code (#13769).
+  Still missed: an NFKC rebinding on the line where an earlier multi-line
+  string closes, when the string's last line holds a quote or `#`
+  (`it's"""; <spelling> = "error"`), and one on a one-line `def`.
   Not covered: the readers that report a gap on a rebinding they do not
   model (the membership rule, the boundary rule and the range rule) keep the
   exact binding lines, so a non-ASCII local does not give a new gap there,
