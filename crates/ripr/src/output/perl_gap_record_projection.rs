@@ -130,9 +130,7 @@ pub(crate) fn perl_gap_record_for(finding: &Finding) -> Option<GapRecord> {
         .first()
         .map(|d| d.value.clone())
         .or_else(|| evidence_value(finding, "perl_missing_discriminator: ").map(str::to_string));
-    if missing_discriminator.is_none() {
-        return None;
-    }
+    missing_discriminator.as_ref()?;
 
     // Build the receipt command (mirrors the TS receipt shape — no external
     // provider, no curl/http; the shared validator only checks non-empty).
