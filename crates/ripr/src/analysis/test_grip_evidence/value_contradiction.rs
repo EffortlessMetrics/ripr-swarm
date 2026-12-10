@@ -3362,11 +3362,15 @@ impl<'a> Parser<'a> {
     /// toward any enclosing comparison's operands.
     fn parse_comparison(&mut self) -> Option<Value> {
         let enclosing = self.operand_span.take();
-        // A parameter read inside this comparison types only this
-        // comparison's operands; the enclosing operand gets a `bool`.
+        // A parameter read inside a comparison types only that comparison's
+        // operands; the enclosing operand gets a `bool`. Without an operator
+        // (a parenthesized operand such as `(a + 291) > 5`) the read stays
+        // with the enclosing operand.
         let enclosing_reads = std::mem::replace(&mut self.operand_reads_parameter, false);
-        let value = self.parse_comparison_operands();
-        self.operand_reads_parameter = enclosing_reads;
+        let mut compared = false;
+        let value = self.parse_comparison_operands(&mut compared);
+        self.operand_reads_parameter =
+            enclosing_reads || (!compared && self.operand_reads_parameter);
         self.operand_span = match (enclosing, self.operand_span) {
             (Some((low, high)), Some((inner_low, inner_high))) => {
                 Some((low.min(inner_low), high.max(inner_high)))
@@ -3376,7 +3380,7 @@ impl<'a> Parser<'a> {
         value
     }
 
-    fn parse_comparison_operands(&mut self) -> Option<Value> {
+    fn parse_comparison_operands(&mut self, compared: &mut bool) -> Option<Value> {
         let left = self.parse_bit_or()?;
         let Some(op) = self.peek_symbol() else {
             return Some(left);
@@ -3384,6 +3388,7 @@ impl<'a> Parser<'a> {
         if !matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
             return Some(left);
         }
+        *compared = true;
         self.position += 1;
         let right = self.parse_bit_or()?;
         if !self.operands_fit_their_width() {

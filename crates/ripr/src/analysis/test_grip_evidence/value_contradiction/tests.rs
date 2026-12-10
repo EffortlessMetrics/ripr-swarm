@@ -1669,6 +1669,14 @@ fn literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow() {
     // Control: the same span read through the parameter still overflows `u8`.
     let (value, overflowed) = observe("fn f(a: u8) -> i32 { if a + 291 > 5 { 1 } else { 0 } }", 10);
     assert_eq!((value, overflowed), (None, true));
+    // Control: a parenthesized operand keeps its parameter read.
+    for body in [
+        "fn f(a: u8) -> i32 { if (a + 291) > 5 { 1 } else { 0 } }",
+        "fn f(a: u8) -> i32 { if (a) + 291 > 5 { 1 } else { 0 } }",
+    ] {
+        let (value, overflowed) = observe(body, 10);
+        assert_eq!((value, overflowed), (None, true), "{body}");
+    }
     // Control: a parameter on either side of the comparison counts.
     let (value, overflowed) = observe("fn f(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }", 10);
     assert_eq!((value, overflowed), (None, true));
