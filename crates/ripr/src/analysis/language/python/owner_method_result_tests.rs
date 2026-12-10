@@ -225,7 +225,7 @@ fn a_changed_field_write_is_not_credited_through_the_result() -> Result<(), Stri
 /// #18849 review: an alternate-constructor receiver with a changed line the
 /// result does not depend on, or a value edit with an input both versions
 /// map alike.
-const COUNTER: &str = "class C:\n    def __init__(self, v):\n        self.v = v\n\n    @classmethod\n    def parse(cls, text):\n        return cls(int(text))\n\n    def bump(self):\n        tmp = self.v * 4\n        return self.v\n\n    def step(self):\n        return self.v * 2\n";
+const COUNTER: &str = "class Counter:\n    def __init__(self, v):\n        self.v = v\n\n    @classmethod\n    def parse(cls, text):\n        return cls(int(text))\n\n    def bump(self):\n        tmp = self.v * 4\n        return self.v\n\n    def step(self):\n        return self.v * 2\n";
 
 #[test]
 fn a_change_the_result_does_not_depend_on_is_not_credited() -> Result<(), String> {
@@ -235,17 +235,17 @@ fn a_change_the_result_does_not_depend_on_is_not_credited() -> Result<(), String
             10,
             "        tmp = self.v * 4",
             "        tmp = self.v * 3",
-            "    assert C.parse(\"1\").bump() == 1\n",
+            "    assert Counter.parse(\"1\").bump() == 1\n",
         ),
         (
             "value edit at an input both versions map alike",
             14,
             "        return self.v * 2",
             "        return self.v + 1",
-            "    assert C.parse(\"1\").step() == 2\n",
+            "    assert Counter.parse(\"1\").step() == 2\n",
         ),
     ] {
-        let finding = classify_in(COUNTER, "C", line, new_line, old_line, body)?;
+        let finding = classify_in(COUNTER, "Counter", line, new_line, old_line, body)?;
         if finding.class == ExposureClass::Exposed
             || finding.alignment_reason.as_deref() == Some(REASON)
         {
@@ -260,7 +260,7 @@ fn a_change_the_result_does_not_depend_on_is_not_credited() -> Result<(), String
 
 #[test]
 fn only_a_line_that_decides_the_returned_value_feeds_the_result() -> Result<(), String> {
-    let source = "class C:\n    def f(self, x):\n        tmp = x * 3\n        if x > 0:\n            self.seen = x\n        if x > 1:\n            out = 1\n        else:\n            out = 2\n        return out\n\n    def g(self, x):\n        if x:\n            return 1\n        return 0\n";
+    let source = "class Box:\n    def f(self, num):\n        tmp = num * 3\n        if num > 0:\n            self.seen = num\n        if num > 1:\n            out = 1\n        else:\n            out = 2\n        return out\n\n    def g(self, flag):\n        if flag:\n            return 1\n        return 0\n";
     let owners = extract_owners(Path::new("src/fx/core.py"), source);
     let owner_named = |name: &str| {
         owners
