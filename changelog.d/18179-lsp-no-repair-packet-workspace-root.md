@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- When the language server finds no repair packet, its reason now names the workspace root in both suggested commands (`ripr check --root <workspace>` and `ripr repair <id> --root <workspace>`) instead of `--root .`, so the commands work from an editor terminal opened in another folder. A root the editor cannot copy is not printed; the reason says to run the commands from the workspace root instead (#18179).

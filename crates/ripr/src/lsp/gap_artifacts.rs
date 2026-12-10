@@ -1956,6 +1956,35 @@ pub(super) fn bind_portable_command(root: &Path, command: &str) -> Option<String
     bind_portable_command_for(root, command, cfg!(windows))
 }
 
+/// The workspace root as a command may name it, or `None` when the editor
+/// could not copy it. These are the characters the VS Code client refuses in a
+/// selected root (`selectedCommandRoots`): `'` and `\` need escapes that read
+/// differently across shells, and the rest end or alter a quoted span.
+fn copyable_bound_root(root: &Path) -> Option<String> {
+    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+    let refused = bound.chars().any(|ch| {
+        crate::agent::loop_commands::needs_terminal_escape(ch)
+            || matches!(
+                ch,
+                '\'' | '"' | '\\' | '`' | '\n' | '\r' | '\0' | '\u{2018}'..='\u{201f}'
+            )
+    });
+    (!refused).then_some(bound)
+}
+
+/// `--root <workspace>` for a next-step command the server prints itself
+/// (#18179), shell-quoted for `windows`. `None` withholds the flag when the
+/// root is one the editor could not copy; the caller then names the workspace
+/// root in words instead of printing a portable `--root .` that an editor
+/// terminal opened elsewhere would resolve against the wrong directory.
+pub(super) fn workspace_root_flag_for(root: &Path, windows: bool) -> Option<String> {
+    let bound = copyable_bound_root(root)?;
+    Some(format!(
+        "--root {}",
+        crate::agent::loop_commands::shell_arg_for(&bound, windows)
+    ))
+}
+
 /// Pure host-parameterised core of [`bind_portable_command`]. `windows`
 /// selects the #7729 console quoting form (`shell_arg_for`); bash stays on
 /// the existing tokenizer so a Linux run can prove both hosts (#8153).
@@ -2039,20 +2068,7 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         return None;
     }
     let dot = dot.clone();
-    // A root the editor cannot copy is withheld. These are the characters the
-    // VS Code client refuses in a selected root (`selectedCommandRoots`): `'`
-    // and `\` need escapes that read differently across shells, and the rest
-    // end or alter a quoted span.
-    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
-    if bound.chars().any(|ch| {
-        crate::agent::loop_commands::needs_terminal_escape(ch)
-            || matches!(
-                ch,
-                '\'' | '"' | '\\' | '`' | '\n' | '\r' | '\0' | '\u{2018}'..='\u{201f}'
-            )
-    }) {
-        return None;
-    }
+    let bound = copyable_bound_root(root)?;
     let bound_arg = crate::agent::loop_commands::shell_arg_for(&bound, windows);
     let (before, after) = (&body[..dot.start], &body[dot.end..]);
     let mut display = format!("{before}{bound_arg}{after}");
