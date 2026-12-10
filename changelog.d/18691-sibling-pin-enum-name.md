@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust test that pins a sibling error variant (`Err(PayError::Other)`) no longer counts the enum name it shares with a changed `Err(PayError::Code(..))` return as observing the `return_value` row. The row read `weakly_exposed` for enum names longer than two characters and `reachable_unrevealed` for short ones like `E`; it now reads `reachable_unrevealed` whatever the enum is named (#18691).

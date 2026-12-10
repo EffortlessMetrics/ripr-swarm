@@ -11,6 +11,7 @@ Linked issues:
 - #1168
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
+- #18691 (shared enum qualifier observes no family)
 
 Linked PRs:
 
@@ -292,6 +293,18 @@ failure into a value (`unwrap_or*`, `ok()`, `map_err`) is read as before.
 The rule is text-only over the masked assertion and can only withhold credit,
 which removes repair candidates' false strong grips and never adds one.
 Fixture: `ok-assertion-failure-seam` in the evidence-promotion honesty corpus.
+
+### Part G — the shared enum qualifier observes no family (#18691)
+
+An assertion that names the changed error's enum only through sibling
+variants (`Err(PayError::Other)` against a changed `Err(PayError::Code(8))`),
+whether a `matches!` pattern or an exact `assert_eq!`, shares only the enum
+qualifier with the changed line. That qualifier is not counted as a token
+observation for the `return_value` or any other family's row, as it already
+was not for `error_path`. Other shared tokens and effect literals still count.
+Before, the qualifier counted when it was longer than two characters (the
+token extractor's floor), so `PayError` read `weakly_exposed` where `E` read
+`reachable_unrevealed`.
 
 ## Non-Goals
 
