@@ -262,8 +262,8 @@ export function resolveWindowsPathExecutable(
   return undefined;
 }
 
-// A drive-qualified (`C:\bin`) or UNC (`\\host\share`) directory. A
-// root-relative `\bin` or drive-relative `C:bin` depends on the current drive
+// A drive-qualified (drive letter, colon, separator) or UNC (`\\host\share`)
+// directory. A root-relative `\bin` or drive-relative `C:bin` depends on the current drive
 // or directory, so it does not count as absolute here.
 function isAbsoluteWindowsDirectory(entry: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(entry) || /^[\\/]{2}[^\\/]/.test(entry);

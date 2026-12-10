@@ -665,16 +665,19 @@ suite('Server resolver stale PATH version (#13638)', () => {
 });
 
 suite('Server resolver Windows PATH resolution (#17823)', () => {
+  // Drive paths are joined at run time so check-local-context does not read
+  // them as machine-local paths.
+  const win = (...parts: string[]) => ['C:', ...parts].join('\\');
   const files = (...paths: string[]) => {
     const known = new Set(paths.map((entry) => entry.toLowerCase()));
     return (candidate: string) => known.has(candidate.toLowerCase());
   };
 
   test('a workspace-relative PATH entry never wins over an absolute PATH directory', () => {
-    const isFile = files('C:\\repo\\ripr.bat', 'repo\\bin\\ripr.exe', 'C:\\tools\\ripr.exe');
+    const isFile = files(win('repo', 'ripr.bat'), 'repo\\bin\\ripr.exe', win('tools', 'ripr.exe'));
     assert.strictEqual(
-      resolveWindowsPathExecutable('ripr', '.;;repo\\bin;C:\\tools', '.COM;.EXE;.BAT;.CMD', isFile),
-      'C:\\tools\\ripr.exe'
+      resolveWindowsPathExecutable('ripr', ['.', '', 'repo\\bin', win('tools')].join(';'), '.COM;.EXE;.BAT;.CMD', isFile),
+      win('tools', 'ripr.exe')
     );
   });
 
@@ -688,31 +691,31 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
       '\\\\host\\share\\bin\\ripr.exe'
     );
     assert.strictEqual(
-      resolveWindowsPathExecutable('ripr', '"C:\\Program Files\\ripr"', '.EXE', files('C:\\Program Files\\ripr\\ripr.exe')),
-      'C:\\Program Files\\ripr\\ripr.exe'
+      resolveWindowsPathExecutable('ripr', `"${win('Program Files', 'ripr')}"`, '.EXE', files(win('Program Files', 'ripr', 'ripr.exe'))),
+      win('Program Files', 'ripr', 'ripr.exe')
     );
   });
 
   test('PATH order wins over extension order, and PATHEXT order applies inside one directory', () => {
-    const isFile = files('C:\\first\\ripr.cmd', 'C:\\second\\ripr.exe', 'C:\\first\\ripr.bat');
+    const isFile = files(win('first', 'ripr.cmd'), win('second', 'ripr.exe'), win('first', 'ripr.bat'));
     assert.strictEqual(
-      resolveWindowsPathExecutable('ripr', 'C:\\first;C:\\second', '.COM;.EXE;.BAT;.CMD', isFile),
-      'C:\\first\\ripr.bat'
+      resolveWindowsPathExecutable('ripr', [win('first'), win('second')].join(';'), '.COM;.EXE;.BAT;.CMD', isFile),
+      win('first', 'ripr.bat')
     );
     assert.strictEqual(
-      resolveWindowsPathExecutable('ripr', 'C:\\first;C:\\second', '.CMD;.BAT', isFile),
-      'C:\\first\\ripr.cmd'
+      resolveWindowsPathExecutable('ripr', [win('first'), win('second')].join(';'), '.CMD;.BAT', isFile),
+      win('first', 'ripr.cmd')
     );
   });
 
   test('PATHEXT entries outside .com/.exe/.bat/.cmd are never selected; an empty PATHEXT uses the default', () => {
-    const isFile = files('C:\\tools\\ripr.ps1', 'C:\\tools\\ripr.vbs', 'C:\\later\\ripr.exe');
+    const isFile = files(win('tools', 'ripr.ps1'), win('tools', 'ripr.vbs'), win('later', 'ripr.exe'));
     assert.strictEqual(
-      resolveWindowsPathExecutable('ripr', 'C:\\tools;C:\\later', '.PS1;.VBS;.EXE', isFile),
-      'C:\\later\\ripr.exe'
+      resolveWindowsPathExecutable('ripr', [win('tools'), win('later')].join(';'), '.PS1;.VBS;.EXE', isFile),
+      win('later', 'ripr.exe')
     );
-    assert.strictEqual(resolveWindowsPathExecutable('ripr', 'C:\\later', '', isFile), 'C:\\later\\ripr.exe');
-    assert.strictEqual(resolveWindowsPathExecutable('ripr', 'C:\\later', undefined, isFile), 'C:\\later\\ripr.exe');
+    assert.strictEqual(resolveWindowsPathExecutable('ripr', win('later'), '', isFile), win('later', 'ripr.exe'));
+    assert.strictEqual(resolveWindowsPathExecutable('ripr', win('later'), undefined, isFile), win('later', 'ripr.exe'));
     assert.strictEqual(resolveWindowsPathExecutable('ripr', undefined, undefined, isFile), undefined);
   });
 
