@@ -203,10 +203,11 @@ pub(crate) fn publish_requests(
         });
     }
 
-    // Count the PATCHes actually queued: a skipped update must neither
-    // trigger a summary review nor be reported as done.
-    let update_count = out.requests.len();
-    if create_count > 0 || (update_count > 0 && (additional > 0 || suppressed > 0)) {
+    // A review is posted only when it carries new inline comments. An update
+    // is a PATCH in place; a count-only review on every push was a new
+    // timeline entry and notification while the summary comment already
+    // carries those counts (#17654).
+    if create_count > 0 {
         let mut payload = Map::new();
         payload.insert(
             "body".to_string(),
@@ -214,40 +215,32 @@ pub(crate) fn publish_requests(
         );
         payload.insert("event".to_string(), json!("COMMENT"));
         payload.insert("commit_id".to_string(), json!(head_sha));
-        if create_count > 0 {
-            let comments: Vec<Value> = with_operation("create")
-                .map(|(operation, body)| {
-                    let placement = |name: &str| {
-                        operation
-                            .pointer(&format!("/placement/{name}"))
-                            .cloned()
-                            .unwrap_or(Value::Null)
-                    };
-                    let side = match placement("side") {
-                        Value::Null | Value::Bool(false) => json!("RIGHT"),
-                        side => side,
-                    };
-                    json!({
-                        "path": placement("path"),
-                        "line": placement("line"),
-                        "side": side,
-                        "body": body,
-                    })
+        let comments: Vec<Value> = with_operation("create")
+            .map(|(operation, body)| {
+                let placement = |name: &str| {
+                    operation
+                        .pointer(&format!("/placement/{name}"))
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                };
+                let side = match placement("side") {
+                    Value::Null | Value::Bool(false) => json!("RIGHT"),
+                    side => side,
+                };
+                json!({
+                    "path": placement("path"),
+                    "line": placement("line"),
+                    "side": side,
+                    "body": body,
                 })
-                .collect();
-            payload.insert("comments".to_string(), Value::Array(comments));
-        }
+            })
+            .collect();
+        payload.insert("comments".to_string(), Value::Array(comments));
         out.requests.push(PublishRequest {
             method: "POST",
             endpoint: format!("pulls/{pull_request}/reviews"),
             payload: Value::Object(payload),
-            message: if create_count > 0 {
-                format!("Created one RIPR review with {create_count} inline comment(s).")
-            } else {
-                format!(
-                    "Created one RIPR review summary after {update_count} inline comment update(s)."
-                )
-            },
+            message: format!("Created one RIPR review with {create_count} inline comment(s)."),
         });
     }
 
@@ -268,16 +261,25 @@ fn review_body(plan: &Value, additional: u64, suppressed: u64) -> String {
         "RIPR surfaced {inline} line-placed recommendation{}.",
         plural(inline)
     );
+    let artifacts = "the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts";
     if additional > 0 {
         body.push_str(&format!(
-            "\n\n{additional} additional recommendation{} remain in the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts.",
-            plural(additional)
+            "\n\n{additional} additional recommendation{} {} in {artifacts}.",
+            plural(additional),
+            if additional == 1 { "remains" } else { "remain" }
         ));
     }
     if suppressed > 0 {
+        // "there" needs the artifacts sentence above; name them otherwise.
+        let place = if additional > 0 {
+            "there".to_string()
+        } else {
+            format!("in {artifacts}")
+        };
         body.push_str(&format!(
-            "\n\n{suppressed} suppressed recommendation{} remain visible there with reasons.",
-            plural(suppressed)
+            "\n\n{suppressed} suppressed recommendation{} {} listed {place} with reasons.",
+            plural(suppressed),
+            if suppressed == 1 { "is" } else { "are" }
         ));
     }
     body.push_str("\n\nAdvisory static evidence only; gate authority remains separate.");
