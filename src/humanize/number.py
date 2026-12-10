@@ -335,7 +335,7 @@ def apnumber(value: NumberOrString) -> str:
         value = int(value)
     except (TypeError, ValueError):
         return str(value)
-    if not 0 <= value < 10:
+    if not 0 <= value <= 10:
         return str(value)
     return _(_APNUMBER_WORDS[value])
 
