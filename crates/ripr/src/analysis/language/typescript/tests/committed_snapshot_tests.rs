@@ -1404,6 +1404,28 @@ fn only_a_submodule_pointer_is_not_a_boundary() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn separate_git_directory_requires_both_worktree_records() -> Result<(), String> {
+    let (outer, package_root) = monorepo("snap-separate-git-dir", Some(".git/HEAD"))?;
+    let marker = package_root.join(".git");
+    let admin = outer.join("modules/admin/worktrees/review");
+    ts_write_file(&marker, "gitdir: ../../modules/admin/worktrees/review\n")?;
+    let walk_stops_here = || directories_above_root(&package_root, 16) == Some(Vec::new());
+    assert!(!walk_stops_here());
+    ts_write_file(&admin.join("gitdir"), &marker.display().to_string())?;
+    assert!(!walk_stops_here());
+    ts_write_file(&admin.join("commondir"), "../..\n")?;
+    assert!(walk_stops_here());
+    ts_write_file(&admin.join("gitdir"), "../../../../.git/HEAD\n")?;
+    assert!(!walk_stops_here());
+    ts_write_file(&admin.join("gitdir"), "../../../../packages/app/.git\n")?;
+    assert!(walk_stops_here());
+    ts_write_file(&admin.join("commondir"), "../wrong\n")?;
+    assert!(!walk_stops_here());
+    let _ = std::fs::remove_dir_all(&outer);
+    Ok(())
+}
+
 /// #8768 review: a comment between a key and its `:` / `=`, and the compound
 /// member assignments (`||=`, `??=`, `&&=`, `+=`), still name the key, so the
 /// config reads medium. Comparisons and unrelated keys keep the credit.

@@ -1137,13 +1137,54 @@ fn is_submodule_pointer(marker: &Path) -> bool {
     // `.git/modules/app/worktrees/w` is ambiguous: it may also be a nested
     // submodule. Keep reading the superproject's configs for that shape.
     let mut tail = components.clone().rev();
-    if tail.next().is_some_and(|id| !matches!(id, "." | ".."))
-        && tail.next() == Some("worktrees")
-        && tail.next() == Some(".git")
-    {
-        return false;
+    if tail.next().is_some_and(|id| !matches!(id, "." | "..")) && tail.next() == Some("worktrees") {
+        if tail.next() == Some(".git") {
+            return false;
+        }
+        let mut previous = "";
+        let nested_module = components.clone().any(|part| {
+            let is_module = previous == ".git" && part == "modules";
+            previous = part;
+            is_module
+        });
+        if !nested_module
+            && components.clone().any(|part| part == "modules")
+            && registered_worktree_pointer(marker, Path::new(target))
+        {
+            return false;
+        }
     }
     components.any(|part| part == "modules")
+}
+
+/// With `--separate-git-dir` or a bare common repository, the final three
+/// components need not include `.git`. Git writes a `commondir` and a `gitdir`
+/// backlink in the linked checkout's administrative directory. Require both
+/// and verify the backlink resolves to this checkout before stopping the walk.
+fn registered_worktree_pointer(marker: &Path, target: &Path) -> bool {
+    let Some(checkout) = marker.parent() else {
+        return false;
+    };
+    let admin = checkout.join(target);
+    let read_pointer = |name: &str| {
+        let path = admin.join(name);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        metadata.is_file().then_some(())?;
+        crate::bounded_input::read_repository_artifact_with_limit(path, 4096).ok()
+    };
+    if !read_pointer("commondir").is_some_and(|text| Path::new(text.trim()) == Path::new("../..")) {
+        return false;
+    }
+    let Some(backlink) = read_pointer("gitdir") else {
+        return false;
+    };
+    let Ok(expected) = marker.canonicalize() else {
+        return false;
+    };
+    admin
+        .join(backlink.trim())
+        .canonicalize()
+        .is_ok_and(|path| path == expected)
 }
 
 /// The runner configs and `package.json` files in the test's directory and
