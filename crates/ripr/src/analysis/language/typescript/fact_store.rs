@@ -47,7 +47,8 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// binding (#16708). `19`: test facts record Effect harness execution provenance.
 /// `20`: active unmodeled Effect registrations retain unresolved execution.
 /// `21`: Layer suites grant execution only through a trusted empty provider.
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "21";
+/// `22`: typed-error wrappers retain assertion defects on executed paths.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "22";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

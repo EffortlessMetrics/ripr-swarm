@@ -1222,6 +1222,7 @@ const DEFAULT_TEST_RUNNERS: &[&str] = &["tape", "ava", "node:test", "test"];
 
 const RUNNER_MODULES: &[&str] = &[
     "vitest",
+    "@effect/vitest",
     "@playwright/test",
     "@jest/globals",
     "bun:test",

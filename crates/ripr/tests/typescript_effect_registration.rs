@@ -60,10 +60,10 @@ impl Workspace {
         Ok(workspace)
     }
 
-    fn render(&self, format: &str) -> Result<String, String> {
+    fn finding(&self) -> Result<Value, String> {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
-            .args(["check", "--quiet", "--format", format, "--root"])
+            .args(["check", "--quiet", "--format", "json", "--root"])
             .arg(&self.0)
             .arg("--diff")
             .arg(self.0.join("change.diff"))
@@ -77,12 +77,8 @@ impl Workspace {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        String::from_utf8(output.stdout).map_err(|error| error.to_string())
-    }
-
-    fn finding(&self) -> Result<Value, String> {
         let report: Value =
-            serde_json::from_str(&self.render("json")?).map_err(|error| error.to_string())?;
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
         let findings = report["findings"]
             .as_array()
             .ok_or_else(|| format!("missing findings: {report}"))?;
@@ -127,374 +123,599 @@ fn assert_unresolved_oracle(row: &Value, finding: &Value) {
 }
 
 #[test]
-fn enhanced_registration_identity_does_not_lend_execution_or_assertions() -> Result<(), String> {
+fn imported_effect_registrations_execute_returned_generators() -> Result<(), String> {
     for (imports, registration) in [
-        ("import { it } from '@effect/vitest';", "it.effect"),
         (
-            "import { it as check } from '@effect/vitest';",
+            "import { it, expect } from '@effect/vitest'; import { Effect } from 'effect';",
+            "it.effect",
+        ),
+        (
+            "import { it as check, expect } from '@effect/vitest'; import { Effect } from 'effect';",
             "check.live",
         ),
         (
-            "import * as tests from '@effect/vitest';",
+            "import { effect, expect } from '@effect/vitest'; import { Effect } from 'effect';",
+            "effect",
+        ),
+        (
+            "import * as tests from '@effect/vitest'; import { expect } from 'vitest'; import { Effect } from 'effect';",
             "tests.it.effect",
         ),
-        ("import { effect as check } from '@effect/vitest';", "check"),
-        ("import { it } from '@effect/vitest';", "it.scoped"),
         (
-            "import { it } from '@effect/vitest';",
-            "it.effect.each([1])",
+            "import { it, expect } from '@effect/vitest'; import * as Effect from 'effect/Effect';",
+            "it.effect.only",
         ),
-    ] {
-        let workspace = Workspace::new(&format!(
-            "{imports}\nimport {{ expect }} from 'vitest';\nimport {{ Effect }} from 'effect';\n{registration}('retained', () => {{ expect(value(1)).toBe(3); return Effect.gen(function* () {{ expect(value(1)).toBe(3); }}); }});"
-        ))?;
-        let finding = workspace.finding()?;
-        assert_eq!(finding["classification"], "static_unknown", "{finding}");
-        let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
-        assert_eq!(rows.len(), 1, "{registration}: {finding}");
-        assert_eq!(rows[0]["name"], "retained", "{finding}");
-        assert_unresolved_oracle(&rows[0], &finding);
-        assert!(
-            finding["assertion_texts"]
-                .as_object()
-                .is_some_and(|v| v.is_empty()),
-            "{finding}"
-        );
-        assert!(
-            finding["typescript_preview_card"]["static_limits"]
-                .as_array()
-                .is_some_and(|v| v
-                    .iter()
-                    .any(|v| v == "typescript_effect_execution_unresolved")),
-            "{finding}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn active_property_and_expected_failure_tests_keep_identity_without_credit() -> Result<(), String> {
-    for registration in [
-        "it.effect.fails('retained', () => Effect.sync(() => expect(value(1)).toBe(3)));",
-        "it.effect.prop('retained', [Schema.Literal(1)], ([n]) => Effect.sync(() => expect(value(n)).toBe(3)));",
-    ] {
-        let workspace = Workspace::new(&format!(
-            "import {{ it }} from '@effect/vitest';\nimport {{ expect }} from 'vitest';\nimport {{ Effect, Schema }} from 'effect';\n{registration}"
-        ))?;
-        let finding = workspace.finding()?;
-        assert_eq!(finding["classification"], "static_unknown", "{finding}");
-        let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
-        assert_eq!(rows.len(), 1, "{finding}");
-        assert_eq!(rows[0]["name"], "retained", "{finding}");
-        assert_unresolved_oracle(&rows[0], &finding);
-    }
-    Ok(())
-}
-
-#[test]
-fn inactive_and_shadowed_enhanced_callbacks_supply_no_oracle() -> Result<(), String> {
-    for registration in [
-        "it.effect.skip('inactive', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
-        "it.effect.todo('inactive', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
-        "it.effect.skipIf(true)('inactive', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
-        "it.effect.runIf(false)('inactive', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
-        "it.effect = helper; it.effect('replaced', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
-        "describe('shadowed', () => { const it = helper; it.effect('shadowed', () => Effect.gen(function* () { expect(value(1)).toBe(3); })); });",
     ] {
         let rows = related(&format!(
-            "import {{ it }} from '@effect/vitest';\nimport {{ expect, describe }} from 'vitest';\nimport {{ Effect }} from 'effect';\n{registration}"
+            "{imports}\n{registration}('executes', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }}));"
         ))?;
-        assert!(rows.is_empty(), "{registration}: {rows:?}");
+        assert_eq!(rows.len(), 1, "{registration}: {rows:?}");
+        assert_eq!(rows[0]["name"], "executes", "{rows:?}");
+        assert_eq!(
+            rows[0]["oracle_strength"], "strong",
+            "{registration}: {rows:?}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn an_independent_ordinary_witness_survives_unresolved_enhanced_tests() -> Result<(), String> {
-    let workspace = Workspace::new(
-        "import { it as enhanced } from '@effect/vitest';\nimport { it, expect } from 'vitest';\nimport { Effect } from 'effect';\nenhanced.effect('discarded', () => Effect.succeed(value(1)));\nenhanced.effect.fails('inverted', () => Effect.sync(() => expect(value(1)).toBe(3)));\nit('exact', () => expect(value(1)).toBe(3));",
-    )?;
-    let finding = workspace.finding()?;
-    assert_eq!(finding["classification"], "exposed", "{finding}");
-    let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
-    assert_eq!(rows.len(), 3, "{finding}");
-    for row in rows {
-        if row["name"] == "exact" {
-            assert_eq!(row["oracle_strength"], "strong", "{finding}");
-        } else {
-            assert_unresolved_oracle(row, &finding);
-        }
-    }
-    assert_eq!(
-        finding["typescript_preview_card"]["related_test"]["name"], "exact",
-        "{finding}"
-    );
-    Ok(())
-}
-
-#[test]
-fn layer_test_identity_keeps_unknown_setup_and_human_guidance_honest() -> Result<(), String> {
-    for provider in ["Layer.empty", "Layer.fail('setup')", "Layer.die('setup')"] {
-        let workspace = effect_workspace(&format!(
-            "import {{ it }} from '@effect/vitest';\nimport {{ expect }} from 'vitest';\nimport {{ Effect, Layer }} from 'effect';\nit.layer({provider})('suite', (it) => {{ it.effect('value', () => Effect.gen(function* () {{ expect(yield* value()).toBe(41); }})); }});"
+fn ordinary_vitest_does_not_execute_a_returned_effect() -> Result<(), String> {
+    for registration in ["it", "test"] {
+        let rows = related(&format!(
+            "import {{ it, test, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\n{registration}('constructs', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }}));"
         ))?;
-        let finding = workspace.finding()?;
-        assert_eq!(finding["classification"], "static_unknown", "{finding}");
-        let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
-        assert_eq!(rows.len(), 1, "{finding}");
-        assert_eq!(rows[0]["name"], "suite value", "{finding}");
-        assert_unresolved_oracle(&rows[0], &finding);
-        let human = workspace.render("human-full")?;
-        for required in [
-            "static_unknown",
-            "typescript_effect_execution_unresolved",
-            "no test repair is inferred from unresolved execution evidence",
-        ] {
-            assert!(
-                human.contains(required),
-                "{provider}: missing {required}: {human}"
-            );
-        }
-        assert!(!human.contains("assert_eq!"), "{provider}: {human}");
+        assert!(
+            rows.iter().all(|row| row["oracle_strength"] != "strong"),
+            "{registration}: {rows:?}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn registration_limits_read_current_profile_and_resolution_metadata() -> Result<(), String> {
-    let workspace = effect_workspace(
-        "import { it } from '@effect/vitest';\nit.effect('retained', () => value());",
+fn an_awaited_runner_executes_a_generator_inside_an_ordinary_test() -> Result<(), String> {
+    let rows = related(
+        "import { it, expect } from 'vitest';\nimport { Effect } from 'effect';\nit('runs', async () => { await Effect.runPromise(Effect.gen(function* () { expect(value(1)).toBe(3); })); });",
     )?;
-    for (version, adapter, config, reason) in [
-        (
-            "3.0.0",
-            "0.30.1",
-            "export default {};",
-            "effect_test_adapter_version_unresolved",
-        ),
-        (
-            "4.2.1",
-            "4.1.0",
-            "export default {};",
-            "effect_test_adapter_version_unresolved",
-        ),
-        (
-            "4.2.1",
-            "4.2.1",
-            "export default { resolve: { alias: { effect: './fake.ts' } } };",
-            "effect_import_remapped",
-        ),
-        (
-            "4.2.1",
-            "4.2.1",
-            "export default { resolve: { alias: lookup() } };",
-            "effect_resolution_config_unresolved",
-        ),
-    ] {
-        write(&workspace.0, "package.json", &serde_json::json!({"type":"module","dependencies":{"effect":version},"devDependencies":{"@effect/vitest":adapter,"vitest":"5.1.2"}}).to_string())?;
-        write(&workspace.0, "vitest.config.ts", config)?;
-        let finding = workspace.finding()?;
-        assert_eq!(finding["classification"], "static_unknown", "{finding}");
-        let expected = format!("typescript_effect: {reason}");
-        assert!(
-            finding["evidence"]
-                .as_array()
-                .is_some_and(|lines| lines.iter().any(|line| line.as_str() == Some(&expected))),
-            "{finding}"
-        );
-    }
-    write(&workspace.0, "vitest.config.ts", "export default {};")?;
-    let finding = workspace.finding()?;
-    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-    assert!(
-        finding
-            .to_string()
-            .contains("effect_executed_value_unobserved"),
-        "{finding}"
-    );
-    Ok(())
-}
-
-fn source_workspace(before: &str, after: &str, test: &str) -> Result<Workspace, String> {
-    assert_ne!(before, after, "a real seeded edit is required");
-    let before_lines: Vec<_> = before.lines().collect();
-    let after_lines: Vec<_> = after.lines().collect();
-    assert_eq!(before_lines.len(), after_lines.len(), "one-for-one edit");
-    let workspace = Workspace::new(&format!(
-        "import {{ it, expect }} from 'vitest';\nimport {{ Effect }} from 'effect';\n{test}"
-    ))?;
-    write(&workspace.0, "src/value.ts", after)?;
-    let mut diff = format!(
-        "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,{} +1,{} @@\n",
-        before_lines.len(),
-        after_lines.len()
-    );
-    for (old, new) in before_lines.iter().zip(&after_lines) {
-        if old == new {
-            diff.push_str(&format!(" {old}\n"));
-        } else {
-            diff.push_str(&format!("-{old}\n+{new}\n"));
-        }
-    }
-    write(&workspace.0, "change.diff", &diff)?;
-    Ok(workspace)
-}
-
-fn predicate_workspace(test: &str) -> Result<Workspace, String> {
-    let before = "import { Effect } from 'effect';\nexport function value(n: number) {\n  return Effect.sync(() => n >= 10 ? 'eligible' : 'blocked');\n}\n";
-    source_workspace(before, &before.replace(">=", ">"), test)
-}
-
-#[test]
-fn explicit_runners_observe_the_boundary_without_an_effect_test_adapter() -> Result<(), String> {
-    for version in ["3.22.4", "4.2.1"] {
-        for test in [
-            "it('value', () => expect(Effect.runSync(value(10))).toBe('eligible'));",
-            "it('value', async () => { const result = await Effect.runPromise(value(10)); expect(result).toBe('eligible'); });",
-        ] {
-            let workspace = predicate_workspace(test)?;
-            write(&workspace.0, "package.json", &serde_json::json!({"type":"module","dependencies":{"effect":version},"devDependencies":{"vitest":"5.1.2"}}).to_string())?;
-            let finding = workspace.finding()?;
-            assert_eq!(finding["classification"], "exposed", "{version}: {finding}");
-            assert!(
-                finding
-                    .to_string()
-                    .contains("effect_executed_value_observed"),
-                "{finding}"
-            );
-            assert_eq!(
-                finding["related_tests"][0]["oracle_strength"], "strong",
-                "{finding}"
-            );
-            assert_eq!(
-                finding["typescript_preview_card"]["related_test"]["name"], "value",
-                "{finding}"
-            );
-        }
-    }
-    for version in ["3.22.3", "4.2.0"] {
-        let workspace = predicate_workspace(
-            "it('value', () => expect(Effect.runSync(value(10))).toBe('eligible'));",
-        )?;
-        write(&workspace.0, "package.json", &serde_json::json!({"type":"module","dependencies":{"effect":version},"devDependencies":{"vitest":"5.1.2"}}).to_string())?;
-        let finding = workspace.finding()?;
-        assert_eq!(finding["classification"], "static_unknown", "{finding}");
-        assert!(
-            finding.to_string().contains("effect_version_unresolved"),
-            "{finding}"
-        );
-    }
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["oracle_strength"], "strong", "{rows:?}");
     Ok(())
 }
 
 #[test]
-fn returning_or_inspecting_a_program_does_not_execute_its_payload() -> Result<(), String> {
-    for test in [
-        "it('value', () => value(10));",
-        "it('value', () => { expect(value(10)).toBeDefined(); });",
-        "it('value', () => Effect.gen(function* () { expect(yield* value(10)).toBe('eligible'); }));",
-    ] {
-        let finding = predicate_workspace(test)?.finding()?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-        assert!(
-            finding.to_string().contains("effect_program_not_executed"),
-            "{finding}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn exact_oracles_keep_invocation_payload_and_whole_test_outcome_together() -> Result<(), String> {
-    for (body, infection) in [
-        ("expect(Effect.runSync(value(9))).toBe('blocked');", "no"),
-        (
-            "Effect.runSync(value(10)); expect(Effect.runSync(value(9))).toBe('blocked');",
-            "yes",
-        ),
-        (
-            "expect(Effect.runSync(value(9))).toBe('blocked'); Effect.runSync(value(10));",
-            "yes",
-        ),
-    ] {
-        let finding =
-            predicate_workspace(&format!("it('value', () => {{ {body} }});"))?.finding()?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-        assert!(
-            finding.to_string().contains(&format!(
-                "typescript_infection: {infection} (effect_program)"
-            )),
-            "{finding}"
-        );
-    }
+fn unreturned_programs_and_unjoined_async_runners_donate_no_assertion() -> Result<(), String> {
     for body in [
-        "const result = Effect.runSync(value(10)); expect(result).toBe('neither'); expect(result).toBe('eligible');",
-        "expect(Effect.runSync(value(10))).toBe('eligible'); expect(Effect.runSync(value(11))).toBe('blocked');",
+        "Effect.gen(function* () { expect(value(1)).toBe(3); }); return Effect.succeed(0);",
+        "Effect.runPromise(Effect.gen(function* () { expect(value(1)).toBe(3); })); return Effect.succeed(0);",
+        "return Effect.gen(function* () { return Effect.sync(() => { expect(value(1)).toBe(3); }); });",
+        "return Effect.runSyncExit(Effect.gen(function* () { expect(value(1)).toBe(3); }));",
     ] {
-        let finding =
-            predicate_workspace(&format!("it('value', () => {{ {body} }});"))?.finding()?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\nit.effect('no execution witness', () => {{ {body} }});"
+        ))?;
         assert!(
-            finding
-                .to_string()
-                .contains("effect_test_outcome_unchanged"),
-            "{finding}"
+            rows.iter().all(|row| row["oracle_strength"] != "strong"),
+            "{body}: {rows:?}"
         );
     }
-    let control = predicate_workspace("it('value', () => { Effect.runSync(value(10)); expect(Effect.runSync(value(9))).toBe('blocked'); expect(Effect.runSync(value(10))).toBe('eligible'); });")?.finding()?;
-    assert_eq!(control["classification"], "exposed", "{control}");
     Ok(())
 }
 
 #[test]
-fn shadowed_effect_apis_and_unknown_inputs_withhold_runner_credit() -> Result<(), String> {
-    for test in [
-        "it('value', function Effect() { expect(Effect.runSync(value(10))).toBe('eligible'); });",
-        "it('value', () => { Effect.runSync = replacement; expect(Effect.runSync(value(10))).toBe('eligible'); });",
-        "it('value', () => expect(Effect.runSync(value(readInput()))).toBe('eligible'));",
+fn inactive_and_untrusted_registrations_donate_no_assertion() -> Result<(), String> {
+    for declaration in [
+        "it.effect.skip('inactive', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
+        "it.effect.fails('inverted', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
+        "it.effect.concurrent('unsupported', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
+        "describe('shadowed', () => { const it = helper; it.effect('shadowed', () => Effect.gen(function* () { expect(value(1)).toBe(3); })); });",
+        "it.effect = helper; it.effect('replaced', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
     ] {
-        let finding = predicate_workspace(test)?.finding()?;
-        assert_eq!(finding["classification"], "static_unknown", "{finding}");
+        let rows = related(&format!(
+            "import {{ it, describe, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\n{declaration}"
+        ))?;
+        assert!(
+            rows.iter().all(|row| row["oracle_strength"] != "strong"),
+            "{declaration}: {rows:?}"
+        );
     }
-    let before = "import { Effect } from 'effect';\nexport const value = function Effect() { return Effect.succeed(41); };\n";
-    let finding = source_workspace(
-        before,
-        &before.replace("41", "42"),
-        "it('value', () => expect(Effect.runSync(value())).toBe(41));",
-    )?
-    .finding()?;
-    assert_eq!(finding["classification"], "static_unknown", "{finding}");
-    assert!(
-        finding
-            .to_string()
-            .contains("effect_api_identity_unresolved"),
-        "{finding}"
-    );
     Ok(())
 }
 
 #[test]
-fn existing_owner_insertions_cannot_invent_a_before_program() -> Result<(), String> {
-    let workspace =
-        predicate_workspace("it('value', () => expect(Effect.runSync(value())).toBe(1));")?;
+fn active_unmodeled_effect_registrations_remain_named_unknown() -> Result<(), String> {
+    for (imports, declaration) in [
+        (
+            "import { it, expect } from '@effect/vitest';",
+            "it.effect.fails('unmodeled', () => { expect(value(1)).toBe(3); return Effect.succeed(0); });",
+        ),
+        (
+            "import { it, expect } from '@effect/vitest';",
+            "it.effect.prop('unmodeled', [Schema.Literal(1)], ([n]) => Effect.map(Effect.succeed(value(n)), result => { expect(result).toBe(3); return true; }));",
+        ),
+        (
+            "import { effect as check, expect } from '@effect/vitest';",
+            "check.fails('unmodeled', () => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
+        ),
+        (
+            "import { it as check, expect } from '@effect/vitest';",
+            "check.live.prop('unmodeled', [Schema.Literal(1)], ([n]) => Effect.map(Effect.succeed(value(n)), result => { expect(result).toBe(3); return true; }));",
+        ),
+        (
+            "import * as tests from '@effect/vitest'; import { expect } from 'vitest';",
+            "tests.it.effect.prop('unmodeled', [Schema.Literal(1)], ([n]) => Effect.map(Effect.succeed(value(n)), result => { expect(result).toBe(3); return true; }));",
+        ),
+    ] {
+        let workspace = Workspace::new(&format!(
+            "{imports}\nimport {{ Effect, Schema }} from 'effect';\n{declaration}"
+        ))?;
+        // The stored extraction must retain the same real registration on a
+        // warm run; it must never restore the old empty test set.
+        for run in ["cold", "warm"] {
+            let finding = workspace.finding()?;
+            assert_eq!(
+                finding["classification"], "static_unknown",
+                "{declaration} / {run}: {finding}"
+            );
+            assert!(
+                finding["evidence"].as_array().is_some_and(|lines| lines
+                    .iter()
+                    .any(|line| line.as_str() == Some("typescript_effect_execution: unresolved"))),
+                "{declaration} / {run}: {finding}"
+            );
+            let rows = finding["related_tests"]
+                .as_array()
+                .ok_or("missing related tests")?;
+            assert_eq!(rows.len(), 1, "{declaration} / {run}: {finding}");
+            assert_eq!(rows[0]["name"], "unmodeled", "{finding}");
+            assert_unresolved_oracle(&rows[0], &finding);
+            assert!(
+                finding["assertion_texts"]
+                    .as_object()
+                    .is_some_and(|texts| texts.is_empty()),
+                "unmodeled callback assertions must not be admitted: {finding}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inactive_effect_registrations_do_not_become_unresolved_test_rows() -> Result<(), String> {
+    for callee in [
+        "it.effect.skip",
+        "it.effect.todo",
+        "it.effect.skipIf(true)",
+        "it.effect.runIf(false)",
+    ] {
+        let workspace = Workspace::new(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\n{callee}('inactive', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }}));"
+        ))?;
+        let finding = workspace.finding()?;
+        assert_eq!(
+            finding["classification"], "no_static_path",
+            "{callee}: {finding}"
+        );
+        assert!(
+            finding["related_tests"]
+                .as_array()
+                .is_some_and(|rows| rows.is_empty()),
+            "{callee}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unmodeled_effect_registrations_keep_import_identity_fences() -> Result<(), String> {
+    for declaration in [
+        "it.effect.prop = helper; it.effect.prop('replaced', [Schema.Literal(1)], ([n]) => Effect.succeed(value(n)));",
+        "it.effect.fails = helper; it.effect.fails('replaced', () => Effect.succeed(value(1)));",
+        "describe('shadowed', () => { const it = helper; it.effect.prop('shadowed', [Schema.Literal(1)], ([n]) => Effect.succeed(value(n))); });",
+        "describe('shadowed', () => { const it = helper; it.effect.fails('shadowed', () => Effect.succeed(value(1))); });",
+    ] {
+        let rows = related(&format!(
+            "import {{ it, describe }} from '@effect/vitest';\nimport {{ Effect, Schema }} from 'effect';\n{declaration}"
+        ))?;
+        assert!(rows.is_empty(), "{declaration}: {rows:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_effect_registration_keeps_a_separate_exact_test_witness() -> Result<(), String> {
+    let workspace = Workspace::new(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect, Schema } from 'effect';\nit.effect.prop('unmodeled', [Schema.Literal(1)], ([n]) => Effect.map(Effect.succeed(value(n)), result => { expect(result).toBe(3); return true; }));\nit('exact', () => { expect(value(1)).toBe(3); });",
+    )?;
     write(
         &workspace.0,
         "src/value.ts",
-        "import { Effect } from 'effect';\nexport function value() {\n  return Effect.succeed(\n    1\n    + 0\n  );\n}\n",
+        "export function value(_n: number): number {\n  return 3;\n}\n",
     )?;
     write(
         &workspace.0,
         "change.diff",
-        "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,6 +1,7 @@\n import { Effect } from 'effect';\n export function value() {\n   return Effect.succeed(\n     1\n+    + 0\n   );\n }\n",
+        "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,3 +1,3 @@\n export function value(_n: number): number {\n-  return 2;\n+  return 3;\n }\n",
     )?;
     let finding = workspace.finding()?;
-    assert_eq!(finding["probe"]["line"], 5, "{finding}");
-    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    let rows = finding["related_tests"]
+        .as_array()
+        .ok_or("missing related tests")?;
+    let unknown = rows
+        .iter()
+        .find(|row| row["name"] == "unmodeled")
+        .ok_or("missing unmodeled registration")?;
+    assert_unresolved_oracle(unknown, &finding);
     assert!(
-        finding
-            .to_string()
-            .contains("effect_before_program_unresolved"),
+        rows.iter()
+            .any(|row| row["name"] == "exact" && row["oracle_strength"] == "strong"),
         "{finding}"
     );
+    Ok(())
+}
+
+#[test]
+fn imported_layer_callback_supplies_its_enhanced_tester() -> Result<(), String> {
+    for (layer_import, provider) in [
+        ("import { Layer } from 'effect';", "Layer.empty"),
+        ("import { Layer as L } from 'effect';", "L.empty"),
+        ("import * as Layer from 'effect/Layer';", "Layer.empty"),
+        ("import * as Library from 'effect';", "Library.Layer.empty"),
+    ] {
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\n{layer_import}\nit.layer({provider})('service', (it) => {{ it.effect('value', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }})); }});"
+        ))?;
+        assert_eq!(rows.len(), 1, "{provider}: {rows:?}");
+        assert_eq!(rows[0]["name"], "service value", "{rows:?}");
+        assert_eq!(rows[0]["oracle_strength"], "strong", "{rows:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unproved_layer_setup_retains_test_identity_without_execution_credit() -> Result<(), String> {
+    for provider in ["Layer.fail('setup')", "Layer.die('setup')", "provider"] {
+        let workspace = effect_workspace(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect, Layer }} from 'effect';\nconst provider = Layer.empty;\nit.layer({provider})('suite', (it) => {{ it.effect('value', () => Effect.gen(function* () {{ expect(yield* value()).toBe(41); }})); }});"
+        ))?;
+        for run in ["cold", "warm"] {
+            let finding = workspace.finding()?;
+            assert_eq!(
+                finding["classification"], "static_unknown",
+                "{provider} / {run}: {finding}"
+            );
+            assert!(
+                finding["evidence"].as_array().is_some_and(|lines| lines
+                    .iter()
+                    .any(|line| line.as_str() == Some("typescript_effect_execution: unresolved"))),
+                "{provider} / {run}: {finding}"
+            );
+            let rows = finding["related_tests"]
+                .as_array()
+                .ok_or("missing layer test rows")?;
+            assert_eq!(rows.len(), 1, "{provider} / {run}: {finding}");
+            assert_eq!(rows[0]["name"], "suite value", "{finding}");
+            assert_unresolved_oracle(&rows[0], &finding);
+            assert!(
+                finding["assertion_texts"]
+                    .as_object()
+                    .is_some_and(|texts| texts.is_empty()),
+                "unproved layer must not donate assertions: {finding}"
+            );
+        }
+    }
+    let workspace = effect_workspace(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect, Layer } from 'effect';\nit.layer(Layer.empty)('suite', (it) => { it.effect('value', () => Effect.gen(function* () { expect(yield* value()).toBe(41); })); });",
+    )?;
+    let finding = workspace.finding()?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn layer_liveness_survives_nesting_and_restores_the_outer_scope() -> Result<(), String> {
+    let workspace = effect_workspace(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect, Layer } from 'effect';\nit.layer(Layer.fail('setup'))('outer', (it) => { it.layer(Layer.empty)('inner', (it) => { it.effect('value', () => Effect.gen(function* () { expect(yield* value()).toBe(41); })); }); });\nit.effect('outside', () => Effect.gen(function* () { expect(yield* value()).toBe(41); }));",
+    )?;
+    let finding = workspace.finding()?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    let rows = finding["related_tests"]
+        .as_array()
+        .ok_or("missing nested layer rows")?;
+    let inner = rows
+        .iter()
+        .find(|row| row["name"] == "outer inner value")
+        .ok_or("missing inner layer registration")?;
+    assert_unresolved_oracle(inner, &finding);
+    let outside = rows
+        .iter()
+        .find(|row| row["name"] == "outside")
+        .ok_or("missing outside registration")?;
+    assert_eq!(outside["oracle_strength"], "strong", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn shadowed_or_replaced_empty_layer_values_cannot_establish_setup() -> Result<(), String> {
+    for declaration in [
+        "describe('shadowed', () => { const Layer = { empty: ActualLayer.fail('setup') }; it.layer(Layer.empty)('suite', (it) => { it.effect('value', () => Effect.gen(function* () { expect(yield* value()).toBe(41); })); }); });",
+        "(Layer as any).empty = ActualLayer.fail('setup'); it.layer(Layer.empty)('suite', (it) => { it.effect('value', () => Effect.gen(function* () { expect(yield* value()).toBe(41); })); });",
+    ] {
+        let workspace = effect_workspace(&format!(
+            "import {{ it, describe, expect }} from '@effect/vitest';\nimport {{ Effect, Layer, Layer as ActualLayer }} from 'effect';\n{declaration}"
+        ))?;
+        let finding = workspace.finding()?;
+        assert_eq!(finding["classification"], "static_unknown", "{finding}");
+        let rows = finding["related_tests"]
+            .as_array()
+            .ok_or("missing layer test rows")?;
+        assert_eq!(rows.len(), 1, "retain the registration: {finding}");
+        assert_unresolved_oracle(&rows[0], &finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn pipe_preserves_assertions_and_map_does_not_execute_a_returned_effect() -> Result<(), String> {
+    for program in [
+        "Effect.gen(function* () { expect(value(1)).toBe(3); }).pipe(Effect.as(0))",
+        "Effect.succeed(0).pipe(Effect.tap(() => Effect.sync(() => { expect(value(1)).toBe(3); })))",
+        "Effect.succeed(0).pipe(Effect.flatMap(() => Effect.sync(() => { expect(value(1)).toBe(3); })))",
+        "pipe(Effect.succeed(0), Effect.tap(() => Effect.sync(() => { expect(value(1)).toBe(3); })))",
+    ] {
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect, pipe }} from 'effect';\nit.effect('pipe', () => {program});"
+        ))?;
+        assert_eq!(rows.len(), 1, "{program}: {rows:?}");
+        assert_eq!(rows[0]["oracle_strength"], "strong", "{program}: {rows:?}");
+    }
+    for program in [
+        "Effect.succeed(0).pipe(Effect.map(() => Effect.sync(() => { expect(value(1)).toBe(3); })))",
+        "Effect.gen(function* () { expect(value(1)).toBe(3); }).pipe(Effect.exit)",
+        "Effect.gen(function* () { expect(value(1)).toBe(3); }).pipe(Effect.catchAllCause(() => Effect.succeed(0)))",
+    ] {
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\nit.effect('not a failure oracle', () => {program});"
+        ))?;
+        assert!(
+            rows.iter().all(|row| row["oracle_strength"] != "strong"),
+            "{program}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_effect_tables_register_but_empty_and_dynamic_tables_withhold_credit()
+-> Result<(), String> {
+    for factory in [
+        "each([1, 2])",
+        "each([[1], [2]])",
+        "skipIf(false)",
+        "runIf(true)",
+    ] {
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\nit.effect.{factory}('case', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }}));"
+        ))?;
+        assert_eq!(rows.len(), 1, "{factory}: {rows:?}");
+        assert_eq!(rows[0]["oracle_strength"], "strong", "{factory}: {rows:?}");
+    }
+    for factory in [
+        "each([])",
+        "each(cases)",
+        "each([...cases])",
+        "skipIf(true)",
+        "runIf(false)",
+        "runIf(enabled)",
+    ] {
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\nit.effect.{factory}('case', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }}));"
+        ))?;
+        assert!(
+            rows.iter().all(|row| row["oracle_strength"] != "strong"),
+            "{factory}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn replaced_or_shadowed_effect_api_never_supplies_assertion_execution() -> Result<(), String> {
+    for setup in [
+        "Effect.gen = helper;",
+        "replace(Effect);",
+        "const alias = Effect; alias.gen = helper;",
+        "eval('Effect.gen = helper');",
+    ] {
+        let rows = related(&format!(
+            "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\n{setup}\nit.effect('unstable api', () => Effect.gen(function* () {{ expect(value(1)).toBe(3); }}));"
+        ))?;
+        assert!(
+            rows.iter().all(|row| row["oracle_strength"] != "strong"),
+            "{setup}: {rows:?}"
+        );
+    }
+    let rows = related(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect } from 'effect';\nit.effect('shadowed api', (Effect) => Effect.gen(function* () { expect(value(1)).toBe(3); }));",
+    )?;
+    assert!(
+        rows.iter().all(|row| row["oracle_strength"] != "strong"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_reassigned_named_effect_api_withholds_execution() -> Result<(), String> {
+    let rows = related(
+        "import { it, expect } from '@effect/vitest';\nimport { gen } from 'effect/Effect';\ngen = helper;\nit.effect('reassigned api', () => gen(function* () { expect(value(1)).toBe(3); }));",
+    )?;
+    assert!(
+        rows.iter().all(|row| row["oracle_strength"] != "strong"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn effect_case_context_skip_is_the_second_parameter() -> Result<(), String> {
+    let rows = related(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect } from 'effect';\nit.effect.each([1])('skipped case', (row, ctx) => { ctx.skip(); return Effect.gen(function* () { expect(value(row)).toBe(3); }); });",
+    )?;
+    assert!(
+        rows.iter().all(|row| row["oracle_strength"] != "strong"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_layer_callback_does_not_supply_live_test_methods() -> Result<(), String> {
+    let rows = related(
+        "import { it, expect } from '@effect/vitest';\nimport { Effect, Layer } from 'effect';\nit.layer(Layer.empty)('suite', (it) => { it.live('unavailable', () => Effect.gen(function* () { expect(value(1)).toBe(3); })); });",
+    )?;
+    assert!(
+        rows.iter().all(|row| row["oracle_strength"] != "strong"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn returned_local_programs_must_be_initialized_before_use() -> Result<(), String> {
+    let prefix = "import { it, expect } from '@effect/vitest';\nimport { Effect } from 'effect';\n";
+    let rows = related(&format!(
+        "{prefix}it.effect('bound', () => {{ const program = Effect.gen(function* () {{ expect(value(1)).toBe(3); }}); return program; }});"
+    ))?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["oracle_strength"], "strong", "{rows:?}");
+    let rows = related(&format!(
+        "{prefix}it.effect('dead binding', () => {{ return program; const program = Effect.gen(function* () {{ expect(value(1)).toBe(3); }}); }});"
+    ))?;
+    assert!(
+        rows.iter().all(|row| row["oracle_strength"] != "strong"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn ordinary_runners_require_qualified_libraries_without_requiring_the_adapter() -> Result<(), String>
+{
+    for factory in ["fn", "fnUntraced"] {
+        let workspace = Workspace::new(
+            "import { it, expect } from 'vitest';\nimport { Effect } from 'effect';\nit('factory result', () => expect(Effect.runSync(value())).toBe(41));",
+        )?;
+        write(
+            &workspace.0,
+            "src/value.ts",
+            &format!(
+                "import {{ Effect }} from 'effect';\nexport const value = Effect.{factory}(function* () {{ return 42; }});\n"
+            ),
+        )?;
+        write(
+            &workspace.0,
+            "change.diff",
+            &format!(
+                "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,2 +1,2 @@\n import {{ Effect }} from 'effect';\n-export const value = Effect.{factory}(function* () {{ return 41; }});\n+export const value = Effect.{factory}(function* () {{ return 42; }});\n"
+            ),
+        )?;
+        for (version, expected) in [
+            ("3.0.0", "static_unknown"),
+            ("3.11.0", "static_unknown"),
+            ("3.22.3", "static_unknown"),
+            ("4.2.0", "static_unknown"),
+            ("3.22.4", "exposed"),
+            ("3.22.6", "exposed"),
+            ("4.2.1", "exposed"),
+        ] {
+            write(
+                &workspace.0,
+                "package.json",
+                &serde_json::json!({
+                    "type": "module",
+                    "dependencies": { "effect": version },
+                    "devDependencies": { "vitest": "3.2.4" }
+                })
+                .to_string(),
+            )?;
+            let finding = workspace.finding()?;
+            assert_eq!(
+                finding["classification"], expected,
+                "{factory}/{version}: {finding}"
+            );
+            if expected == "static_unknown" {
+                assert!(
+                    finding["evidence"]
+                        .as_array()
+                        .is_some_and(|lines| lines.iter().any(|line| line.as_str()
+                            == Some("typescript_effect: effect_version_unresolved"))),
+                    "{factory}/{version}: {finding}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_error_wrappers_preserve_assertion_defects_but_exit_captures_them() -> Result<(), String> {
+    for (effect, adapter, vitest, wrapper) in [
+        ("3.22.6", "0.30.1", "3.2.4", "either"),
+        ("4.2.1", "4.2.1", "5.1.2", "result"),
+    ] {
+        let generator = "Effect.gen(function* () { expect(yield* value()).toBe(41); })";
+        for program in [
+            format!("Effect.{wrapper}({generator})"),
+            format!("{generator}.pipe(Effect.{wrapper})"),
+            format!("capture({generator})"),
+        ] {
+            for captured in [false, true] {
+                let returned = if captured {
+                    format!("Effect.exit({program})")
+                } else {
+                    program.clone()
+                };
+                let workspace = effect_workspace(&format!(
+                    "import {{ it, expect }} from '@effect/vitest';\nimport {{ Effect }} from 'effect';\nimport {{ {wrapper} as capture }} from 'effect/Effect';\nit.effect('typed wrapper', () => {returned});"
+                ))?;
+                write(
+                    &workspace.0,
+                    "package.json",
+                    &serde_json::json!({
+                        "type": "module",
+                        "dependencies": { "effect": effect },
+                        "devDependencies": { "@effect/vitest": adapter, "vitest": vitest }
+                    })
+                    .to_string(),
+                )?;
+                let finding = workspace.finding()?;
+                if captured {
+                    assert_ne!(
+                        finding["classification"], "exposed",
+                        "{effect}/{returned}: {finding}"
+                    );
+                    assert!(
+                        finding["assertion_texts"]
+                            .as_object()
+                            .is_some_and(|texts| texts.is_empty()),
+                        "captured defect must not donate an assertion: {finding}"
+                    );
+                } else {
+                    assert_eq!(
+                        finding["classification"], "exposed",
+                        "{effect}/{returned}: {finding}"
+                    );
+                    assert!(
+                        finding["related_tests"].as_array().is_some_and(|rows| {
+                            rows.len() == 1 && rows[0]["oracle_strength"] == "strong"
+                        }),
+                        "typed-error wrapper must preserve the assertion: {finding}"
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }

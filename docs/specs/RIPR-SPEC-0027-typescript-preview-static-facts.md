@@ -62,9 +62,10 @@ child process and verify that the intended child test actually executed.
 - Repo configuration including `[languages] enabled` and any future
   TypeScript-specific options layered on top of this spec.
 
-The adapter does not read `tsconfig.json`, `package.json` dependencies,
-node_modules contents, generated declaration files, sourcemaps, or
-runtime test output.
+The adapter reads bounded `tsconfig.json` path aliases and `package.json`
+metadata for import resolution, test-command discovery, and declared library
+profiles. It does not load node_modules, generated declaration files,
+sourcemaps, or runtime test output into static classification.
 
 ## TypeScript-Family Fact Vocabulary
 
@@ -946,6 +947,74 @@ pins the awaited form: indexed, with no partial-extraction disclosure.
 
 ## Implementation Mapping
 
+### Effect execution and payload evidence
+
+An Effect value and a completed Effect execution are different facts. The
+Effect path uses import identity and a bounded local interpreter to connect
+one owner, program execution, output channel, and assertion. Ordinary
+TypeScript analysis remains the producer for the surrounding finding.
+
+1. An import-rooted `Effect` factory, including a module initializer, retains
+   the source needed to distinguish construction, execution, and observation.
+   A similarly named local object does not acquire Effect semantics.
+2. An ordinary Vitest callback does not execute an Effect merely by returning
+   it. An import-resolved `@effect/vitest` effect or live callback executes its
+   returned program. Legacy scoped registration requires an Effect 3 profile.
+   Skipped and expected-failure registrations cannot donate ordinary passing
+   evidence. Literal table registration retains the actual Effect row shape.
+3. A runner, awaited promise or delegated generator yield may execute a
+   program. A program returned by `map` or by a generator remains a value;
+   `flatMap` and delegated yield explicitly consume it. An unjoined promise,
+   unknown callback path or unsupported combinator remains unresolved.
+4. Success, expected error and defect payloads remain distinct. Observing a
+   Result or Exit tag does not observe a changed payload. Replacing a result
+   with `as` or a constant mapping, and recovering an error to a constant,
+   cannot preserve payload evidence. Capturing an assertion's defect cannot
+   count as a failing test assertion.
+5. Exact payload credit requires one execution and one compatible assertion.
+   For a replacement, the bounded before and after payload values must differ,
+   and the expected value must match exactly one. Equivalent literal spellings,
+   an assertion that fails on both values, fresh-object identity, and unchanged
+   sibling fields cannot produce this credit. A completely added owner or repo
+   scan can retain a current-value pin when the entire modeled test completes,
+   without claiming an executed before/after result. An insertion within an
+   existing owner or an unpaired line in a replacement requires before evidence.
+   Literal call arguments and completed payloads belong to their invocation;
+   repeated assertion sites cannot combine different calls. A changed condition
+   needs an input that changes the completed value. Whole-file single-line
+   replacement is required until complete multi-line old-owner reconstruction
+   is modeled. Channel-changing edits remain unresolved under payload-only
+   observation, since an existing wrapper-tag assertion may discriminate them.
+6. The nearest package's qualified stable Effect profile is resolved at analysis time.
+   Missing, conflicting, aliased, prerelease and cross-major declarations are
+   unresolved. A package metadata edit must change the profile even when the
+   TypeScript source facts come from cache.
+   Ordinary runners require the qualified library floor too: Effect 3.22.4 or
+   newer within major 3, or Effect 4.2.1 or newer within major 4.
+   Enhanced registration requires the declared adapter's qualified Effect and
+   Vitest peer ranges. TypeScript paths, workspace packages, and runner aliases
+   must preserve actual library identity. Remapped or unresolved library
+   resolution cannot donate semantic credit. An independent ordinary test
+   retains its witness without depending on another test's Effect metadata.
+7. A known absence of execution or a known lost payload produces
+   `weakly_exposed`. Unsupported execution, provider selection, timing,
+   concurrency or version semantics produce `static_unknown` and a named
+   limitation. These limitations are not instructions to add redundant tests.
+8. The same decision feeds diff and repo analysis and all existing projections.
+   The preview and verification test selection retain the specific payload
+   assertion that supplied the witness, including across different test files.
+   Runtime calibration belongs to the development corpus. The analyzer does
+   not execute a user's program or require Node, TypeScript or Vitest.
+
+Required evidence is retained in the `typescript_effect_registration` and
+`typescript_effect_execution` CLI integration suites, with profile, resolution,
+per-invocation and public witness-selection unit controls.
+
+The semantic owners are `effect_vitest.rs`, `effect_program.rs`,
+`effect_program_eval.rs`, `effect_program_value.rs`, `effect_profile.rs`,
+`effect_resolution.rs`, and `effect_evidence.rs` under the TypeScript adapter.
+
+
 The first implementation landed under Campaign 27 work item
 `analysis/typescript-preview-adapter`. Follow-up completion work belongs to the
 TypeScript preview completion lane and should use
@@ -995,45 +1064,3 @@ TypeScript adapter contributes:
 - `language_adapter_typescript_bun_ub_stable_byte_oracle_facts`
 - `language_adapter_typescript_bun_ub_bridge_hints`
 - `language_adapter_typescript_bun_ub_cross_language_grip_states`
-
-
-## Effect registration provenance
-
-Enhanced registrations imported from `@effect/vitest` retain their test names
-and callback source. Aliased and namespace imports, bounded literal factories,
-and nested layer tester bindings use the registration scope's identity fences.
-Skipped registrations are inactive. Property generation, expected-failure
-inversion, and unproved layer setup never donate assertion credit.
-
-Registration does not establish that an Effect program executes. Enhanced
-callbacks retain zero extracted assertions; execution without an admitted
-assertion cannot establish a completed assertion witness.
-An independent ordinary exact assertion can still establish exposure.
-
-The limitation reads stable Effect 3.22.4+/3.x or 4.2.1+/4.x declarations and
-compatible adapter/test-runner metadata at analysis time. Package aliases,
-TypeScript path remaps, and Vite/Vitest aliases withhold package identity.
-Source-fact cache reuse cannot hide a changed manifest or runner configuration.
-Human output retains the named limitation and its recommendation; unresolved
-execution does not request a replacement assertion.
-
-## Explicit Effect execution
-
-Ordinary tests can observe function owners through imported `Effect.runSync`
-or an awaited `Effect.runPromise`. The bounded interpreter follows literal
-arguments into each invocation, its completed payload, and that invocation's
-exact assertion. Constructing a program or returning it from an ordinary test
-does not execute it. Ordinary runners require a qualified Effect declaration,
-but do not require `@effect/vitest`.
-
-Exposure requires the old and new completed values to differ under the same
-assertion and invocation, and the whole test outcome to differ. Two failing
-versions do not establish a discriminator. A discarded boundary invocation
-cannot donate its payload to an assertion on another call; its infection is
-still retained separately from observation. The selected public row and oracle
-metadata identify the assertion that supplied the witness.
-
-Only a proved single replacement reconstructs an existing owner's prior
-source. An insertion into an existing owner cannot borrow current-value credit
-from the new-owner rule. Shadowed APIs, unknown inputs and unresolved completion
-retain named static limitations.

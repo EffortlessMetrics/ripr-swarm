@@ -3293,8 +3293,14 @@ pub(crate) fn owner_call_relation(
         return owner_call_relation(&view, owner, reexport_index, alias_map, workspace_root);
     }
     if owner.owner_kind == OwnerKind::ModuleFunction {
-        return module_initializer_observer_relation(test, owner, alias_map, workspace_root)
-            .then_some(TypeScriptRelationKind::ModuleValueReference);
+        // Effect initializers retain their import-rooted source. A use of
+        // their binding is a candidate execution path; effect_program must
+        // still prove execution and observation before any oracle is lent.
+        let effect_reference = owner.source_text.is_some()
+            && module_value_use_relation(test, owner, alias_map, workspace_root);
+        return (effect_reference
+            || module_initializer_observer_relation(test, owner, alias_map, workspace_root))
+        .then_some(TypeScriptRelationKind::ModuleValueReference);
     }
     if owner.owner_kind == OwnerKind::Method {
         return receiver_owner_call_relation(test, owner, alias_map, workspace_root).then(|| {
