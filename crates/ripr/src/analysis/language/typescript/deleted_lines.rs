@@ -456,12 +456,21 @@ fn deleted_line_owner<'a>(
         .min_by_key(|owner| owner.end_line - owner.start_line)
 }
 
+/// What a regex literal leaves behind in [`code_only`]: its two delimiters
+/// around a space. The pattern is gone, but the line still holds code, so a
+/// line whose only code is a regex literal (a wrapped `const` initializer, a
+/// call argument on its own row) is not mistaken for a lone `;` or `,`
+/// (#18932). The space keeps the pair from reading as a `//` comment opener.
+const REGEX_LITERAL_PLACEHOLDER: &str = "/ /";
+
 /// The line with comments, string-literal contents, and regex-literal
 /// contents removed, so brackets and arrows inside them are not read as
-/// code. Quotes stay. `/` is a regex opener after an expression-position
-/// token; otherwise it is division (`a / b`, `x) / 2`). Multi-line regex
-/// and template-literal interpolations stay on later slices (#7705 #6/#7).
-fn code_only(text: &str) -> String {
+/// code. Quotes stay, and a regex literal leaves
+/// [`REGEX_LITERAL_PLACEHOLDER`]. `/` is a regex opener after an
+/// expression-position token; otherwise it is division (`a / b`, `x) / 2`).
+/// Multi-line regex and template-literal interpolations stay on later slices
+/// (#7705 #6/#7).
+pub(super) fn code_only(text: &str) -> String {
     code_only_from(text, &mut false)
 }
 
@@ -500,7 +509,10 @@ fn code_only_from(text: &str, in_comment: &mut bool) -> String {
                     chars.next();
                     *in_comment = true;
                 }
-                '/' if slash_starts_regex_literal(&code) => skip_regex_contents(&mut chars),
+                '/' if slash_starts_regex_literal(&code) => {
+                    skip_regex_contents(&mut chars);
+                    code.push_str(REGEX_LITERAL_PLACEHOLDER);
+                }
                 _ => code.push(ch),
             },
         }
