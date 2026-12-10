@@ -130,10 +130,19 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    response.items[0] += 1\n",
         "    del response[\"k\"]\n",
         "    helper(response)\n",
-        "    other = dict(x, response)\n",
         "    assert normalize_result(response)\n",
         "    assert check(1, response) and response[\"code\"] == 200\n",
         "    self.assertTrue(normalize(response))\n",
+        // #17695 review: parentheses, keywords, helper names and line breaks
+        // cannot hide a helper that receives the local.
+        "    assert normalize_result((response))\n",
+        "    assert normalize_result(payload=response)\n",
+        "    assert normalize_result(*response)\n",
+        "    assert assert_valid(response)\n",
+        "    self.assert_valid(response)\n",
+        "    assert helpers.len(response) == 1\n",
+        "    assert normalize_result(\n        response\n    )\n",
+        "    if normalize_result(response):\n        pass\n",
     ] {
         assert!(result_local_mutated(body, "response"), "{body}");
     }
@@ -149,6 +158,10 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    other_response.clear()\n",
         "    # response.clear()\n",
         "    log(\"response.clear()\")\n",
+        "    other = dict(x, response)\n",
+        "    assert len((response)) == 1\n",
+        "    self.assertEqual(first=response, second={})\n",
+        "    assert response[\"code\"] == normalize(other)\n",
     ] {
         assert!(!result_local_mutated(body, "response"), "{body}");
     }

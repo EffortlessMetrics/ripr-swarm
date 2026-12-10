@@ -1160,9 +1160,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
    writes, or, for a changed condition, one the owner stores after it;
-   the test must not change `r` in place or pass it to a call other than
-   the assertion call itself or a read-only builtin such as `len`, also
-   inside an `assert` line (`assert normalize(r)` withholds); and the assertion must follow the bind at the same
+   the test must not change `r` in place or pass it, positionally, starred
+   or by keyword, to any call other than a bare read-only builtin such as
+   `len` or a unittest `self.assertX` method; arguments are read from the
+   parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
+   `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
+   parse counts every call argument; and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
    body, #17865), through
    `changed_sink_token` as today, or

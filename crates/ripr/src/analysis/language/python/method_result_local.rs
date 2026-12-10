@@ -389,10 +389,15 @@ fn enclosing_callee(blank: &str, idx: usize) -> Option<&str> {
 /// a subscript or attribute store, `del local[...]`, or passing it to a call
 /// outside an assertion line.
 pub(super) fn result_local_mutated(body: &str, local: &str) -> bool {
+    // Call arguments are read from the parsed body, so extra parentheses,
+    // keywords and multi-line calls cannot hide a helper (#17695 review).
+    // A body that does not parse counts every call argument as a change.
+    let parsed_calls = call_argument_may_change(body, local);
+    if parsed_calls == Some(true) {
+        return true;
+    }
     body.lines().any(|line| {
         let (_, blank) = code_and_blank(line);
-        let trimmed = blank.trim_start();
-        let assertion_line = trimmed.starts_with("assert") || trimmed.contains(".assert");
         blank.match_indices(local).any(|(idx, _)| {
             let end = idx + local.len();
             if blank[..idx]
@@ -441,15 +446,7 @@ pub(super) fn result_local_mutated(body: &str, local: &str) -> bool {
             if at > end {
                 return is_store(&blank[at..]);
             }
-            if !(before.ends_with('(') || before.ends_with(',')) {
-                return false;
-            }
-            // A call argument may be changed by the callee. On an assertion
-            // line only the assertion call itself, a grouping parenthesis or
-            // a builtin that cannot change its argument reads it; any other
-            // helper (`assert normalize(result)`) may rewrite the local
-            // before the observed comparison runs.
-            !(assertion_line && enclosing_call_reads_only(&blank[..idx]))
+            parsed_calls.is_none() && (before.ends_with('(') || before.ends_with(','))
         })
     })
 }
@@ -478,34 +475,63 @@ const READ_ONLY_BUILTINS: &[&str] = &[
     "type",
 ];
 
-/// Whether the innermost unclosed `(` before an argument is a grouping
-/// parenthesis, an `assert*` call or a read-only builtin.
-fn enclosing_call_reads_only(prefix: &str) -> bool {
-    let mut depth = 0usize;
-    for (idx, ch) in prefix.char_indices().rev() {
-        match ch {
-            ')' | ']' | '}' => depth += 1,
-            '[' | '{' if depth == 0 => return false,
-            '[' | '{' => depth -= 1,
-            '(' if depth > 0 => depth -= 1,
-            '(' => {
-                let callee = prefix[..idx].trim_end();
-                let name_start = callee
-                    .char_indices()
-                    .rev()
-                    .take_while(|(_, ch)| is_python_identifier_char(*ch))
-                    .last()
-                    .map_or(callee.len(), |(start, _)| start);
-                let name = &callee[name_start..];
-                if name.is_empty() || name == "assert" {
-                    return true;
-                }
-                return name.starts_with("assert") || READ_ONLY_BUILTINS.contains(&name);
-            }
-            _ => {}
+/// Whether a call in the parsed `body` takes `local` itself as a positional,
+/// starred or keyword argument and may change it: every callee except a bare
+/// read-only builtin and a `self.assertX` unittest method. A user helper is
+/// never read-only, whatever its name (`assert_valid`, `obj.len`). `None`
+/// when the body does not parse.
+fn call_argument_may_change(body: &str, local: &str) -> Option<bool> {
+    use rustpython_parser::ast::{Expr, Mod};
+    use rustpython_parser::{Mode, parse};
+    let module = parse(body, Mode::Module, "<python-test-body>")
+        .or_else(|_| {
+            parse(
+                &format!("if True:\n{body}"),
+                Mode::Module,
+                "<python-test-body>",
+            )
+        })
+        .ok()?;
+    let Mod::Module(module) = module else {
+        return None;
+    };
+    let is_local = |expr: &Expr| match expr {
+        Expr::Name(name) => name.id.as_str() == local,
+        Expr::Starred(starred) => {
+            matches!(starred.value.as_ref(), Expr::Name(name) if name.id.as_str() == local)
         }
+        _ => false,
+    };
+    let mut changes = false;
+    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let passes_local = call.args.iter().any(is_local)
+            || call.keywords.iter().any(|keyword| is_local(&keyword.value));
+        if passes_local && !callee_reads_only(&call.func) {
+            changes = true;
+        }
+    });
+    Some(changes)
+}
+
+/// A bare read-only builtin or a unittest `self.assertX` method.
+fn callee_reads_only(func: &rustpython_parser::ast::Expr) -> bool {
+    use rustpython_parser::ast::Expr;
+    match func {
+        Expr::Name(name) => READ_ONLY_BUILTINS.contains(&name.id.as_str()),
+        Expr::Attribute(attribute) => {
+            matches!(attribute.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")
+                && attribute
+                    .attr
+                    .as_str()
+                    .strip_prefix("assert")
+                    .and_then(|rest| rest.chars().next())
+                    .is_some_and(|first| first.is_ascii_uppercase())
+        }
+        _ => false,
     }
-    false
 }
 
 /// Whether the assertion starting on file line `assertion_line` runs every
