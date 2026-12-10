@@ -145,3 +145,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_call_chain_subclass_override (13)
+
+Reason:
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless python_call_chain_subclass_override --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
