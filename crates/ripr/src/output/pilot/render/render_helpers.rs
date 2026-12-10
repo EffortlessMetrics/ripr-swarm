@@ -28,13 +28,17 @@ pub(super) fn missing_route_evidence(entry: &ClassifiedSeam) -> Option<String> {
 }
 
 /// The first missing-evidence string the shared humanizer actually puts in
-/// plain words, plus a note when a test location is missing as well. An
+/// plain words, plus a note when a test location is missing as well. Only the
+/// first is named, to keep the line short; `ripr explain` lists the rest. An
 /// internal code it passes through unchanged (`safe test target`,
 /// `producer-owned test symbol`, `new test proposal blocked: ...`) is never
 /// printed: with nothing plain to name, the generic placement text stays. Pilot
 /// ranks the whole repository, so "the changed ..." reads "the ...".
 pub(super) fn plain_route_needs(missing: &[String]) -> Option<String> {
     let needed = missing.iter().find_map(|evidence| {
+        if !fits_still_needs_line(evidence) {
+            return None;
+        }
         let plain = crate::analysis::repair_route::humanize_evidence(evidence);
         (plain != *evidence).then(|| plain.replace("the changed ", "the "))
     })?;
@@ -47,6 +51,16 @@ pub(super) fn plain_route_needs(missing: &[String]) -> Option<String> {
     } else {
         needed
     })
+}
+
+/// Whether the humanized phrase for `evidence` reads as the object of "it
+/// still needs ...; add one by hand". The opaque stage ("code ripr cannot see
+/// into ...") and the collection-contents check (a full sentence with its own
+/// by-hand step) do not, so they are skipped rather than spliced in (#17340
+/// review).
+fn fits_still_needs_line(evidence: &str) -> bool {
+    evidence != crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_EVIDENCE
+        && evidence != "incomplete evidence stage: opaque"
 }
 
 /// The hand step that replaces a repair start when the top seam has no
