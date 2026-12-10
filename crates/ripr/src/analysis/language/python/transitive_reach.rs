@@ -87,11 +87,10 @@ pub(super) fn apply_python_no_static_path_limit(
         if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
             *line = match route {
                 WitnessRoute::SameClass => NO_STATICALLY_REACHABLE_PYTHON_PATH.to_string(),
-                WitnessRoute::EnclosingFactory => [
-                    crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT.0,
-                    crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT.1,
-                ]
-                .join(" "),
+                WitnessRoute::EnclosingFactory => {
+                    let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
+                    format!("{cause} {next}")
+                }
             };
         }
     }
@@ -140,23 +139,19 @@ fn find_enclosing_factory_witness(
             && candidate.start_line < owner.start_line
             && owner.end_line <= candidate.end_line
     })?;
-    let mut witnesses: Vec<(PathBuf, usize, String)> = tests
+    let witnesses: Vec<&PythonTest> = tests
         .iter()
         .filter(|test| related_test_relation(test, parent).is_some())
-        .map(|test| (test.file.clone(), test.line, test.name.clone()))
         .collect();
-    if witnesses.is_empty() {
-        return None;
-    }
-    witnesses.sort();
-    let other_test_count = witnesses.len() - 1;
-    let (test_file, test_line, test_name) = witnesses.into_iter().next()?;
+    let first = witnesses
+        .iter()
+        .min_by_key(|test| (&test.file, test.line, &test.name))?;
     Some(PythonTransitiveWitness {
-        test_name,
-        test_file,
-        test_line,
+        test_name: first.name.clone(),
+        test_file: first.file.clone(),
+        test_line: first.line,
+        other_test_count: witnesses.len() - 1,
         entry_symbol: parent.name.clone(),
-        other_test_count,
     })
 }
 
