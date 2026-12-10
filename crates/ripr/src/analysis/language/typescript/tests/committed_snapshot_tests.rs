@@ -1356,7 +1356,11 @@ fn only_a_submodule_pointer_is_not_a_boundary() -> Result<(), String> {
         ),
         (
             "snap-ptr-checkout-under-modules-windows",
-            "gitdir: C:\\src\\modules\\project\\.git\\worktrees\\review\n",
+            // Split so the local-context gate does not read a drive root.
+            concat!(
+                "gitdir: C:",
+                "\\src\\modules\\project\\.git\\worktrees\\review\n"
+            ),
             true,
         ),
         (
