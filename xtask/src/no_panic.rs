@@ -26,18 +26,17 @@ fn no_panic_source_roots() -> [&'static Path; 4] {
 }
 
 pub(crate) fn check_no_panic_family_impl() -> Result<(), String> {
+    check_no_panic_family_with_collectors(collect_panic_findings, collect_semantic_panic_findings)
+}
+
+fn check_no_panic_family_with_collectors(
+    mut collect_legacy: impl FnMut(&Path, &[String]) -> Result<Vec<PanicFinding>, String>,
+    mut collect_semantic: impl FnMut(&Path, &[String]) -> Result<Vec<SemanticPanicFinding>, String>,
+) -> Result<(), String> {
     check_old_panic_allowlist_exists()?;
 
     let roots = no_panic_source_roots();
     let patterns = forbidden_panic_patterns();
-
-    let mut findings = Vec::new();
-    for root in roots {
-        if !root.exists() {
-            continue;
-        }
-        findings.extend(collect_panic_findings(root, &patterns)?);
-    }
 
     // Prefer the governed schema 0.3 policy file. The legacy `.ripr/` file
     // remains as a compatibility mirror while older branches drain.
@@ -63,7 +62,7 @@ pub(crate) fn check_no_panic_family_impl() -> Result<(), String> {
             if !root.exists() {
                 continue;
             }
-            semantic_findings.extend(collect_semantic_panic_findings(root, &patterns)?);
+            semantic_findings.extend(collect_semantic(root, &patterns)?);
         }
 
         let versioned_entries = if Path::new(allowlist_path).exists() {
@@ -76,7 +75,16 @@ pub(crate) fn check_no_panic_family_impl() -> Result<(), String> {
         print_no_panic_family_report(&report);
         violations.extend(report.violations);
     } else {
-        // v0.1 mode: existing behavior
+        // Only v0.1 consumes lexical findings. Semantic modes still scan the
+        // complete roots, without first reading and scanning every file for
+        // a legacy result they would discard.
+        let mut findings = Vec::new();
+        for root in roots {
+            if !root.exists() {
+                continue;
+            }
+            findings.extend(collect_legacy(root, &patterns)?);
+        }
         let allowlist = if Path::new(allowlist_path).exists() {
             parse_no_panic_allowlist_toml(allowlist_path)?
         } else {

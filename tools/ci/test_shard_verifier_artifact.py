@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -140,6 +141,47 @@ else:
         provenance = json.loads((self.checkout/'target/nextest/ci/verifier-artifact.json').read_text())
         self.assertEqual((provenance['artifact_id'], provenance['producer_attempt'], provenance['run_attempt']), (100,2,2))
         self.assertIn('/artifacts/100/zip', (self.root/'requests').read_text())
+
+    def test_sparse_verifier_checkout_runs_only_the_group_launcher(self):
+        workflow = (ROOT / '.github/workflows/rust-test-shards.yml').read_text()
+        job = workflow.split('\n  rust-test-shards-verify:\n', 1)[1]
+        checkout = job.split('      - uses:', 2)[1]
+        inputs = dict(re.findall(r'^          ([a-z-]+): ([^\n]+)$', checkout, re.MULTILINE))
+        self.assertEqual(inputs['sparse-checkout-cone-mode'], 'false')
+        self.assertEqual(inputs['persist-credentials'], 'false')
+        (self.bin / 'git').unlink()  # Exercise the workflow's real HEAD lookup.
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.checkout, text=True).strip()
+
+        git('init', '--quiet')
+        (self.checkout / 'Cargo.lock').write_text('source head\n')
+        (self.checkout / 'tools/ci/other.py').write_text('# unrelated tool\n')
+        git('add', '.')
+        commit = ('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                  'commit', '--quiet', '--no-gpg-sign', '-m')
+        git(*commit, 'source')
+        source = git('rev-parse', 'HEAD')
+        (self.checkout / 'Cargo.lock').write_text('queue composition\n')
+        git('add', 'Cargo.lock')
+        git(*commit, 'group')
+        group = git('rev-parse', 'HEAD')
+        git('sparse-checkout', 'set', '--no-cone', '--', inputs['sparse-checkout'])
+        materialized = [p for p in git('ls-files').splitlines() if (self.checkout / p).exists()]
+        self.assertEqual(materialized, ['tools/ci/shard-verifier-artifact.py'])
+        self.assertNotEqual(git('ls-tree', group, 'Cargo.lock'), git('ls-tree', source, 'Cargo.lock'))
+
+        self.run['head_sha'] = group
+        self.expected['checkout_sha'] = source
+        self.artifact()
+        self.refused('executable producer identity mismatch')
+        self.artifacts.clear()
+        self.expected['checkout_sha'] = group
+        self.artifact()
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        provenance = json.loads((self.checkout / 'target/nextest/ci/verifier-artifact.json').read_text())
+        self.assertEqual(provenance['checkout_sha'], group)
 
     def test_earlier_reuse_and_numeric_attempt_order(self):
         self.expected['run_attempt'] = self.run['run_attempt'] = 11
