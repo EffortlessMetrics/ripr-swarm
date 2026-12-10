@@ -2887,6 +2887,15 @@ pub(crate) struct RepairStartRefusal {
     /// The related test the remaining by-hand work targets, rendered as
     /// `name` (file:line), when the seam's evidence names one.
     pub(crate) related_test: Option<String>,
+    /// The test file (or `--test` identifier) an ended repair attempt for
+    /// this gap edited, read from that attempt's receipt (#17339). When set,
+    /// the by-hand work targets that test, not an existing related test the
+    /// edit cage forbids changing.
+    pub(crate) edited_test: Option<String>,
+    /// The recorded diff base of the gap-bound attempt that edited
+    /// `edited_test`, when it has one (#17339): the by-hand recheck names it
+    /// instead of a placeholder for the commit before the source change.
+    pub(crate) recheck_base: Option<String>,
     /// What kind of refusal this is; `Unverified` when the gate could not
     /// decide and the start is withheld because it could not be verified.
     pub(crate) kind: RefusalKind,
@@ -2897,6 +2906,8 @@ impl RepairStartRefusal {
         Self {
             reason,
             related_test: None,
+            edited_test: None,
+            recheck_base: None,
             kind: RefusalKind::Unverified,
         }
     }
@@ -3029,6 +3040,8 @@ impl RepairStartGate {
             return Some(RepairStartRefusal {
                 reason: format!("{refusal}; rerun the start from the Git top-level"),
                 related_test: None,
+                edited_test: None,
+                recheck_base: None,
                 kind: RefusalKind::Other,
             });
         }
@@ -3147,6 +3160,8 @@ fn check_state(
         return Some(RepairStartRefusal {
             reason: format!("{refusal}; rerun the start from the Git top-level"),
             related_test: None,
+            edited_test: None,
+            recheck_base: None,
             kind: RefusalKind::Other,
         });
     }
@@ -3394,6 +3409,8 @@ pub(crate) fn repair_start_refusal_for_entry(
     Some(RepairStartRefusal {
         reason,
         related_test,
+        edited_test: None,
+        recheck_base: None,
         kind,
     })
 }
@@ -3425,11 +3442,30 @@ pub(crate) fn repair_start_withheld_note(
             refusal.reason
         ),
         RefusalKind::RouteNotReady => {
-            let work = match &refusal.related_test {
-                Some(test) => {
+            let work = match (&refusal.edited_test, &refusal.related_test) {
+                // #17339: after an ended attempt, the remaining work is the
+                // test that attempt added, not a caged existing test.
+                (Some(edited), _) => format!(
+                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the changed code produces now at the changed input"
+                ),
+                (None, Some(test)) => {
                     format!("strengthening the oracle of the related test {test} by hand")
                 }
-                None => "adding or strengthening a test for that gap by hand".to_string(),
+                (None, None) => "adding or strengthening a test for that gap by hand".to_string(),
+            };
+            // The ended attempt's source change is committed, so a recheck
+            // without a base would read only the test edit.
+            let recheck = match (&refusal.edited_test, &refusal.recheck_base) {
+                (Some(_), Some(base)) => format!(
+                    "rerun `ripr check --root {} --base {}`",
+                    shell_arg(root_display),
+                    shell_arg(base)
+                ),
+                (Some(_), None) => format!(
+                    "rerun `ripr check --root {} --base <commit before your source change>`",
+                    shell_arg(root_display)
+                ),
+                (None, _) => recheck,
             };
             format!(
                 "no new repair attempt is offered for {subject}: {} (the repair eligibility gate behind `ripr repair` and the before phase refuses it). The remaining work is {work}; then {recheck} to re-read the gap",
