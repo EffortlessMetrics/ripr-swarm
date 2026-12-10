@@ -6721,9 +6721,9 @@ fn related_candidate<'a>(
 /// with no owner-name call is proximity or name evidence only. A heuristic
 /// relation whose test does call the owner name is unanchored unless a gate
 /// found POSITIVE evidence that the name does not reach the owner: a
-/// body-local declaration, an unrelated import/destructure shadow, an
-/// owner-module mock, or a spy fabrication all make the assertion observe a
-/// different function or a fabricated value. Affirmative rejections win over
+/// body-local or enclosing-`describe` declaration (#6940), an unrelated
+/// import/destructure shadow, an owner-module mock, or a spy fabrication all
+/// make the assertion observe a different function or a fabricated value. Affirmative rejections win over
 /// an unresolved binding, which stays unknown: the resolver could not place
 /// the import or `require` specifier at all. A missing declaration anchor
 /// alone is unproven rather than disproven — the test really calls a

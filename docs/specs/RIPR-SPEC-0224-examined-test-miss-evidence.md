@@ -708,8 +708,11 @@ identity gates when the candidate is built (#5523):
    unresolved binding in the same test.
 
 `candidate_observes_owner_call` is a projection of the disposition, not a
-second gate run. The disposition is not serialized, promotes no relation, and
-changes no rank, confidence, class, stage, actionability or rendered output.
+second gate run. The disposition is not serialized and promotes no relation.
+Its only effect is that projection: a rejected disposition stops counting the
+test's assertion as owner-call evidence, which can only withhold credit. Since
+#6940 this covers an enclosing `describe`-scope shadow, so that test's
+assertion is no longer read as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 
