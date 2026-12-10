@@ -1,4 +1,4 @@
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::commands_numeric::parse_positive_usize;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
@@ -84,7 +84,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
 }
 
 pub(super) fn run(options: Options) -> Result<(), String> {
-    ensure_command_root(&options.root, "swarm queue")?;
+    ensure_command_root_noted(&options.root, "swarm queue")?;
     let contents = read_gap_ledger(&options.gap_ledger)?;
     let rendered = render_from_gap_ledger_contents(&options, &contents)?;
     print!("{rendered}");

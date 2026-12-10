@@ -335,7 +335,14 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
     let human = render_diff_report_human(&report);
     assert!(human.contains("RIPR diff status: diff_complete_full_repo_limited"));
     assert!(human.contains("full repo context: full_repo_limited"));
-    assert!(human.contains("receipt path: target/ripr/receipts/"));
+    assert!(human.contains(
+        "only the changed files were analyzed. For whole-repository context run `ripr check --format repo-exposure-summary-json`."
+    ));
+    assert!(human.contains("receipt: not written (`ripr diff` writes no receipt file)"));
+    assert!(
+        !human.contains("target/ripr/receipts/"),
+        "human diff output must not name a receipt file it never writes: {human}"
+    );
     Ok(())
 }
 
