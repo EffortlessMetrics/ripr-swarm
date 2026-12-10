@@ -1309,7 +1309,49 @@ impl MacroBinds {
                 .is_some_and(|c| c.is_alphabetic() || c == '_')
         };
         let mut in_use = false;
+        // A definition's `fn` bodies: items declared there are local to the
+        // generated function and cannot bind at the invocation (#18240).
+        let mut body_depth = 0usize;
+        let mut groups: Vec<bool> = Vec::new();
+        let mut saw_fn = false;
         for (at, text) in tokens.iter().enumerate() {
+            if definition {
+                match text.as_str() {
+                    // A signature's parameter list or array type keeps the
+                    // pending `fn`; the next brace is its body.
+                    "(" | "[" => {
+                        groups.push(false);
+                        continue;
+                    }
+                    ")" | "]" => {
+                        groups.pop();
+                        continue;
+                    }
+                    "{" => {
+                        groups.push(saw_fn);
+                        if saw_fn {
+                            body_depth += 1;
+                        }
+                        saw_fn = false;
+                        continue;
+                    }
+                    "}" => {
+                        if groups.pop() == Some(true) {
+                            body_depth -= 1;
+                        }
+                        saw_fn = false;
+                        continue;
+                    }
+                    // A matcher's `fn` fragment or a `fn` pointer type ends
+                    // before its rule's transcriber or an initializer.
+                    ";" | "=>" | "=" => saw_fn = false,
+                    "fn" => saw_fn = true,
+                    _ => {}
+                }
+                if body_depth > 0 {
+                    continue;
+                }
+            }
             if text == "use" {
                 in_use = true;
             } else if in_use && text == ";" {
@@ -1356,25 +1398,47 @@ fn macro_tokens(tree: &SyntaxNode) -> Vec<String> {
 }
 
 /// Token sequences of every `macro_rules! name` in the file of `at`; macro
-/// scope is positional, so any definition counts.
+/// scope is positional, so any definition counts. The file's definitions are
+/// collected once per tree and reused, so a file with many macro calls is
+/// scanned once, not once per call.
 fn local_macro_tokens(at: &SyntaxNode, name: &str) -> Vec<Vec<String>> {
     let Some(root) = at.ancestors().last() else {
         return Vec::new();
     };
-    root.descendants()
-        .filter_map(ast::MacroRules::cast)
-        .filter(|rules| {
-            rules
-                .name()
-                .is_some_and(|ident| unraw(ident.text()) == name)
-        })
-        .map(|rules| {
-            rules
-                .token_tree()
-                .map(|tree| macro_tokens(tree.syntax()))
-                .unwrap_or_default()
-        })
-        .collect()
+    FILE_MACRO_RULES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let fresh = cache.as_ref().is_none_or(|(cached, _)| *cached != root);
+        if fresh {
+            *cache = Some((root.clone(), file_macro_rules(&root)));
+        }
+        cache
+            .as_ref()
+            .and_then(|(_, rules)| rules.get(name).cloned())
+            .unwrap_or_default()
+    })
+}
+
+type MacroRulesByName = std::collections::BTreeMap<String, Vec<Vec<String>>>;
+
+thread_local! {
+    /// The last tree's `macro_rules!` token sequences, by name.
+    static FILE_MACRO_RULES: std::cell::RefCell<Option<(SyntaxNode, MacroRulesByName)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn file_macro_rules(root: &SyntaxNode) -> MacroRulesByName {
+    let mut rules = MacroRulesByName::new();
+    for definition in root.descendants().filter_map(ast::MacroRules::cast) {
+        let Some(name) = definition.name() else {
+            continue;
+        };
+        let tokens = definition
+            .token_tree()
+            .map(|tree| macro_tokens(tree.syntax()))
+            .unwrap_or_default();
+        rules.entry(unraw(name.text())).or_default().push(tokens);
+    }
+    rules
 }
 
 /// Reuse the scope producer for a consumer's already-selected item scope.

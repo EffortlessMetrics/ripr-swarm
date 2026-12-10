@@ -460,8 +460,12 @@ fn item_position_macros_record_the_names_they_may_emit() {
 mod tests {
     macro_rules! def { () => { fn render() {} use crate::b::fast; } }
     macro_rules! quiet { () => { fn other() {} } }
+    macro_rules! local { ($name:ident) => { fn $name() { use crate::b::inner; fn nested() {} } } }
+    macro_rules! matched { (fn $name:ident) => { use crate::b::lifted; } }
+    matched!(fn ignored);
     def!();
     quiet!();
+    local!(made);
     handed!(slow);
     fn probe() {
         assert_eq!(render(1), 1);
@@ -470,10 +474,14 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 7, "probe");
+    let found = scopes(source, 11, "probe");
     let module = &found.scopes[1];
-    for name in ["render", "fast", "other", "slow"] {
+    for name in ["render", "fast", "other", "slow", "made", "lifted"] {
         assert!(module.macro_binds.contains(name), "{name}");
+    }
+    // Items inside a generated function's body stay local to that body.
+    for name in ["inner", "nested"] {
+        assert!(!module.macro_binds.contains(name), "{name}");
     }
     assert!(!module.macro_binds_any);
     // The body's macros: `assert_eq!` is std, `len!(..)` is an expression, and
