@@ -758,6 +758,7 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
                 root,
                 &["check", "--base", "HEAD~1", "--committed"],
             )?);
+            assert!(human.contains("Missing check:"), "{human}");
             assert!(
                 human
                     .lines()
@@ -782,6 +783,10 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
                 root,
                 &["check", "--base", "HEAD~1", "--committed"],
             )?);
+            assert!(
+                human.contains("Analyzer limit:") && !human.contains("Missing check:"),
+                "{human}"
+            );
             assert!(
                 human.contains("Why weak: static evidence cannot tell whether"),
                 "{human}"
