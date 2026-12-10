@@ -8,6 +8,7 @@
   "root": "fixtures/first_successful_pr/python-preview-gap",
   "inputs": {
     "gap_ledger": "inputs/reports/gap-decision-ledger.json",
+    "gap_ledger_sha256": "sha256:48a152dbe87fe54fd5c480190b6559b9d51cb4ab7c6bdd3dcd19e4d64ba75617",
     "base": "origin/main",
     "head": "HEAD",
     "first_action": "target/ripr/reports/first-useful-action.json",

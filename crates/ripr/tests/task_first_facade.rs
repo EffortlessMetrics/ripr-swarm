@@ -655,6 +655,39 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
     Ok(())
 }
 
+/// A JavaScript-only change keeps its own output label in the same repair
+/// guidance and still carries the TypeScript-family gap-bound start (#17224).
+/// The positive text is mutation-sensitive: path routing alone would say
+/// TypeScript, while dropping the JavaScript start arm would omit the start.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), String> {
+    let fixture = Fixture::empty("facade-javascript-repair-guidance")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("pricing.js"), "export const t = 10;\n").map_err(|e| e.to_string())?;
+    run_git(root, &["add", "ripr.toml", "pricing.js"])?;
+    git_commit(root, "add javascript source")?;
+    std::fs::write(root.join("pricing.js"), "export const t = 11;\n").map_err(|e| e.to_string())?;
+    let repair = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert_exit(&repair, 3, "repair with changed JavaScript");
+    let stderr = stderr_text(&repair);
+    assert!(
+        stderr.contains("is JavaScript.\nThe `ripr repair` seam flow is Rust only.")
+            && stderr.contains(
+                "JavaScript preview gaps start with the `ripr agent repair --gap-id ...` command"
+            )
+            && !stderr.contains("is TypeScript."),
+        "must name JavaScript and keep the family start route:\n{stderr}"
+    );
+    Ok(())
+}
+
 /// #13790: a Python project whose committed change edits a two-comparison
 /// predicate (`rate < 0 or rate >= 1`) and a single-boundary one
 /// (`amount >= 100`) in the same function.
@@ -2198,6 +2231,62 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 && !message.contains("ripr pilot"),
             "{message}"
         );
+    }
+    // #17156: the canonical gap ID `ripr check` prints for the same finding
+    // carries the static_unknown family too. Every surface names the
+    // terminal state and the inspection route instead of calling the
+    // current ID stale and pointing at the pilot listing.
+    let json = run_ripr(
+        root,
+        &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
+    )?;
+    assert_exit(&json, 0, "check the committed range change as JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&json)).map_err(|e| e.to_string())?;
+    let gap = json["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|finding| finding["id"] == id)
+        .and_then(|finding| finding["canonical_gap_id"].as_str())
+        .ok_or_else(|| format!("missing canonical gap ID: {json}"))?
+        .to_string();
+    assert!(
+        gap.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:static_unknown:"),
+        "{gap}"
+    );
+    for args in [
+        vec!["repair", gap.as_str()],
+        vec!["agent", "repair", "--seam-id", &gap, "--phase", "before"],
+        vec!["agent", "card", "--seam-id", &gap, "--json"],
+        vec!["agent", "packet", "--seam-id", &gap, "--json"],
+    ] {
+        let refused = run_ripr(root, &args)?;
+        let message = stderr_text(&refused);
+        assert!(
+            !refused.status.success()
+                && message.contains("static_unknown gap ID has no repair seam")
+                && message.contains("ripr explain")
+                && !message.contains("stale")
+                && !message.contains("ripr pilot"),
+            "{args:?}: {message}"
+        );
+        // The structured remedy on the JSON surfaces is the inspection
+        // command, not the pilot listing.
+        if args.contains(&"--json") {
+            let document: serde_json::Value =
+                serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
+            let remedy = document["error"]["remedy"]
+                .as_object()
+                .or_else(|| document["run_limitations"][0]["remedy"].as_object())
+                .ok_or_else(|| format!("{args:?}: missing remedy: {document}"))?;
+            assert_eq!(remedy["command"], "ripr explain", "{args:?}: {document}");
+            assert_eq!(
+                remedy["alternatives"],
+                serde_json::json!([]),
+                "{args:?}: {document}"
+            );
+        }
     }
     assert!(
         attempt_ids(root).is_empty(),

@@ -682,7 +682,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         ],
     )?;
     expect_exit(before_ok, true, "agent repair --gap-id --phase before")?;
-    if before.contains("Some TypeScript test runners write ignored cache files") {
+    if before.contains("Vitest cache files under a Git-ignored node_modules") {
         return Err(format!(
             "Python repair received TypeScript cache guidance:\n{before}"
         ));
@@ -2217,13 +2217,18 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
     need(&repair, "test/pricing.test.ts", "edit target is the test")?;
     need(
         &repair,
-        "Some TypeScript test runners write ignored cache files",
+        "Vitest cache files under a Git-ignored node_modules",
         "cache warning",
     )?;
     need(
         &repair,
-        "run the focused test after continue",
+        "the focused test may run before continue",
         "safe test order",
+    )?;
+    need(
+        &repair,
+        "add node_modules/ to .gitignore",
+        "un-ignored node_modules advice",
     )?;
     need(
         &repair,
@@ -3117,8 +3122,8 @@ fn gap_before_stdout_discloses_test_runner_cache_limit_in_both_modes() -> Result
         };
         need(
             &guidance,
-            "run the focused test after continue succeeds",
-            "stdout cache order",
+            "the focused test may run before continue",
+            "stdout cache order (#17725)",
         )?;
         need(
             &guidance,
@@ -4660,39 +4665,83 @@ fn gap_bound_after_phase_enforces_the_edit_cage() -> Result<(), String> {
     Ok(())
 }
 
-/// An ignored transformed module is executable test input, not a safe edit.
+/// #17725: running Vitest between `--phase before` and `continue`, as `check`
+/// suggests, writes ignored caches under `node_modules`. They are not an
+/// attempt edit (the accepted residual mirrors Python bytecode, #10801), so
+/// the attempt closes with a receipt. Controls: an ordinary ignored file under
+/// `node_modules` and a cache that Git does not ignore still end the attempt.
 #[cfg(feature = "lang-typescript")]
 #[test]
-fn gap_bound_after_phase_still_refuses_ignored_vitest_module_cache() -> Result<(), String> {
+fn gap_bound_after_phase_accepts_ignored_vitest_caches_written_mid_attempt() -> Result<(), String> {
+    let write = |root: &Path, dir: &str, file: &str| -> Result<(), String> {
+        let cache = root.join(dir);
+        std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
+        std::fs::write(cache.join(file), "transformed test code")
+            .map_err(|error| format!("cache file: {error}"))
+    };
     let attempt = GapAttempt::start("ts-cage-vitest-cache")?;
     std::fs::write(attempt.root.join(".git/info/exclude"), "node_modules/\n")
         .map_err(|error| format!("exclude cache: {error}"))?;
     attempt.commit_closing_test()?;
-    let cache = attempt.root.join("node_modules/.vitest-cache");
-    std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
-    std::fs::write(cache.join("transformed"), "transformed test code")
-        .map_err(|error| format!("cache file: {error}"))?;
+    for (dir, file) in [
+        ("node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vite/vitest/abc", "results.json"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+    ] {
+        write(&attempt.root, dir, file)?;
+    }
     let output = attempt.after(false)?;
-    let (_, stderr) = text_of(&output);
-    expect_exit(output.status.success(), false, "ignored module cache")?;
-    need(
-        &stderr,
-        "node_modules/.vitest-cache/transformed",
-        "refused cache",
+    let (stdout, stderr) = text_of(&output);
+    expect_exit(
+        output.status.success(),
+        true,
+        &format!("ignored Vitest caches:\n{stdout}\n{stderr}"),
     )?;
-    need(&stderr, "terminal", "attempt remains fail-closed")?;
-    if attempt
+    if !attempt
         .root
         .join("target/ripr/reports/agent-receipt.json")
         .exists()
     {
-        return Err("receipt issued after cache violation".to_string());
+        return Err(format!("no receipt after ignored Vitest caches:\n{stderr}"));
+    }
+
+    for (label, exclude, dir, file) in [
+        (
+            "ts-cage-ignored-dependency-file",
+            "node_modules/\n",
+            "node_modules/pkg",
+            "index.js",
+        ),
+        (
+            "ts-cage-unignored-vitest-cache",
+            "",
+            "node_modules/.vitest-cache",
+            "transformed",
+        ),
+    ] {
+        let attempt = GapAttempt::start(label)?;
+        std::fs::write(attempt.root.join(".git/info/exclude"), exclude)
+            .map_err(|error| format!("exclude: {error}"))?;
+        attempt.commit_closing_test()?;
+        write(&attempt.root, dir, file)?;
+        let output = attempt.after(false)?;
+        let (_, stderr) = text_of(&output);
+        expect_exit(output.status.success(), false, label)?;
+        need(&stderr, &format!("{dir}/{file}"), "refused path is named")?;
+        need(&stderr, "terminal", "attempt remains fail-closed")?;
+        if attempt
+            .root
+            .join("target/ripr/reports/agent-receipt.json")
+            .exists()
+        {
+            return Err(format!("{label}: receipt issued after a cage violation"));
+        }
     }
     Ok(())
 }
 
-/// The documented ordering (run the focused test after `continue`) keeps the
-/// receipt current: Vitest cache files written after the verdict cannot change
+/// Running the focused test after `continue` keeps the receipt current:
+/// Vitest cache files written after the verdict cannot change
 /// the static evidence it describes (#11534). Any other ignored path under
 /// `node_modules` still stales the attempt.
 #[cfg(feature = "lang-typescript")]
@@ -6061,6 +6110,49 @@ fn changed_typeof_kind_with_no_kind_input_still_starts() -> Result<(), String> {
         return Err(format!(
             "an accepted start must publish one attempt:\n{before}"
         ));
+    }
+    Ok(())
+}
+
+/// #17115 control for the positive above: the oracle only reads `result`, so
+/// the start introduces a new `resolveValue(...)` call. A sibling test that
+/// declares its own `resolveValue` means the bare name is not the import
+/// everywhere in the file, so the packet is withheld and no start is printed.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn changed_typeof_kind_withholds_the_start_when_the_owner_name_is_rebound() -> Result<(), String> {
+    let number_only_test = TYPEOF_CITTY_TEST.replace(
+        "\n  it(\"should resolve a function value correctly\", () => {\n    const value: Resolvable<number> = () => 42;\n    const result = resolveValue(value);\n    expect(result).toBe(42);\n  });\n",
+        "\n  it(\"keeps a local helper\", () => {\n    const resolveValue = (x: unknown) => x;\n    expect(resolveValue(1)).toBe(1);\n  });\n",
+    );
+    if number_only_test == TYPEOF_CITTY_TEST {
+        return Err("the control must replace the function-value test".to_string());
+    }
+    let base = [
+        ("package.json", TYPEOF_PACKAGE_JSON),
+        ("ripr.toml", TYPEOF_RIPR_TOML),
+        ("src/types.ts", TYPEOF_TYPES),
+        ("src/_utils.ts", TYPEOF_BASE_UTILS),
+        ("test/utils.test.ts", number_only_test.as_str()),
+    ];
+    let kind_edit = TYPEOF_BASE_UTILS.replace("=== \"function\"", "=== \"object\"");
+    let head = [("src/_utils.ts", kind_edit.as_str())];
+    let (_guard, launch, root, base_sha) =
+        inline_typescript_repo("ts-typeof-kind-rebound", &base, &head)?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let (ok, check) = ripr(
+        &launch,
+        &["check", "--root", &root_arg, "--base", &base_sha],
+    )?;
+    expect_exit(ok, true, "check of the kind edit")?;
+    need(
+        &check,
+        "Related test: test/utils.test.ts:6",
+        "the value-only oracle row",
+    )?;
+    need(&check, "no repair start offered", "withheld start")?;
+    if gap_start_tokens(&check).is_some() {
+        return Err(format!("check printed a repair start:\n{check}"));
     }
     Ok(())
 }

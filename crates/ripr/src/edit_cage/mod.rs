@@ -1654,10 +1654,17 @@ fn capture_repository_state(
     let ignored = ignored_inventory(&root, &policy)?;
 
     let python_tool_caches = policy.expects_python_tool_caches();
-    let (mut inventory, mut ambiguous) =
-        inventory_paths(&tracked, &untracked, &ignored, MAX_CAPTURE_PATHS, |path| {
-            python_tool_caches && is_python_tool_cache(path)
-        })?;
+    let typescript_runner_caches = policy.expects_typescript_test_runner_caches();
+    let (mut inventory, mut ambiguous) = inventory_paths(
+        &tracked,
+        &untracked,
+        &ignored,
+        MAX_CAPTURE_PATHS,
+        |path, ignored_path| {
+            (python_tool_caches && is_python_tool_cache(path))
+                || (typescript_runner_caches && ignored_path && is_ignored_vitest_cache_path(path))
+        },
+    )?;
     if trace_spans {
         trace_persist_latency(
             &format!("{span_prefix}_git_inventory"),
@@ -2073,13 +2080,11 @@ fn is_python_tool_cache(path: &str) -> bool {
 /// repository root or any package below it. Vitest 5 also creates one ignored
 /// non-executable file under `node_modules/.vitest/` on its first run.
 ///
-/// This exemption applies only to the post-verdict currentness recompute,
-/// never to the live edit cage: a cache written before the after phase is still
-/// refused, because the transformed-module cache is executable data. A cache
-/// written after the verdict cannot change the static evidence the receipt
-/// describes, which reads committed sources and tests.
+/// The post-verdict currentness recompute exempts these: a cache written after
+/// the verdict cannot change the static evidence the receipt describes, which
+/// reads committed sources and tests (#11534).
 fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bool {
-    if Path::new(path).ends_with("node_modules/.vitest/.vitest-secret-token") {
+    if is_vitest_secret_token(path) {
         return change.kind == AttemptPathChangeKind::Added
             && matches!(
                 &change.after_state,
@@ -2089,6 +2094,16 @@ fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bo
                 }) if !snapshot.executable
             );
     }
+    is_vitest_cache_dir_path(path)
+}
+
+fn is_vitest_secret_token(path: &str) -> bool {
+    Path::new(path).ends_with("node_modules/.vitest/.vitest-secret-token")
+}
+
+/// A file beneath `node_modules/.vite/` or `node_modules/.vitest-cache/` at
+/// any depth; the bare directory names never match.
+fn is_vitest_cache_dir_path(path: &str) -> bool {
     let components = path.split('/').collect::<Vec<_>>();
     components.windows(2).enumerate().any(|(index, pair)| {
         pair[0] == "node_modules"
@@ -2097,12 +2112,28 @@ fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bo
     })
 }
 
+/// The live edit cage's Vitest exemption (#17725): running the focused test
+/// between `--phase before` and `continue`, as `check` itself suggests, writes
+/// these caches, and refusing them made the attempt terminal. Only paths Git
+/// already ignores qualify (the caller passes the ignored listing's flag), and
+/// tracked paths are never exempt; ordinary `node_modules/<pkg>/` files stay
+/// observed.
+///
+/// Accepted residual, the same trade as Python bytecode (#10801): the
+/// transformed-module cache is executable data, so an agent could plant
+/// transformed code there that a later Vitest run loads, invisible to the cage.
+/// The receipt reports static evidence read from committed sources and tests,
+/// which the cache cannot change; a test run remains separate proof.
+fn is_ignored_vitest_cache_path(path: &str) -> bool {
+    is_vitest_secret_token(path) || is_vitest_cache_dir_path(path)
+}
+
 fn inventory_paths(
     tracked: &[u8],
     untracked: &[u8],
     ignored: &[u8],
     max_paths: usize,
-    mut exempt_untracked_or_ignored: impl FnMut(&str) -> bool,
+    mut exempt_untracked_or_ignored: impl FnMut(&str, bool) -> bool,
 ) -> Result<(BTreeMap<String, bool>, bool), String> {
     let mut inventory = BTreeMap::new();
     let mut case_keys = BTreeSet::new();
@@ -2115,7 +2146,7 @@ fn inventory_paths(
     {
         let raw_path = raw_path?;
         let path = normalize_repo_relative_path(Path::new(&raw_path))?;
-        if !from_tracked && exempt_untracked_or_ignored(&path) {
+        if !from_tracked && exempt_untracked_or_ignored(&path, ignored_path) {
             continue;
         }
         if captured_paths >= max_paths {
@@ -2745,44 +2776,14 @@ fn not_exact_top_level_message(requested: &Path, top: &Path) -> String {
     )
 }
 
-/// The Git top-level a repair attempt would need when `root` is a proper
-/// subdirectory of its work tree, `None` for the exact top-level, for a root
-/// that is its own Cargo project outside the enclosing workspace, or when Git
-/// cannot say (those cases keep the attempt's own refusals). The before-phase
-/// entry uses it to refuse a subdirectory `--root` before writing anything;
-/// surfaces that print a repair start should share it too (#15488). It asks Git exactly as
-/// [`canonical_repository_root`] does (same command, environment and deadline),
-/// so check never withholds a start the cage would accept, for example under
-/// an exported `GIT_DIR`.
-pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
-    let top = exact_git_top_level_above(root)?;
-    let requested = fs::canonicalize(root).ok()?;
-    // A root that is its own Cargo project nested inside another Cargo
-    // project is a standalone repository for repair-start purposes, not a
-    // subdirectory of the enclosing work tree (#15488). Requiring the
-    // enclosing top-level to be a Cargo project too keeps a bare Git repo's
-    // `crate/` subdirectory (no root Cargo.toml) refused, and the monorepo
-    // Python `backend/` (no Cargo.toml) refused, while a fixture `input/`
-    // keeps its start without the harness faking a Git top-level.
-    //
-    // A workspace member is the exception: the enclosing workspace claims it,
-    // so it is still a subdirectory of the work tree the attempt refuses, and
-    // printing its start would offer a command that refuses at the before
-    // phase. Only a project the enclosing workspace does not claim is its own
-    // root.
-    if requested.join("Cargo.toml").is_file()
-        && top.join("Cargo.toml").is_file()
-        && !enclosing_workspace_claims(&top, &requested)
-    {
-        return None;
-    }
-    Some(top)
-}
-
 /// The Git top-level above `root` when `root` is not exactly it, asked as
-/// [`canonical_repository_root`] asks (the attempt's own refusal, with no
-/// standalone-Cargo-project exception). `None` at the top-level, or when Git
-/// cannot say.
+/// [`canonical_repository_root`] asks (same command, environment and
+/// deadline), so a surface that prints a repair start never offers one the
+/// attempt refuses, and never withholds one it would accept. `None` at the
+/// top-level, or when Git cannot say (the attempt's own refusals then apply).
+/// The before-phase entry and every start-printing surface share it (#15488).
+/// A Cargo project nested in another work tree is no exception, workspace
+/// member or not: the attempt refuses it too (#16428, #16498).
 pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
     let requested = fs::canonicalize(root).ok()?;
     let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
@@ -2790,92 +2791,10 @@ pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
     (requested != top).then_some(top)
 }
 
-/// Whether the Cargo workspace rooted at `top` claims `root` as one of its
-/// packages. A nested Cargo project the enclosing workspace does not claim is
-/// a standalone project; one it claims is a member, and a member root is still
-/// a subdirectory of the work tree the attempt refuses (#15488).
-///
-/// Fails closed (`true`) whenever the answer is not positively established: an
-/// unreadable or unparsable manifest, a root outside `top`, or a member
-/// pattern this matcher cannot decide keeps the root a subdirectory root, so
-/// no start is printed that the attempt would refuse.
-fn enclosing_workspace_claims(top: &Path, root: &Path) -> bool {
-    let Ok(manifest) = fs::read_to_string(top.join("Cargo.toml")) else {
-        return true;
-    };
-    let Ok(parsed) = toml::from_str::<toml::Value>(&manifest) else {
-        return true;
-    };
-    let Some(workspace) = parsed.get("workspace") else {
-        // No `[workspace]` table: the enclosing manifest is a single package,
-        // so a nested Cargo project is not part of it.
-        return false;
-    };
-    // A package that names this workspace explicitly joins it even when no
-    // member pattern matches.
-    if let Ok(package) = fs::read_to_string(root.join("Cargo.toml"))
-        && let Ok(package) = toml::from_str::<toml::Value>(&package)
-        && package
-            .get("package")
-            .and_then(|package| package.get("workspace"))
-            .is_some()
-    {
-        return true;
-    }
-    let Ok(relative) = root.strip_prefix(top) else {
-        return true;
-    };
-    let relative = relative
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/");
-    let patterns = |key: &str| -> Vec<String> {
-        workspace
-            .get(key)
-            .and_then(|value| value.as_array())
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|value| value.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    if patterns("exclude")
-        .iter()
-        .any(|pattern| member_pattern_covers(pattern, &relative))
-    {
-        return false;
-    }
-    patterns("members")
-        .iter()
-        .any(|pattern| member_pattern_covers(pattern, &relative))
-}
-
-/// Whether a Cargo `[workspace] members`/`exclude` pattern covers the
-/// workspace-relative `relative` path. Cargo patterns are globs; this matcher
-/// decides the literal and single-trailing-glob shapes the repository uses and
-/// treats any other glob as covering, so an undecidable pattern keeps the root
-/// a subdirectory root rather than printing a start the attempt would refuse.
-fn member_pattern_covers(pattern: &str, relative: &str) -> bool {
-    let pattern = pattern.trim_end_matches('/');
-    if let Some(prefix) = pattern
-        .strip_suffix("/**")
-        .or_else(|| pattern.strip_suffix("/*"))
-    {
-        return relative == prefix || relative.starts_with(&format!("{prefix}/"));
-    }
-    if pattern.contains(['*', '?', '[']) {
-        return true;
-    }
-    relative == pattern
-}
-
 /// The cage's refusal text for a non-top-level attempt root, produced before
 /// any attempt state is written.
 pub(crate) fn subdirectory_attempt_root_refusal(root: &Path) -> Option<String> {
-    let top = enclosing_git_top_level_above(root)?;
+    let top = exact_git_top_level_above(root)?;
     let requested = fs::canonicalize(root).ok()?;
     Some(not_exact_top_level_message(&requested, &top))
 }
@@ -2912,6 +2831,8 @@ fn writable_path_components_are_safe_in(
     relative: &str,
     explicit_store_scopes: &[&CagePathRule],
 ) -> Result<bool, String> {
+    #[cfg(not(unix))]
+    let _ = explicit_store_scopes;
     let mut current = root.to_path_buf();
     for component in relative.split('/') {
         current.push(component);
@@ -3696,8 +3617,10 @@ impl EditCagePolicy {
     }
 
     /// A TypeScript or JavaScript repair is followed by the project's test run,
-    /// which writes Vitest caches. Only the post-verdict currentness reading
-    /// excludes them (see [`is_typescript_test_runner_cache`]).
+    /// which writes Vitest caches. The post-verdict currentness reading
+    /// excludes them (see [`is_typescript_test_runner_cache`]), and the live
+    /// cage leaves Git-ignored ones out of its inventory
+    /// (see [`is_ignored_vitest_cache_path`], #17725).
     pub(crate) fn expects_typescript_test_runner_caches(&self) -> bool {
         matches!(
             Path::new(self.selected_target.path())

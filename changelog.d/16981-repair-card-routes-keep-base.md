@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- MCP: after `ripr_refresh` with an explicit `base`, the repair card's `ripr explain` and `ripr check` detail routes (and `mcp_detail_routes[].cli_route`) now carry `--base <base>`, so they run in a checkout with no default base (for example a `trunk`-only repository) instead of failing with `base_unresolvable`. Default-base sessions keep the short routes, and card identity is unchanged (#16981).

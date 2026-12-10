@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- The `ripr agent card` summary spells the instruction state one way: the no-next-action fallback line now uses the same plain wording as the instruction line instead of the raw wire name (for example `fix_site_ready`). The snapshot line now says what the currentness check actually covers: "this seam's files match committed HEAD" or "uncommitted changes in this seam's files", not the whole working tree (#10250).

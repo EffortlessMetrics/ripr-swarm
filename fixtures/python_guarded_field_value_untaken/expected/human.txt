@@ -32,6 +32,17 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_field_value_untaken/input && python -m pytest tests/test_views.py::test_view_ok) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `total < 0`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related Python test(s) found for owner `order_view`
+    - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_guarded_field_value_untaken/input --diff <cwd>/fixtures/python_guarded_field_value_untaken/diff.patch --mode fast probe:orders_views.py:python_preview:11327452
+  ripr context --root <cwd>/fixtures/python_guarded_field_value_untaken/input --diff <cwd>/fixtures/python_guarded_field_value_untaken/diff.patch --mode fast --at probe:orders_views.py:python_preview:11327452
+  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `orders/views.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -43,15 +54,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related Python test(s) found for owner `order_view`
-    - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_guarded_field_value_untaken/input --diff <cwd>/fixtures/python_guarded_field_value_untaken/diff.patch --mode fast probe:orders_views.py:python_preview:11327452
-  ripr context --root <cwd>/fixtures/python_guarded_field_value_untaken/input --diff <cwd>/fixtures/python_guarded_field_value_untaken/diff.patch --mode fast --at probe:orders_views.py:python_preview:11327452
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `orders/views.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
 
 More:
   Full evidence: rerun with --format human-full

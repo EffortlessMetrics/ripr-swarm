@@ -204,11 +204,12 @@ jobs:
               [[ "$IDENTITY" =~ ^[0-9a-f]{64}$ && "$GENERATION" == "$GITHUB_WORKFLOW_SHA" ]]
               # Constituent identity comes only from the caller's inputs: merge_group events carry no pull_request object.
               [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ && -n "$PR_ID" && -n "$REPOSITORY_ID" && "$CONSTITUENT_HEAD" == "$ADMITTED_HEAD" ]]
-              jq -e --arg repo "$GITHUB_REPOSITORY" --arg repo_id "$REPOSITORY_ID" --arg pr_id "$PR_ID" --argjson number "$PR_NUMBER" --arg head "$ADMITTED_HEAD" --arg base "$ADMITTED_BASE" --arg merge "$ADMITTED_MERGE" --arg tree "$ADMITTED_TREE" --arg generation "$GENERATION" '
-                .version == 2 and .repository == $repo and .repository_id == $repo_id and .pr_id == $pr_id and .pr_number == $number and
-                .destination_repository_id == $repo_id and .destination_ref == "refs/heads/main" and
-                .head == $head and .base == $base and .merge == $merge and .tree == $tree and
-                .parents == [$base,$head] and .workflow_generation == $generation' <<< "$SUBJECT_JSON" >/dev/null
+              jq -e -s --arg repo "$GITHUB_REPOSITORY" --arg repo_id "$REPOSITORY_ID" --arg pr_id "$PR_ID" --argjson number "$PR_NUMBER" --arg head "$ADMITTED_HEAD" --arg base "$ADMITTED_BASE" --arg merge "$ADMITTED_MERGE" --arg tree "$ADMITTED_TREE" --arg generation "$GENERATION" '
+                length == 1 and (.[0] | type == "object") and
+                .[0].version == 2 and .[0].repository == $repo and .[0].repository_id == $repo_id and .[0].pr_id == $pr_id and .[0].pr_number == $number and
+                .[0].destination_repository_id == $repo_id and .[0].destination_ref == "refs/heads/main" and
+                .[0].head == $head and .[0].base == $base and .[0].merge == $merge and .[0].tree == $tree and
+                .[0].parents == [$base,$head] and .[0].workflow_generation == $generation' <<< "$SUBJECT_JSON" >/dev/null
               canonical=$(jq -cS . <<< "$SUBJECT_JSON")
               [[ "$(printf '%s' "$canonical" | sha256sum | cut -d ' ' -f1)" == "$IDENTITY" ]]
               [[ "$(git cat-file -t HEAD)" == commit && "$(git rev-parse HEAD)" == "$ADMITTED_MERGE" ]]
@@ -307,7 +308,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview
         id: rust_toolchain
 
@@ -329,7 +330,7 @@ jobs:
             [[ "$USE_SCRATCH:$TEST_SHARDS" == false:2 ]]
             [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
             git diff --quiet HEAD --
-            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.95.0"
+            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.100.0"
             [[ "$NATIVE_FORMATTING_RECEIPT" == "$expected" ]]
             echo 'Formatting bound to the successful check before product allocation'
           else

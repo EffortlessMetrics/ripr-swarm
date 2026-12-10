@@ -52,7 +52,10 @@ starts servers elsewhere.
 claude mcp add --scope project ripr -- ripr mcp --stdio
 # or let ripr write it (keeps your other servers): ripr init --mcp
 
-# Codex: adds an entry to its user config
+# Codex: writes a shareable .codex/config.toml (keeps your other settings);
+# Codex loads it once you trust the project
+ripr init --agents codex --mcp
+# or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
 # Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
@@ -62,12 +65,14 @@ ripr init --agents cursor --mcp
 Cursor reads the same `mcpServers` entry from `.cursor/mcp.json`; see the
 [agent quickstart](../AGENT_QUICKSTART.md) for the matching Cursor rule file.
 
-Equivalent Codex `config.toml` entry:
+Equivalent Codex `config.toml` entry (project `.codex/config.toml` or user
+`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.ripr]
 command = "ripr"
 args = ["mcp", "--stdio"]
+env = { RIPR_MCP_TOOLS_LIST = "slim" }
 ```
 
 A registered server still needs the client's own approval step before its
@@ -85,7 +90,9 @@ Every `ripr_refresh` result carries a top-level `fresh_for_working_tree`
 (`true` for a saved-worktree snapshot or a committed one with no uncommitted
 edits outside the analysis; `false` after a failed attempt or with edits the
 analysis cannot see; `null` with no snapshot) and a `verify` block naming
-`ripr_refresh {"source": "worktree"}` as the re-check after editing tests. ripr
+`ripr_refresh {"source": "worktree"}` as the re-check after editing tests,
+except a failed refresh with no snapshot, which analyzed nothing and so
+omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
 `last_known_good` snapshot. `ripr_get_gap` bounds
@@ -378,7 +385,11 @@ digests of the files the card's evidence is bound to: an edit or commit after
 `ripr_prepare_repair` runs the same shared check before it creates or replays
 a transaction, ahead of the ineligible (negative) documents, and refuses with
 the same typed `stale_snapshot` (#15240) when a checked file changed or was
-deleted. The check is point-in-time: the server does not lock workspace
+deleted. `ripr_get_gap`, `ripr_get_top_limitation` and their
+`ripr://gap/{canonical_id}` resources run the same check over the same files
+and refuse the same way (#17439), so evidence for a test the agent already
+edited is never served as current; `ripr_list_gaps` and status do not re-read
+files. The check is point-in-time: the server does not lock workspace
 files, so an edit that lands after the check is caught by a later call. The checked files are those with a captured digest among the bound
 seam's evidence files plus, for every item, its own file and fix-site file.
 Seam evidence paths are compared in their native spelling; rendered item and
@@ -799,10 +810,12 @@ before/after, delta kind, probe family, and for a head-only match arm the
 owner, behavior kind, probe kind, normalized discriminator), discriminator
 availability and the producer's observed/missing evidence, related tests with
 oracle kind and strength, the nonnegative `related_tests_total` before the
-producer's retained-row cap, and typed limitation states for anything the
-producer did not establish. The readiness block reports the committed
-producer repair-readiness facts (candidate actionability, an established
-discriminator, and a strong directly-related test fix site on a test
+retained-row cap (the first eight rows in producer order, as in check JSON),
+the producer's `evidence` lines without the per-test lines of rows the cap
+omits, with `evidence_omitted` counting the dropped lines, and typed
+limitation states for anything the producer did not establish. The readiness
+block reports the committed producer repair-readiness facts (candidate
+actionability, an established discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
 weak directly-related test the repair targets; the new test goes beside it
 and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
@@ -826,7 +839,16 @@ admits both forms while keeping the packet's top level closed. The packet also
 carries the edit-cage `must_not_change` statements, stop conditions, the
 before-evidence identity, an empty `command_routes` list with the typed
 limitation (concrete typed `CommandSpec` routes are published only by the
-durable CLI before phase), the shared non-claims, and the resource links. `inline_test_module`
+durable CLI before phase), the shared non-claims, and the resource links. A
+ready packet's `next` (`kind: edit_focused_test`) names the route that closes
+the item: `test_goal` carries `missing_discriminator` and
+`suggested_assertion`, the same goal `ripr_get_repair_card` projects as
+`exact_blocker` and `assertion_goal_detail` (null when the producer names none; `discriminator`
+stays the normalized causal token); `after_editing_tests` names `ripr_refresh`
+with `source: worktree` and the snapshot's base; and `close_out` names
+`ripr_get_gap` on the same `canonical_id`, whose class shows whether the edit
+moved the gap. That refresh replaces the prepared snapshot, so the session
+attempt then reads `superseded` by design. `inline_test_module`
 remains optional in the output schema because an ineligible packet omits it.
 An ineligible item returns `isError: true` with `repair_packet_ready: false`,
 the typed ineligibility reason, `attempt: null` and a machine-readable `next`
@@ -994,8 +1016,13 @@ repository head and the diff-scoped classified seam inventory (each retained
 seam owner-discriminated bound to a snapshot item, with its evidence-scope
 dirty-state currentness probe) are bound when `ripr_refresh` commits the
 snapshot — the adapter never launches git per read — so the card binds the
-analyzed head and the commit-time currentness of its snapshot, and edits
-after the refresh are visible only after the next one. The durable attempt
+analyzed head and the commit-time currentness of its snapshot. Each read
+re-checks the captured digests of the files the card's evidence is bound to
+and refuses with `stale_snapshot` when one changed after the refresh; a HEAD
+move or an edit elsewhere waits for the next `ripr_refresh` (#17485). The
+document's `currentness.basis` says this, and its one `limitations` entry
+points back to these comparison rules rather than repeating them on every
+card. The durable attempt
 store is plain filesystem state and is re-read live at card-read time, so the
 card's attempt block matches `ripr agent status` at that moment; in-memory
 session transactions never ride a card. The next-action display binds the
@@ -1043,7 +1070,8 @@ Before the first successful refresh the evidence tools fail with
 bound to a snapshot that is no longer current (a transaction still held in
 memory carries `data.canonical_id`, `data.item_in_current_snapshot` and a
 `data.next` route: `prepare_again` through `ripr_prepare_repair` while the item
-is in the current snapshot, `item_no_longer_listed` through `ripr_list_gaps`
+is in the current snapshot, with `close_out` naming `ripr_get_gap` for judging
+a test edit, `item_no_longer_listed` through `ripr_list_gaps`
 otherwise), while superseded tombstones
 older than the 64-entry session bound read `attempt_not_found` instead
 (oldest-first eviction); `attempt_invalid` reports a
@@ -1170,7 +1198,7 @@ only it is the mapping, not an observed `resources/read` response.
 | `no_snapshot` | `-32603` | retryable after refresh | call `ripr_refresh`, then retry |
 | `stale_snapshot` | `-32603` | retryable after refresh | re-read with the `current_snapshot_id` in `error.data` or refresh; a card refused because a bound source file changed since refresh needs `ripr_refresh` (the id alone still refuses) |
 | `analysis_in_flight` | `-32603` | retryable after wait | another attempt is running; wait and retry |
-| `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; refresh and re-prepare |
+| `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; after a test edit read the gap (`ripr_get_gap`), re-prepare only to start another repair |
 | `result_too_large` | `-32603` | bound; narrow the request where a narrower read exists | pageable lists: page or filter. Single-item resources and status/repair documents can have no narrower MCP read; follow `error.data.recovery`, which is authoritative. Retrying unchanged cannot succeed |
 | `budget_overflow` | `-32603` | bound; narrow the request | the card exceeds its detail budget; use `ripr agent card` |
 | `incomplete_inventory` | `-32603` | state; not retryable as-is | the repo-wide seam inventory is truncated or unverified |
