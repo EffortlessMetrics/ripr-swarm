@@ -476,7 +476,7 @@ fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> 
     for tests in [
         "from pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
         "from pkg.parser import Parser as P\n\n\ndef test_parse():\n    parser: P = P('a')\n    assert parser.parse('x, y') == ['x', 'y']\n",
-        "from pkg import parser\n\n\ndef test_parse():\n    with parser.Parser('a') as p:\n        assert p.parse('x, y') == ['x', 'y']\n",
+        "from pkg import parser\n\n\ndef test_parse():\n    with parser.Parser('a') as made:\n        assert made.parse('x, y') == ['x', 'y']\n",
         "from pkg.parser import Parser\n\n\ndef test_parse():\n    result = (\n        Parser('a')\n        .parse('x, y')\n    )\n    assert result == ['x', 'y']\n",
     ] {
         let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
