@@ -263,14 +263,14 @@ fn layer_test_identity_keeps_unknown_setup_and_human_guidance_honest() -> Result
 #[test]
 fn registration_limits_read_current_profile_and_resolution_metadata() -> Result<(), String> {
     let workspace = effect_workspace(
-        "import { it } from '@effect/vitest';\nimport { expect } from 'vitest';\nimport { Effect } from 'effect';\nit.effect('retained', () => Effect.gen(function* () { expect(yield* value()).toBe(41); }));",
+        "import { it } from '@effect/vitest';\nit.effect('retained', () => value());",
     )?;
     for (version, adapter, config, reason) in [
         (
             "3.0.0",
             "0.30.1",
             "export default {};",
-            "effect_version_unresolved",
+            "effect_test_adapter_version_unresolved",
         ),
         (
             "4.2.1",
@@ -290,12 +290,6 @@ fn registration_limits_read_current_profile_and_resolution_metadata() -> Result<
             "export default { resolve: { alias: lookup() } };",
             "effect_resolution_config_unresolved",
         ),
-        (
-            "4.2.1",
-            "4.2.1",
-            "export default {};",
-            "effect_test_registration_unresolved",
-        ),
     ] {
         write(&workspace.0, "package.json", &serde_json::json!({"type":"module","dependencies":{"effect":version},"devDependencies":{"@effect/vitest":adapter,"vitest":"5.1.2"}}).to_string())?;
         write(&workspace.0, "vitest.config.ts", config)?;
@@ -309,5 +303,198 @@ fn registration_limits_read_current_profile_and_resolution_metadata() -> Result<
             "{finding}"
         );
     }
+    write(&workspace.0, "vitest.config.ts", "export default {};")?;
+    let finding = workspace.finding()?;
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    assert!(
+        finding
+            .to_string()
+            .contains("effect_executed_value_unobserved"),
+        "{finding}"
+    );
+    Ok(())
+}
+
+fn source_workspace(before: &str, after: &str, test: &str) -> Result<Workspace, String> {
+    assert_ne!(before, after, "a real seeded edit is required");
+    let before_lines: Vec<_> = before.lines().collect();
+    let after_lines: Vec<_> = after.lines().collect();
+    assert_eq!(before_lines.len(), after_lines.len(), "one-for-one edit");
+    let workspace = Workspace::new(&format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ Effect }} from 'effect';\n{test}"
+    ))?;
+    write(&workspace.0, "src/value.ts", after)?;
+    let mut diff = format!(
+        "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,{} +1,{} @@\n",
+        before_lines.len(),
+        after_lines.len()
+    );
+    for (old, new) in before_lines.iter().zip(&after_lines) {
+        if old == new {
+            diff.push_str(&format!(" {old}\n"));
+        } else {
+            diff.push_str(&format!("-{old}\n+{new}\n"));
+        }
+    }
+    write(&workspace.0, "change.diff", &diff)?;
+    Ok(workspace)
+}
+
+fn predicate_workspace(test: &str) -> Result<Workspace, String> {
+    let before = "import { Effect } from 'effect';\nexport function value(n: number) {\n  return Effect.sync(() => n >= 10 ? 'eligible' : 'blocked');\n}\n";
+    source_workspace(before, &before.replace(">=", ">"), test)
+}
+
+#[test]
+fn explicit_runners_observe_the_boundary_without_an_effect_test_adapter() -> Result<(), String> {
+    for version in ["3.22.4", "4.2.1"] {
+        for test in [
+            "it('value', () => expect(Effect.runSync(value(10))).toBe('eligible'));",
+            "it('value', async () => { const result = await Effect.runPromise(value(10)); expect(result).toBe('eligible'); });",
+        ] {
+            let workspace = predicate_workspace(test)?;
+            write(&workspace.0, "package.json", &serde_json::json!({"type":"module","dependencies":{"effect":version},"devDependencies":{"vitest":"5.1.2"}}).to_string())?;
+            let finding = workspace.finding()?;
+            assert_eq!(finding["classification"], "exposed", "{version}: {finding}");
+            assert!(
+                finding
+                    .to_string()
+                    .contains("effect_executed_value_observed"),
+                "{finding}"
+            );
+            assert_eq!(
+                finding["related_tests"][0]["oracle_strength"], "strong",
+                "{finding}"
+            );
+            assert_eq!(
+                finding["typescript_preview_card"]["related_test"]["name"], "value",
+                "{finding}"
+            );
+        }
+    }
+    for version in ["3.22.3", "4.2.0"] {
+        let workspace = predicate_workspace(
+            "it('value', () => expect(Effect.runSync(value(10))).toBe('eligible'));",
+        )?;
+        write(&workspace.0, "package.json", &serde_json::json!({"type":"module","dependencies":{"effect":version},"devDependencies":{"vitest":"5.1.2"}}).to_string())?;
+        let finding = workspace.finding()?;
+        assert_eq!(finding["classification"], "static_unknown", "{finding}");
+        assert!(
+            finding.to_string().contains("effect_version_unresolved"),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn returning_or_inspecting_a_program_does_not_execute_its_payload() -> Result<(), String> {
+    for test in [
+        "it('value', () => value(10));",
+        "it('value', () => { expect(value(10)).toBeDefined(); });",
+        "it('value', () => Effect.gen(function* () { expect(yield* value(10)).toBe('eligible'); }));",
+    ] {
+        let finding = predicate_workspace(test)?.finding()?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert!(
+            finding.to_string().contains("effect_program_not_executed"),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_oracles_keep_invocation_payload_and_whole_test_outcome_together() -> Result<(), String> {
+    for (body, infection) in [
+        ("expect(Effect.runSync(value(9))).toBe('blocked');", "no"),
+        (
+            "Effect.runSync(value(10)); expect(Effect.runSync(value(9))).toBe('blocked');",
+            "yes",
+        ),
+        (
+            "expect(Effect.runSync(value(9))).toBe('blocked'); Effect.runSync(value(10));",
+            "yes",
+        ),
+    ] {
+        let finding =
+            predicate_workspace(&format!("it('value', () => {{ {body} }});"))?.finding()?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert!(
+            finding.to_string().contains(&format!(
+                "typescript_infection: {infection} (effect_program)"
+            )),
+            "{finding}"
+        );
+    }
+    for body in [
+        "const result = Effect.runSync(value(10)); expect(result).toBe('neither'); expect(result).toBe('eligible');",
+        "expect(Effect.runSync(value(10))).toBe('eligible'); expect(Effect.runSync(value(11))).toBe('blocked');",
+    ] {
+        let finding =
+            predicate_workspace(&format!("it('value', () => {{ {body} }});"))?.finding()?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert!(
+            finding
+                .to_string()
+                .contains("effect_test_outcome_unchanged"),
+            "{finding}"
+        );
+    }
+    let control = predicate_workspace("it('value', () => { Effect.runSync(value(10)); expect(Effect.runSync(value(9))).toBe('blocked'); expect(Effect.runSync(value(10))).toBe('eligible'); });")?.finding()?;
+    assert_eq!(control["classification"], "exposed", "{control}");
+    Ok(())
+}
+
+#[test]
+fn shadowed_effect_apis_and_unknown_inputs_withhold_runner_credit() -> Result<(), String> {
+    for test in [
+        "it('value', function Effect() { expect(Effect.runSync(value(10))).toBe('eligible'); });",
+        "it('value', () => { Effect.runSync = replacement; expect(Effect.runSync(value(10))).toBe('eligible'); });",
+        "it('value', () => expect(Effect.runSync(value(readInput()))).toBe('eligible'));",
+    ] {
+        let finding = predicate_workspace(test)?.finding()?;
+        assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    }
+    let before = "import { Effect } from 'effect';\nexport const value = function Effect() { return Effect.succeed(41); };\n";
+    let finding = source_workspace(
+        before,
+        &before.replace("41", "42"),
+        "it('value', () => expect(Effect.runSync(value())).toBe(41));",
+    )?
+    .finding()?;
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    assert!(
+        finding
+            .to_string()
+            .contains("effect_api_identity_unresolved"),
+        "{finding}"
+    );
+    Ok(())
+}
+
+#[test]
+fn existing_owner_insertions_cannot_invent_a_before_program() -> Result<(), String> {
+    let workspace =
+        predicate_workspace("it('value', () => expect(Effect.runSync(value())).toBe(1));")?;
+    write(
+        &workspace.0,
+        "src/value.ts",
+        "import { Effect } from 'effect';\nexport function value() {\n  return Effect.succeed(\n    1\n    + 0\n  );\n}\n",
+    )?;
+    write(
+        &workspace.0,
+        "change.diff",
+        "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,6 +1,7 @@\n import { Effect } from 'effect';\n export function value() {\n   return Effect.succeed(\n     1\n+    + 0\n   );\n }\n",
+    )?;
+    let finding = workspace.finding()?;
+    assert_eq!(finding["probe"]["line"], 5, "{finding}");
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    assert!(
+        finding
+            .to_string()
+            .contains("effect_before_program_unresolved"),
+        "{finding}"
+    );
     Ok(())
 }
