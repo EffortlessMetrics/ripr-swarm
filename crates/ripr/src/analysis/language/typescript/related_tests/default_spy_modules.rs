@@ -144,6 +144,7 @@ fn default_runner_directory(dir: &Path) -> bool {
                 || ["jest", "vitest", "vite", "babel"]
                     .iter()
                     .any(|key| manifest.get(key).is_some())
+                || !default_test_commands(&manifest)
                 || super::super::committed_snapshot::passes_config_by_path(&text)
             {
                 return false;
@@ -156,6 +157,28 @@ fn default_runner_directory(dir: &Path) -> bool {
         }
     }
     true
+}
+
+/// Package scripts can install a resolver, preload a module, or delegate to
+/// another command without a config file. Recognize only plain runner commands.
+fn default_test_commands(manifest: &serde_json::Value) -> bool {
+    let Some(scripts) = manifest.get("scripts") else {
+        return true;
+    };
+    scripts.as_object().is_some_and(|scripts| {
+        scripts.iter().all(|(name, value)| {
+            let Some(command) = value.as_str() else {
+                return false;
+            };
+            let test_command =
+                name.contains("test") || command.contains("jest") || command.contains("vitest");
+            !test_command
+                || matches!(
+                    command.trim(),
+                    "jest" | "jest --runInBand" | "vitest" | "vitest run"
+                )
+        })
+    })
 }
 
 #[derive(Clone, Copy)]

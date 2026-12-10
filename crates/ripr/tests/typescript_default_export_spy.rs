@@ -142,7 +142,18 @@ fn runner_remaps_the_apparently_unrelated_receiver() -> Result<(), Box<dyn std::
         "package.json",
         r#"{"devDependencies":{"jest":"30.2.0"},"jest":{"resolver":"<rootDir>/custom.cjs"}}"#,
     )];
-    for files in [&mapper[..], &resolver, &vite, &manifest] {
+    let script = [
+        (
+            "package.json",
+            r#"{"devDependencies":{"jest":"30.2.0"},"scripts":{"test":"jest --resolver ./custom.cjs"}}"#,
+        ),
+        resolver[1],
+    ];
+    let preload = [(
+        "package.json",
+        r#"{"devDependencies":{"jest":"30.2.0"},"scripts":{"test":"node ./boot-test.js"}}"#,
+    )];
+    for files in [&mapper[..], &resolver, &vite, &manifest, &script, &preload] {
         let f = check_with(
             FUNCTION,
             NAMESPACE,
