@@ -1615,12 +1615,20 @@ whose observed expression is `screen.getByText(<literal>)`,
 `await screen.findByText(<literal>)` or `screen.getByRole(<role>, { name:
 <literal> })` (`findBy*` only when awaited, optionally followed by one member read
 such as `.textContent`, or the same query destructured from `render(...)`)
-reads `exact_value` / strong and observes the changed sink when: the test
-renders the owner as a JSX element; `screen` or `render` is imported from
+reads `exact_value` / strong and observes the changed sink when: every
+`render(...)` call in the test renders the owner element alone (self-closing,
+no JSX in its props, no second argument such as `wrapper`), optionally wrapped
+in fragments or attribute-less lowercase DOM tags that hold nothing else, so no
+other component or text in the tree can render the literal; `screen` or `render` is imported from
 `@testing-library/*`; the literal is rendered text of the changed line (a
 quoted literal that is not an attribute value, or a JSX text child) that
 one of the old and new lines renders and the other does not; and the literal appears
-nowhere else in the owner source; the test body names it on no JSX line
+nowhere else in the owner source; the literal is no attribute value
+(`attr="..."`, `attr={'...'}`) on the old line, the new line or in the owner
+source, since an attribute such as `aria-label` can supply an accessible name
+on both sides; neither line holds an unreadable literal (an escape, a template
+substitution, an apostrophe in JSX text), whose rendered texts are unknown
+rather than empty; the test body names it on no JSX line
 and quotes it exactly only on `expect(` lines. The query throws
 unless one element's whole text is the literal, so it fails on one side of
 the diff. Child components the owner renders and module-scope values of the
@@ -3180,8 +3188,10 @@ keys); do not take the next number.
 
 - #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
   `typescript_rtl_screen_query_changed_text` (`exposed`) and
-  `typescript_rtl_screen_query_other_arm` (`weakly_exposed`, honesty corpus
-  `must_not_promote`).
+  `typescript_rtl_screen_query_other_arm`,
+  `typescript_rtl_screen_query_attribute_name` and
+  `typescript_rtl_screen_query_sibling_component` (`weakly_exposed`, honesty
+  corpus `must_not_promote`).
 
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
   `|| d` or `?? d` changes behavior only on a falsy or nullish input, so an

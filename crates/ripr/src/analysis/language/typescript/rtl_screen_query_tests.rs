@@ -49,19 +49,133 @@ fn screen_query_reads_literal_text_queries_only() {
 fn rendered_texts_skip_attribute_values() {
     assert_eq!(
         rendered_texts("  return <span className=\"pill\">{n > 9 ? \"9+\" : String(n)}</span>;"),
-        vec!["9+".to_string()]
+        Some(vec!["9+".to_string()])
     );
     assert_eq!(
         rendered_texts("  return <b>Sold out</b>;"),
-        vec!["Sold out".to_string()]
+        Some(vec!["Sold out".to_string()])
     );
-    assert!(rendered_texts("  return <b>{`${n}+`}</b>;").is_empty());
+    assert_eq!(rendered_texts("  return <b />;"), Some(Vec::new()));
     // Two copies on the old line, one on the new: still rendered after the
     // edit, so the count change alone is not a removal.
     assert_eq!(
-        rendered_texts("  return <b>{n > 99 ? \"9+\" : n > 9 ? \"9+\" : String(n)}</b>;").len(),
-        2
+        rendered_texts("  return <b>{n > 99 ? \"9+\" : n > 9 ? \"9+\" : String(n)}</b>;")
+            .map(|texts| texts.len()),
+        Some(2)
     );
+}
+
+#[test]
+fn rendered_texts_of_an_unreadable_line_are_unknown() {
+    for unreadable in [
+        "  return <b>{`${n}+`}</b>;",
+        "  return <b>{\"9\\+\"}</b>;",
+        "  return <p>Don't stop</p>;",
+        "  return <p>Don't stop, it's {n}</p>;",
+    ] {
+        assert_eq!(rendered_texts(unreadable), None, "{unreadable}");
+    }
+}
+
+#[test]
+fn unreadable_new_line_does_not_read_exposed() -> Result<(), String> {
+    // Graphite 4871516171: the new line keeps `"9+"` beside a template
+    // substitution. Read as "renders nothing" it looked like a removal of
+    // `"9+"`, yet `n={10}` renders `9+` on both sides of the edit.
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"9+\" : `${n}`}</span>;\n}\n";
+    let old_line = "  return <span>{n > 9 ? \"9+\" : \"small\"}</span>;";
+    let body =
+        "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    let finding = badge_finding_for(badge, old_line, "`${n}`", &rtl_test(body))?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn attribute_value_detection_reads_any_attribute_quote() {
+    for source in [
+        "<button aria-label=\"Save\">Submit</button>",
+        "<button title='Save'>Submit</button>",
+        "<button aria-label={\"Save\"}>Submit</button>",
+        "<img alt = { `Save` } />",
+    ] {
+        assert!(attribute_value_names(source, "Save"), "{source}");
+    }
+    for source in [
+        "<button>Save</button>",
+        "<button aria-label=\"Save draft\">Save</button>",
+        "{n === \"Save\" ? \"a\" : \"b\"}",
+    ] {
+        assert!(!attribute_value_names(source, "Save"), "{source}");
+    }
+}
+
+#[test]
+fn role_name_supplied_by_an_attribute_does_not_read_exposed() -> Result<(), String> {
+    // Review 6278785043 finding 1: `aria-label` names the button on both
+    // sides; real vitest passes on old, new and a mutant emptying `Submit`.
+    let body = "  render(<Badge n={10} />);\n  expect(screen.getByRole(\"button\", { name: \"Save\" })).toBeInTheDocument();";
+    for (badge, old_line, marker) in [
+        (
+            "export function Badge({ n }: { n: number }) {\n  return <button aria-label=\"Save\">Submit</button>;\n}\n",
+            "  return <button>Save</button>;",
+            "Submit",
+        ),
+        (
+            "export function Badge({ n }: { n: number }) {\n  return <button>Save</button>;\n}\n",
+            "  return <button aria-label=\"Save\">Submit</button>;",
+            ">Save<",
+        ),
+    ] {
+        let finding = badge_finding_for(badge, old_line, marker, &rtl_test(body))?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{badge}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn render_tree_must_hold_the_owner_alone() {
+    for accepted in [
+        "  render(<Badge n={10} />);",
+        "  const { getByText } = render(<Badge n={10} />);",
+        "  render(<div><Badge n={10} /></div>);",
+        "  render(<><main><Badge n={10} /></main></>);",
+    ] {
+        assert!(renders_owner_alone(accepted, "Badge"), "{accepted}");
+    }
+    for refused in [
+        "  render(<div><Badge n={3} /><Legend /></div>);",
+        "  render(<div>9+<Badge n={3} /></div>);",
+        "  render(<Panel><Badge n={3} /></Panel>);",
+        "  render(<div className=\"x\"><Badge n={3} /></div>);",
+        "  render(<Badge n={3} extra={<Legend />} />);",
+        "  render(<Badge n={3}>9+</Badge>);",
+        "  render(<Badge n={3} />, { wrapper: Legend });",
+        "  render(<Badge n={10} />);\n  rerender(<Legend />);",
+        "  renderBadge(10);",
+    ] {
+        assert!(!renders_owner_alone(refused, "Badge"), "{refused}");
+    }
+}
+
+#[test]
+fn text_rendered_by_a_sibling_component_does_not_read_exposed() -> Result<(), String> {
+    // Review 6278785043 finding 2: `Legend` renders "9+" on both sides and
+    // `n={3}` never takes the changed arm; real vitest passes on old, new and
+    // a mutant emptying the "10+" arm.
+    let test_source = "import { render, screen } from \"@testing-library/react\";\nimport { expect, test } from \"vitest\";\nimport { Badge } from \"./Badge\";\nimport { Legend } from \"./Legend\";\n\ntest(\"badge\", () => {\n  render(<div><Badge n={3} /><Legend /></div>);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();\n});\n";
+    let finding = badge_finding(test_source)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // Discriminating control: the owner wrapped in a bare DOM tag keeps credit.
+    let wrapped = badge_finding(&rtl_test(
+        "  render(<div><Badge n={10} /></div>);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
+    ))?;
+    assert_eq!(wrapped.class, ExposureClass::Exposed, "{wrapped:?}");
+    Ok(())
 }
 
 #[test]

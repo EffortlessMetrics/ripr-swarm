@@ -9,8 +9,16 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_another_arm_does_not_read_exposed",
   "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_a_literal_still_rendered_after_the_edit_does_not_read_exposed",
   "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::unawaited_find_by_text_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::rendered_texts_of_an_unreadable_line_are_unknown",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::unreadable_new_line_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::attribute_value_detection_reads_any_attribute_quote",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::role_name_supplied_by_an_attribute_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::render_tree_must_hold_the_owner_alone",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::text_rendered_by_a_sibling_component_does_not_read_exposed",
 ]
 fixtures = [
   "fixtures/typescript_rtl_screen_query_changed_text",
   "fixtures/typescript_rtl_screen_query_other_arm",
+  "fixtures/typescript_rtl_screen_query_attribute_name",
+  "fixtures/typescript_rtl_screen_query_sibling_component",
 ]

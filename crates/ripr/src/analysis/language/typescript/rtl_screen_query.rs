@@ -12,7 +12,9 @@
 //! The credit is deliberately narrow and fail-closed:
 //!
 //! - the change is a returned value of a component owner (`OwnerKind::Component`), and the test
-//!   renders the owner as a JSX element (`<Owner .../>`, no alias);
+//!   renders the owner as a JSX element (`<Owner .../>`, no alias), and every `render(...)`
+//!   call holds that element alone (optionally inside attribute-less DOM wrappers), so no
+//!   other component or text in the tree can render the literal;
 //! - the query is a single-element throwing query (`getBy*`, or an awaited `findBy*`) on
 //!   Testing Library's `screen`, or one destructured from `render(...)`;
 //!   `queryBy*` returns `null` and its meaning depends on a negation the
@@ -24,7 +26,9 @@
 //! - the literal is rendered text of the changed line (a quoted literal that
 //!   is not an attribute value, or a JSX text child) whose count differs
 //!   between the old and the new line (absent on one side), and it appears nowhere else in the
-//!   owner source; the test body names it on no JSX line and quotes it exactly only inside
+//!   owner source, nor as an attribute value (`aria-label="Save"`) on either line or in the
+//!   owner; neither line holds an unreadable literal; the test body names it on no JSX line
+//!   and quotes it exactly only inside
 //!   `expect(` lines. A literal for
 //!   another arm (`"3"` while the edit moves the
 //!   `"9+"` arm) is not credited.
@@ -57,8 +61,13 @@ pub(crate) fn ts_rtl_screen_query_facts(
     let Some(owner_source) = owner.source_text.as_deref() else {
         return facts;
     };
-    let old_texts = rendered_texts(old_line_text);
-    let new_texts = rendered_texts(line_text);
+    // An unreadable line (escape, template substitution, apostrophe in JSX
+    // text) has unknown rendered texts, not none: nothing is credited.
+    let (Some(old_texts), Some(new_texts)) =
+        (rendered_texts(old_line_text), rendered_texts(line_text))
+    else {
+        return facts;
+    };
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -66,6 +75,7 @@ pub(crate) fn ts_rtl_screen_query_facts(
         let test = candidate.test;
         if !super::jsx_render::contains_jsx_element_name(&test.file, &test.body_text, &owner.name)
             || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+            || !renders_owner_alone(&test.body_text, &owner.name)
         {
             continue;
         }
@@ -111,6 +121,15 @@ pub(crate) fn ts_rtl_screen_query_facts(
             {
                 continue;
             }
+            // An attribute value (`aria-label="Save"`, `title={'Save'}`) can
+            // supply an accessible name, or other matched text, on both sides
+            // of the edit while the rendered-text count moves.
+            if [old_line_text, line_text, owner_source]
+                .iter()
+                .any(|source| attribute_value_names(source, &query.text))
+            {
+                continue;
+            }
             // A literal the test itself supplies (a sibling element in the
             // rendered JSX, or a prop value built before `render`) may be on
             // screen on both sides of the edit.
@@ -139,16 +158,23 @@ pub(crate) fn ts_component_text_recommendation(
     if !returned.starts_with('<') {
         return None;
     }
+    // An unreadable side leaves the changed text unknown: name no literal.
     let new_texts = rendered_texts(line_text);
-    let old_texts = old_line_text.map(rendered_texts).unwrap_or_default();
-    let changed = new_texts
-        .iter()
-        .find(|text| count_of(&new_texts, text) != count_of(&old_texts, text))
-        .or_else(|| {
-            old_texts
-                .iter()
-                .find(|text| count_of(&new_texts, text) != count_of(&old_texts, text))
-        });
+    let old_texts = match old_line_text {
+        Some(old) => rendered_texts(old),
+        None => Some(Vec::new()),
+    };
+    let changed = match (&new_texts, &old_texts) {
+        (Some(new_texts), Some(old_texts)) => new_texts
+            .iter()
+            .find(|text| count_of(new_texts, text) != count_of(old_texts, text))
+            .or_else(|| {
+                old_texts
+                    .iter()
+                    .find(|text| count_of(new_texts, text) != count_of(old_texts, text))
+            }),
+        _ => None,
+    };
     let name = &owner.name;
     Some(match changed {
         Some(text) => format!(
@@ -157,6 +183,105 @@ pub(crate) fn ts_component_text_recommendation(
         None => format!(
             "TypeScript preview advisory: render `<{name} />` with props that reach the changed output and assert the text it renders with an exact string query (`screen.getByText(\"...\")`), not an equality on the returned element; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available."
         ),
+    })
+}
+
+/// Whether every `render(` call in the test body (at least one) renders the
+/// owner element alone: `<Owner .../>`, self-closing, with no JSX in its
+/// props, optionally wrapped in fragments or attribute-less lowercase DOM tags
+/// that hold nothing else. Any other component, text or option (`wrapper`) in
+/// the call could render the queried literal on both sides of the edit.
+fn renders_owner_alone(body: &str, owner: &str) -> bool {
+    let mut calls = 0;
+    for (idx, _) in body.match_indices("render(") {
+        let Some(argument) = call_argument(&body[idx + "render(".len()..]) else {
+            return false;
+        };
+        if !owner_element_alone(argument, owner) {
+            return false;
+        }
+        calls += 1;
+    }
+    calls > 0
+}
+
+/// The text up to the parenthesis closing an already opened call, skipping
+/// nested parentheses and quoted literals. `None` when it never closes.
+fn call_argument(after_open: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (idx, ch) in after_open.char_indices() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(&after_open[..idx]),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn owner_element_alone(argument: &str, owner: &str) -> bool {
+    let mut tree = argument.trim();
+    loop {
+        if let Some(inner) = tree
+            .strip_prefix("<>")
+            .and_then(|rest| rest.strip_suffix("</>"))
+        {
+            tree = inner.trim();
+            continue;
+        }
+        let Some(rest) = tree.strip_prefix('<') else {
+            break;
+        };
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..close];
+        let dom_tag = tag.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && tag.chars().all(|ch| ch.is_ascii_alphanumeric());
+        let closing = format!("</{tag}>");
+        match rest[close + 1..].strip_suffix(closing.as_str()) {
+            Some(inner) if dom_tag => tree = inner.trim(),
+            _ => break,
+        }
+    }
+    let Some(element) = tree
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_prefix(owner))
+        .and_then(|rest| rest.strip_suffix("/>"))
+    else {
+        return false;
+    };
+    (element.is_empty() || element.starts_with(char::is_whitespace)) && !element.contains('<')
+}
+
+/// Whether `source` holds `text` as a quoted attribute value:
+/// `attr="text"`, `attr='text'` or `attr={"text"}` (any quote, any spacing).
+fn attribute_value_names(source: &str, text: &str) -> bool {
+    source.match_indices(text).any(|(idx, _)| {
+        let before = source[..idx].trim_end();
+        let after = source[idx + text.len()..].trim_start();
+        let Some(quote) = before
+            .chars()
+            .next_back()
+            .filter(|ch| matches!(ch, '"' | '\'' | '`'))
+        else {
+            return false;
+        };
+        if !after.starts_with(quote) {
+            return false;
+        }
+        let before = before[..before.len() - 1].trim_end();
+        let before = before.strip_suffix('{').unwrap_or(before).trim_end();
+        before.ends_with('=') && !before.ends_with("==") && !before.ends_with("!=")
     })
 }
 
@@ -302,19 +427,26 @@ fn destructured_from_render(body: &str, query: &str) -> bool {
 /// The texts a JSX line can render: quoted string literals that are not an
 /// attribute value (`className="x"`), and JSX text children (`>9+<`), each
 /// trimmed and whitespace-collapsed as Testing Library's default normalizer
-/// does.
-fn rendered_texts(line: &str) -> Vec<String> {
+/// does. `None` when a literal on the line is unreadable (an escape, a
+/// template substitution, an apostrophe in JSX text): its texts are unknown,
+/// which is not the same as rendering nothing.
+fn rendered_texts(line: &str) -> Option<Vec<String>> {
     let mut texts = Vec::new();
     let bytes = line.as_bytes();
     let mut idx = 0;
     while idx < bytes.len() {
         let ch = bytes[idx];
         if matches!(ch, b'"' | b'\'' | b'`') {
-            // An unreadable literal (escape or template substitution) leaves
-            // the line's texts unknown, so nothing on it is credited.
-            let Some((value, rest)) = string_literal_prefix(&line[idx..]) else {
-                return Vec::new();
-            };
+            // A quote right after a word character is an apostrophe in JSX
+            // text (`Don't`), not a literal: the line's texts are unknown.
+            if line[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|before| before.is_alphanumeric() || before == '_')
+            {
+                return None;
+            }
+            let (value, rest) = string_literal_prefix(&line[idx..])?;
             let attribute = line[..idx].trim_end().ends_with('=');
             if !attribute {
                 let value = collapse_whitespace(&value);
@@ -337,7 +469,7 @@ fn rendered_texts(line: &str) -> Vec<String> {
         }
         idx += 1;
     }
-    texts
+    Some(texts)
 }
 
 fn count_of(texts: &[String], text: &str) -> usize {
