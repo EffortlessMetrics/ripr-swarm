@@ -46,15 +46,6 @@
 //! asserts, so every whole-object equality in it is admitted. Mock
 //! expectations and snapshots are never refused.
 
-/// A constant receipt has neither operand connected to the changed state.
-/// Other carrier refusals still allow independent token evidence on the row.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::analysis) enum EffectObservation {
-    Possible,
-    Unconfirmed,
-    ConstantReceipt,
-}
-
 mod initializers;
 
 use self::initializers::TestBody;
@@ -736,6 +727,15 @@ impl<'a> EffectMethods<'a> {
                 .collect(),
         )
     }
+}
+
+/// A constant receipt has neither operand connected to the changed state.
+/// Other carrier refusals still allow independent token evidence on the row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::analysis) enum EffectObservation {
+    Possible,
+    Unconfirmed,
+    ConstantReceipt,
 }
 
 type TestBodyCacheKey = (PathBuf, usize, u64);
