@@ -317,7 +317,7 @@ pub(super) fn collect<'a>(
                 test.name = format!("{} ({} tests)", suite.name, arg);
                 test.local_name = test.name.clone();
                 // Keep the source registration for display; the reach view
-                // binds its proven callee to the import at this invocation.
+                // binds the invoked parameter to the import at this invocation.
                 test.body_text =
                     source[call.span.start as usize..call.span.end as usize].to_string();
                 test.reach_body_text = Some(format!("{arg}()"));
