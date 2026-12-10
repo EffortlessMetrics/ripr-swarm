@@ -21764,6 +21764,7 @@ fn field_projected_collection_repo_seam_retains_indexed_target() -> Result<(), S
         ("tuple", StageState::Yes),
         ("named", StageState::Yes),
         ("plain", StageState::Yes),
+        ("plain_rebound", StageState::Weak),
         ("wrong_field", StageState::Weak),
         ("wrong_receiver", StageState::Weak),
         ("rebound", StageState::Weak),

@@ -2048,6 +2048,18 @@ impl ClassifiedProbeEvidence {
                     context.index,
                 )
             },
+            &|test, assertion, receiver| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::direct_collection_call_reaches_read(
+                        test,
+                        assertion,
+                        receiver,
+                        owner,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
+            },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
         let (observe, discriminate, mut related_tests, matched_total) = (

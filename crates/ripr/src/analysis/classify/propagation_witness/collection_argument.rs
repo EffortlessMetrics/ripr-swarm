@@ -236,6 +236,228 @@ fn observed_projection(
     Some(())
 }
 
+/// Does this assertion still read the value lent to the owner? A later
+/// direct call may write a replacement only when its target and argument
+/// position both resolve to the changed collection parameter.
+pub(in crate::analysis) fn direct_collection_call_reaches_read(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    receiver: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    collection_binding_reaches_read(test, assertion, receiver, |call, position| {
+        let Some(ast::Expr::PathExpr(path)) = call.expr() else {
+            return false;
+        };
+        if !path
+            .path()
+            .and_then(|path| path.segment()?.name_ref())
+            .is_some_and(|name| name.text() == owner.name)
+            || !crate::analysis::classify::bound_free_owner_calls(
+                index,
+                owner,
+                test,
+                &call.syntax().text().to_string(),
+                syntax,
+            )
+        {
+            return false;
+        }
+        let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(&owner.body)
+        else {
+            return false;
+        };
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)
+            .and_then(|function| function.param_list()?.params().nth(position))
+            .and_then(|parameter| parameter.pat())
+            .is_some_and(|pat| {
+                matches!(pat, ast::Pat::IdentPat(name)
+                if name.name().is_some_and(|name| name.text() == receiver))
+            })
+    })
+}
+
+pub(in crate::analysis::classify) fn collection_binding_reaches_read(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    receiver: &str,
+    owner_call: impl Fn(&ast::CallExpr, usize) -> bool,
+) -> bool {
+    use crate::analysis::syntax::{parse_clean_source_file_memoized, ra::LineIndex};
+    let Some(parse) = parse_clean_source_file_memoized(&test.body) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let lines = LineIndex::new(&test.body);
+    let text = compact(assertion.text.trim_end_matches(';'));
+    let mut reads = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| {
+            test.start_line + lines.line(call.syntax().text_range().start()) - 1 == assertion.line
+                && compact(&call.syntax().text().to_string()) == text
+        });
+    let (Some(read), None) = (reads.next(), reads.next()) else {
+        return false;
+    };
+    // Existing reach can come through a wrapper. Only invalidate that evidence
+    // when the test changes which value the name refers to after lending it.
+    let first_loan = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::RefExpr::cast)
+        .find(|borrow| borrows_local(borrow, receiver));
+    let Some(first_loan) = first_loan else {
+        return false;
+    };
+    let loan_at = first_loan.syntax().text_range().start();
+    if read.syntax().text_range().end() <= loan_at {
+        return false;
+    }
+    let read_range = read.syntax().text_range();
+    let binding_scope = read
+        .syntax()
+        .ancestors()
+        .filter_map(|node| {
+            if let Some(closure) = ast::ClosureExpr::cast(node.clone()) {
+                return closure
+                    .param_list()?
+                    .params()
+                    .filter_map(|param| param.pat())
+                    .filter(|pat| binds_local(pat, receiver))
+                    .map(|pat| pat.syntax().text_range().end())
+                    .max();
+            }
+            // These patterns introduce a new binding at entry to the arm/body.
+            let pat = if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+                arm.pat()
+            } else if let Some(loop_expr) = ast::ForExpr::cast(node.clone()) {
+                loop_expr.pat()
+            } else if let Some(loop_expr) = ast::WhileExpr::cast(node.clone()) {
+                match loop_expr.condition()? {
+                    ast::Expr::LetExpr(binding) => binding.pat(),
+                    _ => None,
+                }
+            } else if let Some(branch) = ast::IfExpr::cast(node) {
+                let body = branch.then_branch()?;
+                if !body.syntax().text_range().contains_range(read_range) {
+                    return None;
+                }
+                match branch.condition()? {
+                    ast::Expr::LetExpr(binding) => binding.pat(),
+                    _ => None,
+                }
+            } else {
+                None
+            }?;
+            binds_local(&pat, receiver).then(|| pat.syntax().text_range().end())
+        })
+        .max();
+    let mut later_calls = Vec::new();
+    let mut replaced = binding_scope.is_some_and(|start| loan_at < start);
+    // A closure can capture an outer binding or introduce its own. Read each
+    // enclosing capture site after the statements in the closure itself.
+    let scopes = std::iter::once(read.syntax().clone()).chain(
+        read.syntax()
+            .ancestors()
+            .skip(1)
+            .take_while(|node| !ast::Fn::can_cast(node.kind()))
+            .filter(|node| ast::ClosureExpr::can_cast(node.kind())),
+    );
+    for stmt in scopes.flat_map(|scope| {
+        super::super::builder_override::visible_statements_before(&scope)
+            .into_iter()
+            .rev()
+    }) {
+        let range = stmt.syntax().text_range();
+        if range.end() <= loan_at || binding_scope.is_some_and(|start| range.end() <= start) {
+            break;
+        }
+        if matches!(&stmt, ast::Stmt::LetStmt(binding)
+                if binding.pat().is_some_and(|pat| binds_local(&pat, receiver)))
+            || stmt
+                .syntax()
+                .descendants()
+                .filter_map(ast::BinExpr::cast)
+                .any(|bin| {
+                    matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+                        && bin.lhs().is_some_and(|lhs| assigns_local(&lhs, receiver))
+                })
+        {
+            replaced = true;
+            break;
+        }
+        let expr = match stmt {
+            ast::Stmt::LetStmt(binding) => binding.initializer(),
+            other => statement_expression(other),
+        };
+        if let Some(ast::Expr::CallExpr(call)) = expr
+            && call.attrs().next().is_none()
+        {
+            later_calls.push(call);
+        }
+    }
+    !replaced
+        || later_calls.iter().any(|call| {
+            call.arg_list().is_some_and(|args| {
+                args.args().enumerate().any(|(position, arg)| {
+                    matches!(arg, ast::Expr::RefExpr(borrow) if borrows_local(&borrow, receiver))
+                        && owner_call(call, position)
+                })
+            })
+        })
+}
+
+fn binds_local(pat: &ast::Pat, local: &str) -> bool {
+    pat.syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|ident| {
+            ident
+                .name()
+                .is_some_and(|name| name.text().trim_start_matches("r#") == local)
+        })
+}
+
+fn bare_local(place: &ast::Expr, local: &str) -> bool {
+    match place {
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .and_then(|p| p.as_single_name_ref())
+            .is_some_and(|name| name.text().trim_start_matches("r#") == local),
+        ast::Expr::ParenExpr(paren) => paren.expr().is_some_and(|inner| bare_local(&inner, local)),
+        _ => false,
+    }
+}
+
+fn assigns_local(place: &ast::Expr, local: &str) -> bool {
+    match place {
+        ast::Expr::TupleExpr(tuple) => tuple.fields().any(|field| assigns_local(&field, local)),
+        ast::Expr::ArrayExpr(array) => array
+            .syntax()
+            .children()
+            .filter_map(ast::Expr::cast)
+            .any(|element| assigns_local(&element, local)),
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| assigns_local(&inner, local)),
+        _ => bare_local(place, local),
+    }
+}
+
+fn borrows_local(borrow: &ast::RefExpr, local: &str) -> bool {
+    borrow.mut_token().is_some()
+        && borrow.raw_token().is_none()
+        && borrow.expr().is_some_and(|place| bare_local(&place, local))
+}
+
 fn statement_expression(statement: ast::Stmt) -> Option<ast::Expr> {
     match statement {
         ast::Stmt::ExprStmt(statement) => statement.expr(),

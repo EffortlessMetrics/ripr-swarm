@@ -12,6 +12,7 @@ const CASES: &[(&str, bool, bool, bool)] = &[
     ("tuple", true, true, true),
     ("named", true, true, true),
     ("plain", true, true, true),
+    ("plain_rebound", false, false, false),
     ("wrong_field", false, false, false),
     ("wrong_receiver", false, false, false),
     ("unrelated", false, false, false),

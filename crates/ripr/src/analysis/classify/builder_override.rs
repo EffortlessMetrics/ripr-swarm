@@ -1802,7 +1802,7 @@ fn mentions_identifier(node: &SyntaxNode, name: &str) -> bool {
 /// enclosing block, its statements that end before the branch holding
 /// `node`, outermost block first. Stops at a closure or nested function, whose
 /// body runs at another time.
-fn visible_statements_before(node: &SyntaxNode) -> Vec<ast::Stmt> {
+pub(super) fn visible_statements_before(node: &SyntaxNode) -> Vec<ast::Stmt> {
     let mut levels = Vec::new();
     let mut child = node.clone();
     while let Some(parent) = child.parent() {
