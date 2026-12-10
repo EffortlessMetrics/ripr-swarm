@@ -8,6 +8,9 @@ tests = [
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap",
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::over_the_cap_recommendation_keeps_its_comment_out_of_the_no_longer_reported_rewrite",
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_no_longer_reported_rewrite_is_dry_outside_a_safe_inline_context",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_marked_comment_whose_gap_is_listed_again_but_not_posted_is_flagged_not_kept",
+  "crates/ripr/tests/generated_review_workflow/main.rs::a_fixed_gap_rewrites_its_inline_comment_once_and_a_returning_gap_restores_it",
+  "crates/ripr/src/output/pr_inline_comment_github/tests.rs::a_card_that_quotes_the_rewritten_marker_is_still_a_current_card",
   "crates/ripr/src/output/pr_inline_comment_github/tests.rs::a_no_longer_reported_comment_is_patched_to_one_line_and_found_again",
   "crates/ripr/src/output/pr_inline_comment_github/tests.rs::a_dry_or_unaddressed_no_longer_reported_rewrite_and_a_marked_keep_send_nothing",
 ]

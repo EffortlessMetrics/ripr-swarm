@@ -3641,14 +3641,28 @@ fn a_fixed_gap_rewrites_its_inline_comment_once_and_a_returning_gap_restores_it(
 
 fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let key = "ripr:9c577a49308bc7b2:src/lib.rs:16";
-    let reported = serde_json::json!({"comments": [{
+    // The scope a complete diff-scoped `review-comments` run discloses.
+    let scope = serde_json::json!({
+        "scope": "diff_scoped_changed_files", "cap_omitted_seams": 0, "omitted_by_policy": 0,
+        "changed_files": ["src/lib.rs"], "changed_production_files": ["src/lib.rs"]
+    });
+    let reported = serde_json::json!({"analysis_scope": scope, "comments": [{
         "id": "g", "gap_state": "actionable", "dedupe_key": key,
         "missing_discriminator": "200 (equality boundary)",
         "placement": {"path": "src/lib.rs", "line": 16, "side": "RIGHT"}
     }], "summary_only": [], "suppressed": []});
-    let fixed = serde_json::json!({"comments": [], "summary_only": [], "suppressed": []});
+    let fixed = serde_json::json!({
+        "analysis_scope": scope, "comments": [], "summary_only": [], "suppressed": []
+    });
     let incomplete = serde_json::json!({
-        "status": "incomplete", "comments": [], "summary_only": [], "suppressed": []
+        "analysis_scope": scope, "status": "incomplete",
+        "comments": [], "summary_only": [], "suppressed": []
+    });
+    // Another gap fell out of the document under the cap: this one might have too.
+    let mut capped_scope = scope.clone();
+    capped_scope["cap_omitted_seams"] = serde_json::json!(1);
+    let capped = serde_json::json!({
+        "analysis_scope": capped_scope, "comments": [], "summary_only": [], "suppressed": []
     });
     // One push: capture what GitHub holds, plan, write the requests.
     let push = |guidance: &serde_json::Value,
@@ -3743,6 +3757,7 @@ fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> 
 
     // An incomplete analysis lists nothing either; the comment is untouched.
     assert_eq!(calls(&push(&incomplete, Some(&card))?), []);
+    assert_eq!(calls(&push(&capped, Some(&card))?), []);
 
     // Push 2: the test was added. The same comment is rewritten to one line.
     let second = push(&fixed, Some(&card))?;

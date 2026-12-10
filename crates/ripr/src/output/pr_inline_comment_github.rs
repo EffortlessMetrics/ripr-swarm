@@ -68,7 +68,9 @@ fn existing_comment(comment: &Value) -> Option<Value> {
         Value::Null | Value::Bool(false) => json!("RIGHT"),
         side => side,
     };
-    let resolved = body.contains(RESOLVED_MARKER);
+    // The publisher writes the marker as the last line, so repository text
+    // quoted inside a card cannot make a current card read as rewritten.
+    let resolved = body.trim_end().ends_with(RESOLVED_MARKER);
     let card = if resolved {
         RESOLVED_PRESENTATION
     } else if body.contains(COMPACT_MARKER) {
@@ -284,7 +286,9 @@ pub(crate) fn publish_requests(
     }
 
     for (operation, _) in with_operation("keep") {
-        // A comment already marked as no longer reported is not a current card.
+        // A comment already marked as no longer reported is not a current
+        // card. The plan never marks that keep safe; this holds for a plan
+        // written by hand too.
         if operation.pointer("/placement/mode") == Some(&json!(PLACEMENT_RESOLVED_EXISTING)) {
             continue;
         }

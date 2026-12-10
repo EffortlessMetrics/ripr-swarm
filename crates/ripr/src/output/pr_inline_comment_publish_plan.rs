@@ -3,7 +3,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::markdown::{code_span, code_span_content, inline_prose, prose};
+use super::baseline_delta::{PreparedAnalysisScope, absence_not_evaluated_reason};
+use super::markdown::{code_span, code_span_content, inline_prose, inline_prose_literal, prose};
 use super::review_comments::SUMMARY_REASON_INLINE_CAP_REACHED;
 
 const SCHEMA_VERSION: &str = "0.1";
@@ -345,7 +346,8 @@ pub(crate) fn build_comment_publish_plan_report(
         .values()
         .filter(|comment| !matched_existing.contains(&comment.dedupe_key))
     {
-        let operation = if existing_comment.resolved {
+        let operation = if existing_comment.resolved && !stale_scope.still_listed(existing_comment)
+        {
             // Already rewritten by an earlier run: nothing to send.
             resolved_existing_operation("keep", existing_comment, None, false)
         } else if stale_scope.no_longer_reported(existing_comment) {
@@ -390,19 +392,23 @@ pub(crate) fn build_comment_publish_plan_report(
 /// existing comment can be rewritten as no longer reported (#17596).
 ///
 /// Fail closed: the rewrite states that RIPR no longer reports the gap, so it
-/// is planned only when the guidance is complete and names neither the
-/// comment's key nor its line in any collection. A recommendation that is
-/// still listed but not posted inline (over the cap, summary-only,
-/// suppressed, no test to suggest, too large) keeps its comment as a
-/// review-only `delete`, as does an outdated comment.
-struct StaleScope {
+/// is planned only when the analysis completed, the guidance names neither
+/// the comment's key nor its line in any collection, and the disclosed
+/// `analysis_scope` covers the comment's file with no seam dropped. That last
+/// part is the baseline's own predicate for reading absence as resolved
+/// (#9301), so the two cannot disagree: seams omitted by the cap or by policy,
+/// seams the staged scope or review budget skipped, a file that was not
+/// parsed or not analyzed, and a document with no scope disclosure all keep
+/// the comment a review-only `delete`. So does an outdated comment.
+struct StaleScope<'a> {
     complete: bool,
+    analysis_scope: PreparedAnalysisScope<'a>,
     keys: BTreeSet<String>,
     lines: BTreeSet<(String, u64, String)>,
 }
 
-impl StaleScope {
-    fn from_guidance(guidance: &Value) -> Self {
+impl<'a> StaleScope<'a> {
+    fn from_guidance(guidance: &'a Value) -> Self {
         let mut keys = BTreeSet::new();
         let mut lines = BTreeSet::new();
         for collection in ["comments", "summary_only", "suppressed"] {
@@ -417,20 +423,28 @@ impl StaleScope {
         }
         Self {
             complete: guidance.get("status").and_then(Value::as_str) != Some("incomplete"),
+            analysis_scope: PreparedAnalysisScope::new(guidance.get("analysis_scope")),
             keys,
             lines,
         }
     }
 
-    fn no_longer_reported(&self, comment: &ExistingComment) -> bool {
-        self.complete
-            && !comment.outdated
-            && !self.keys.contains(&comment.dedupe_key)
-            && !self.lines.contains(&(
+    /// Whether this run's guidance lists the comment's gap, by key or line.
+    fn still_listed(&self, comment: &ExistingComment) -> bool {
+        self.keys.contains(&comment.dedupe_key)
+            || self.lines.contains(&(
                 comment.placement.path.clone(),
                 comment.placement.line,
                 comment.placement.side.clone(),
             ))
+    }
+
+    fn no_longer_reported(&self, comment: &ExistingComment) -> bool {
+        self.complete
+            && !comment.outdated
+            && !self.still_listed(comment)
+            && absence_not_evaluated_reason(&self.analysis_scope, Some(&comment.placement.path))
+                .is_none()
     }
 }
 
@@ -470,7 +484,7 @@ fn resolved_body(existing_comment: &ExistingComment) -> String {
     match title {
         Some(title) => format!(
             "~~**ripr: {}**~~ No longer reported.",
-            inline_prose(&bounded_field(&title, TITLE_FIELD_CHAR_BUDGET))
+            inline_prose_literal(&bounded_field(&title, TITLE_FIELD_CHAR_BUDGET))
         ),
         None => "~~**ripr gap**~~ No longer reported.".to_string(),
     }
@@ -652,6 +666,14 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
         .any(|operation| operation.operation == "delete")
     {
         out.push_str("- Stale cleanup is explicit and reviewable.\n");
+    } else if report
+        .operations
+        .iter()
+        .any(|operation| operation.source_collection == SOURCE_EXISTING_COMMENTS)
+    {
+        out.push_str(
+            "- Rewrites only RIPR comments whose gap is no longer reported; deletes nothing.\n",
+        );
     } else if report
         .operations
         .iter()

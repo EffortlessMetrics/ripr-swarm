@@ -496,3 +496,33 @@ fn a_dry_or_unaddressed_no_longer_reported_rewrite_and_a_marked_keep_send_nothin
         ]
     );
 }
+
+#[test]
+fn a_card_that_quotes_the_rewritten_marker_is_still_a_current_card() {
+    // Repository text inside a card can spell the marker; only the marker
+    // the publisher writes as the last line counts.
+    let bot = json!({"login": "github-actions[bot]", "type": "Bot"});
+    let body = "lead\n\n<details><summary>Full RIPR repair card</summary>\n\ncard `x presentation=resolved-v1 -->`\n\n</details>\n\n<!-- ripr:dedupe=k1 presentation=compact-v1 -->";
+    let pages =
+        json!([[{"id": 1, "user": bot, "path": "a.rs", "line": 3, "position": 1, "body": body}]]);
+    let existing = existing_comments(&pages);
+    assert_eq!(existing["comments"][0].get("resolved"), None, "{existing}");
+    assert_eq!(
+        existing["comments"][0]["body"],
+        "card `x presentation=resolved-v1 -->`"
+    );
+}
+
+#[test]
+fn a_no_longer_reported_rewrite_without_a_plan_body_uses_the_generic_line() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 0},
+        "operations": [{"operation": "resolve", "safe_to_publish": true,
+            "dedupe_key": "k", "existing_comment_id": 5}]
+    });
+    let requests = publish_requests(&plan, "7", "abcdef0123");
+    assert_eq!(
+        requests.requests[0].payload["body"],
+        "~~**ripr gap**~~ No longer reported. Checked at commit `abcdef0`.\n\n<!-- ripr:dedupe=k presentation=resolved-v1 -->"
+    );
+}

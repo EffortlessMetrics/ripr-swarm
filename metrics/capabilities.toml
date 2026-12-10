@@ -1304,7 +1304,7 @@ evidence = [
   "docs/OUTPUT_SCHEMA.md documents the implemented pr_inline_comment_publish_plan JSON and Markdown shape, operation vocabulary, skip and blocked reasons, existing-comment metadata shape, command surface, and advisory/default-off boundary",
   "crates/ripr/src/output/pr_inline_comment_publish_plan.rs builds the read-only publish plan from explicit review-comments and optional existing-comment metadata without posting to GitHub",
   "crates/ripr/src/cli/commands.rs exposes ripr pr-comments plan and writes comment-publish-plan JSON/Markdown artifacts",
-  "generated GitHub CI keeps RIPR_COMMENT_MODE=off by default, captures existing RIPR comment metadata only for opt-in modes, uploads and summarizes comment-publish-plan artifacts, and publishes create/update operations only when RIPR_COMMENT_MODE=inline and the safe plan permits it",
+  "generated GitHub CI keeps RIPR_COMMENT_MODE=off by default, captures existing RIPR comment metadata only for opt-in modes, uploads and summarizes comment-publish-plan artifacts, and publishes create/update/resolve operations only when RIPR_COMMENT_MODE=inline and the safe plan permits it",
   "docs/PR_INLINE_COMMENT_PUBLISHER_WORKFLOW.md documents off, plan, and inline rollout, publish-plan review, fork and permission behavior, review-thread noise controls, dedupe/upsert, rollback, and the advisory gate boundary",
   "crates/ripr/src/output/pr_inline_comment_publish_plan.rs::inline_comment_publish_plan_matches_fixture_corpus validates the producer against the fixture corpus",
   "crates/ripr/src/cli/commands.rs::init_generated_github_workflow_matches_smoke_fixture validates the generated workflow default-off, plan artifact, safe-publish, and no-pull_request_target boundaries",

@@ -125,8 +125,9 @@ in place to one line:
 
 The comment keeps its place in the review thread, so the history stays
 readable. If the gap is reported again, the comment gets its repair card back.
-RIPR rewrites a comment this way only when the analysis completed and the gap
-is absent from the whole review report. A gap that is still listed but not
+RIPR rewrites a comment this way only when the analysis completed, it
+evaluated every changed seam in the comment's file, and the gap is absent from
+the whole review report. A gap that is still listed but not
 posted inline this run (over the cap, summary-only, suppressed) keeps its
 comment as it is, and so does a comment GitHub marked outdated.
 

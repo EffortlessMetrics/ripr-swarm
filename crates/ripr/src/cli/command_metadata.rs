@@ -1163,7 +1163,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:pr-comments.plan",
-        summary: "Plan create/update/keep/delete operations for PR comments.",
+        summary: "Plan create/update/keep/delete/resolve operations for PR comments.",
         task: "Compose PR evidence",
         workflows: &["review"],
         operation: CommandOperation::WritesArtifacts,
