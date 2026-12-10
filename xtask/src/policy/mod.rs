@@ -40,6 +40,7 @@ pub(crate) use release_targets::{CandidateAuthoritySnapshot, capture_candidate_a
 mod static_language;
 mod test_inventory;
 mod text_encoding;
+pub(crate) mod unreached_sources;
 mod workflows;
 mod workspace_lint_inheritance;
 mod workspace_lints;
