@@ -673,3 +673,123 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
     }
     Ok(())
 }
+
+fn property_finding(label: &str, setup: &str, body: &str) -> Result<Value, String> {
+    let owner = format!(
+        "export function limit(options: {{ max?: number }}) {{\n{setup}  return options.max ?? 20;\n}}\n"
+    );
+    let line = owner.lines().position(|line| line.contains("??")).unwrap() + 1;
+    let test = format!(
+        "import {{ expect, test }} from 'vitest';\nimport {{ limit }} from '../src/lib';\ntest('first', () => {{\n{body}\n}});\n"
+    );
+    let found = owner_finding(
+        label,
+        &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+        "src/lib.ts",
+        (line, "  return options.max ?? 10;"),
+        "limit",
+    )?;
+    serde_json::from_str(&found.text).map_err(|error| error.to_string())
+}
+
+#[test]
+fn changed_property_fallback_guidance_is_scoped_to_the_asserted_calls() -> Result<(), String> {
+    let filled = "expect(limit({max: 3})).toBe(3);";
+    for (label, body) in [
+        ("filled", filled.to_string()),
+        ("zero", "expect(limit({max: 0})).toBe(0);".to_string()),
+        ("other-call", format!("limit({{}});\n{filled}")),
+        (
+            "other-test",
+            format!("{filled}\n}});\ntest('second', () => {{\nlimit({{}});"),
+        ),
+    ] {
+        let found = property_finding(label, "", &body)?;
+        assert_eq!(found["classification"], "infection_unknown", "{label}");
+        assert_eq!(found["ripr"]["infect"]["state"], "unknown", "{label}");
+        let facts = found["activation"]["missing_discriminators"]
+            .as_array()
+            .ok_or("missing activation evidence")?;
+        assert_eq!(facts.len(), 1, "{label}: {facts:?}");
+        let reason = facts[0]["reason"].as_str().ok_or("no reason")?;
+        assert!(
+            reason.contains("whole result ripr could read under a strong assertion"),
+            "{reason}"
+        );
+        assert_eq!(found["ripr"]["infect"]["summary"], reason);
+        let input = facts[0]["value"].as_str().ok_or("no input")?;
+        assert!(
+            input.contains("omits `max`") && input.contains("`20` fallback"),
+            "{input}"
+        );
+        let card = &found["typescript_preview_card"];
+        assert_eq!(card["missing_discriminator"], input);
+        assert!(
+            card["suggested_assertion_shape"]
+                .as_str()
+                .is_some_and(|shape| shape.contains(input))
+        );
+        assert!(
+            found["recommended_next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains(input))
+        );
+        assert_eq!(card["repair_packet_ready"], false, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_property_fallback_guidance_requires_a_readable_non_nullish_input() -> Result<(), String>
+{
+    let filled = "expect(limit({max: 3})).toBe(3);";
+    let omitted = "expect(limit({})).toBe(10);";
+    let entered = property_finding("omitted", "", omitted)?;
+    assert_eq!(entered["classification"], "exposed");
+    for (label, setup, body) in [
+        ("entered", "", omitted.to_string()),
+        ("mixed-assertions", "", format!("{filled}\n{omitted}")),
+        (
+            "mixed-tests",
+            "",
+            format!("{filled}\n}});\ntest('second', () => {{\n{omitted}"),
+        ),
+        (
+            "spread",
+            "",
+            "const opts = {max: 3};\nexpect(limit({...opts})).toBe(3);".to_string(),
+        ),
+        (
+            "opaque",
+            "",
+            "const opts = load();\nexpect(limit(opts)).toBe(3);".to_string(),
+        ),
+        (
+            "reassigned",
+            "",
+            "let opts = {max: 3};\nopts = {};\nexpect(limit(opts)).toBe(20);".to_string(),
+        ),
+        (
+            "owner-mutated",
+            "  delete options.max;\n",
+            filled.to_string(),
+        ),
+        (
+            "owner-alias",
+            "  const alias = options;\n  delete alias.max;\n",
+            filled.to_string(),
+        ),
+    ] {
+        let found = property_finding(label, setup, &body)?;
+        assert_eq!(
+            found["activation"]["missing_discriminators"],
+            serde_json::json!([]),
+            "{label}"
+        );
+        assert!(
+            found["typescript_preview_card"]["missing_discriminator"].is_null(),
+            "{label}"
+        );
+    }
+    Ok(())
+}

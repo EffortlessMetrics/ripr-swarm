@@ -196,7 +196,7 @@ fn property_value(entries: &[String], prop: &str) -> Value {
     }
 }
 
-const OBJECT_PROTOTYPE_MEMBERS: [&str; 8] = [
+const OBJECT_PROTOTYPE_MEMBERS: [&str; 12] = [
     "constructor",
     "toString",
     "valueOf",
@@ -205,6 +205,10 @@ const OBJECT_PROTOTYPE_MEMBERS: [&str; 8] = [
     "propertyIsEnumerable",
     "toLocaleString",
     "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
 ];
 
 /// `true` when the owner's parameter list gives `name` a default value, or

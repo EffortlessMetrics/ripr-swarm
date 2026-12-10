@@ -325,7 +325,9 @@ fn changed_default_names_the_call_that_omits_the_option() -> Result<(), String> 
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         omission_facts(&finding),
-        vec!["call `slugify` without `lowercase` and assert the result of the `true` default"]
+        vec![
+            "call `slugify` with an object that omits `lowercase` for `options` and check the `true` fallback"
+        ]
     );
     Ok(())
 }

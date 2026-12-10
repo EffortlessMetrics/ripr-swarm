@@ -105,17 +105,60 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
     pub(crate) proof_claim: bool,
 }
 
-/// The adapter established that the observed inputs never exercise the edit.
-/// Its infection summary names the missed guard or default and the calls read.
-pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
-    let infect = &finding.ripr.infect;
-    (matches!(
+/// Input guidance can describe either every related call or only the calls a
+/// strong whole-result assertion observes. Only the former establishes absence.
+pub(crate) enum TypeScriptInputGap<'a> {
+    Unreached(&'a str),
+    AssertedCalls(&'a crate::domain::MissingDiscriminatorFact),
+}
+
+impl TypeScriptInputGap<'_> {
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            Self::Unreached(reason) => reason,
+            Self::AssertedCalls(input) => &input.reason,
+        }
+    }
+
+    pub(crate) fn manual_step(&self) -> &'static str {
+        match self {
+            Self::Unreached(_) => "add a test input that exercises the changed behavior",
+            Self::AssertedCalls(_) => "try the input described in the Next step below",
+        }
+    }
+
+    pub(crate) fn repair_refusal_step(&self) -> &'static str {
+        match self {
+            Self::Unreached(_) => "add the missing input described in the Next step above",
+            Self::AssertedCalls(_) => "try the input described in the Next step above",
+        }
+    }
+}
+
+pub(crate) fn typescript_input_gap(finding: &Finding) -> Option<TypeScriptInputGap<'_>> {
+    if !matches!(
         finding.language,
         Some(LanguageId::TypeScript | LanguageId::JavaScript)
-    ) && finding.class == ExposureClass::ReachableUnrevealed
-        && infect.state == StageState::No
-        && !infect.summary.is_empty())
-    .then_some(infect.summary.as_str())
+    ) {
+        return None;
+    }
+    let infect = &finding.ripr.infect;
+    match (&finding.class, &infect.state) {
+        (ExposureClass::ReachableUnrevealed, StageState::No) if !infect.summary.is_empty() => {
+            Some(TypeScriptInputGap::Unreached(&infect.summary))
+        }
+        (ExposureClass::InfectionUnknown, StageState::Unknown)
+            if evidence_value(finding, "typescript_infection: ")
+                == Some("unknown (fallback_literal)") =>
+        {
+            finding
+                .activation
+                .missing_discriminators
+                .first()
+                .map(TypeScriptInputGap::AssertedCalls)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPreviewCard> {
@@ -296,8 +339,16 @@ fn suggested_assertion_shape(
             .to_string();
     }
 
-    if let Some(reason) = unactivated_typescript_input(finding) {
-        return format!("{reason} Add a test input that exercises the changed behavior.");
+    if let Some(input) = typescript_input_gap(finding) {
+        return match input {
+            TypeScriptInputGap::Unreached(reason) => {
+                format!("{reason} Add a test input that exercises the changed behavior.")
+            }
+            TypeScriptInputGap::AssertedCalls(input) => format!(
+                "{} To exercise the changed fallback, {}.",
+                input.reason, input.value
+            ),
+        };
     }
 
     if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)

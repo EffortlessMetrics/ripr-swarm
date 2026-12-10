@@ -180,16 +180,22 @@ pub(crate) fn typescript_actionability_for(
         };
     }
 
-    if missing_discriminators.is_empty() {
+    if missing_discriminators.is_empty() || *class == ExposureClass::InfectionUnknown {
+        let input = missing_discriminators.first();
         return TypeScriptActionability {
             gap_state: EvidenceState::Unknown.as_str(),
             category: "missing_target_shape",
-            why_not_actionable:
+            why_not_actionable: if input.is_some() {
+                "The asserted inputs skip the fallback and the effect on other calls is unknown."
+                    .to_string()
+            } else {
                 "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
-                    .to_string(),
-            repair_route:
-                "add probe-specific discriminator extraction for this expression before repair packet projection"
-                    .to_string(),
+                    .to_string()
+            },
+            repair_route: input.map_or_else(
+                || "add probe-specific discriminator extraction for this expression before repair packet projection".to_string(),
+                |input| format!("To exercise the changed fallback, {}.", input.value),
+            ),
             missing_fields: vec![
                 "repair_kind",
                 "target_test_shape",

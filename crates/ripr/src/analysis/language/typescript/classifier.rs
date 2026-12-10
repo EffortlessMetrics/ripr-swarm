@@ -11517,35 +11517,44 @@ pub(crate) fn classify_resolved_owner(
         missing.push(limit.missing.clone());
     }
 
-    let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
-        && has_owner_call_evidence
-        && static_limit.is_none()
-    {
-        let mut facts = typescript_missing_discriminators(
-            &probe_shape,
-            line,
-            boundary_text,
-            flow_sink.as_ref(),
-        );
-        if facts.is_empty() {
-            let change = old_line_text
-                .and_then(|old| NullishChainChange::read(old, line_text, &owner.params));
-            facts.extend(change.and_then(|change| {
-                ts_unexercised_default_discriminator(
-                    owner,
-                    &change,
-                    line,
-                    related_candidates,
-                    alias_map,
-                    workspace_root,
-                    flow_sink.as_ref(),
-                )
-            }));
+    let weak = matches!(class, ExposureClass::WeaklyExposed);
+    let fallback_unknown = infection_unknown_class
+        && infection
+            .as_ref()
+            .is_some_and(|verdict| verdict.shape == "fallback_literal");
+    let mut missing_discriminators = Vec::new();
+    if (weak || fallback_unknown) && has_owner_call_evidence && static_limit.is_none() {
+        if weak {
+            missing_discriminators = typescript_missing_discriminators(
+                &probe_shape,
+                line,
+                boundary_text,
+                flow_sink.as_ref(),
+            );
         }
-        facts
-    } else {
-        Vec::new()
-    };
+        if missing_discriminators.is_empty()
+            && let Some(change) = old_line_text
+                .and_then(|old| NullishChainChange::read(old, line_text, &owner.params))
+            && let Some(fact) = ts_unexercised_default_discriminator(
+                owner,
+                &change,
+                line,
+                related_candidates,
+                alias_map,
+                workspace_root,
+                flow_sink.as_ref(),
+            )
+        {
+            // This reader observes strong whole-result assertions. Other calls
+            // may exercise the fallback, so its input guidance never changes
+            // the infection verdict.
+            if fallback_unknown && let Some(verdict) = &mut infection {
+                verdict.summary = fact.reason.clone();
+                missing = vec![fact.reason.clone()];
+            }
+            missing_discriminators.push(fact);
+        }
+    }
 
     let id_path: String = file
         .display()
@@ -11770,6 +11779,9 @@ pub(crate) fn classify_resolved_owner(
         match &class {
         ExposureClass::Exposed => {
             "TypeScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value.".to_string()
+        }
+        ExposureClass::InfectionUnknown if let Some(input) = missing_discriminators.first() => {
+            format!("To exercise the changed fallback, {}.", input.value)
         }
         ExposureClass::InfectionUnknown if infection.is_some() => {
             "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.".to_string()
@@ -13949,16 +13961,28 @@ pub(crate) fn ts_unexercised_default_discriminator(
     flow_sink: Option<&FlowSinkFact>,
 ) -> Option<MissingDiscriminatorFact> {
     let (prop, default) = change.changed_default()?;
-    if !ts_nullish_operand_unreached(change, owner, candidates, alias_map, workspace_root) {
+    let body = masked_owner_body(owner.source_text.as_deref()?)?;
+    // A bare use can hand the object to an alias that writes the property.
+    let escapes = identifier_offsets(&body, &change.subject)
+        .into_iter()
+        .any(|at| {
+            let next = body[at + change.subject.len()..].trim_start();
+            !next.starts_with('.') && !next.starts_with("?.")
+        });
+    if escapes
+        || change.input("{}") != ChainInput::Differs
+        || !ts_nullish_operand_unreached(change, owner, candidates, alias_map, workspace_root)
+    {
         return None;
     }
     Some(MissingDiscriminatorFact {
         value: format!(
-            "call `{}` without `{prop}` and assert the result of the `{default}` default",
-            owner.name
+            "call `{}` with an object that omits `{prop}` for `{}` and check the `{default}` fallback",
+            owner.name, change.subject
         ),
         reason: format!(
-            "every call read under a strong assertion passes `{prop}`, so the changed default at line {line} is not exercised there"
+            "The calls to `{}` whose whole result ripr could read under a strong assertion supply a non-nullish `{prop}`, which skips the changed fallback at line {line} on those inputs.",
+            owner.name
         ),
         flow_sink: flow_sink.cloned(),
         shape: crate::domain::DiscriminatorShape::Other,

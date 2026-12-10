@@ -3651,10 +3651,8 @@ fn repair_route_lookup(
             // evidence"); the refusal prints in default human text, so it
             // takes the glossary words the Hidden list uses.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
-                    finding,
-                )
-                .is_some(),
+                input_step: crate::output::typescript_preview_card::typescript_input_gap(finding)
+                    .map(|input| input.repair_refusal_step()),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
             });
@@ -3663,7 +3661,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
             });

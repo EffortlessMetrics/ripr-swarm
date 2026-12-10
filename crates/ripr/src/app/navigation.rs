@@ -404,8 +404,8 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
-        /// The observed TypeScript calls skip the changed input.
-        missed_input: bool,
+        /// A source-backed TypeScript input to try before changing an assertion.
+        input_step: Option<&'static str>,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -544,14 +544,12 @@ impl RepairRouteRefusal {
             Self::PreviewPacketNotComplete {
                 language,
                 reason,
-                missed_input,
+                input_step,
             } => {
                 let action = if language == "Python" {
                     "follow the Safe next action above"
-                } else if *missed_input {
-                    "add the missing input described in the Next step above"
                 } else {
-                    "add or strengthen the test by hand as the Next step above says"
+                    input_step.unwrap_or("add or strengthen the test by hand as the Next step above says")
                 };
                 format!(
                     "no repair start offered: ripr has no complete repair packet for this \
