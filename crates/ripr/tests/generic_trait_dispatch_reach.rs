@@ -647,7 +647,19 @@ fn dead_helper(buf: &mut [u8; 40]) -> usize {
             CALL,
             false,
         ),
+        (
+            "cfg injected by a nested cfg_attr",
+            ("", ""),
+            "#[cfg_attr(all(), cfg_attr(all(), cfg(any())))]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
         ("unguarded call", ("", ""), CALL, true),
+        (
+            "doc(cfg) on a module holding the call",
+            ("", ""),
+            "#[cfg_attr(docsrs, doc(cfg(feature = \"wide\")))]\nmod documented {\n    use super::*;\n    impl_unsigned!(u128);\n}\n",
+            true,
+        ),
     ] {
         let base = if reached { &live_base } else { &gated_base };
         let macro_def = macro_template

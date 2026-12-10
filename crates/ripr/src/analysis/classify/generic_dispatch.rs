@@ -1019,7 +1019,7 @@ fn binds_name(node: &SyntaxNode, name: &str) -> bool {
 /// Whether `node` (a macro call or definition), a module holding it or its
 /// file carries a `cfg` attribute, directly or as one a `cfg_attr` may inject
 /// (`#[cfg_attr(all(), cfg(any()))]`). A `cfg_attr` that injects no `cfg`
-/// (`no_std`, `derive`) does not gate the item.
+/// (`no_std`, `derive`, `doc(cfg(..))`) does not gate the item.
 fn item_is_cfg_gated(node: &SyntaxNode) -> bool {
     node.ancestors()
         .filter_map(ast::AnyHasAttrs::cast)
@@ -1035,12 +1035,58 @@ fn item_is_cfg_gated(node: &SyntaxNode) -> bool {
                 .collect::<String>()
         })
         .any(|attr| {
-            has_cfg(std::iter::once(&attr))
-                || ["#[cfg_attr(", "#![cfg_attr("].iter().any(|prefix| {
-                    attr.strip_prefix(prefix)
-                        .is_some_and(|rest| rest.contains("cfg("))
-                })
+            ["#[", "#!["].iter().any(|open| {
+                attr.strip_prefix(open)
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .is_some_and(meta_gates)
+            })
         })
+}
+
+/// Whether one attribute meta (trivia-free, without `#[`/`]`) gates its
+/// item: `cfg(..)`, or a `cfg_attr(predicate, ..)` that injects one,
+/// recursing into nested `cfg_attr`. `cfg_attr(docsrs, doc(cfg(..)))` only
+/// annotates documentation, so it does not gate.
+fn meta_gates(meta: &str) -> bool {
+    if meta.starts_with("cfg(") {
+        return true;
+    }
+    let Some(body) = meta
+        .strip_prefix("cfg_attr(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    top_level_commas(body).into_iter().skip(1).any(meta_gates)
+}
+
+/// `text` split at commas outside any bracket or string literal.
+fn top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start, mut in_string, mut escaped) = (0usize, 0, false, false);
+    for (index, character) in text.char_indices() {
+        if in_string {
+            match (escaped, character) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 fn has_cfg<'a>(attrs: impl Iterator<Item = &'a String>) -> bool {
