@@ -1317,13 +1317,14 @@ owner-module mock (fail closed). `spyOn(x, "owner")` with
 `resolveTo`, `rejectWith`) removes the trusted relation and adds
 `typescript_spy_fabricated_observer`; a bare `spyOn` still relates.
 
-For a fabricated `spyOn(receiver, "default")`, an isolated ES import can
+For a fabricated `spyOn(receiver, "default")`, an isolated relative ES import can
 identify a different workspace module (#7814). A namespace receiver must
 point to that module's own default function. A default-import receiver must
 point to a fresh object with a callable `default` property. The test keeps
 the changed owner's assertion when source resolution establishes this
-separation. A mock, shadow, escaped receiver, forwarded value or unresolved
-package spelling keeps the fabrication guard.
+separation. A mock, shadow, escaped receiver, forwarded value, hidden module
+remapping, path outside the workspace or bare package spelling keeps the
+fabrication guard.
 
 Setup-file mocks (#15949): a mock registered by a runner setup file counts
 for every test file under the config's directory, exactly like a mock

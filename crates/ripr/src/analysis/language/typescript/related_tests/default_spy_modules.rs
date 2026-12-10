@@ -29,7 +29,7 @@ impl ReExportIndex {
             })
             .map(|test| &test.file)
             .collect();
-        if files.is_empty() {
+        if files.is_empty() || super::super::gap_reach::has_hidden_resolution(root, aliases) {
             return;
         }
         let modules: HashMap<_, _> = sources
@@ -41,14 +41,23 @@ impl ReExportIndex {
             let Some(source) = sources.get(file) else {
                 continue;
             };
+            let directory = normalized_path(file.parent().unwrap_or_else(|| Path::new("")));
             for (receiver, specifier, namespace) in isolated_spies(file, source) {
+                if !is_relative_specifier(&specifier) || specifier.contains('\\') {
+                    continue;
+                }
+                let Some(joined) = super::super::gap_reach::join_normalized(&directory, &specifier)
+                else {
+                    continue;
+                };
                 let Some(module) =
                     normalized_relative_import_module(file, &specifier, aliases, Some(root))
                 else {
                     continue;
                 };
                 let module = self.canonical_module(&module);
-                if self.ambiguous_modules.contains(&module)
+                if module != strip_typescript_module_extension(&joined)
+                    || self.ambiguous_modules.contains(&module)
                     || !self.indexed_modules.contains(&module)
                 {
                     continue;

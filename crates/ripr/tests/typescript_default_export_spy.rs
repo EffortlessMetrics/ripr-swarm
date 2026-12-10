@@ -11,6 +11,16 @@ const DEFAULT: &str = "import other from '../other/lib';";
 const SPY: &str = "jest.spyOn(other, 'default').mockReturnValue(0);";
 
 fn check(other: &str, imports: &str, setup: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    check_with(other, imports, setup, "expect(price(150)).toBe(130)", None)
+}
+
+fn check_with(
+    other: &str,
+    imports: &str,
+    setup: &str,
+    assertion: &str,
+    config: Option<&str>,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     for dir in ["src", "other", "test"] {
@@ -25,10 +35,13 @@ fn check(other: &str, imports: &str, setup: &str) -> Result<Value, Box<dyn std::
         root.join("package.json"),
         r#"{"name":"fixture","devDependencies":{"jest":"30.2.0"}}"#,
     )?;
+    if let Some(config) = config {
+        fs::write(root.join("jest.config.cjs"), config)?;
+    }
     fs::write(
         root.join("test/lib.test.ts"),
         format!(
-            "import price from '../src/lib';\n{imports}\ntest('discount', () => {{\n  {setup}\n  expect(price(150)).toBe(130);\n}});\n"
+            "import price from '../src/lib';\n{imports}\ntest('discount', () => {{\n  {setup}\n  {assertion};\n}});\n"
         ),
     )?;
     fs::write(
@@ -95,6 +108,30 @@ fn unrelated_default_spies_keep_the_owner_oracle() -> Result<(), Box<dyn std::er
 }
 
 #[test]
+fn unrelated_spy_preserves_the_non_crossing_input() -> Result<(), Box<dyn std::error::Error>> {
+    let f = check_with(FUNCTION, NAMESPACE, SPY, "expect(price(50)).toBe(50)", None)?;
+    assert_eq!(f["classification"], "reachable_unrevealed", "{f}");
+    assert!(!has_fabrication(&f), "{f}");
+    Ok(())
+}
+
+#[test]
+fn runner_remaps_the_apparently_unrelated_receiver() -> Result<(), Box<dyn std::error::Error>> {
+    let f = check_with(
+        FUNCTION,
+        NAMESPACE,
+        SPY,
+        "expect(price(150)).toBe(130)",
+        Some(
+            "module.exports = { moduleNameMapper: { '^[.][.]/other/lib$': '<rootDir>/src/lib' } };",
+        ),
+    )?;
+    assert!(has_fabrication(&f), "{f}");
+    assert_ne!(f["classification"], "exposed", "{f}");
+    Ok(())
+}
+
+#[test]
 fn same_opaque_shadowed_or_mocked_receivers_still_withhold_the_observer()
 -> Result<(), Box<dyn std::error::Error>> {
     for (label, other, imports, setup) in [
@@ -109,6 +146,12 @@ fn same_opaque_shadowed_or_mocked_receivers_still_withhold_the_observer()
             FUNCTION,
             "",
             "jest.spyOn(lookup(), 'default').mockReturnValue(130);",
+        ),
+        (
+            "path outside the workspace",
+            FUNCTION,
+            "import * as other from '../../other/lib';",
+            SPY,
         ),
         (
             "bare path matching a workspace path",
