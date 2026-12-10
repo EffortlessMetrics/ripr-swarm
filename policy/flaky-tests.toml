@@ -57,7 +57,7 @@ issue = 12805
 first_seen = "2026-11-03"
 evidence = ["run 41583153155 (dfa023b8, failed run 2 of 2)", "#11444 records the sibling issued_history_accepts_recorded_producer_without_live_git failing with the same os error 183"]
 symptom = "Cannot create a file when that file already exists. (os error 183) fails one workspace pass; the same suite passes in the other and in the Nov 2 advisory run 41311936942."
-root_cause = "The issued-history fixtures shared a colliding root name, so a second exclusive create hit ERROR_ALREADY_EXISTS. #16697 gave every fixture its own unique tempfile-owned root, removed only when that fixture closes; the guard pins that two roots never alias and closing one leaves the other intact."
+root_cause = "The issued-history fixtures built their root names from the process id and clock, so two tests could get the same name and the second exclusive create hit ERROR_ALREADY_EXISTS. #16697 gave every fixture its own tempfile-owned root, removed only when that fixture closes. The guard checks that two live roots differ and that closing one leaves the other intact. The original nightly failure was never instrumented; the collision was reproduced on a synthetic Windows workload only."
 guard = "issued_history_roots_are_exclusively_owned_until_close"
 
 [[flake]]
@@ -108,8 +108,8 @@ issue = 12791
 first_seen = "2026-11-03"
 evidence = ["run 41623401829 (PR #12768 head 5db78cd8, passed on re-request)"]
 symptom = "ripr agent repair --phase after refused with attempt_incomparable because the before-phase baseline was recorded ambiguous, on a change that cannot reach the test."
-root_cause = "The attempt baseline read as ambiguous because the staged-publication-pair unsafe rule applied to destination-plus-staging pairs outside the attempt store. #13552 limited the rule to the attempt store; the guard pins that a pair outside the store stays unsafe-only-there. #12842 had already accepted the pair an interrupted writer leaves."
-guard = "staged_publication_pair_outside_the_attempt_store_stays_unsafe"
+root_cause = "An interrupted write_bytes_atomic leaves the destination and its staging name as two hard links of one inode. The edit cage read that pair as an escaping link, so the attempt baseline was recorded ambiguous and --phase after refused as attempt_incomparable. #12842 accepts that pair; #13552 later limited the acceptance to the attempt store, so the same shape elsewhere stays refused. No post-fix recurrence check is recorded."
+guard = "staged_publication_pair_left_by_an_interrupted_writer_is_not_ambiguous"
 
 [[flake]]
 id = "vscode-seam-hover-timeout"
@@ -158,7 +158,7 @@ timing_dependent = false
 first_seen = "2026-10-30"
 evidence = ["run 41107186754 (PR #11130)", "run 44715080418 (job 136217086545)"]
 symptom = "deep shared-start chains: growth exceeded 3x plus 10ms: 123 ms -> 421 ms, on a PR that does not touch the probe code."
-root_cause = "The guard compared elapsed batches, including fixture setup, so runner contention could push the ratio past 3x. #15647 replaced the timing measurement with operation counters: the guard now bounds sort-key reads, group visits and suffix characters for both fixtures and measures no time."
+root_cause = "The guard compared elapsed batches, including fixture setup, so runner noise could push the ratio past 3x on a change that does not touch the probe code. #15647 replaced the timing measurement with operation counters: the guard now bounds sort-key reads, group visits and suffix characters for both fixtures and measures no time."
 guard = "twin_check_stays_fast_on_deep_chains_that_share_a_start"
 
 [[flake]]
@@ -196,11 +196,11 @@ lane = "repo-policy tests"
 class = "wall-clock-bound"
 status = "fixed"
 issue = 10593
-timing_dependent = true
+timing_dependent = false
 first_seen = "2026-10-26"
 evidence = ["#10593 repro description (no run id recorded)"]
 symptom = "Elapsed-window gates (3 s, 5 s) can fail on a slow runner with no code change."
-root_cause = "The test gated on elapsed windows (3 s, 5 s, 10 s) while the witness expired on its own. #13420 made descendant liveness, not expiry time, the oracle."
+root_cause = "The test gated on elapsed windows (3 s, 5 s, 10 s) while its witness expired on its own, so a slow runner could fail it with no code change. #13420 replaced the sleeping witness with one that never expires. Descendant liveness now decides the result, and cleanup has its own finite caps."
 guard = "timeout_terminates_shell_descendants"
 
 [[flake]]
@@ -226,7 +226,7 @@ issue = 10318
 first_seen = "2026-10-25"
 evidence = ["run 40183426980 (job 121139094492, PR #9934)"]
 symptom = "The ripr lib test binary died with signal 2 and every remaining lib test was lost."
-root_cause = "raise(SIGINT) on the shared lib test process could reach a terminating disposition when another test armed native termination. #12911 covers the inherited-ignored-SIGINT disposition in an isolated child process, so the death path is exercised without the shared test binary."
+root_cause = "The SIGINT tests raised the signal inside the shared lib test process, so a terminating disposition could kill the whole test binary. #9979 moved signal registration and native raises into exact-filtered isolated child processes, and #12911 added a child test for the inherited-ignored-SIGINT case. Read from source; the original death was not reproduced."
 guard = "isolated_child_inherited_ignored_sigint_takes_native_death"
 
 [[flake]]
@@ -251,7 +251,7 @@ issue = 12045
 first_seen = "2026-11-01"
 evidence = ["run 41269607301 (#11961, head 798cfb154)"]
 symptom = "Panicked at xtask/tests/policy_all.rs:129 with 'leaf error changed: check-executable-files'; passed on the same code in runs 41258971406 and 41269154308."
-root_cause = "The leaf-error comparison picked up the driver's relocation notice on stderr, which varies between runs. #12301 pins the leaf comparison to ignore that notice."
+root_cause = "On Windows the driver can print a driver-relocation-unavailable notice on stderr when relocation fails, and the leaf-versus-aggregate error comparison picked it up. #12074 filters that notice; #12301 added unit tests pinning the filter."
 guard = "policy_all_leaf_compare_ignores_driver_relocation_notice"
 
 [[flake]]
@@ -301,7 +301,7 @@ issue = 9804
 first_seen = "2026-10-22"
 evidence = ["#9804 report: two failing full-suite runs while validating #9803 (no run id recorded)"]
 symptom = "Error: \"expected the first refresh to fail\" with only queued and started refresh notices observed; passes standalone and fails identically on a clean base."
-root_cause = "The over-the-wire refresh-failure window was wall-clock sensitive under CPU contention. #10038 (closing #9804 as a duplicate of #10033) made the did_save retry witness deterministic; the guard is the over-the-wire test itself."
+root_cause = "The over-the-wire test waited on fixed wall-clock windows, so load could make it observe queued or started notices instead of the failure. #9804 is a duplicate of #10033, which #10038 fixed: the test waits on log events instead of fixed windows, and the server records the refresh failure (invalidating save digests) before logging it. No Windows full-suite load run confirmed the fix."
 guard = "did_save_retries_unchanged_content_after_a_failed_refresh_over_the_wire"
 
 [[flake]]
@@ -378,4 +378,41 @@ timing_dependent = false
 first_seen = "2026-11-20"
 evidence = ["#15483 report: failure on hosted shard 1 for #15370 head a91e42bb (ratios about 3.1x, then 2.4x against a 3x factor)"]
 symptom = "The scale control's normalized retry baseline (min of the small retry and twice the small time) tipped a linear algorithm over the 3x factor on a PR that does not touch analysis/probes."
-root_cause = "The twin-check half is fixed (see the fixed twin-check-deep-chain-growth row, #15647: operation counters replace the timing). #15483 stays open as a partial disposition for the remaining half, the Python quadratic tracked by #17211."
+root_cause = "The normalized retry baseline of the wall-clock growth harness pushed linear work past the 3x factor under runner noise. #15647 replaced this test's timing with operation counters (see twin-check-deep-chain-growth). #15483 stays open for the second guard its comments record, python source_fact_extraction_stays_linear_on_a_large_module, which still uses the wall-clock harness; its first-mention line lookup is tracked by #17211."
+
+[[flake]]
+id = "cli-progress-shadowed-eprintln-sink-race"
+test = "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink"
+lane = "native Windows lib tests (cargo test, tests are threads of one process)"
+class = "shared-state"
+status = "open"
+issue = 16463
+first_seen = "2026-11-27"
+evidence = ["#16463 report: native-Windows lane on PR #16421 head 38bd6919fb, failed once; solo and module reruns passed"]
+symptom = "The buffer held the two progress events but not the shadowed eprintln notice, so the notice fell back to real stderr."
+root_cause = "The shadow routes through the process-global ACTIVE_STDERR_SINK slot. A concurrent test in the same lib binary that installs or drops an ActiveStderrOwnerGuard between this test's install and its eprintln steals or clears the slot. #16723 isolated the test in a subprocess; open PR #18368 serializes the slot for lib tests."
+
+[[flake]]
+id = "vscode-cancel-active-tree-esrch"
+test = "editors/vscode e2e: Genuine fixture producer process boundary / cancel-active-tree terminates an owned descendant that ignores SIGTERM and inherits pipes"
+lane = "vscode extension e2e"
+class = "ordering-race"
+status = "open"
+issue = 14673
+first_seen = "2026-11-14"
+evidence = ["run 43565545020 (PR #14656 head 3f3243cc, job vscode extension e2e / vscode)"]
+symptom = "Error: ESRCH: no such process, read, on a PR that touches only workflow files."
+root_cause = "The descendant scan read a process that had already exited and did not treat ESRCH as stopped. #14680 now reports ESRCH as stopped; the issue keeps one acceptance control open (removing the group kill must make the SIGTERM-ignoring test go red)."
+
+[[flake]]
+id = "hostile-repos-narrowing-threshold-fixed-wall"
+test = "ripr::hostile_repos package_over_the_narrowing_threshold_runs_until_the_memory_guard"
+lane = "e2e tests under parallel Cargo load (observed on native Windows)"
+class = "wall-clock-bound"
+status = "open"
+issue = 16395
+timing_dependent = true
+first_seen = "2026-11-27"
+evidence = ["#16395 report: native-Windows review of #16242, 25 passed and 1 failed in 305.88 s with the 120 s wall firing"]
+symptom = "ripr [\"check\"] exceeded 120s and was terminated; the failure is the wall firing, not a wrong result."
+root_cause = "The test bounds a spawned ripr check by a fixed 120 s wall (RIPR_DEADLINE) and a 1,250-module fixture, so under parallel Cargo load the analysis legitimately needs longer. #16395 owns the fix (a smaller fixture with a lowered narrowing threshold, or a load-aware wall)."
