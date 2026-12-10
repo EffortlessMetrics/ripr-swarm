@@ -19,6 +19,11 @@ fn environment_reads_are_recognized_by_identifier_root() {
         "typeof process.env.CI === 'string'",
         "void process.env.CI",
         "process ?. env ?. CI",
+        "await process.env.CI",
+        "a ? process.env.X : y",
+        "flag &&\n\tprocess\n  .env.CI",
+        "os.platform () === 'win32'",
+        "os\n  .platform\n  ()",
     ] {
         assert!(reads_environment(condition), "{condition}");
     }

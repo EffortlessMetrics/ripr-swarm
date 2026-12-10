@@ -54,8 +54,9 @@ pub(crate) fn reads_environment(condition: &str) -> bool {
     })
 }
 
-/// `condition` with member access written tight (`process . env` and
-/// `process?.env` read as `process.env`) while every other whitespace run
+/// `condition` with member access and call parentheses written tight
+/// (`process . env`, `process?.env` and `os.platform ()` read as
+/// `process.env` and `os.platform(`) while every other whitespace run
 /// stays one space, so a keyword operator before the root (`'CI' in
 /// process.env`, `typeof process.env.X`) still ends at a token boundary.
 fn compact_member_access(condition: &str) -> String {
@@ -74,7 +75,7 @@ fn compact_member_access(condition: &str) -> String {
     let mut compact = String::with_capacity(spaced.len());
     for (at, ch) in chars.iter().enumerate() {
         let touches_dot = at.checked_sub(1).and_then(|before| chars.get(before)) == Some(&'.')
-            || chars.get(at + 1) == Some(&'.');
+            || matches!(chars.get(at + 1), Some('.' | '('));
         if *ch == ' ' && touches_dot {
             continue;
         }
