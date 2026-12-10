@@ -10,9 +10,10 @@
 //!
 //! - the owner declares a return type that is the literal's type and the
 //!   assertion observes the whole result of one owner call, or
-//! - the old and new changed lines differ only in number literals, or only
+//! - the change is a one-for-one line replacement whose old and new lines
+//!   differ only inside string literals, only in number literals, or only
 //!   in one arithmetic or comparison operator swapped for another, which
-//!   leaves every expression's type as it was, or
+//!   leaves the type of every expression on the line as it was, or
 //! - the literal is a number and the assertion reads a count that is always
 //!   a number (`x.length`, `x.size`, a mock's call count).
 //!
@@ -36,6 +37,7 @@ pub(crate) fn ts_loose_literal_demotions(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     line_text: &str,
     old_line_text: Option<&str>,
+    single_line_replacement: bool,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<(usize, TypeScriptTest)> {
@@ -48,7 +50,12 @@ pub(crate) fn ts_loose_literal_demotions(
     }) {
         return Vec::new();
     }
-    if old_line_text.is_some_and(|old| ts_edit_keeps_value_types(old, line_text)) {
+    // A per-line old counterpart alone cannot rule out other changed lines
+    // of the owner, so the line comparison needs the one-for-one replacement
+    // the diff driver established.
+    if single_line_replacement
+        && old_line_text.is_some_and(|old| ts_edit_keeps_value_types(old, line_text))
+    {
         return Vec::new();
     }
     let declared = matches!(
@@ -179,11 +186,12 @@ fn literal_type(expected: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// `true` when `old` and `new` are the same code apart from number literals,
-/// or apart from one arithmetic operator swapped for another, or one
-/// comparison operator swapped for another. Each such edit leaves the type
-/// of every expression on the line as it was. A number literal used as an
-/// index (`row[0]` against `row[1]`) selects another element, whose type the
+/// `true` when `old` and `new` are the same code apart from the text inside
+/// string literals, apart from number literals, or apart from one arithmetic
+/// operator swapped for another, or one comparison operator swapped for
+/// another. Each such edit leaves the type of every expression on the line
+/// as it was. A literal used as an index (`row[0]` against `row[1]`,
+/// `row["id"]` against `row["qty"]`) selects another element, whose type the
 /// line does not show, so it does not qualify; nor does a `BigInt` literal.
 pub(crate) fn ts_edit_keeps_value_types(old: &str, new: &str) -> bool {
     let old_masked = ts_mask_literals_and_comments(old.trim());
@@ -197,7 +205,9 @@ pub(crate) fn ts_edit_keeps_value_types(old: &str, new: &str) -> bool {
         .filter(|&index| old_tokens[index] != new_tokens[index])
         .collect();
     if differing.is_empty() {
-        return false;
+        // The code is the same; only literal text differs (comments are not
+        // a change the classifier reaches).
+        return old.trim() != new.trim() && !has_quoted_index(&old_tokens);
     }
     let numbers_only = differing.iter().all(|&index| {
         is_plain_number(old_tokens[index])
@@ -220,6 +230,16 @@ fn is_plain_number(token: &str) -> bool {
 /// `true` when the token at `index` is alone between `[` and `]`.
 fn is_index(tokens: &[&str], index: usize) -> bool {
     index > 0 && tokens[index - 1] == "[" && tokens.get(index + 1) == Some(&"]")
+}
+
+/// `true` when a quoted literal stands alone between `[` and `]`: a property
+/// read by key, or a one-element array. Masked literals keep their quotes
+/// and lose their text, so the tokens are `[`, quote, quote, `]`.
+fn has_quoted_index(tokens: &[&str]) -> bool {
+    let quote = |token: &str| matches!(token, "'" | "\"" | "`");
+    tokens
+        .windows(4)
+        .any(|window| window[0] == "[" && quote(window[1]) && quote(window[2]) && window[3] == "]")
 }
 
 /// Masked code split into words (identifiers, keywords, number literals),

@@ -211,27 +211,33 @@ edit keeps the value's type:
   the whole result of one owner call through a binding the test file
   imports from the owner's module (the typed-owner conditions above); an
   object or array literal under `deepEqual` never qualifies this way; or
-- the old and new changed lines are the same code apart from number
-  literals (`q * 3` against `q * 4`; not a `BigInt` literal, and not a
-  number alone between `[` and `]`, which selects another element), or
-  apart from one operator among `-`, `*`, `/`, `%`, `**` swapped for
+- the change replaces lines one for one, and the old and new changed
+  lines are the same code apart from the text inside string literals
+  (`"ann"` against `"bob"`), apart from number literals (`q * 3` against
+  `q * 4`; not a `BigInt` literal), or apart from one operator among `-`, `*`, `/`, `%`, `**` swapped for
   another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
   `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
-  qualify: it also concatenates strings; or
+  qualify: it also concatenates strings. A number or a quoted literal
+  alone between `[` and `]` does not qualify either: it selects another
+  element or property, whose type the line does not show; or
 - the literal is a number and the observed expression ends in `.length`,
   `.size`, `.callCount()` or `.callCount`, a count that is a number
   whatever the edit does.
 
-For any other edit, including an added line with no old counterpart, the
+For any other edit, including an added line with no old counterpart and
+a hunk that does not replace lines one for one, the
 assertion reads `relational_check` / weak for that change, and the
 finding says that the loose comparison does not show the value's type.
 `strictEqual` and `deepStrictEqual` are not affected.
 
 Known limit: the second condition reads the changed line only. A number
-literal passed to a call that returns another type for another argument,
-or a changed comparison that selects a branch returning the same printed
-value in another type, keeps the exact reading. A prototype change under
-legacy `deepEqual` is not read by this rule either.
+or string literal passed to a call that returns another type for another
+argument, or a changed comparison that selects a branch returning the
+same printed value in another type, keeps the exact reading. In the other
+direction, an edit outside the listed forms that does keep the type
+(`q * 3` against `q * q`) reads weak in a file with no declared return
+type. A prototype change under legacy `deepEqual` is not read by this
+rule either.
 
 **Rule 3. A literal inline snapshot pins the value.**
 `toMatchInlineSnapshot` with exactly one argument, a string literal or an
@@ -365,8 +371,9 @@ and the rejected alternative. Recorded on #6654.
    which credits `assert.equal(isEmpty(x), 0)` against a boolean.
    Amended 2026-12-09 (#17991): the exact reading holds only for a
    change shown to keep the value's type (a declared return type that is
-   the literal's type, or a changed line that differs only in number
-   literals or in one arithmetic or comparison operator). Rejected: keep
+   the literal's type, or a changed line that differs only inside string
+   literals, in number literals or in one arithmetic or comparison
+   operator). Rejected: keep
    the exact reading for every edit, which credits
    `assert.equal(port(env), 8080)` when the edit drops `parseInt` and the
    test passes on both versions. Rejected: read every loose literal weak

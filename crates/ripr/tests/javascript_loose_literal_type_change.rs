@@ -335,6 +335,15 @@ fn a_loose_literal_still_pins_an_edit_that_keeps_the_type() -> Result<(), String
         },
     )?;
     assert_exposed(
+        "string literal text",
+        &Case {
+            head: "function who(q) {",
+            old_return: "return 'ann';",
+            new_return: "return 'bob';",
+            assertion: "assert.equal(who(1), 'ann');",
+        },
+    )?;
+    assert_exposed(
         "test-local const with a changed number",
         &Case {
             head: PRICE,
@@ -367,6 +376,8 @@ fn an_edit_outside_the_type_keeping_forms_reads_weak() -> Result<(), String> {
         ("plus", "return q * 3;", "return q + 3;"),
         ("index", "return q[0];", "return q[1];"),
         ("bigint literal", "return 6;", "return 6n;"),
+        // A key selects another property, whose type the line does not show.
+        ("string key", "return q['a'];", "return q['b'];"),
     ] {
         assert_weak(
             label,

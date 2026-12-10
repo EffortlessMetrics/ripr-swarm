@@ -10352,6 +10352,7 @@ pub(crate) fn classify_resolved_owner(
         related_candidates,
         line_text,
         old_line_text,
+        context.single_line_replacement,
         alias_map,
         workspace_root,
     );

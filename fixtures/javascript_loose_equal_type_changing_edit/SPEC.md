@@ -19,7 +19,7 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 The return-value finding is `weakly_exposed` and the test's oracle reads
 `relational_check` / weak (RIPR-SPEC-0247 rule 2, amended for #17991):
 `"8080" == 8080`, the owner declares no return type, and the changed line
-differs from the old one in more than number literals or one operator, so
+differs from the old one in more than literal text or one operator, so
 static evidence does not show that the value keeps its type. The finding
 says that the loose comparison does not show the value's type.
 
