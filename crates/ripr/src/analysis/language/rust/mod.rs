@@ -2577,14 +2577,25 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
         || name.ends_with(".gen.rs")
         || name.ends_with("_generated.rs")
         || name.starts_with("generated_");
+    // A `gen`, `generated` or `out` directory marks generated code only inside
+    // a source tree (below a `src` directory). The same names at other depths
+    // are ordinary hand-written layout in real workspaces: a test tree such as
+    // `regex-automata/tests/gen/`, or a tool crate at `tools/gen/` (#17527).
+    // Matching them anywhere silently dropped those tests as evidence and
+    // made a crate's verdict depend on which directory the run started from.
+    let mut below_source_tree = false;
     let generated_directory = path.components().any(|component| {
         let std::path::Component::Normal(value) = component else {
             return false;
         };
-        matches!(
-            value.to_string_lossy().as_ref(),
-            "gen" | "generated" | "out"
-        )
+        let value = value.to_string_lossy();
+        if below_source_tree && matches!(value.as_ref(), "gen" | "generated" | "out") {
+            return true;
+        }
+        if value == "src" {
+            below_source_tree = true;
+        }
+        false
     });
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
