@@ -4,7 +4,7 @@ use crate::app::feedback::{
     ExportFeedbackOptions, RecordFeedbackOptions, RecordStatus, export_feedback_join,
     record_feedback, record_result_json,
 };
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
@@ -44,7 +44,7 @@ fn run_record(args: &[String]) -> Result<(), String> {
     super::check::resolve_implicit_command_root(&mut options.root, root_explicit)?;
     // #14222: a mistyped `--root` is refused by the shared validator instead of
     // being created as a new directory tree.
-    ensure_command_root(&options.root, "feedback record")?;
+    ensure_command_root_noted(&options.root, "feedback record")?;
     // Feedback records land under `target/ripr/feedback`, never the cache, so
     // an explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
@@ -77,7 +77,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
     let out = out.map(|out| crate::output::path::anchor_under_root(&options.root, &out));
     // #14222: a mistyped `--root` is refused by the shared validator instead of
     // being created as a new directory tree.
-    ensure_command_root(&options.root, "feedback export")?;
+    ensure_command_root_noted(&options.root, "feedback export")?;
     // Feedback records land under `target/ripr/feedback`, never the cache, so
     // an explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
