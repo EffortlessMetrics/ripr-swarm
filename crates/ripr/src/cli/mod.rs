@@ -142,6 +142,8 @@ fn run_with_policy(args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     // nothing unless the existing opt-in trace family is enabled, so the
     // default stdout JSON and default stderr stay byte-identical.
     crate::analysis::resource_cost::emit_run_resource_cost();
+    // #17484: real-parse counts for the per-change parse budget, same gate.
+    crate::analysis::work_counts::emit_run_work_counts();
     outcome
 }
 
