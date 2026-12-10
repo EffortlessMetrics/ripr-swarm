@@ -63,7 +63,7 @@ fn a_test_class_that_could_inherit_the_owner_method_is_not_foreign() -> Result<(
     );
     // A class that does not define `get` itself is not an exclusion either.
     let other_method =
-        FAKE_CLIENT.replace("    def get(self, path):", "    def fetch(self, path):");
+        FAKE_CLIENT.replace("    def get(self, path):", "    def lookup(self, path):");
     assert_eq!(
         relation(&other_method, "test_inline")?,
         Some(PythonRelationKind::SyntacticCall)
