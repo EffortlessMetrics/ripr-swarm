@@ -91,6 +91,9 @@ mod syntax;
 mod test_changes;
 mod trybuild_fixtures;
 pub(crate) mod verus;
+/// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
+/// per-change test can budget parse work without judging wall time.
+pub(crate) mod work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -107,11 +110,13 @@ pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+#[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
 /// owner for packet diff presentation, consumed by the product route and the
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
+pub(crate) use diff::no_work_tree_message;
 // The `ci-packet` capture through the same assembly (#9365).
 pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
