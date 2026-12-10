@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_receiver_rebound_by_tuple_target (3)
+
+Reason:
+RIPR-SPEC-0238: #17878 weak case and control now share one assertion
+
+Command:
+`cargo xtask goldens bless python_receiver_rebound_by_tuple_target --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

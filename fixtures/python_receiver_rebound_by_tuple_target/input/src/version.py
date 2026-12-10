@@ -15,4 +15,4 @@ class Legacy:
         self.inner = inner
 
     def bump_pre(self, token):
-        return Version(9, "z")
+        return Version(9, "1")

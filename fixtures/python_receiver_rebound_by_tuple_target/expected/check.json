@@ -56,7 +56,7 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `bump_pre`", "infection yes: Changed Python return expression can alter the owner return value: `return Version(self.patch, \"2\")`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return Version(self.patch, \"2\") (line 10)", "related test tests/test_version.py:8 test_bump_pre_after_swap uses strong exact value oracle: assert v.bump_pre(\"\").patch == 9", "missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `bump_pre`", "infection yes: Changed Python return expression can alter the owner return value: `return Version(self.patch, \"2\")`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return Version(self.patch, \"2\") (line 10)", "related test tests/test_version.py:8 test_bump_pre_after_swap uses strong exact value oracle: assert v.bump_pre(\"\").pre == \"1\"", "missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return Version(self.patch, \"2\")","line":10}
       ],
@@ -92,7 +92,7 @@
           "line": 8,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert v.bump_pre(\"\").patch == 9",
+          "oracle": "assert v.bump_pre(\"\").pre == \"1\"",
           "miss": "observation_unconfirmed",
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
@@ -114,7 +114,7 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "Version.bump_pre",
         "changed_behavior": "return_value changed at src/version.py:10: `return Version(self.patch, \"2\")`",
-        "current_test_evidence": "tests/test_version.py:8 test_bump_pre_after_swap currently has oracle_strength=strong, oracle_kind=exact_value: assert v.bump_pre(\"\").patch == 9",
+        "current_test_evidence": "tests/test_version.py:8 test_bump_pre_after_swap currently has oracle_strength=strong, oracle_kind=exact_value: assert v.bump_pre(\"\").pre == \"1\"",
         "missing_discriminator": "return value == <expected value>",
         "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
         "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
@@ -144,7 +144,7 @@
       "language_status": "preview",
       "owner_kind": "method",
       "changed_sink": "Version, patch",
-      "observed_sink": "assert v.bump_pre(\"\").patch == 9",
+      "observed_sink": "assert v.bump_pre(\"\").pre == \"1\"",
       "oracle_alignment": "orthogonal",
       "alignment_reason": "strong_oracle_observes_different_sink",
       "source_currentness": "candidate_current"
@@ -161,5 +161,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/version.py","digest":"sha256:92fb7ff58f697ff6ebfc31da8c5a441af6a97c7cd8f4858864466df4e302d947"},{"path":"tests/test_version.py","digest":"sha256:16a26c5f41349ed54e70bc15a037b1cbba6440ff4f5b2199b51b7a7edfffae93"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/version.py","digest":"sha256:b0fa43a440cb2844259ce9306e0813382ecd238228ac0b669fa830e0dca09864"},{"path":"tests/test_version.py","digest":"sha256:d327bfa0ef74ddddeab33c684b797ebe32a6c74f94cd0ea99385e219046df25b"}]}
 }

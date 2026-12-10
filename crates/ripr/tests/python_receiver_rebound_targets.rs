@@ -32,7 +32,7 @@ class Legacy:
         self.inner = inner
 
     def bump_pre(self, token):
-        return Version(9, \"z\")
+        return Version(9, \"1\")
 
 
 def pair():
@@ -127,7 +127,9 @@ fn classes_for(label: &str, test_tail: &str) -> Result<Vec<String>, String> {
 /// the new `Version.bump_pre` for every one.
 #[test]
 fn a_receiver_rebound_by_another_target_form_is_not_bound_once() -> Result<(), String> {
-    let assertion = "    assert v.bump_pre(\"\").patch == 9\n";
+    // The same assertion as the controls below: the two differ only by the
+    // rebinding. `Legacy.bump_pre` returns pre "1" on both sides of the edit.
+    let assertion = "    assert v.bump_pre(\"\").pre == \"1\"\n";
     let rebindings = [
         (
             "tuple-swap",

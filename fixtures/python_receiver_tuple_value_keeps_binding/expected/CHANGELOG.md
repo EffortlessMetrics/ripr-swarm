@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_receiver_tuple_value_keeps_binding (3)
+
+Reason:
+RIPR-SPEC-0238: #17878 weak case and control now share one assertion
+
+Command:
+`cargo xtask goldens bless python_receiver_tuple_value_keeps_binding --reason "..."`
+
+Updated:
+- `expected/check.json`

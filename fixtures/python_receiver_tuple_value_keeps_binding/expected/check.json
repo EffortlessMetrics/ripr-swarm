@@ -110,5 +110,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/version.py","digest":"sha256:92fb7ff58f697ff6ebfc31da8c5a441af6a97c7cd8f4858864466df4e302d947"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/version.py","digest":"sha256:b0fa43a440cb2844259ce9306e0813382ecd238228ac0b669fa830e0dca09864"}]}
 }

@@ -45,7 +45,7 @@ Evidence
   - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches returned value: return Version(self.patch, "2") (line 10)
-  - related test tests/test_version.py:8 test_bump_pre_after_swap uses strong exact value oracle: assert v.bump_pre("").patch == 9; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/test_version.py:8 test_bump_pre_after_swap uses strong exact value oracle: assert v.bump_pre("").pre == "1"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
@@ -61,7 +61,7 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: Version.bump_pre
   changed behavior: return_value changed at src/version.py:10: `return Version(self.patch, "2")`
-  current test evidence: tests/test_version.py:8 test_bump_pre_after_swap currently has oracle_strength=strong, oracle_kind=exact_value: assert v.bump_pre("").patch == 9
+  current test evidence: tests/test_version.py:8 test_bump_pre_after_swap currently has oracle_strength=strong, oracle_kind=exact_value: assert v.bump_pre("").pre == "1"
   missing discriminator: return value == <expected value>
   recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
   suggested assertion: Assert the returned value equals the expected value for the changed inputs.
