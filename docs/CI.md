@@ -2622,11 +2622,11 @@ Permissions and job settings:
 - `pull-requests: write` is used by the summary comment and by
   `RIPR_COMMENT_MODE=inline`. If you set `RIPR_SUMMARY_COMMENT` to `false` and
   keep `RIPR_COMMENT_MODE` at `off`, nothing writes to the pull request; set it
-  to `read` then. If it is `read` while a comment step is still on, that step
-  fails with `HTTP 403`; it is `continue-on-error`, so the job stays green and
-  the **Explain failed RIPR comment publish** step adds a
-  `RIPR comment publish failed` warning to the run page that names the
-  permission and the two variables (#17655).
+  to `read` then. If it is `read` while a comment step is still on, that step's
+  first write fails with `HTTP 403`: the step prints a
+  `RIPR comment publish failed` warning that names the permission and the two
+  variables, stops, and fails; it is `continue-on-error`, so the job stays
+  green and the warning shows on the run page (#17655).
 - `security-events: write` is used only for the SARIF upload. Remove it and set
   `RIPR_UPLOAD_SARIF` to `"false"` if the repository does not use code
   scanning.
@@ -2706,12 +2706,6 @@ Steps:
   in every message it prints so a repository path cannot start a line GitHub
   reads as a workflow command. Like the summary step, it skips fork and
   Dependabot heads, whose token is read-only.
-- **Explain failed RIPR comment publish** runs only when one of the two
-  publish steps failed (#17655). Its one warning says RIPR could not write to
-  the pull request, names the usual cause (a token without
-  `pull-requests: write`), points at the failed step's log, and says how to
-  stop writing: set `RIPR_SUMMARY_COMMENT` to `false` and keep
-  `RIPR_COMMENT_MODE` at `off`.
 - **Upload RIPR diff findings** stays `continue-on-error`: upload infrastructure
   is not analysis authority (#2009), so a code-scanning outage must not fail a
   gate the analysis passed. It uploads only on pull requests: the diff

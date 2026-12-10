@@ -104,7 +104,6 @@ jobs:
         run: ripr reports ci-packet --root .
 
       - name: Publish RIPR summary comment
-        id: summary_comment
         if: always() && github.event_name == 'pull_request' && env.RIPR_SUMMARY_COMMENT != 'false' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && hashFiles('target/ripr/review/comments.json') != ''
         continue-on-error: true
         env:
@@ -113,12 +112,11 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
             | ripr pr-comments summary --root . --raw - --pull-request "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           while IFS=$'\t' read -r method endpoint request message; do
-            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null
+            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null || { echo "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."; exit 1; }
             echo "$message"
           done < target/ripr/review/summary/summary.tsv
 
       - name: Publish RIPR inline comments
-        id: inline_comments
         if: always() && github.event_name == 'pull_request' && env.RIPR_COMMENT_MODE == 'inline' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && hashFiles('target/ripr/review/comment-publish-plan.json') != ''
         continue-on-error: true
         env:
@@ -126,15 +124,9 @@ jobs:
         run: |
           ripr pr-comments requests --root . --pull-request "$PR_NUMBER" --head-sha "$PR_HEAD_SHA"
           while IFS=$'\t' read -r method endpoint request message; do
-            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null
+            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null || { echo "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."; exit 1; }
             echo "$message"
           done < target/ripr/review/publish/requests.tsv
-
-      - name: Explain failed RIPR comment publish
-        if: always() && (steps.summary_comment.outcome == 'failure' || steps.inline_comments.outcome == 'failure')
-        continue-on-error: true
-        run: |
-          echo '::warning title=RIPR comment publish failed::RIPR could not write to the pull request, so its summary or inline comments may be missing. The usual cause is a job token without pull-requests: write in the permissions of this workflow; open the log of the failed step for the exact error. To stop writing, set the RIPR_SUMMARY_COMMENT repository variable to false and keep RIPR_COMMENT_MODE off. Pull requests from forks and Dependabot never write. The rest of the RIPR report is unaffected.'
 
 "#;
 

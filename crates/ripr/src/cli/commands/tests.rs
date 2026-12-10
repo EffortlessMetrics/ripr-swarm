@@ -171,9 +171,6 @@ fn generated_workflow_smoke_fixture() -> GeneratedWorkflowSmokeFixture<'static> 
             "Capture existing RIPR inline comments",
             "Publish RIPR summary comment",
             "Publish RIPR inline comments",
-            // #17655: a read-only token makes a publish step fail behind
-            // continue-on-error, so this step names the cause.
-            "Explain failed RIPR comment publish",
             "Add RIPR advisory summary",
             "Upload RIPR report artifacts",
             // Upload infra is not analysis authority (#2009 review): a
@@ -4160,36 +4157,18 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
         "the warning must hedge the cause and point at the failed step's log: {explain}"
     );
     // #17655: a read-only `pull-requests` token fails a publish step with a
-    // bare HTTP 403 behind continue-on-error. The explanation fires on the
-    // publish steps' own outcome, names the permission and the switches.
-    for (step, id) in [
-        ("Publish RIPR summary comment", "id: summary_comment"),
-        ("Publish RIPR inline comments", "id: inline_comments"),
+    // bare HTTP 403 behind continue-on-error. The failing write itself
+    // prints one warning that names the permission and the switches, and
+    // still fails the step; no extra step, so the workflow stays in budget.
+    let publish_failed = "</dev/null >/dev/null || { echo \"::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off.\"; exit 1; }\n";
+    for step in [
+        "Publish RIPR summary comment",
+        "Publish RIPR inline comments",
     ] {
-        assert!(
-            workflow_step(&workflow, step).contains(id),
-            "`{step}` needs `{id}`"
-        );
+        let block = workflow_step(&workflow, step);
+        assert_eq!(block.matches(publish_failed).count(), 1, "{block}");
+        assert_eq!(block.matches("gh api --method").count(), 1, "{block}");
     }
-    let explain_comments = workflow_step(&workflow, "Explain failed RIPR comment publish");
-    assert!(
-        explain_comments.contains(
-            "if: always() && (steps.summary_comment.outcome == 'failure' || steps.inline_comments.outcome == 'failure')\n"
-        ),
-        "{explain_comments}"
-    );
-    assert!(
-        explain_comments.contains("continue-on-error: true"),
-        "{explain_comments}"
-    );
-    assert!(
-        explain_comments.contains("::warning title=RIPR comment publish failed::")
-            && explain_comments.contains("pull-requests: write")
-            && explain_comments.contains("RIPR_SUMMARY_COMMENT repository variable to false")
-            && explain_comments.contains("keep RIPR_COMMENT_MODE off")
-            && explain_comments.contains("forks and Dependabot never write"),
-        "{explain_comments}"
-    );
     // The SARIF renders stay gated by RIPR_UPLOAD_SARIF inside the packet.
     assert!(packet.contains("--format sarif"));
     // The repo seam SARIF renders on manual runs only (#14300); the

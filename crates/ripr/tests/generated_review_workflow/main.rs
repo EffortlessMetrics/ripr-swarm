@@ -187,37 +187,6 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             && explained_out.contains("RIPR_UPLOAD_SARIF to false"),
         "{explained_out}"
     );
-    // #17655: no comment publish step ran in the replay, so its explanation
-    // is skipped; its text, run on its own, is a valid workflow command that
-    // names the permission and the switches and exits 0.
-    assert!(
-        runs.iter()
-            .all(|run| run.name != "Explain failed RIPR comment publish"),
-        "the comment explanation must not run when no publish step failed"
-    );
-    let explain_comments = steps
-        .iter()
-        .find(|step| step.name == "Explain failed RIPR comment publish")
-        .and_then(|step| step.run.as_deref())
-        .ok_or("generated workflow has no `Explain failed RIPR comment publish` run step")?;
-    let explained_comments = replay::bash(&root, explain_comments, &[])?;
-    let explained_comments_out = String::from_utf8_lossy(&explained_comments.stdout);
-    assert!(
-        explained_comments.status.success(),
-        "{explained_comments_out}"
-    );
-    assert_eq!(
-        explained_comments_out.lines().count(),
-        1,
-        "one warning line: {explained_comments_out}"
-    );
-    assert!(
-        explained_comments_out.starts_with("::warning title=RIPR comment publish failed::")
-            && explained_comments_out.contains("pull-requests: write")
-            && explained_comments_out.contains("RIPR_SUMMARY_COMMENT repository variable to false")
-            && explained_comments_out.contains("keep RIPR_COMMENT_MODE off"),
-        "{explained_comments_out}"
-    );
     // Precondition: the packet command printed its steps as log groups.
     assert!(
         runs.iter().filter(|run| run.name != "Run RIPR").count() > 20,
@@ -2039,60 +2008,6 @@ fn explain_failed_sarif_upload_condition_follows_the_upload_outcomes() -> Result
     Ok(())
 }
 
-/// #17655: the generated `Explain failed RIPR comment publish` condition,
-/// evaluated by the replay's own condition model, runs when either comment
-/// publish step failed and not when both succeeded, were skipped (comments
-/// off, or a fork or Dependabot pull request) or were cancelled.
-#[cfg(unix)]
-#[test]
-fn explain_failed_comment_publish_condition_follows_the_publish_outcomes()
--> Result<(), Box<dyn Error>> {
-    use std::collections::BTreeMap;
-    let base = replay::unique_temp_dir("comment-explain")?;
-    let root = base.join("repo");
-    replay::write_pr_fixture(&root)?;
-    let init = replay::ripr(&root, &["init", "--root", ".", "--ci", "github"])?;
-    assert!(init.status.success());
-    let workflow = fs::read_to_string(root.join(".github/workflows/ripr.yml"))?;
-    let condition = replay::parse_steps(&workflow)
-        .into_iter()
-        .find(|step| step.name == "Explain failed RIPR comment publish")
-        .and_then(|step| step.condition)
-        .ok_or("no condition on the comment explain step")?;
-    let holds = |summary: Option<&str>, inline: Option<&str>| {
-        let mut env = BTreeMap::new();
-        if let Some(outcome) = summary {
-            env.insert(
-                "REPLAY_STEP_OUTCOME_summary_comment".to_string(),
-                outcome.to_string(),
-            );
-        }
-        if let Some(outcome) = inline {
-            env.insert(
-                "REPLAY_STEP_OUTCOME_inline_comments".to_string(),
-                outcome.to_string(),
-            );
-        }
-        replay::condition_holds(&condition, &root, &env)
-    };
-    let verdicts = (
-        holds(Some("failure"), Some("skipped"))?,
-        holds(Some("skipped"), Some("failure"))?,
-        holds(Some("failure"), Some("failure"))?,
-        holds(Some("success"), Some("success"))?,
-        holds(Some("skipped"), Some("skipped"))?,
-        holds(None, None)?,
-        holds(Some("cancelled"), Some("success"))?,
-    );
-    let _ = fs::remove_dir_all(&base);
-    assert_eq!(
-        verdicts,
-        (true, true, true, false, false, false, false),
-        "(summary failed, inline failed, both failed, both ok, both skipped, default, cancelled)"
-    );
-    Ok(())
-}
-
 #[cfg(unix)]
 mod replay {
     use std::collections::BTreeMap;
@@ -2448,19 +2363,12 @@ fn far_above_threshold_discounts() {
             return Ok("ripr-test-user".to_string());
         }
         // The replay skips every `uses:` step, the SARIF uploads included, so
-        // by default no upload failed (#11145). Its default env turns both
-        // comment publish steps off, so by default no publish failed either
-        // (#17655). A test sets the outcome with `REPLAY_STEP_OUTCOME_<id>`
-        // to drive the failure path.
+        // by default no upload failed (#11145). A test sets the outcome with
+        // `REPLAY_STEP_OUTCOME_<id>` to drive the failure path.
         if let Some(id) = text
             .strip_prefix("steps.")
             .and_then(|rest| rest.strip_suffix(".outcome"))
-            .filter(|id| {
-                matches!(
-                    *id,
-                    "sarif_findings" | "sarif_seams" | "summary_comment" | "inline_comments"
-                )
-            })
+            .filter(|id| matches!(*id, "sarif_findings" | "sarif_seams"))
         {
             return Ok(env
                 .get(&format!("REPLAY_STEP_OUTCOME_{id}"))
@@ -5140,6 +5048,92 @@ fn generated_publish_step_sends_every_request_in_order() -> Result<(), Box<dyn E
     assert_eq!(
         stdout,
         "Updated RIPR inline comment: ripr:b\nCreated one RIPR review with 1 inline comment(s).\n"
+    );
+    Ok(())
+}
+
+/// #17655: with a read-only `pull-requests` token the first comment write
+/// gets HTTP 403. The publish step, replayed with a `gh` that refuses every
+/// write, prints one warning naming the permission and the switches after
+/// the `gh` error, stops there and fails, so its `continue-on-error` shows a
+/// cause on the run page instead of a bare 403.
+/// Unix-only: the stand-in CLI uses a POSIX shell script.
+#[cfg(unix)]
+#[test]
+fn generated_publish_step_names_the_permission_when_a_write_is_refused()
+-> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("ripr-publish-403-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    let result = (|| -> Result<(std::process::Output, String), Box<dyn Error>> {
+        let init = run_ripr_init(&root)?;
+        if !init.status.success() {
+            return Err("ripr init failed".into());
+        }
+        let workflow = fs::read_to_string(root.join(".github/workflows/ripr.yml"))?;
+        let block = workflow_step_block(&workflow, "Publish RIPR inline comments")
+            .ok_or("missing publish step")?;
+        let body = block
+            .split_once("\n        run: |\n")
+            .map(|(_, body)| body)
+            .ok_or("publish step has no run block")?;
+        let plan = serde_json::json!({
+            "summary": {"safe_to_publish": true, "publishable": 2},
+            "operations": [
+                {"operation": "update", "safe_to_publish": true, "dedupe_key": "ripr:b",
+                 "existing_comment_id": 77, "body": "card b"},
+                {"operation": "create", "safe_to_publish": true, "dedupe_key": "ripr:a",
+                 "placement": {"path": "src/lib.rs", "line": 1}, "body": "card a"}
+            ]
+        });
+        fs::create_dir_all(root.join("target/ripr/review"))?;
+        fs::write(
+            root.join("target/ripr/review/comment-publish-plan.json"),
+            plan.to_string(),
+        )?;
+        // A stand-in `gh` that logs each call and refuses it the way a
+        // read-only job token does.
+        let bin = root.join("stand-in-bin");
+        fs::create_dir_all(&bin)?;
+        let log = root.join("gh.log");
+        fs::write(
+            bin.join("gh"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho 'gh: Resource not accessible by integration (HTTP 403)' >&2\nexit 1\n",
+                log.display()
+            ),
+        )?;
+        let ripr_dir = std::path::Path::new(env!("CARGO_BIN_EXE_ripr"))
+            .parent()
+            .ok_or("ripr binary has no directory")?;
+        let script = format!(
+            "chmod +x '{bin}/gh'\nexport PATH='{bin}:{ripr}':\"$PATH\" GITHUB_REPOSITORY=ripr-test/pricing PR_NUMBER=42 PR_HEAD_SHA=0123abcd\n{body}",
+            bin = bin.display(),
+            ripr = ripr_dir.display(),
+        );
+        let run = run_sh(&script, &root)?;
+        Ok((run, fs::read_to_string(&log)?))
+    })();
+    let _ = fs::remove_dir_all(&root);
+    let (run, log) = result?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(!run.status.success(), "the step must still fail: {stdout}");
+    assert_eq!(log.lines().count(), 1, "stops at the first refusal: {log}");
+    let warnings: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("::warning"))
+        .collect();
+    assert_eq!(
+        warnings,
+        vec![
+            "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."
+        ],
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("Updated RIPR inline comment"),
+        "no success message for a refused write: {stdout}"
     );
     Ok(())
 }
