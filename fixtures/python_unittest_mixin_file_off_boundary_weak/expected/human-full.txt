@@ -36,20 +36,20 @@ Language
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `is_small`
-  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `return n <= 10`
+  - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
   - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
-  - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
-  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `n == 10`
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: return n <= 10 (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_size.py:17 test_limit uses smoke only oracle: self.assertTrue(is_small(3)); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_size.py:17 test_limit uses strong exact value oracle: self.assertTrue(is_small(3))
+  - source function argument value n = 3 at line 18
 
 Weakness
-  - Related Python test reaches `is_small` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the changed boundary
-  - missing discriminator n == 10: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
+  - A strong Python oracle reaches `is_small`, but static evidence does not place a related test input at the changed predicate boundary `n == 10`. No strong related test call places n equal to 10; observed n values: 3
 
 Next step
   Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`
@@ -61,7 +61,7 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: is_small
   changed behavior: predicate_boundary changed at src/size.py:2: `return n <= 10`
-  current test evidence: tests/test_size.py:17 test_limit currently has oracle_strength=smoke, oracle_kind=smoke_only: self.assertTrue(is_small(3))
+  current test evidence: tests/test_size.py:17 test_limit currently has oracle_strength=strong, oracle_kind=exact_value: self.assertTrue(is_small(3))
   missing discriminator: n == 10
   recommended test shape: Strengthen the existing unittest boundary assertion for `n == 10`.
   suggested assertion: Assert the owner result or effect at the boundary `n == 10`.

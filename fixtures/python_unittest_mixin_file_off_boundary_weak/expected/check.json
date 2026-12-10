@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_size.py:python_preview:cbc4c1be",
         "family": "predicate",
@@ -44,43 +44,54 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `is_small`"},
-        "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `return n <= 10`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `n == 10`."}
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
-        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_small`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return n <= 10`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `n == 10`.", "local flow reaches unknown sink: return n <= 10 (line 2)", "related test tests/test_size.py:17 test_limit uses smoke only oracle: self.assertTrue(is_small(3))", "missing discriminator n == 10: changed Python equality-boundary at line 2 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_small`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: return n <= 10 (line 2)", "related test tests/test_size.py:17 test_limit uses strong exact value oracle: self.assertTrue(is_small(3))", "source function argument value n = 3 at line 18", "missing discriminator n == 10: No strong related test call places n equal to 10; observed n values: 3"],
       "flow_sinks": [
         {"kind":"unknown","text":"return n <= 10","line":2}
       ],
-      "evidence": ["owner: is_small", "owner_kind: function", "missing_discriminator: n == 10", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_size.py", "suggested_test_name: test_limit", "suggested_test_qualified_name: SizeTests.test_limit", "suggested_verify_command: python -m unittest tests.test_size.SizeTests.test_limit", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_limit)", "test_verify_command: python -m unittest tests.test_size.SizeTests.test_limit (test_limit)", "related_test_relation: syntactic_call (test_limit)", "test_oracle: smoke_only smoke (test_limit)", "test_oracle_shape: broad_smoke_assertion (test_limit)"],
-      "missing": ["Related Python test reaches `is_small` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the changed boundary."],
+      "evidence": ["owner: is_small", "owner_kind: function", "missing_discriminator: n == 10", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_size.py", "suggested_test_name: test_limit", "suggested_test_qualified_name: SizeTests.test_limit", "suggested_verify_command: python -m unittest tests.test_size.SizeTests.test_limit", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_limit)", "test_verify_command: python -m unittest tests.test_size.SizeTests.test_limit (test_limit)", "related_test_relation: syntactic_call (test_limit)", "test_oracle: exact_value strong (test_limit)"],
+      "missing": ["A strong Python oracle reaches `is_small`, but static evidence does not place a related test input at the changed predicate boundary `n == 10`. No strong related test call places n equal to 10; observed n values: 3."],
       "assertion_texts": {
+        "18": "self.assertTrue(is_small(3))"
       },
       "activation": {
         "observed_values": [
+          {
+            "line": 18,
+            "value": "n = 3",
+            "context": "function_argument"
+          }
         ],
         "missing_discriminators": [
           {
             "value": "n == 10",
-            "reason": "changed Python equality-boundary at line 2 lacks a concrete repair discriminator",
+            "reason": "No strong related test call places n equal to 10; observed n values: 3",
             "flow_sink": {"kind":"unknown","text":"return n <= 10","line":2}
           }
         ]
       },
       "observed_values": [
+        {
+          "line": 18,
+          "value": "n = 3",
+          "context": "function_argument"
+        }
       ],
       "missing_discriminators": [
         {
           "value": "n == 10",
-          "reason": "changed Python equality-boundary at line 2 lacks a concrete repair discriminator",
+          "reason": "No strong related test call places n equal to 10; observed n values: 3",
           "flow_sink": {"kind":"unknown","text":"return n <= 10","line":2}
         }
       ],
@@ -90,11 +101,9 @@
           "name": "test_limit",
           "file": "tests/test_size.py",
           "line": 17,
-          "oracle_strength": "smoke",
-          "oracle_kind": "smoke_only",
-          "oracle": "self.assertTrue(is_small(3))",
-          "miss": "weak_assertion",
-          "why": "assertion too weak to tell the old behavior from the new"
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertTrue(is_small(3))"
         }
       ],
       "repair_placement": {
@@ -113,7 +122,7 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "is_small",
         "changed_behavior": "predicate_boundary changed at src/size.py:2: `return n <= 10`",
-        "current_test_evidence": "tests/test_size.py:17 test_limit currently has oracle_strength=smoke, oracle_kind=smoke_only: self.assertTrue(is_small(3))",
+        "current_test_evidence": "tests/test_size.py:17 test_limit currently has oracle_strength=strong, oracle_kind=exact_value: self.assertTrue(is_small(3))",
         "missing_discriminator": "n == 10",
         "recommended_test_shape": "Strengthen the existing unittest boundary assertion for `n == 10`.",
         "suggested_assertion": "Assert the owner result or effect at the boundary `n == 10`.",
@@ -134,15 +143,16 @@
         "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
        },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
       "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`.",
       "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
-      "oracle_alignment": "unknown",
-      "alignment_reason": "no_strong_oracle",
+      "observed_sink": "self.assertTrue(is_small(3))",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"
     }
   ],

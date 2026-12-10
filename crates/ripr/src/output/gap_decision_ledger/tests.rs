@@ -2155,18 +2155,19 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
     // #17412: `python_unittest_mixin_file_off_boundary_weak` (honesty pair
-    // for #17331) asserts `assertTrue(is_small(3))`, an input where old and
-    // new agree, in a file whose mixin base makes the stock receiver read as
-    // smoke-only. Its weak card reads `no_strong_oracle` and stays
-    // packet-eligible (the boundary test it asks for is genuinely missing),
-    // one more no-strong card. The other three #17412 Python fixtures carry
-    // no card: two are `exposed` and the guarded smoke case has none.
+    // for #17331) asserts `self.assertTrue(is_small(3))`, an input where old
+    // and new agree. Now that the mixin-based test class reads as unittest,
+    // that assertion is a strong oracle that misses the `n == 10` boundary;
+    // the finding stays weak and its card names the boundary with direct
+    // alignment, one more direct card. The other three #17412 Python
+    // fixtures carry no card: two are `exposed` and the guarded smoke case
+    // has none.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 38, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
