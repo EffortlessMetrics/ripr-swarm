@@ -1,11 +1,16 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -9,7 +9,7 @@
+@@ -9,11 +9,11 @@
      pub fn new() -> Self { Slot { inner: AtomicUsize::new(0) } }
 
      pub fn claim(&self, id: usize) {
 -        self.inner.store(id, Ordering::SeqCst);
 +        self.inner.store(id, Ordering::Release);
+     }
+
+     pub fn try_claim(&self, id: usize) -> bool {
+-        self.inner.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire).is_ok()
++        self.inner.compare_exchange(0, id, Ordering::Release, Ordering::Acquire).is_ok()
      }
 
      pub fn snapshot(&self) -> Snapshot { Snapshot { owner: self.inner.load(Ordering::Acquire) } }
