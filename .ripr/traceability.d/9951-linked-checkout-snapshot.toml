@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0258"
+tests = ["crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::only_a_submodule_pointer_is_not_a_boundary"]

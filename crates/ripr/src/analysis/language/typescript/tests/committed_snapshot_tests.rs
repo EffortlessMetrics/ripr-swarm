@@ -1349,6 +1349,21 @@ fn spaced_bracket_keys_are_still_seen() -> Result<(), String> {
 fn only_a_submodule_pointer_is_not_a_boundary() -> Result<(), String> {
     for (label, pointer, ends_walk) in [
         ("snap-ptr-worktree", "gitdir: ../.git/worktrees/app\n", true),
+        (
+            "snap-ptr-checkout-under-modules",
+            "gitdir: /src/modules/project/.git/worktrees/review\n",
+            true,
+        ),
+        (
+            "snap-ptr-checkout-under-modules-windows",
+            "gitdir: C:\\src\\modules\\project\\.git\\worktrees\\review\n",
+            true,
+        ),
+        (
+            "snap-ptr-checkout-named-modules",
+            "gitdir: ../.git/worktrees/modules\n",
+            true,
+        ),
         ("snap-ptr-garbage", "not a pointer\n", true),
         ("snap-ptr-empty", "", true),
         (

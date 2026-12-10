@@ -1132,12 +1132,17 @@ fn is_submodule_pointer(marker: &Path) -> bool {
     };
     let target = target.trim();
     let mut components = target.split(['/', '\\']).filter(|part| !part.is_empty());
-    // A `worktrees` component is not evidence of a worktree here: Git names a
-    // submodule's directory after its path, so `.git/modules/worktrees` is a
-    // legitimate submodule. A target with a `modules` component always reads as
-    // a submodule, which keeps the walk going to the superproject; the
-    // ambiguous worktree-of-a-submodule spelling errs the same way, since
-    // reading more configs can only withhold credit.
+    // `.git/worktrees/<id>` belongs to the checkout's repository even if a
+    // directory above that repository (or the worktree ID) is named modules.
+    // `.git/modules/app/worktrees/w` is ambiguous: it may also be a nested
+    // submodule. Keep reading the superproject's configs for that shape.
+    let mut tail = components.clone().rev();
+    if tail.next().is_some_and(|id| !matches!(id, "." | ".."))
+        && tail.next() == Some("worktrees")
+        && tail.next() == Some(".git")
+    {
+        return false;
+    }
     components.any(|part| part == "modules")
 }
 
