@@ -488,3 +488,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — helper_chain_controls (38)
+
+Reason:
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
+
+Command:
+`cargo xtask goldens bless helper_chain_controls --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
