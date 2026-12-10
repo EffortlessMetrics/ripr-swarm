@@ -1711,7 +1711,7 @@ pub(crate) fn owner_from_variable_declarator(
             // arity-check against.
             params: Vec::new(),
             arity: None,
-            source_text: None,
+            source_text: super::effect_evidence::initializer_source(init, source, imports),
         }),
     }
 }

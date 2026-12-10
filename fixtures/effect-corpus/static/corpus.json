@@ -1,0 +1,572 @@
+{
+  "schema_version": 1,
+  "kind": "effect_static_contract",
+  "spec": "RIPR-SPEC-0027",
+  "cases": [
+    {
+      "id": "run-sync-exact",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price())).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "run sync exact"
+    },
+    {
+      "id": "run-sync-local",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(price()); expect(result).toEqual(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "run sync local"
+    },
+    {
+      "id": "await-run-promise",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", async () => { const result = await Effect.runPromise(price()); expect(result).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "await run promise"
+    },
+    {
+      "id": "effect-test-yield",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.effect(\"price\", () => Effect.gen(function* () { const result = yield* price(); expect(result).toBe(41); }));\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "effect test yield"
+    },
+    {
+      "id": "effect-live-yield",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.live(\"price\", () => Effect.gen(function* () { const result = yield* price(); expect(result).toBe(41); }));\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "effect live yield"
+    },
+    {
+      "id": "deferred-gen-result",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.gen(function* () { return 41; });\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.gen(function* () { return 42; });\n}\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.effect(\"price\", () => Effect.gen(function* () { const result = yield* price(); expect(result).toBe(41); }));\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "deferred gen result"
+    },
+    {
+      "id": "sync-return-program",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { return price(); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "not_executed",
+      "rationale": "sync return program"
+    },
+    {
+      "id": "constructed-but-unused",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const pending = price(); expect(pending).toBeDefined(); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "not_executed",
+      "rationale": "constructed but unused"
+    },
+    {
+      "id": "unrelated-literal-assertion",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { Effect.runSync(price()); expect(1).toBe(1); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "unrelated literal assertion"
+    },
+    {
+      "id": "different-effect-asserted",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { Effect.runSync(price()); expect(Effect.runSync(Effect.succeed(41))).toBe(41); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "different effect asserted"
+    },
+    {
+      "id": "unyielded-owner-call",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 42);\n}\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.effect(\"price\", () => Effect.gen(function* () { price(); expect(1).toBe(1); }));\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "not_executed",
+      "rationale": "unyielded owner call"
+    },
+    {
+      "id": "as-erases-changed-value",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price().pipe(Effect.as(0)))).toBe(0); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "as erases changed value"
+    },
+    {
+      "id": "map-erases-changed-value",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price().pipe(Effect.map(() => 0)))).toBe(0); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "map erases changed value"
+    },
+    {
+      "id": "map-identity-keeps-value",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price().pipe(Effect.map(value => value)))).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "map identity keeps value"
+    },
+    {
+      "id": "flatmap-keeps-value",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price().pipe(Effect.flatMap(value => Effect.succeed(value))))).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "flatmap keeps value"
+    },
+    {
+      "id": "returned-inner-effect-unexecuted",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const nested = Effect.gen(function* () { return price(); }); const pending = Effect.runSync(nested); expect(pending).toBeDefined(); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "not_executed",
+      "rationale": "returned inner effect unexecuted"
+    },
+    {
+      "id": "map-returned-inner-effect-unexecuted",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.sync(() => 42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const nested = Effect.succeed(0).pipe(Effect.map(() => price())); expect(Effect.runSync(nested)).toBeDefined(); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "not_executed",
+      "rationale": "map returned inner effect unexecuted"
+    },
+    {
+      "id": "success-presence-only",
+      "area": "oracle",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price())).toBeDefined(); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "success presence only"
+    },
+    {
+      "id": "unawaited-run-promise",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const pending = Effect.runPromise(price()); expect(pending).toBeDefined(); });\n",
+      "expected_class": "static_unknown",
+      "expected_execution": "unresolved",
+      "rationale": "unawaited run promise"
+    },
+    {
+      "id": "failure-materialized-v3",
+      "area": "error",
+      "profiles": [
+        "v3"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(Effect.either(price())); expect(result.left).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "failure materialized v3"
+    },
+    {
+      "id": "failure-materialized-v4",
+      "area": "error",
+      "profiles": [
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(Effect.result(price())); expect(result.failure).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "failure materialized v4"
+    },
+    {
+      "id": "failure-tag-only-v3",
+      "area": "error",
+      "profiles": [
+        "v3"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(Effect.either(price())); expect(result._tag).toBe(\"Left\"); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "failure tag only v3"
+    },
+    {
+      "id": "failure-tag-only-v4",
+      "area": "error",
+      "profiles": [
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(Effect.result(price())); expect(result._tag).toBe(\"Failure\"); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "failure tag only v4"
+    },
+    {
+      "id": "recovery-erases-failure-v3",
+      "area": "error",
+      "profiles": [
+        "v3"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price().pipe(Effect.catchAll(() => Effect.succeed(0))))).toBe(0); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "recovery erases failure v3"
+    },
+    {
+      "id": "recovery-erases-failure-v4",
+      "area": "error",
+      "profiles": [
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price().pipe(Effect.catch(() => Effect.succeed(0))))).toBe(0); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "recovery erases failure v4"
+    },
+    {
+      "id": "constant-succeed-program",
+      "area": "owner",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport const price = Effect.succeed(41);\n",
+      "source_after": "import { Effect } from \"effect\";\nexport const price = Effect.succeed(42);\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price)).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "constant succeed program"
+    },
+    {
+      "id": "constant-gen-program",
+      "area": "owner",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport const price = Effect.gen(function* () { return 41; });\n",
+      "source_after": "import { Effect } from \"effect\";\nexport const price = Effect.gen(function* () { return 42; });\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.effect(\"price\", () => Effect.gen(function* () { const result = yield* price; expect(result).toBe(41); }));\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "constant gen program"
+    },
+    {
+      "id": "effect-fn-owner",
+      "area": "owner",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport const price = Effect.fn(function* () { return 41; });\n",
+      "source_after": "import { Effect } from \"effect\";\nexport const price = Effect.fn(function* () { return 42; });\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.effect(\"price\", () => Effect.gen(function* () { const result = yield* price(); expect(result).toBe(41); }));\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "effect fn owner"
+    },
+    {
+      "id": "owner-alias",
+      "area": "identity",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price as total } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(total())).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "owner alias"
+    },
+    {
+      "id": "effect-import-alias",
+      "area": "identity",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect as E } from \"effect\";\nexport function price() { return E.succeed(41); }\n",
+      "source_after": "import { Effect as E } from \"effect\";\nexport function price() { return E.succeed(42); }\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price())).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "effect import alias"
+    },
+    {
+      "id": "effect-subpath-namespace",
+      "area": "identity",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import * as E from \"effect/Effect\";\nexport function price() { return E.succeed(41); }\n",
+      "source_after": "import * as E from \"effect/Effect\";\nexport function price() { return E.succeed(42); }\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price())).toBe(41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "effect subpath namespace"
+    },
+    {
+      "id": "owner-shadowed-in-test",
+      "area": "identity",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const price = () => Effect.succeed(41); expect(Effect.runSync(price())).toBe(41); });\n",
+      "expected_class": "not_exposed",
+      "expected_execution": null,
+      "rationale": "owner shadowed in test"
+    },
+    {
+      "id": "effect-shadowed-in-test",
+      "area": "identity",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const Effect = { runSync: (_: unknown) => 41 }; expect(Effect.runSync(price())).toBe(41); });\n",
+      "expected_class": "not_exposed",
+      "expected_execution": null,
+      "rationale": "effect shadowed in test"
+    },
+    {
+      "id": "unknown-combinator",
+      "area": "limit",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(price().pipe(Effect.repeat({ times: 1 }))); expect(result).toBe(41); });\n",
+      "expected_class": "static_unknown",
+      "expected_execution": "unresolved",
+      "rationale": "unknown combinator"
+    },
+    {
+      "id": "legacy-scoped-v3",
+      "area": "version",
+      "profiles": [
+        "v3"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.scoped(\"price\", () => Effect.gen(function* () { const result = yield* price(); expect(result).toBe(41); }));\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "legacy scoped v3"
+    },
+    {
+      "id": "removed-scoped-v4",
+      "area": "version",
+      "profiles": [
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"@effect/vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit.scoped(\"price\", () => Effect.gen(function* () { const result = yield* price(); expect(result).toBe(41); }));\n",
+      "expected_class": "static_unknown",
+      "expected_execution": "unresolved",
+      "rationale": "removed scoped v4"
+    },
+    {
+      "id": "wrong-error-api-v4",
+      "area": "version",
+      "profiles": [
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.fail(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { const result = Effect.runSync(Effect.either(price())); expect(result.left).toBe(41); });\n",
+      "expected_class": "static_unknown",
+      "expected_execution": "unresolved",
+      "rationale": "wrong error api v4"
+    },
+    {
+      "id": "two-test-evidence-not-pooled",
+      "area": "oracle",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"runs\", () => { Effect.runSync(price()); });\nit(\"unrelated\", () => { expect(41).toBe(41); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "two test evidence not pooled"
+    },
+    {
+      "id": "equivalent-numeric-spelling",
+      "area": "discriminator",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(0x29);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price())).toBe(41); });\n",
+      "expected_class": "weakly_exposed",
+      "expected_execution": "executed_unobserved",
+      "rationale": "41 and 0x29 are the same runtime number, so an exact payload pin does not distinguish the edit."
+    },
+    {
+      "id": "root-namespace-unrelated-module",
+      "area": "binding",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import * as FX from \"effect\";\nexport const price = FX.Console.log(41);\n",
+      "source_after": "import * as FX from \"effect\";\nexport const price = FX.Console.log(42);\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { price } from \"../src/price\";\nit(\"constructs\", () => { expect(price).toBeDefined(); });\n",
+      "expected_class": "not_exposed",
+      "expected_execution": null,
+      "rationale": "A package namespace does not make Console a modeled Effect module or supply an exact payload oracle."
+    },
+    {
+      "id": "negative-numeric-payload",
+      "area": "discriminator",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source_before": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(-41);\n}\n",
+      "source_after": "import { Effect } from \"effect\";\nexport function price() {\n  return Effect.succeed(-42);\n}\n",
+      "test_source": "import { it, expect } from \"vitest\";\nimport { Effect } from \"effect\";\nimport { price } from \"../src/price\";\nit(\"price\", () => { expect(Effect.runSync(price())).toBe(-41); });\n",
+      "expected_class": "exposed",
+      "expected_execution": "observed",
+      "rationale": "Finite negative payloads retain numeric identity through unary syntax and exact assertions."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+diff --git a/src/value.ts b/src/value.ts
+--- a/src/value.ts
++++ b/src/value.ts
+@@ -1,4 +1,4 @@
+ import { Effect } from "effect";
+ export function value() {
+-  return Effect.succeed(41);
++  return Effect.succeed(42);
+ }

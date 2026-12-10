@@ -10,6 +10,8 @@
 # Local composite actions (.github/actions/*/action.yml) run inside the calling
 # workflow, so their run blocks carry the same visible budget (#3841).
 
+.github/workflows/effect-corpus.yml|5|Manual exact-candidate Effect corpus qualification: validate a full commit identity, build one analyzer, replay compiling semantic changes against two pinned runtimes, and retain the report. Read-only repository permissions, no release or publication authority.
+
 .github/actions/ci-scratch-lease/action.yml|86|Shared self-hosted scratch ownership authority (#3841): acquire/release a kernel flock lease per job, self-check it at reclaim and release, and reclaim only terminal trees this repository owns while holding that lease. It must run before the Rust toolchain exists and on the toolchain-free manually dispatched GC lane, so it cannot be an xtask command; the executed behavior harness lives in tools/repo-policy/src/ci_scratch/tests.rs.
 .github/actions/queue-group-current/action.yml|92|#16731: bounded read-only native queue phase guard runs before toolchain/build work. Bash and jq bind the event and checkout, validate one complete matching-ref response and retain proof on unknown metadata; real-shell fixtures cover current, absent, replaced, malformed and transport outcomes plus the retained gate/shard boundaries. No qualification, write or cancellation authority.
 .github/actions/ripr-check/action.yml|65|Adoption composite action installs a checksum-verified prebuilt ripr (same Windows zip / fail-closed contract as the generated workflow, #5236, #6245; the install step mirrors that audited block and its behavior is replayed by tests/ripr_check_action.rs) and derives the PR base for one ripr check command (#2626, #11540).

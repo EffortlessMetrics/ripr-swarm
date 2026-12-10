@@ -1,0 +1,38 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_effect_registration.rs",
+  "crates/ripr/tests/typescript_effect_execution.rs",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_static_corpus_uses_the_cli_and_keeps_warm_facts_honest",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_version_changes_are_not_hidden_by_source_fact_cache",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_adapter_declarations_are_checked_even_with_warm_source_facts",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_public_metadata_and_card_keep_the_selected_payload_assertion",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_multiline_changes_do_not_invent_a_hybrid_old_program",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_current_value_credit_requires_a_completed_test_for_a_new_owner",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_owner_insertions_do_not_invent_current_value_witnesses",
+  "crates/ripr/tests/typescript_effect_corpus.rs::unchanged_effect_outputs_point_to_inputs_without_requesting_duplicate_assertions",
+  "crates/ripr/tests/typescript_effect_corpus.rs::an_ordinary_witness_survives_an_unresolved_additional_effect_test",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_preview_selects_the_payload_test_over_an_equal_strength_wrapper",
+  "crates/ripr/tests/typescript_effect_corpus.rs::effect_library_remaps_are_refused_even_when_source_facts_are_warm",
+  "crates/ripr-contract/src/domain/typescript_preview_related_test/preview_row_selection_tests.rs::an_effect_payload_witness_owns_the_preview_and_verification_test",
+  "crates/ripr/src/analysis/language/typescript/effect_resolution/tests.rs",
+  "fixtures/effect-corpus/static/corpus.json",
+  "fixtures/effect-corpus/corpus.json",
+  "fixtures/effect-corpus/runtime/harness.test.mjs",
+  "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/effect_vitest.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_program.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_program_eval.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_program_value.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_evidence.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_profile.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_resolution.rs",
+  "crates/ripr-contract/src/domain/typescript_preview_related_test.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "fixtures/effect-corpus/runtime/replay.mjs",
+  "xtask/src/fixture_contracts/effect.rs",
+]
