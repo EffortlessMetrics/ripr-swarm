@@ -1,0 +1,186 @@
+//! A dunder owner whose test builds the instance through a method called on
+//! the class (`Parts.parse("1.2.3")[1]`, #17859). The protocol syntax runs the
+//! dunder on that instance, but nothing binds the syntax to it, so the test
+//! relates as `dunder_protocol` and the finding abstains. Before, only a
+//! file-name match related the test, and the finding read as a gap that told
+//! the reader to add the direct call the test already makes.
+
+use super::classify::classify_change_with_old;
+use super::owners_tests::{extract_owners, extract_tests};
+use super::related_tests::{apply_class_facts, related_test_candidates};
+use super::{PythonOwner, PythonTest};
+use crate::domain::{ExposureClass, Finding};
+use std::path::Path;
+
+type Check = Result<(), String>;
+
+const PARTS: &str = "class Parts:\n    SEP = \".\"\n\n    def __init__(self, *items):\n        self.items = items\n\n    def __getitem__(self, index):\n        if index < 0:\n            raise IndexError(\"negative index\")\n        return self.items[index]\n\n    @classmethod\n    def parse(cls, text):\n        return cls(*[int(p) for p in text.split(\".\")])\n";
+
+const PARTS_IMPORT: &str = "from parts import Parts\n\n\n";
+
+fn owners() -> Vec<PythonOwner> {
+    let mut owners = extract_owners(Path::new("parts.py"), PARTS);
+    apply_class_facts(&mut owners);
+    owners
+}
+
+fn owner<'a>(owners: &'a [PythonOwner], name: &str) -> Result<&'a PythonOwner, String> {
+    owners
+        .iter()
+        .find(|owner| owner.name == name)
+        .ok_or_else(|| format!("owner {name} must be extracted"))
+}
+
+fn one_test(src: &str) -> Result<Vec<PythonTest>, String> {
+    let tests = extract_tests(Path::new("tests/test_parts.py"), src);
+    if tests.len() == 1 {
+        Ok(tests)
+    } else {
+        Err(format!(
+            "fixture must parse exactly one test, got {}",
+            tests.len()
+        ))
+    }
+}
+
+fn relation(name: &str, test_src: &str) -> Result<Option<&'static str>, String> {
+    let owners = owners();
+    let tests = one_test(test_src)?;
+    Ok(related_test_candidates(owner(&owners, name)?, &tests)
+        .first()
+        .map(|candidate| candidate.relation.as_str()))
+}
+
+fn index_test(body: &str) -> String {
+    format!("{PARTS_IMPORT}def test_index():\n{body}\n")
+}
+
+fn classify_getitem(test_src: &str) -> Result<Finding, String> {
+    let owners = owners();
+    let line = owner(&owners, "__getitem__")?.start_line + 1;
+    let tests = one_test(test_src)?;
+    classify_change_with_old(
+        Path::new("parts.py"),
+        line,
+        "        if index < -1:",
+        Some("        if index < 0:"),
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "the change must yield a finding".to_string())
+}
+
+#[test]
+fn given_an_instance_built_by_a_class_method_when_getitem_changes_then_the_finding_abstains()
+-> Check {
+    let test_src = index_test("    assert Parts.parse(\"1.2.3\")[1] == 2");
+    assert_eq!(relation("__getitem__", &test_src)?, Some("dunder_protocol"));
+    let finding = classify_getitem(&test_src)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("Static limit `dynamic_dispatch`")),
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("add a direct pytest or unittest call")),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_raises_block_over_a_class_method_built_local_then_the_finding_abstains() -> Check {
+    let test_src = format!(
+        "import pytest\n\n{PARTS_IMPORT}def test_negative_index_rejected():\n    version_info = Parts.parse(\"1.2.3\")\n    with pytest.raises(IndexError, match=\"negative index\"):\n        version_info[-1]\n"
+    );
+    assert_eq!(relation("__getitem__", &test_src)?, Some("dunder_protocol"));
+    assert_eq!(
+        classify_getitem(&test_src)?.class,
+        ExposureClass::StaticUnknown
+    );
+    Ok(())
+}
+
+#[test]
+fn given_an_alias_or_module_spelling_of_the_class_then_the_class_method_call_relates() -> Check {
+    for test_src in [
+        "from parts import Parts as P\n\n\ndef test_index():\n    assert P.parse(\"1.2.3\")[1] == 2\n",
+        "import parts\n\n\ndef test_index():\n    assert parts.Parts.parse(\"1.2.3\")[1] == 2\n",
+    ] {
+        assert_eq!(
+            relation("__getitem__", test_src)?,
+            Some("dunder_protocol"),
+            "{test_src}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_direct_construction_then_the_relation_is_unchanged() -> Check {
+    let test_src = index_test("    assert Parts(1, 2, 3)[1] == 2");
+    assert_eq!(relation("__getitem__", &test_src)?, Some("dunder_protocol"));
+    Ok(())
+}
+
+#[test]
+fn given_no_call_of_a_method_the_class_defines_then_the_name_heuristic_is_kept() -> Check {
+    for body in [
+        // A class attribute that is not a method builds no instance.
+        "    assert Parts.SEP.join([\"1\", \"2\"]) == \"1.2\"",
+        // A method the class body does not define.
+        "    assert Parts.mro()[0] is Parts",
+        // The method is named, not called.
+        "    assert Parts.parse is not None",
+        // The call is text in a string and in a comment.
+        "    assert \"Parts.parse(1)\" != \"\"  # Parts.parse(1)\n    assert Parts is not None",
+        // A method of the same name on another receiver.
+        "    assert other.parse(\"1.2.3\")[1] == 2\n    assert Parts is not None",
+    ] {
+        assert_eq!(
+            relation("__getitem__", &index_test(body))?,
+            Some("same_stem"),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_name_that_is_not_the_owner_class_then_no_class_method_relation() -> Check {
+    for test_src in [
+        // A same-named class imported from another module.
+        "from other import Parts\n\n\ndef test_index():\n    assert Parts.parse(\"1.2.3\")[1] == 2\n",
+        // The imported name is rebound in the test body.
+        "from parts import Parts\n\n\ndef test_index():\n    Parts = make_fake()\n    assert Parts.parse(\"1.2.3\")[1] == 2\n",
+    ] {
+        assert_ne!(
+            relation("__getitem__", test_src)?,
+            Some("dunder_protocol"),
+            "{test_src}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_constructor_dunder_then_a_class_method_call_does_not_change_its_relation() -> Check {
+    let test_src = index_test("    assert Parts.parse(\"1.2.3\")[1] == 2");
+    assert_eq!(relation("__init__", &test_src)?, Some("same_stem"));
+    Ok(())
+}
+
+#[test]
+fn given_an_explicit_dunder_call_on_the_class_then_it_stays_a_syntactic_call() -> Check {
+    let test_src = index_test("    assert Parts.__getitem__(Parts.parse(\"1.2.3\"), 1) == 2");
+    assert_eq!(relation("__getitem__", &test_src)?, Some("syntactic_call"));
+    Ok(())
+}
