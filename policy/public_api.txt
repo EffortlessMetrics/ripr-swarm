@@ -269,7 +269,7 @@ pub use ripr::provider_contract::RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSIO
 pub use ripr::provider_contract::RIPR_ADAPTER_SUBSTRATE_QUALIFICATION_SCHEMA_VERSION # unstable
 pub use ripr::RiprAnalysisReceiptV1 # unstable
 pub use ripr::RiprAnalysisRequestV1 # unstable
-pub use ripr::RiprEvidence # unstable
+pub use ripr::RiprEvidence # stable
 pub use ripr::RiprEvidenceSubjectV1 # unstable
 pub use ripr::RiprProviderCapabilityDescriptorV1 # unstable
 pub use ripr::RiprProviderCapabilitySetV1 # unstable

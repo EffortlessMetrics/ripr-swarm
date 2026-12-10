@@ -54,7 +54,7 @@ Every entry line of `policy/public_api.txt` ends in exactly one tag, and
   crate-root re-exports this document names or covers (`CheckInput`,
   `check_workspace`, `CheckOutput`, `explain_finding`, `collect_context`,
   `Mode`, `OutputFormat`, the root field types and the domain, analysis,
-  suppression and error re-exports), 34 entries. Removing a stable entry
+  suppression and error re-exports), 35 entries. Removing a stable entry
   fails the gate with a message that points here; breaking one follows the
   Breaking-change process.
 - `# unstable`: recorded, not endorsed, including every item reached only
