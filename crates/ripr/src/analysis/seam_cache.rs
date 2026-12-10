@@ -872,7 +872,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.243`: a test whose one owner call the shared arm reading reads as
 /// selecting an enum-variant arm starts a match-arm repair (#11111); 1.242
 /// is claimed in flight (#17103).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.243";
+/// `1.248`: a changed binding returned as one tuple element is evaluated
+/// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1145,7 +1147,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.243";
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.245";
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1420,7 +1423,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.245";
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.245";
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -5334,10 +5338,45 @@ fn collect_named_workspace_files_by_name(
         } else if matches!(name, "Cargo.toml" | "Cargo.lock") {
             let index = usize::from(name == "Cargo.lock");
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
+            let bytes = read_workspace_input(&path, name == "Cargo.lock");
             files[index].push((relative, bytes));
         }
+    }
+}
+
+/// Size bound for one workspace `Cargo.toml` read by the scans below: the same
+/// bound the metadata TOML readers use, because the TOML parser amplifies its
+/// input (#11563).
+const MAX_WORKSPACE_MANIFEST_BYTES: u64 = crate::bounded_input::MAX_METADATA_TOML_BYTES;
+
+/// Size bound for one workspace `Cargo.lock`, which is hashed but never parsed
+/// here.
+const MAX_WORKSPACE_LOCK_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Bytes of one workspace `Cargo.toml` or `Cargo.lock` found by the scans
+/// below, for cache identity and path-dependency capture (#17494).
+///
+/// A symlink or any other non-regular entry is not followed: the analyzed tree
+/// is untrusted, and a link to `/dev/zero` would exhaust memory while a link
+/// to a file outside the root would put that file's bytes (or, through a TOML
+/// parse error, one of its lines) into ripr's output. The analysis manifest
+/// reader refuses the same entries (`committed_source::read_cargo_manifest`).
+/// Each kind of refusal reads as its own fixed placeholder, so the identity
+/// still changes when the entry does.
+fn read_workspace_input(path: &Path, lock: bool) -> Vec<u8> {
+    let limit = if lock {
+        MAX_WORKSPACE_LOCK_BYTES
+    } else {
+        MAX_WORKSPACE_MANIFEST_BYTES
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => crate::bounded_input::read_with_limit(path, limit)
+            .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec()),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            b"<workspace input is a symbolic link>".to_vec()
+        }
+        Ok(_) => b"<workspace input is not a regular file>".to_vec(),
+        Err(_) => b"<workspace input unreadable>".to_vec(),
     }
 }
 
@@ -5363,8 +5402,7 @@ pub(super) fn collect_named_workspace_files(
             collect_named_workspace_files(root, &path, file_name, files);
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
+            let bytes = read_workspace_input(&path, name == "Cargo.lock");
             files.push((relative, bytes));
         }
     }
