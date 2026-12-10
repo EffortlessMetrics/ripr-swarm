@@ -205,10 +205,35 @@ fn rust_ledger_receipt_command_writes_a_receipt_the_ledger_check_accepts() -> Re
         let argv = argv_of(command)?;
         assert_eq!(argv[0], "ripr", "{command}");
         let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-        let write = run_ripr(root, &args)?;
+        // The typed route names the same command as the printed string, and
+        // declares the cwd-relative receipt path the command writes.
+        let specs = record["command_specs"]["receipt"]
+            .as_array()
+            .ok_or_else(|| format!("record has no typed receipt route: {record}"))?;
+        assert_eq!(specs.len(), 1, "{record}");
+        let spec = &specs[0];
+        assert_eq!(spec["command_id"], "ripr:receipt:write", "{spec}");
+        assert_eq!(spec["role"], "receipt", "{spec}");
+        assert_eq!(spec["program"], "ripr", "{spec}");
+        assert_eq!(spec["human_display"], command, "{spec}");
+        let typed_args: Vec<&str> = spec["args"]
+            .as_array()
+            .ok_or_else(|| format!("typed receipt route has no args: {spec}"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(typed_args, args, "{spec}");
+        let expected_write = spec["expected_writes"][0]
+            .as_str()
+            .ok_or_else(|| format!("typed receipt route declares no write: {spec}"))?;
+        let write = run_ripr(root, &typed_args)?;
         if !write.status.success() {
             return Err(diagnose(command, &write));
         }
+        assert!(
+            root.join(expected_write).is_file(),
+            "the typed route's declared write `{expected_write}` must exist after replay"
+        );
         let check = run_ripr(
             root,
             &["receipt", "check", "--ledger", "ledger.json", "--gap", gap],

@@ -1551,13 +1551,30 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
     // document, which `ripr receipt check --ledger` refuses (no `kind`). The
     // ledger instead prints the canonical writer, keyed by this record's
     // `canonical_gap_id` (the key the ledger cross-reference matches), and
-    // drops the typed spec of the legacy writer so no surface offers it.
-    let receipt_command = (repairability == "repairable")
+    // replaces the typed spec of the legacy writer with the canonical one so
+    // the string and typed routes name the same command.
+    let receipt_route = (repairability == "repairable")
         .then_some(verify_command)
         .flatten()
-        .map(|verify| receipt_write_command(&canonical_gap_id, verify, None));
+        .map(|verify| {
+            let display = receipt_write_command(&canonical_gap_id, verify, None);
+            let expected_write = crate::app::receipt::receipt_default_path(&canonical_gap_id)
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let spec = crate::agent::command_specs::receipt_write_command_spec(
+                &canonical_gap_id,
+                verify,
+                expected_write,
+                display.clone(),
+            );
+            (display, spec)
+        });
+    let receipt_command = receipt_route.as_ref().map(|(display, _)| display.clone());
+    let receipt_spec = receipt_route.map(|(_, spec)| spec);
     let command_specs = command_specs.and_then(|mut specs| {
-        specs.receipt.clear();
+        specs.receipt = receipt_spec.into_iter().collect();
         (!specs.verify.is_empty() || !specs.regeneration.is_empty()).then_some(specs)
     });
     let file = string_at(evidence, &["location", "file"])
