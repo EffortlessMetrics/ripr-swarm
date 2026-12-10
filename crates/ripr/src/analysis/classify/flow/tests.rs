@@ -213,6 +213,60 @@ fn turbofish_err_return_sinks_to_the_error_variant() {
     }
 }
 
+/// #7100: a return-value probe on the payload line of a multi-line
+/// `return Err(..)` sinks to the constructed error variant, not to the
+/// owner's later `Ok(..)` tail; a payload the variant reader cannot name
+/// keeps the existing return reading.
+#[test]
+fn multi_line_err_payload_sinks_to_the_error_variant() {
+    for (constructor, body_line) in [
+        ("return Err::<i64, PayError>(", "            PayError::Other,"),
+        ("return Err(", "            PayError::Other,"),
+    ] {
+        let mut owner = function(&format!(
+            "pub fn pay(amount: i64) -> Result<i64, PayError> {{\n    if amount > 100 {{\n        {constructor}\n{body_line}\n        );\n    }}\n    Ok(amount)\n}}"
+        ));
+        owner.returns = vec![
+            ReturnFact {
+                line: 3,
+                text: constructor.to_string(),
+            },
+            ReturnFact {
+                line: 7,
+                text: "Ok(amount)".to_string(),
+            },
+        ];
+        let probe = probe(ProbeFamily::ReturnValue, body_line.trim(), 4);
+        let sinks = local_flow_sinks(&probe, Some(&owner));
+        assert_eq!(
+            sinks
+                .iter()
+                .map(|sink| (sink.kind.clone(), sink.text.as_str(), sink.line))
+                .collect::<Vec<_>>(),
+            vec![(FlowSinkKind::ErrorVariant, "Result::Err(PayError::Other)", 4)],
+            "{constructor}"
+        );
+    }
+
+    // A payload computed by a `match` names no single variant, so the
+    // probe keeps the nearest-return reading.
+    let mut computed = function(
+        "pub fn pay(amount: i64) -> Result<i64, PayError> {\n    if amount > 100 {\n        return Err(match amount {\n            101 => PayError::Other,\n            _ => PayError::Limit,\n        });\n    }\n    Ok(amount)\n}",
+    );
+    computed.returns = vec![ReturnFact {
+        line: 8,
+        text: "Ok(amount)".to_string(),
+    }];
+    let probe = probe(ProbeFamily::ReturnValue, "101 => PayError::Other,", 4);
+    let sinks = local_flow_sinks(&probe, Some(&computed));
+    assert!(
+        sinks
+            .iter()
+            .all(|sink| sink.kind != FlowSinkKind::ErrorVariant),
+        "{sinks:?}"
+    );
+}
+
 /// #15029: a char-literal chain on the owner's tail sinks to the return
 /// like its integer twin; a lifetime is not a char literal.
 #[test]

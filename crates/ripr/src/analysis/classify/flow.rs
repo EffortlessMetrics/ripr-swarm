@@ -572,6 +572,22 @@ fn return_value_reading(
             false,
         );
     }
+    // #7100: the payload line of a multi-line `return Err(..)` holds only the
+    // payload, so the line alone does not read as an error construction and
+    // the nearest later return (an unrelated `Ok(..)` tail) was named instead.
+    // The sink text is the payload, as the error-path probe on the same line
+    // reads it, so both probes share one error identity.
+    if is_multi_line_err_payload(probe, owner_fn) {
+        return (
+            flow_sink(
+                FlowSinkKind::ErrorVariant,
+                result_error_text(&probe.expression),
+                probe.location.line,
+                owner,
+            ),
+            false,
+        );
+    }
     if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
         // #15274: an arm value of a one-line tail `if` (`if c { None } else
         // { None }`) is itself the returned value, as it is when rustfmt puts
@@ -1665,6 +1681,61 @@ fn is_plain_identifier(text: &str) -> bool {
 /// `::` and a qualified `<T as Trait>::X` path are not read.
 fn is_plain_path(text: &str) -> bool {
     text.split("::").all(is_plain_identifier)
+}
+
+/// #7100: whether the probe is the payload line of a multi-line `return`
+/// statement constructing `Err(..)` or `Err::<T, E>(..)` (rustfmt splits the
+/// payload onto its own line). The innermost covering `return` decides, and
+/// only a call whose error variant reads exactly ([`exact_error_variant`])
+/// and is the variant the probe line itself begins with counts. A payload
+/// computed by a `match`, block or conversion, or a later line inside a
+/// struct-like payload, keeps the existing return reading (fail-closed).
+fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) -> bool {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, TextSize, ast};
+
+    let Some(owner) = owner_fn else {
+        return false;
+    };
+    let Some(offset) = probe.location.line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    let Some(parse) = parse_clean_source_file(&owner.body) else {
+        return false;
+    };
+    let line_of = |position: TextSize| {
+        owner
+            .body
+            .get(..usize::from(position))
+            .map(|before| before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let Some(statement) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .filter(|statement| {
+            let range = statement.syntax().text_range();
+            line_of(range.start())
+                .zip(line_of(range.end()))
+                .is_some_and(|(first, last)| first < offset && offset <= last)
+        })
+        .min_by_key(|statement| statement.syntax().text_range().len())
+    else {
+        return false;
+    };
+    let Some(ast::Expr::CallExpr(call)) = statement.expr() else {
+        return false;
+    };
+    let text = call.syntax().text().to_string();
+    spells_result_err(&text)
+        && exact_error_variant(&text).is_some_and(|variant| {
+            probe
+                .expression
+                .trim()
+                .strip_prefix(variant.as_str())
+                .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        })
 }
 
 fn nearest_return(owner_fn: Option<&FunctionSummary>, probe_line: usize) -> Option<LocalTextFact> {
