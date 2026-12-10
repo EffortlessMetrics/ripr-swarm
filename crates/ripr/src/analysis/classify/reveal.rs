@@ -3098,6 +3098,11 @@ fn analyze_related_assertions(
                     import_defeats_owner,
                     cross_package_defeats_owner,
                 ) && (return_admission.removed_exit_entered)(test)
+                    && !match_context
+                        .removed_variant_exit
+                        .is_some_and(|(qualifier, variant)| {
+                            test_negates_variant(test, qualifier, variant)
+                        })
                     || match_context
                         .removed_variant_arm
                         .is_some_and(|(variant, selector)| {
@@ -3874,6 +3879,20 @@ fn removed_variant_exit_pinned(
     !expected.contains('|')
         && !contains_as_whole_word(expected, "if")
         && spells_variant_path(expected, qualifier, variant)
+}
+
+/// #18663: whether a test also holds an inequality or negation naming the
+/// removed variant (`assert_ne!(.., Err(E::Other))`, `!matches!(.., E::Other)`).
+/// Such a test contradicts or muddies the pin, so it earns no credit.
+fn test_negates_variant(test: &TestSummary, qualifier: &str, variant: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    masked.split(';').any(|statement| {
+        (statement.contains("assert_ne!")
+            || statement.contains("!matches!")
+            || statement.contains("assert!(!")
+            || statement.contains("assert!( !"))
+            && spells_variant_path(statement, qualifier, variant)
+    })
 }
 
 /// The whole-assertion operands of an exact error-variant pin: the one that

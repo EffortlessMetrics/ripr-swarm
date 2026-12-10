@@ -1269,3 +1269,210 @@ const SWAP_SOURCE_BODY: &str = r#"pub fn pay(amount: u64) -> Result<u64, PayErro
     Ok(amount)
 }
 "#;
+
+/// The owner `pay` with `head` as everything from the first body line up to
+/// and including the guard's opening brace, then the swapped exit.
+fn guard_head_source(head: &str, extra: &str) -> String {
+    format!(
+        "{LEAK_ENUM}pub fn pay(amount: u64) -> Result<u64, PayError> {{\n{head}        return Err(PayError::Code(8));\n    }}\n    Ok(amount)\n}}\n{extra}"
+    )
+}
+
+/// Asserts the fixture really carries `finding` on the line that precedes the
+/// swapped exit, so a malformed fixture fails instead of passing vacuously.
+fn assert_fixture_holds(source: &str, finding: &str) {
+    assert!(
+        source.lines().any(|line| line.contains(finding)),
+        "fixture lacks the finding `{finding}`"
+    );
+}
+
+#[test]
+fn issue_18663_a_statement_before_the_guard_stays_below_exposed() -> Result<(), String> {
+    let pin0 = "assert_eq!(pay(0), Err(PayError::Other))";
+    let pin1 = "assert_eq!(pay(1), Err(PayError::Other))";
+    // (name, text before the guard's brace, the finding it carries, pin).
+    // Same-line preludes rebind or leave the owner on the guard's own line;
+    // own-line preludes panic or abort on the entering input.
+    let shapes: [(&str, &str, &str, &str); 11] = [
+        (
+            "same_line_rebind",
+            "    let amount = 5; if amount == 0 {\n",
+            "let amount = 5; if",
+            pin0,
+        ),
+        (
+            "same_line_block_rebind",
+            "    let amount = { 5u64 }; if amount == 0 {\n",
+            "let amount = { 5u64 }; if",
+            pin0,
+        ),
+        (
+            "same_line_tuple_rebind",
+            "    let (amount, _z) = (5u64, 1u64); if amount == 0 {\n",
+            "let (amount, _z)",
+            pin0,
+        ),
+        (
+            "same_line_exit",
+            "    std::process::exit(3); if amount == 0 {\n",
+            "exit(3); if",
+            pin0,
+        ),
+        (
+            "divides_by_the_input",
+            "    let _share = 100 / amount;\n    if amount == 0 {\n",
+            "100 / amount",
+            pin0,
+        ),
+        (
+            "overflows_on_the_input",
+            "    let _s = amount + 18446744073709551615;\n    if amount > 0 {\n",
+            "18446744073709551615",
+            pin1,
+        ),
+        (
+            "unwraps_none",
+            "    let _x: u64 = None::<u64>.unwrap();\n    if amount == 0 {\n",
+            "None::<u64>.unwrap()",
+            pin0,
+        ),
+        (
+            "process_exit",
+            "    std::process::exit(3);\n    if amount == 0 {\n",
+            "exit(3);",
+            pin0,
+        ),
+        (
+            "panicking_callee",
+            "    boom();\n    if amount == 0 {\n",
+            "boom();",
+            pin0,
+        ),
+        (
+            "unreachable_unchecked",
+            "    unsafe { std::hint::unreachable_unchecked() };\n    if amount == 0 {\n",
+            "unreachable_unchecked",
+            pin0,
+        ),
+        // Deliberate narrowing: a harmless statement is uncredited too. The
+        // guard must be the owner's first statement, because no reading of
+        // the statements before it is trusted to prove they neither rebind
+        // the input nor leave the owner.
+        (
+            "harmless_let_is_deliberately_uncredited",
+            "    let _a = 1;\n    if amount == 0 {\n",
+            "let _a = 1;",
+            pin0,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, head, finding, pin) in shapes {
+        let source = guard_head_source(head, "fn boom() {\n    panic!(\"boom\");\n}\n");
+        assert_fixture_holds(&source, finding);
+        check_leak(&mut failures, name, &source, pin)?;
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited()
+-> Result<(), String> {
+    let pin = "assert_eq!(pay(0), Err(PayError::Other))";
+    let sources = [
+        // Attributes and a signature continued by a where-clause before the
+        // body's brace (a wrapped parameter list is still not read); a comment between the brace and the guard.
+        format!(
+            "{LEAK_ENUM}#[inline]\n#[allow(clippy::needless_return)]\npub fn pay(amount: u64) -> Result<u64, PayError>\nwhere\n    PayError: Sized,\n{{\n    // the guard\n    if amount == 0 {{\n        return Err(PayError::Code(8));\n    }}\n    Ok(amount)\n}}\n"
+        ),
+        // The guard on the line after the body's brace.
+        guard_head_source("    if amount == 0 {\n", ""),
+    ];
+    for source in sources {
+        let (class, exposed) = leak_reading(&source, pin)?;
+        assert_eq!(class, ExposureClass::Exposed, "{source}");
+        assert!(!exposed.is_empty(), "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed() -> Result<(), String> {
+    let pin = "assert_eq!(pay(0), Err(PayError::Other))";
+    let old_line = "        return Err(PayError::Other);";
+    let body = |new: &str| {
+        format!(
+            "pub fn pay(amount: u64) -> Result<u64, PayError> {{\n    if amount == 0 {{\n        return Err(PayError::{new});\n    }}\n    Ok(amount)\n}}\n"
+        )
+    };
+    let shapes = [
+        // `Legacy` is an associated const aliasing `Other`, not a variant.
+        (
+            "assoc_const_alias",
+            format!(
+                "#[derive(Debug, PartialEq)]\npub enum PayError {{\n    Other,\n    Code(u8),\n}}\n\nimpl PayError {{\n    pub const Legacy: PayError = PayError::Other;\n}}\n\n{}",
+                body("Legacy")
+            ),
+            "Legacy",
+        ),
+        // `PayError` is a struct whose two consts hold the same value.
+        (
+            "struct_with_equal_consts",
+            format!(
+                "#[derive(Debug, PartialEq)]\npub struct PayError(pub u32);\n\nimpl PayError {{\n    pub const Other: PayError = PayError(1);\n    pub const Alt: PayError = PayError(1);\n}}\n\n{}",
+                body("Alt")
+            ),
+            "Alt",
+        ),
+        // The new name is not declared at all.
+        (
+            "undeclared_new_name",
+            format!(
+                "#[derive(Debug, PartialEq)]\npub enum PayError {{\n    Other,\n    Code(u8),\n}}\n\n{}",
+                body("Missing")
+            ),
+            "Missing",
+        ),
+    ];
+    for (name, source, new) in shapes {
+        let new_text = format!("return Err(PayError::{new});");
+        assert_fixture_holds(&source, &new_text);
+        let changed_line = source
+            .lines()
+            .position(|line| line.contains(&new_text))
+            .ok_or("no swapped exit")?
+            + 1;
+        let (class, _, exposed) = swap_reading(
+            &source,
+            changed_line,
+            old_line,
+            &format!("PayError::{new}"),
+            pin,
+        )?;
+        assert!(
+            class != ExposureClass::Exposed && exposed.is_empty(),
+            "{name}: {class:?} {exposed:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed()
+-> Result<(), String> {
+    let source = guard_head_source("    if amount < 5 {\n", "");
+    let assertion =
+        "assert_eq!(pay(0), Err(PayError::Other));\n    assert_ne!(pay(1), Err(PayError::Other))";
+    assert_fixture_holds(&source, "if amount < 5");
+    let mut failures = Vec::new();
+    check_leak(&mut failures, "assert_ne_on_removed", &source, assertion)?;
+    check_leak(
+        &mut failures,
+        "negated_matches_on_removed",
+        &source,
+        "assert_eq!(pay(0), Err(PayError::Other));\n    assert!(!matches!(pay(1), Err(PayError::Other)))",
+    )?;
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}

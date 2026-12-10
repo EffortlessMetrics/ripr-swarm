@@ -308,21 +308,30 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   `changed_error_variant` owner) with the same enum qualifier and a different
   variant, and the changed line is the owner's only changed line (one replaced
   line, nothing else added or removed inside it);
+- both names are positively declared variants: the owner's own file declares
+  exactly one `enum <Qualifier>` and no other item, import, glob import or
+  item macro that may rebind that name (the `declared_enum_variants` reading),
+  both the removed and the new name are variants of that enum, and the file
+  holds no `const` of either name (an associated const aliasing a variant is
+  not a different variant). An enum declared in another file earns no credit;
 - both lines are exactly one `return Err(..);` statement (no `?`, no block);
 - the changed line is the first and only statement of an `if <parameter> <op>
   <integer>` block (the same readable guard as RIPR-SPEC-0263: an immutable
   integer parameter against an integer literal or a resolved integer `const`)
-  that is itself a top-level statement of the owner (not `else if`, not nested,
-  not a `let` initializer), and nothing before that `if` in the owner contains
-  `return`, `?`, a macro invocation, `break`, `continue` or any loop, `match`,
-  `if` or `else`;
+  and that `if` is the first statement of the owner's body: between the body's
+  opening `{` and the `if` there is only whitespace and comments (masked text),
+  however the lines break. Any earlier statement, even a harmless `let`, means
+  no credit (deliberate narrowing: such a statement could rebind the input or
+  panic, abort or return before the guard);
 - the owner is a non-`async`, non-`unsafe` free or inherent function whose name
   no other indexed function shares, in a workspace the index read completely;
 - every owner call in the pinning test is a readable direct call whose integer
-  literal (or once-bound integer `let`) argument makes the guard true: such an
-  input provably runs the changed line first and returns its value, so the pin
-  that passes on the old owner (`Err(PayError::Other)`) fails on the new one
-  (`Err(PayError::Code(8))`) whatever else the owner or its callees produce;
+  literal (or once-bound integer `let`) argument makes the guard true: with
+  the guard as the owner's first statement, such an input runs the changed
+  line first and returns its value, so the pin that passes on the old owner
+  (`Err(PayError::Other)`) fails on the new one (`Err(PayError::Code(8))`);
+- the pinning test holds no inequality or negation naming the removed variant
+  (`assert_ne!`, `!matches!`, `assert!(!..)` over `Enum::Removed`);
 - the assertion is an exact error-variant oracle, one operand of which is
   exactly the bare owner call (optionally followed by `.unwrap_err()`) and the
   other of which spells the removed variant as `Enum::Variant` without an
@@ -330,12 +339,11 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   test's package or local shadow.
 
 Unknown or undecidable is no credit. An opaque guard (`if flag`, `if a == 0 &&
-b`), an input that misses the guard, and a guard that is not the first branch
-are not credited, even when the owner's other routes (a callee, a `const`, a
+b`), an input that misses the guard, a guard that is not the owner's first
+statement and a variant name that is not a declared variant are not credited, even when the owner's other routes (a callee, a `const`, a
 type alias, an `impl From`, a macro, a fn item passed by name) may yield the
-removed variant: the credit does not search for the removed variant elsewhere,
-it needs the input to reach the changed line, and where it does those routes
-cannot matter. A pin of any third
+removed variant: the credit does not search for the removed variant elsewhere;
+it needs the input to reach the changed line as the owner's first action. A pin of any third
 variant, a negative assertion naming the removed variant (`assert_ne!`,
 `!matches!`: it passes on the new owner), an old line of another enum or that
 is not an exact construction, a payload-only edit of one variant, and a pin
@@ -474,6 +482,10 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed` | Part F |
 | `issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed` | Part F |
 | `issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it` | Part F |
+| `issue_18663_a_statement_before_the_guard_stays_below_exposed` | Part F |
+| `issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited` | Part F |
+| `issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed` | Part F |
+| `issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed` | Part F |
 
 ## Acceptance Examples
 

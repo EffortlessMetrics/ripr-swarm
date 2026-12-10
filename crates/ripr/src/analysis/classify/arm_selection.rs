@@ -169,9 +169,59 @@ pub(in crate::analysis) fn removed_exit_guard(
     {
         return None;
     }
+    if !removed_exit_variants_declared(probe, owner, old_line, index) {
+        return None;
+    }
     GuardEntry::establish_exit(probe, owner, old_line, |name| {
         named_integer_bound(index, owner, name)
     })
+}
+
+/// #18663: whether the removed and the new variant names are both declared
+/// variants of the one enum `<qualifier>` that the owner's own file declares
+/// (`declared_enum_variants`: no second item, import, glob or item macro
+/// that may rebind the name), and no `const` of either name exists in the
+/// file (an associated const `E::Legacy` aliasing `E::Other` is not a
+/// different variant). An enum declared in another file earns no credit.
+fn removed_exit_variants_declared(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    old_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let split = |text: &str| {
+        let path = super::text::changed_error_variant(text)?;
+        let mut segments = path.rsplit("::");
+        let variant = segments.next()?.to_string();
+        let qualifier = segments.next()?.to_string();
+        Some((qualifier, variant))
+    };
+    let (Some((qualifier, new)), Some((old_qualifier, removed))) =
+        (split(&probe.expression), split(old_line))
+    else {
+        return false;
+    };
+    if qualifier != old_qualifier || new == removed {
+        return false;
+    }
+    let Some(source) = index
+        .files()
+        .get(&owner.file)
+        .filter(|facts| !facts.used_lexical_fallback)
+        .map(|facts| facts.source.clone())
+    else {
+        return false;
+    };
+    let Some(variants) = declared_enum_variants(&source, &qualifier, &owner.name) else {
+        return false;
+    };
+    let masked = mask_comments_and_strings(&source);
+    let aliased = |name: &str| {
+        whole_word_offsets(&masked, name)
+            .into_iter()
+            .any(|offset| masked[..offset].trim_end().ends_with("const"))
+    };
+    variants.contains(&new) && variants.contains(&removed) && !aliased(&new) && !aliased(&removed)
 }
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its

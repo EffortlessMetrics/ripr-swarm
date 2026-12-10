@@ -89,12 +89,26 @@ impl GuardEntry {
         owner: &FunctionSummary,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
     ) -> Option<Self> {
+        Self::establish_from(probe, owner, resolve_bound, false)
+    }
+
+    /// [`GuardEntry::establish`], with the rebinding prelude starting after
+    /// the body's opening `{` (`from_body_brace`) instead of after the
+    /// signature's first line, so a multi-line signature is not scanned as
+    /// body statements. Only the exit reading (#18663) asks for it.
+    fn establish_from(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+        from_body_brace: bool,
+    ) -> Option<Self> {
         let (condition, guard_line_offset) = Self::enclosing_condition(probe, owner)?;
         Self::read(
             probe,
             owner,
             condition.as_str(),
             guard_line_offset,
+            from_body_brace,
             resolve_bound,
         )
     }
@@ -140,6 +154,7 @@ impl GuardEntry {
             owner,
             probe.expression.trim(),
             line_offset,
+            false,
             resolve_bound,
         )
     }
@@ -195,6 +210,7 @@ impl GuardEntry {
         owner: &FunctionSummary,
         condition: &str,
         guard_line_offset: usize,
+        from_body_brace: bool,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
     ) -> Option<Self> {
         if owner.name.is_empty() {
@@ -216,7 +232,11 @@ impl GuardEntry {
             .iter()
             .position(|declared| parameter_name(declared) == parameter)?;
         let declared = parameter_declaration(owner, &parameter)?;
-        let body_start = masked.find('\n')? + 1;
+        let body_start = if from_body_brace {
+            masked.find('{')? + 1
+        } else {
+            masked.find('\n')? + 1
+        };
         let relative = probe.location.line.checked_sub(owner.start_line)?;
         let line_offset = masked
             .split_inclusive('\n')
@@ -302,9 +322,12 @@ impl GuardEntry {
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
     ) -> Option<Self> {
         let masked = mask_comments_and_strings(&owner.body);
-        let signature_end = masked.find('\n')?;
-        if !whole_word_offsets(masked.get(..signature_end)?, "async").is_empty()
-            || !whole_word_offsets(masked.get(..signature_end)?, "unsafe").is_empty()
+        // The owner's body opens at the first `{` of its masked text (a brace
+        // in the signature only makes the later checks refuse).
+        let open = masked.find('{')?;
+        let signature = masked.get(..open)?;
+        if !whole_word_offsets(signature, "async").is_empty()
+            || !whole_word_offsets(signature, "unsafe").is_empty()
         {
             return None;
         }
@@ -331,30 +354,15 @@ impl GuardEntry {
         }
         let head = before.get(..brace)?;
         let keyword = *whole_word_offsets(head, "if").last()?;
-        // The `if` is a statement of the owner's own block: the owner's
-        // opening brace is the only one still open, and the text between the
-        // previous statement boundary and the `if` is empty (not `else if`,
-        // not a `let x = if ..`).
-        let outside = masked.get(..keyword)?;
-        if outside.matches('{').count() != outside.matches('}').count() + 1 {
+        // The `if` is the first statement of the owner's body: between the
+        // body's opening `{` and the `if` there is only whitespace and
+        // (masked) comments, however the lines break. Any earlier statement,
+        // even a harmless one, could rebind the parameter or leave the owner
+        // (panic, abort, `?`, `return`) before the guard, so none is read.
+        if !masked.get(open + 1..keyword)?.trim().is_empty() {
             return None;
         }
-        let statement_start = outside.rfind([';', '{', '}']).map_or(0, |at| at + 1);
-        if !outside.get(statement_start..)?.trim().is_empty() {
-            return None;
-        }
-        // Nothing before the `if` may leave the owner or hide control flow.
-        let prelude = outside.get(signature_end + 1..)?;
-        if prelude.replace("!=", "").contains(['?', '!'])
-            || [
-                "return", "break", "continue", "loop", "while", "for", "match", "else", "if",
-            ]
-            .iter()
-            .any(|word| !whole_word_offsets(prelude, word).is_empty())
-        {
-            return None;
-        }
-        Self::establish(probe, owner, resolve_bound)
+        Self::establish_from(probe, owner, resolve_bound, true)
     }
 
     /// Whether every owner call in `test` is a readable direct call whose
