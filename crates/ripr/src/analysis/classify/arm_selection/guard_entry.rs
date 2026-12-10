@@ -309,9 +309,9 @@ impl GuardEntry {
 
     /// The guard of a changed unconditional exit (#18663): `return Err(..);`
     /// as the first and only statement of an `if <parameter> <op> <integer>`
-    /// block that is itself a top-level statement of the owner, with nothing
-    /// before that `if` able to leave the owner earlier (`return`, `?`,
-    /// `break`, a macro, a loop). An input that makes the condition true then
+    /// block that is itself the first statement of the owner's body (nothing
+    /// but whitespace and comments precedes it). An input that makes the
+    /// condition true then
     /// provably runs this exact line and returns its value, so a pin that
     /// passes on the old line observed the old line's value. Any other shape
     /// is unread. `old_line` is the whole removed line.
