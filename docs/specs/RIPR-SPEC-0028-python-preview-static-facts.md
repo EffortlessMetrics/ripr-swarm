@@ -154,7 +154,14 @@ a `self.` method) outside the guard keeps the test active. So does a branch on
 a test input (`if expected is None:`), on a computed local, and
 `sys.version_info >= (3, N)` for `N` up to 8, a floor every supported
 interpreter is past. A walrus, `global`, `nonlocal` or `match` in the body
-leaves the test unread by this rule. The finding reads `decorator_indirection`
+leaves the test unread by this rule. An exit counts only when every condition
+on the way to it reads outside names, so `elif expected is None: return` keeps
+the test active. A name the test sets through a call is the test's own: a
+mutating method on it (`os.environ.update(..)`), a `monkeypatch` method or a
+`mock.patch` family call or decorator that names it (`monkeypatch.setattr(sys,
+..)`, `patch.dict(os.environ, ..)`), and `os` for `setenv`/`delenv`. A
+condition that calls a bare name (`if is_adult(18):`) runs code the test
+imports and is not a guard. The finding reads `decorator_indirection`
 with the guard's line and condition; the token keeps its name although the
 control is not a decorator.
 

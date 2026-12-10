@@ -139,6 +139,20 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     if !bound_names(body, &mut own) {
         return None;
     }
+    // Names the test sets through a call (`monkeypatch.setenv`,
+    // `os.environ.update`, `mock.patch.dict(os.environ, ..)`) are the
+    // test's own too (review on #18189).
+    let decorators = match statement {
+        Stmt::FunctionDef(function) => function.decorator_list.as_slice(),
+        Stmt::AsyncFunctionDef(function) => function.decorator_list.as_slice(),
+        _ => &[],
+    };
+    for decorator in decorators {
+        if let Expr::Call(call) = decorator {
+            call_set_names(call, &mut own);
+        }
+    }
+    calls_set_names(body, &mut own);
     let mut scan = Scan {
         own: &own,
         guarded: 0,
@@ -192,7 +206,7 @@ impl Scan<'_> {
                 }
                 Stmt::If(branch) => {
                     let outside = reads_only_outside_names(&branch.test, self.own);
-                    if outside && top && chain_exits(branch) {
+                    if outside && top && chain_exits_outside(branch, self.own) {
                         self.note(GUARDED_EXIT, branch);
                         self.branches(branch, true);
                         guarded = true;
@@ -333,13 +347,165 @@ fn exits_quietly(statement: &Stmt) -> bool {
     }
 }
 
-/// Whether some branch of the `if`/`elif`/`else` chain directly exits.
-fn chain_exits(branch: &ast::StmtIf) -> bool {
-    branch.body.iter().any(exits_quietly)
-        || match branch.orelse.as_slice() {
-            [Stmt::If(next)] => chain_exits(next),
-            other => other.iter().any(exits_quietly),
+/// Whether some branch of the `if`/`elif`/`else` chain directly exits and
+/// every condition on the way to that exit reads only outside names: an
+/// exit behind `elif expected is None:` depends on a test input, so it is
+/// not a guard (review on #18189).
+fn chain_exits_outside(branch: &ast::StmtIf, own: &[String]) -> bool {
+    reads_only_outside_names(&branch.test, own)
+        && (branch.body.iter().any(exits_quietly)
+            || match branch.orelse.as_slice() {
+                [Stmt::If(next)] => chain_exits_outside(next, own),
+                other => other.iter().any(exits_quietly),
+            })
+}
+
+/// Methods that mutate their receiver in place (`os.environ.update(..)`).
+const MUTATING_METHODS: [&str; 12] = [
+    "update",
+    "setdefault",
+    "pop",
+    "popitem",
+    "clear",
+    "__setitem__",
+    "__delitem__",
+    "append",
+    "extend",
+    "insert",
+    "remove",
+    "add",
+];
+
+/// pytest `monkeypatch` methods; the receiver name is not checked, since
+/// the fixture can be renamed, and each one sets what its arguments name.
+const MONKEYPATCH_METHODS: [&str; 7] = [
+    "setenv",
+    "delenv",
+    "setattr",
+    "delattr",
+    "setitem",
+    "delitem",
+    "syspath_prepend",
+];
+
+/// Walk the statements, at any depth, and add the roots a call sets.
+fn calls_set_names(statements: &[Stmt], out: &mut Vec<String>) {
+    for statement in statements {
+        match statement {
+            Stmt::Expr(expr) => {
+                if let Expr::Call(call) = expr.value.as_ref() {
+                    call_set_names(call, out);
+                }
+            }
+            Stmt::Assign(assign) => {
+                if let Expr::Call(call) = assign.value.as_ref() {
+                    call_set_names(call, out);
+                }
+            }
+            Stmt::If(node) => {
+                calls_set_names(&node.body, out);
+                calls_set_names(&node.orelse, out);
+            }
+            Stmt::For(node) => {
+                calls_set_names(&node.body, out);
+                calls_set_names(&node.orelse, out);
+            }
+            Stmt::AsyncFor(node) => {
+                calls_set_names(&node.body, out);
+                calls_set_names(&node.orelse, out);
+            }
+            Stmt::While(node) => {
+                calls_set_names(&node.body, out);
+                calls_set_names(&node.orelse, out);
+            }
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Expr::Call(call) = &item.context_expr {
+                        call_set_names(call, out);
+                    }
+                }
+                calls_set_names(&node.body, out);
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Expr::Call(call) = &item.context_expr {
+                        call_set_names(call, out);
+                    }
+                }
+                calls_set_names(&node.body, out);
+            }
+            Stmt::Try(node) => {
+                calls_set_names(&node.body, out);
+                calls_set_names(&node.orelse, out);
+                calls_set_names(&node.finalbody, out);
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    calls_set_names(&handler.body, out);
+                }
+            }
+            Stmt::TryStar(node) => {
+                calls_set_names(&node.body, out);
+                calls_set_names(&node.orelse, out);
+                calls_set_names(&node.finalbody, out);
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    calls_set_names(&handler.body, out);
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// The roots one call sets: a mutating method's receiver
+/// (`os.environ.update(..)` sets `os`), what a `monkeypatch` method or a
+/// `mock.patch` family call names in its arguments (`setattr(sys, ..)` and
+/// `patch.dict("os.environ", ..)` set `sys` and `os`), and the environment
+/// for `setenv`/`delenv`. Reading calls such as `print(sys.platform)` set
+/// nothing, so a real guard stays a guard.
+fn call_set_names(call: &ast::ExprCall, out: &mut Vec<String>) {
+    let Some(full) = expr_full_name(&call.func) else {
+        return;
+    };
+    let method = full.rsplit('.').next().unwrap_or(full.as_str());
+    if let Expr::Attribute(attribute) = call.func.as_ref()
+        && MUTATING_METHODS.contains(&method)
+    {
+        root_name(&attribute.value, out);
+    }
+    let monkeypatch = full.contains('.') && MONKEYPATCH_METHODS.contains(&method);
+    let patch = full.split('.').any(|part| part == "patch");
+    if !monkeypatch && !patch {
+        return;
+    }
+    if matches!(method, "setenv" | "delenv") {
+        out.push("os".to_string());
+    }
+    for arg in &call.args {
+        match arg {
+            Expr::Constant(ast::ExprConstant {
+                value: ast::Constant::Str(target),
+                ..
+            }) => {
+                if let Some(root) = target.split('.').next()
+                    && !root.is_empty()
+                {
+                    out.push(root.to_string());
+                }
+            }
+            other => root_name(other, out),
+        }
+    }
+}
+
+/// The leftmost name of `a.b[c].d`, if it has one.
+fn root_name(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Attribute(attribute) => root_name(&attribute.value, out),
+        Expr::Subscript(subscript) => root_name(&subscript.value, out),
+        _ => {}
+    }
 }
 
 /// Whether the chain ends in `else` and every branch shows an assertion, so
@@ -434,6 +600,11 @@ fn readable_names(expr: &Expr, names: &mut Vec<String>) -> bool {
                     .iter()
                     .all(|comparator| readable_names(comparator, names))
         }
+        // A call of a bare name (`if Delta(1):`, `if is_adult(18):`) runs
+        // code the test imports, likely the code under test, so its result
+        // is not an outside fact (review on #18189). A module function
+        // (`os.environ.get(..)`, `shutil.which(..)`) still reads.
+        Expr::Call(call) if matches!(call.func.as_ref(), Expr::Name(_)) => false,
         Expr::Call(call) => {
             readable_names(&call.func, names)
                 && call.args.iter().all(|arg| readable_names(arg, names))

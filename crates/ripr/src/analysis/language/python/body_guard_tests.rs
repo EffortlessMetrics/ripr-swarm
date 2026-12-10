@@ -206,6 +206,73 @@ fn a_branch_on_what_the_test_supplies_is_not_a_guard() -> Result<(), String> {
     Ok(())
 }
 
+/// Review on #18189: an exit behind a condition on a test input, and a name
+/// the test sets through a call, are the test's own; a real guard next to
+/// them stays a guard.
+#[test]
+fn an_elif_exit_or_a_call_set_name_is_the_tests_own() -> Result<(), String> {
+    for (params, body) in [
+        (
+            "expected",
+            "    if sys.platform == \"win32\":\n        pass\n    elif expected is None:\n        return\n    assert is_adult(18) is expected",
+        ),
+        (
+            "monkeypatch",
+            "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "mp",
+            "    mp.setattr(sys, \"platform\", \"plan9\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    os.environ.update(RUN_SLOW=\"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    with mock.patch.dict(os.environ, {\"RUN_SLOW\": \"1\"}):\n        if os.environ.get(\"RUN_SLOW\"):\n            assert is_adult(18) is True",
+        ),
+        // A condition that calls the code under test is not an outside fact.
+        (
+            "",
+            "    if is_adult(18):\n        assert is_adult(19) is True",
+        ),
+        (
+            "",
+            "    with mock.patch(\"sys.platform\", \"plan9\"):\n        if sys.platform == \"plan9\":\n            assert is_adult(18) is True",
+        ),
+    ] {
+        assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
+    }
+    for (params, body, condition) in [
+        // The exit sits behind an outside condition alone.
+        (
+            "expected",
+            "    if sys.platform == \"plan9\":\n        return\n    elif expected is None:\n        pass\n    assert is_adult(18) is expected",
+            "sys.platform == \"plan9\"",
+        ),
+        // Reading a name does not set it.
+        (
+            "",
+            "    name = str(sys.platform)\n    if sys.platform == \"plan9\":\n        return\n    assert is_adult(18) is True",
+            "sys.platform == \"plan9\"",
+        ),
+        // Setting an unrelated name leaves the guard.
+        (
+            "monkeypatch",
+            "    monkeypatch.setattr(math, \"pi\", 3)\n    if sys.platform == \"plan9\":\n        return\n    assert is_adult(18) is True",
+            "sys.platform == \"plan9\"",
+        ),
+    ] {
+        assert_eq!(
+            guard_of(params, body)?,
+            Some((GUARDED_EXIT, condition.to_string())),
+            "{params}: {body}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
     for body in [
