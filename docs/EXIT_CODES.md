@@ -158,7 +158,10 @@ reached the caller.
   together (#14925), a malformed number caught by the CLI's shared numeric readers
   (#11979), a `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
-  receipt or `--ledger`, `cache status --root`: code `input_unusable`), and a
+  receipt or `--ledger`, `cache status --root`, and a missing or
+  non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
+  `swarm ingest|queue`, `feedback export|record`, `repair`, `continue`, `status`
+  and `pilot --format json` (#17754): code `input_unusable`), and a
   malformed `agent status --attempt` ID (`invalid_value`, #15260). The document carries
   `schema_version`, `tool`, `status: "refused"` and
   `error {code, message, token?, next}`. Exit code and stderr are

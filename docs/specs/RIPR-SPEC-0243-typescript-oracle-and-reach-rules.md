@@ -1953,6 +1953,24 @@ literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
 
+**A conditional collapsed to one arm needs a tested input that enters the
+removed arm (#17759).** When the only difference between the old and new
+changed line is a conditional `c ? a : b` replaced by one of its arms
+(`proto ? proto + input : input` against `input`, or against `proto + input`),
+an `exposed` value-seam result reads `weakly_exposed`, and the missing evidence
+names the condition and the removed arm, unless the conditional is the whole
+returned expression (a one-line `return` or an expression-bodied arrow that
+runs on every call) and a related strong value assertion (`exact_value`,
+whole-object equality or snapshot) of an oracle relation reads the whole result
+of an owner call whose literal arguments make the condition select the removed
+arm, where the removed and the kept arm evaluate to different values. A call
+that never passes the argument, passes one that selects the kept arm, or
+selects the removed arm where both arms agree, says nothing about the change.
+The condition's truthiness is read from a literal argument (a non-empty string,
+a non-zero number or `true`); a condition, argument, return position behind a
+guard, or enclosing expression the evaluator cannot decide is no witness, so
+the rule fails closed. It only withdraws credit; it never adds any.
+
 ### Static limits
 
 `static_limit_for_change` picks at most one limit, in order:
@@ -3920,6 +3938,19 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #17759 (collapsed conditional):
+  `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
+  pins the reader (both kept arms, argument and arrow positions, nested
+  conditionals, and the replaced-arm, equal-arm, literal-condition and
+  regrouping refusals); `crates/ripr/tests/typescript_collapsed_ternary.rs`
+  runs `ripr check` on the issue shape, an empty `proto`, a truthy `proto`
+  that keeps `exposed`, the true-arm collapse, a guarded return and a
+  conditional inside a larger expression (both withheld), a changed false
+  arm only, and arms that differ only by whitespace inside a string, a nested
+  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  `typescript_vitest_collapsed_ternary_entered_control` pin the production
+  `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+
 - #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
   runs `ripr check` on a chaining-identity test whose local is initialized
   from a call passing `false`, `true`, `null` or `undefined` (one-hop alias
@@ -4038,12 +4069,17 @@ keys); do not take the next number.
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when the changed arm is unpinned.
+- #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
+  reads the collapsed conditional; `ts_return_change_witnessed` and
+  `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal
+  owner calls (`literal_eval::collapsed_arm_differs`), and
+  `ts_apply_post_ladder_rules` withdraws credit only without a witness.
 - #15393: `crates/ripr/src/analysis/language/typescript/unused_default_guard.rs`
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
 - #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
-  reads the dropped operand; `ts_dropped_operand_witnessed` in `classifier.rs`
+  reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
