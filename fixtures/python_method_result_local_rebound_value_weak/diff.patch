@@ -1,0 +1,12 @@
+diff --git a/app/view.py b/app/view.py
+index 1111111..2222222 100644
+--- a/app/view.py
++++ b/app/view.py
+@@ -1,6 +1,6 @@
+ class View:
+     def payload_for(self, status):
+-        code = 10
++        code = 20
+         code = 7
+         payload = {"stable": code}
+         return payload

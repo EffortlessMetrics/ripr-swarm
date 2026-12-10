@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a method-result local no longer counts as observed in three more cases, which now read `weakly_exposed`. The first is when the asserted key reads a name that the owner rebinds after the changed line. The second is when an unconditional later store overwrites the key that a changed condition's branches stored. The third is when the test has a `match` statement with a case guard, which ripr does not trace (#18742).

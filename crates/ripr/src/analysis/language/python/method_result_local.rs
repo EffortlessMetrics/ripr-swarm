@@ -85,7 +85,13 @@ pub(super) fn changed_result_selectors(
         if is_condition_line(line_text) {
             push_unique(&mut selectors, branch_selectors(line_text, &later));
         } else if let Some(name) = assigned_name(line_text) {
+            let depth = indentation(line_text);
             for (offset, text) in later.iter().enumerate() {
+                // #18742: a later plain rebinding at the same or an outer
+                // depth replaces the changed value; nothing after it reads it.
+                if assigned_name(text) == Some(name) && indentation(text) <= depth {
+                    break;
+                }
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
@@ -123,6 +129,29 @@ fn branch_selectors(header: &str, after: &[&str]) -> Vec<String> {
             break;
         }
         push_unique(&mut selectors, line_selectors(text));
+    }
+    // #18742: a store at the header's own depth after the branches runs on
+    // every path, so it overwrites whatever the branches stored there.
+    for text in after {
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let depth = indentation(text);
+        if depth < indent {
+            break;
+        }
+        if depth > indent {
+            continue;
+        }
+        if code.starts_with("elif ") || code.starts_with("else:") || code.starts_with("else ") {
+            continue;
+        }
+        if is_condition_line(text) || code.ends_with(':') {
+            continue;
+        }
+        let overwritten = line_selectors(text);
+        selectors.retain(|selector| !overwritten.contains(selector));
     }
     selectors
 }
@@ -644,6 +673,11 @@ fn call_argument_may_change(
         Stmt::AugAssign(assign) if is_local(&assign.target) => changes = true,
         Stmt::For(stmt) if is_local(&stmt.iter) => safe.push(stmt.iter.range()),
         Stmt::Expr(stmt) if is_local(&stmt.value) => safe.push(stmt.value.range()),
+        // #18742: the expression visitor does not walk `case ... if guard`,
+        // so a guard could pass the local anywhere unseen.
+        Stmt::Match(stmt) if stmt.cases.iter().any(|case| case.guard.is_some()) => {
+            changes = true;
+        }
         _ => {}
     });
     super::module_constants::visit_exprs_in_statements(statements, &mut |expr| match expr {
