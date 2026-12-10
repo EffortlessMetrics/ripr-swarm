@@ -821,8 +821,10 @@ fn malformed_and_mistyped_artifacts_keep_their_fallbacks() -> TestResult {
     assert!(gate.contains("- Mode: `unknown`"));
     assert!(gate.contains("- Counts: blocking=`0`, acknowledged=`0`"));
     assert!(gate.contains("- Active PR labels: `unknown`"));
-    // jq printed nothing for an empty input and succeeded.
-    assert!(block(&summary, "### Waiver aging").contains("- Status: ``"));
+    // jq printed nothing for an empty input and succeeded. An empty value
+    // renders as `markdown::code_span("")`, a one-space span: a bare pair of
+    // backticks is not a code span in CommonMark and shows as literal text.
+    assert!(block(&summary, "### Waiver aging").contains("- Status: ` `"));
     let zero = block(&summary, "### RIPR Zero status");
     assert!(zero.contains("- State: `unknown`"), "{zero}");
     assert!(zero.contains("- Visible unresolved: `0`"));
