@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
+  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
   File: src/err.py:3
   Language: python
   Language status: preview
@@ -21,15 +21,14 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:src/err.py:DecodeError.__init__:predicate_boundary:predicate:pos>=len_doc_and_doc
   Changed behavior: if pos >= len(doc) and doc:
-  Missing check (1 of 2): A strong Python oracle reaches `__init__`, but its assertion does not
-    observe the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
+  Missing check: A strong Python oracle reaches `__init__`, but its assertion does not observe the
+    changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
+    Add an assertion on the changed owner's output
   Related test: tests/test_err.py:4 test_fields
   Suggested test file: tests/test_err.py
   Suggested test: test_fields
   Test node: tests/test_err.py::test_fields
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input && python -m pytest tests/test_err.py::test_fields) (high)
-  Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `pos == len`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `__init__`
