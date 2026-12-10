@@ -211,8 +211,9 @@ remote-tracking advice below. Other names keep the branch advice.
 In a repository with no commits and no refs at all, no revision can resolve, so
 the repair says the repository has no commits yet and to commit once instead
 of asking for a spelling check or a remote (#13664). For `--base HEAD` it
-names the shared first-commit route instead: analyze the staged first commit
-with `ripr check --root <root> --base HEAD --worktree`, or commit once first,
+names the shared first-commit route instead: analyze the files you have `git add`-ed, as
+they are now in the working tree (unstaged edits included, untracked files
+skipped), with `ripr check --root <root> --base HEAD --worktree`, or commit once first,
 the same route doctor, init and the default-base failure print (#16959). A
 repository that has other refs keeps the spelling and remote advice.
 

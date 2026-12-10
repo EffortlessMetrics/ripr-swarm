@@ -64,8 +64,10 @@ pub(crate) fn whole_repo_pilot_command(root_arg: &str) -> String {
     format!("ripr pilot --root {root_arg}")
 }
 
-/// The staged-first-commit analysis command for an unborn `HEAD` (#16959),
-/// bound to an already shell-quoted root argument.
+/// The first-commit analysis command for an unborn `HEAD` (#16959): `--worktree`
+/// diffs every tracked (`git add`-ed) file as it is now in the working tree,
+/// unstaged edits included, against the empty tree; untracked files are skipped.
+/// Bound to an already shell-quoted root argument.
 pub(crate) fn unborn_first_commit_check_command(root_arg: &str) -> String {
     format!("ripr check --root {root_arg} --base HEAD --worktree")
 }
@@ -74,7 +76,9 @@ pub(crate) fn unborn_first_commit_check_command(root_arg: &str) -> String {
 /// no base to diff until a commit exists, so doctor, check and pilot all print
 /// this same pair in this order, from the one `check_command`.
 pub(crate) fn unborn_first_commit_route(check_command: &str) -> String {
-    format!("analyze the staged first commit with `{check_command}`, or commit once first")
+    format!(
+        "analyze the files you have `git add`-ed, as they are now in the working tree, with `{check_command}`, or commit once first"
+    )
 }
 
 const TRANSITION_EVIDENCE_CURRENT: &str = "evidence_current";

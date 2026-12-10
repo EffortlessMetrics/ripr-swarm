@@ -133,7 +133,10 @@ is empty (no changed files)", and the base-branch `Safe next action` prints
 line and the JSON `canonical_next_action.stop.scope_route` name the same rerun
 from the same decision (#14423), including a clone whose default base is
 `origin/<branch>` at HEAD; an untracked or ignored source file omits the route,
-and the machine formats still do not rescope. A Git range that
+and the machine formats still do not rescope. When that run was a committed
+read that left uncommitted source unanalyzed (`--committed` on a dirty working
+tree), all three surfaces print `ripr check --base HEAD~1 --committed`, because
+`--base HEAD~1` alone reads the dirty working tree instead (#17001). A Git range that
 changed files but no checkable behavior (for example only tests changed after the
 feature commit) adds a hint to choose a base before the change. Neither changes
 a verdict.
@@ -312,15 +315,36 @@ differ`) is read by its whole path only when the header and the sentinel
 repeat the same token, so a prefixed, mnemonic or renamed section is never
 respelled (#15665). Paths in both lines are written terminal-safe.
 
-A well-formed diff whose only sections are binary or file-mode changes (no
-`@@` hunk) keeps the `malformed_diff` limitation token in JSON for schema
-stability, with the detail `The diff is well formed but contains only binary
+A source file stored in Git LFS reaches the diff as its pointer: changed
+`version https://git-lfs.github.com/spec/v1` or `oid sha256:<64 hex>` lines,
+never code. A changed file in a language ripr routes whose changed lines are
+all pointer lines (`version`, `oid`, `size`, `ext-<n>-<name>`), with at least
+one `version` or `oid` line, is set aside before any adapter reads it, seeds
+no probe, and carries a `language_scope_unsupported` limitation at the
+`diff_parse` stage naming the files, the cause and the recovery, so the
+outcome is never complete over the unread change (#17383). A source file that
+quotes a pointer line (a raw-string fixture, a docstring) also changes other
+lines, so it stays analyzed. LFS files in no routed language keep their
+existing handling.
+
+A well-formed diff whose only sections are file-mode changes changes no
+byte. It is a complete empty scope that exits 0, with the stderr note that
+the diff changes only binary files or file modes, so the `ripr` pre-commit
+hook does not refuse a `chmod +x` commit (#17359). A well-formed diff whose
+only sections are binary or file-mode changes, with at least one binary
+section (no `@@` hunk), keeps the `malformed_diff` limitation token in JSON
+for schema stability, with the detail `The diff is well formed but contains only binary
 or file-mode changes, so no text hunk was analyzed.` Its plain-word label in
 the human `check` limitation line, the editor incomplete-scope sentence and
 the task-first summary is `the diff has only binary or file-mode changes`,
 never `the diff could not be parsed`; input with no parseable section keeps
 the parse label. The stderr zero-findings hedge and the label share one
-classification, `AnalysisLimitation::is_non_text_only` (#15862). A section
+classification, `AnalysisLimitation::is_non_text_only` (#15862). The
+`--diff` zero-findings hedge ("if the diff file is not a valid unified diff")
+also stays silent for any complete empty-scope outcome, such as a
+deletion-only or mode-only patch: the pipeline has already named why nothing
+was analyzed, and garbage input carries `malformed_diff` instead. An empty
+`--diff` input gets its own stderr line saying the diff is empty (#17359). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`

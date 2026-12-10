@@ -94,29 +94,34 @@ The extension starts when a Rust, TypeScript, JavaScript or Python file opens,
 when one of its commands runs, or when a workspace folder root holds a project
 marker it can analyze: `Cargo.toml`, `ripr.toml`, a Python marker
 (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`,
-`tox.ini`, `noxfile.py`), or `tsconfig.json`/`jsconfig.json`. The activation
-list and the markers the extension checks at a folder root before starting
-analysis are the same set.
+`tox.ini`, `noxfile.py`), or a TypeScript marker (`tsconfig.json`,
+`jsconfig.json`, `deno.json`, `deno.jsonc`). The activation list and the
+markers the extension checks at a folder root before starting analysis are the
+same set.
 
 A project below the root also starts analysis when one of its files opens:
 `Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`,
-`tsconfig.json` or `jsconfig.json` up to three folders down (for example
-`backend/Cargo.toml` or `packages/app/tsconfig.json`). Hidden folders and
-`target`, `node_modules`, `vendor`, `dist`, `build`, `venv`, `env`,
-`site-packages` and `__pycache__` are not searched, and the search stops after
-512 folders read. With no marker at either level the extension stays idle.
+`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` up to three
+folders down (for example `backend/Cargo.toml` or `packages/app/tsconfig.json`).
+Hidden folders and `target`, `node_modules`, `vendor`, `dist`, `build`, `venv`,
+`env`, `site-packages` and `__pycache__` are not searched, and the search stops
+after 512 folders read. With no marker at either level the extension stays idle.
+The server enables TypeScript by default for such a project only one folder
+down, or two folders down under a workspace container such as `packages/`; for a
+deeper one, set `languages.enabled` in `ripr.toml` (#16340).
 
 Starting the server and enabling TypeScript are separate decisions. Without
-a root `ripr.toml`, a `tsconfig.json` or `jsconfig.json` alone can enable
-TypeScript at the root, in a direct child, or in an eligible package directly
-under the root's `packages/`, `apps/`, `libs/` or `libraries/`. For example,
-`packages/api/tsconfig.json` can enable TypeScript. A deeper marker such as
-`services/api/tsconfig.json` still starts the server. When such a marker
-triggers startup, the ripr output channel explains the marker depth limit. TypeScript source under
-`services/src/`, for example, can independently enable analysis.
-Check **ripr: Show Status** for the enabled languages. If TypeScript is
-missing, add `"typescript"` to `[languages] enabled` in the root `ripr.toml`
-and run **ripr: Restart Server**.
+a root `ripr.toml`, a TypeScript project marker (`tsconfig.json`,
+`jsconfig.json`, `deno.json` or `deno.jsonc`) alone can enable TypeScript at
+the root, in a direct child, or in an eligible package directly under the
+root's `packages/`, `apps/`, `libs/` or `libraries/`. For example,
+`packages/api/tsconfig.json` or `services/deno.json` can enable TypeScript. A
+deeper marker such as `services/api/tsconfig.json` still starts the server.
+When such a marker triggers startup, the ripr output channel explains the
+marker depth limit. TypeScript source under `services/src/`, for example, can
+independently enable analysis. Check **ripr: Show Status** for the enabled
+languages. If TypeScript is missing, add `"typescript"` to `[languages] enabled`
+in the root `ripr.toml` and run **ripr: Restart Server**.
 
 When `ripr.server.version` is empty, the expected server version is the
 extension's own version from its manifest.

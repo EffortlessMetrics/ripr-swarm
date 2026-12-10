@@ -479,13 +479,46 @@ fn a_nested_callback_parameter_is_not_the_owner_parameter() -> Result<(), String
         "label",
         owner,
         (2, "  return xs.map((name) => name);"),
-        "(name) => name",
+        "name",
         &[(
             "callback-shadow",
             "expect(label('', ['a'])).toEqual(['a']);",
             "weakly_exposed",
         )],
     )
+}
+
+#[test]
+fn a_callback_fallback_names_the_arrow_body_operand() -> Result<(), String> {
+    // #17028: the limitation names the value the fallback tests (`i.name`),
+    // not the callback's arrow head (`(i) => i.name`). The class stays
+    // `weakly_exposed`: no owner argument reaches the callback parameter.
+    let owner = "export function names(items: { name?: string }[]): string[] {\n  return items.map((i) => i.name || 'none');\n}\n";
+    assert_rows(
+        "names",
+        owner,
+        (2, "  return items.map((i) => i.name);"),
+        "i.name",
+        &[(
+            "callback-field",
+            "expect(names([{ name: 'a' }])).toEqual(['a']);",
+            "weakly_exposed",
+        )],
+    )?;
+    let found = finding(
+        "callback-field-head",
+        "names",
+        owner,
+        (2, "  return items.map((i) => i.name);"),
+        "expect(names([{}])).toEqual(['none']);",
+    )?;
+    if found.text.contains("`(i) => i.name`") {
+        return Err(format!(
+            "callback-field-head: limitation still prints the arrow head: {}",
+            found.text
+        ));
+    }
+    Ok(())
 }
 
 #[test]

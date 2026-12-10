@@ -211,9 +211,6 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseCratesIoTransactionPlan(args) => {
             super::release_crates_io_transaction::plan_command(&args)
         }
-        XtaskCommand::ReleaseUploadAssets(args) => {
-            super::reports::release_server::release_upload_assets(&args)
-        }
         XtaskCommand::TargetedTestOutcome(args) => super::reports::targeted_test_outcome(&args),
         XtaskCommand::NativeLibtest(args) => super::native_libtest::run(&args),
         XtaskCommand::MutationCalibration(args) => super::reports::mutation_calibration(&args),
@@ -376,6 +373,11 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             &args,
             "publish-precheck",
             super::publish_rehearsal::precheck,
+        ),
+        XtaskCommand::PublishStageVerify(args) => no_arg_command(
+            &args,
+            "publish-stage-verify",
+            super::publish_rehearsal::verify_retained_stage,
         ),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),

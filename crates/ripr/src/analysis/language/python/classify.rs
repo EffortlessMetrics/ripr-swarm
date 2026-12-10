@@ -45,7 +45,7 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair,
+    enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -73,6 +73,13 @@ use crate::domain::{
     indefinite_article,
 };
 use std::path::Path;
+
+/// Opening of the `no_static_path` Missing line when no related Python test
+/// was found. It says what ripr could not find, not that no test exists:
+/// real mutation runs kill most changes ripr reads this way (#2379), so the
+/// line asks the user to check existing tests before adding one.
+pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
+    "ripr found no Python test that references ";
 
 #[cfg(test)]
 mod tests;
@@ -179,6 +186,11 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// one unshadowed source and named by no other production source
     /// (`exception_variant::imported_raise_class_sole_site`, #15356).
     pub(super) imported_raise_class_sole_site: bool,
+    /// The changed line raises a class its module imports plainly, and the
+    /// workspace scan found that class bound once in one unshadowed source by
+    /// a class statement over builtin exceptions, never an alias of a builtin
+    /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
+    pub(super) imported_raise_class_distinct: bool,
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
@@ -385,6 +397,21 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
+    // changed to `return x * 3` returns `0` both ways on every call, so the
+    // edit has no behavior delta and no test could notice it.
+    if let Some(old) = old_line_text
+        && !no_behavior.new_line_in_multiline_string
+        && super::constant_arithmetic::changed_expression_is_equivalent(
+            old,
+            line_text,
+            line,
+            owner,
+            owner_source,
+        )
+    {
+        return None;
+    }
     classify_change_for_owner_with_value_origins(
         ChangeSite {
             file,
@@ -950,7 +977,7 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
-    let alignment = classify_sink_alignment_prepared(
+    let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,
         old_line_text,
@@ -967,6 +994,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.gate_text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_changed_exception_variant".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -982,6 +1010,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_module_value".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -999,6 +1028,7 @@ fn classify_change_for_owner_inner<'a>(
                 observed_sink: Some(credit.assertion.text.clone()),
                 oracle_alignment: "direct".to_string(),
                 alignment_reason: crate::domain::LIVE_PYTHON_TRUTHINESS_ALIGNMENT.to_string(),
+                superseded_alignment_reason: None,
                 credited: Some(CreditedAssertion {
                     test_name: credit.test.name.clone(),
                     test_file: credit.test.file.clone(),
@@ -1028,6 +1058,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_removed_type_guard".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -1053,6 +1084,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(read.assertion_text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_owner_result_field".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: read.test_name,
                 test_file: read.test_file,
@@ -1083,6 +1115,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_property_read".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -1318,6 +1351,32 @@ fn classify_change_for_owner_inner<'a>(
                 owner_source,
                 &related_candidates,
                 &focus,
+            )
+            // A changed numeric literal inside arithmetic over stable
+            // parameters (#16973) differs only for inputs the two
+            // expressions evaluate differently.
+            .or_else(|| {
+                super::constant_arithmetic::python_constant_arithmetic_evidence(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        })
+        // The rows read only direct owner calls: a helper, the owner passed
+        // as a value, or another call may reach it with an input no row
+        // shows, so either gate holds only when every path is a direct call
+        // (#16973 review). Checked last: it scans the run's tests.
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
             )
         });
 
@@ -1625,6 +1684,7 @@ fn classify_change_for_owner_inner<'a>(
                         owner_source,
                         &related_candidates,
                         &focus,
+                        no_behavior.imported_raise_class_distinct,
                     )
                 })?
             })
@@ -1855,7 +1915,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::No,
             StageState::No,
             vec![format!(
-                "No Python test references {}; add a pytest or unittest test that calls the changed owner.",
+                "{NO_PYTHON_TEST_REFERENCE_PREFIX}{}; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner.",
                 owner.missing_test_reference()
             )],
         )
@@ -2323,12 +2383,45 @@ fn classify_change_for_owner_inner<'a>(
     // family-relevant assertion, or whose row now shows a different assertion
     // than the strength-only pick, gets a reason the gap ledger never
     // delegates. `oracle_alignment` keeps what the selected assertions show.
+    let family_selection_superseded = if matches!(class, ExposureClass::WeaklyExposed)
+        && (other_family_kind.is_some() || selection_moved)
+    {
+        let strength_only_related = related_tests_for_candidates(&related_candidates, None);
+        let strength_only = classify_sink_alignment_prepared(
+            owner,
+            line_text,
+            old_line_text,
+            &strength_only_related,
+            alignment_prep,
+            guard_entered,
+            literal_pair.as_ref(),
+        );
+        let reason = strength_only.alignment_reason;
+        if reason == "no_strong_oracle"
+            || matches!(
+                reason.as_str(),
+                "no_family_relevant_assertion" | "other_behavior_assertion_passed_over"
+            )
+        {
+            None
+        } else {
+            Some(reason)
+        }
+    } else {
+        None
+    };
     let surfaced_alignment = if !matches!(class, ExposureClass::WeaklyExposed) {
         surfaced_alignment
     } else if other_family_kind.is_some() {
-        surfaced_alignment.with_reason("no_family_relevant_assertion")
+        surfaced_alignment.with_family_selection_reason(
+            "no_family_relevant_assertion",
+            family_selection_superseded.clone(),
+        )
     } else if selection_moved {
-        surfaced_alignment.with_reason("other_behavior_assertion_passed_over")
+        surfaced_alignment.with_family_selection_reason(
+            "other_behavior_assertion_passed_over",
+            family_selection_superseded,
+        )
     } else {
         surfaced_alignment
     };
@@ -2799,6 +2892,8 @@ fn classify_change_for_owner_inner<'a>(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
+            has_heuristic_related_test: !has_oracle_eligible_relation
+                && !related_candidates.is_empty(),
             strong_oracle_present,
             boundary_input_matched,
         },
@@ -2808,6 +2903,17 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
+    if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
+        if let Some(boundary) = &boundary {
+            evidence.extend(boundary.headline_observers(
+                &related,
+                &row_alignments,
+                &related_candidates,
+            ));
+        } else {
+            surfaced_alignment.append_headline_observers(&related, &row_alignments, &mut evidence);
+        }
+    }
     if !owner.decorators.is_empty() {
         evidence.push(format!("owner_decorators: {}", owner.decorators.join(", ")));
     }
@@ -3180,6 +3286,7 @@ fn classify_change_for_owner_inner<'a>(
         observed_sink: surfaced_alignment.observed_sink,
         oracle_alignment: Some(surfaced_alignment.oracle_alignment),
         alignment_reason: Some(surfaced_alignment.alignment_reason),
+        superseded_alignment_reason: surfaced_alignment.superseded_alignment_reason,
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
@@ -3224,7 +3331,7 @@ fn classify_change_for_owner_inner<'a>(
 /// #11069: keep `no_static_path`, but when a test that imports the owner's
 /// package runs commands through a recognised `CliRunner.invoke(...)`, say so
 /// instead of asking for a new test the project may already have. Only
-/// replaces the generic "No Python test references" line; never changes class.
+/// replaces the generic [`NO_PYTHON_TEST_REFERENCE_PREFIX`] line; never changes class.
 fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[PythonTest]) {
     if !(finding.class == ExposureClass::NoStaticPath
         && finding.related_tests.is_empty()
@@ -3238,7 +3345,7 @@ fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[P
     let Some(line) = finding
         .missing
         .iter_mut()
-        .find(|line| line.starts_with("No Python test references"))
+        .find(|line| line.starts_with(NO_PYTHON_TEST_REFERENCE_PREFIX))
     else {
         return;
     };

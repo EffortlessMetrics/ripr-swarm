@@ -398,6 +398,7 @@ fn shared_bytes(tests: &[super::types::TypeScriptTest]) -> usize {
     for test in tests {
         for list in [
             &test.mocks_in_file,
+            &test.type_only_import_locals,
             &test.unstable_member_roots_in_file,
             &test.identity_helpers_in_file,
             &test.written_locals_in_file,

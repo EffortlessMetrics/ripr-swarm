@@ -7,11 +7,14 @@
 //!
 //! The window owner also reads the session configuration after waking, so a
 //! `workspace/configuration` answer committed during the debounce is the
-//! configuration the scheduler request carries (#16982).
+//! configuration the scheduler request carries (#16982), and it re-reads the
+//! workspace root, so a root that changed during the debounce is the root the
+//! request names alongside the late-sampled authority epoch (#17025).
 
 use super::{Backend, INTERACTIVE_REFRESH_DEBOUNCE};
 use crate::config::LspDiagnosticProfile;
 use crate::lsp::refresh_scheduler::{RefreshReason, RefreshScope};
+use crate::lsp::state::WorkspaceRootAuthority;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -224,6 +227,110 @@ fn configuration_committed_during_the_debounce_reaches_the_scheduler_request() -
                 "didOpen request must carry the configuration committed during its debounce \
                  (full), but submitted the stale {:?} profile",
                 requested.diagnostic_profile
+            ));
+        }
+        backend.refresh_scheduler.stop();
+        backend
+            .refresh_scheduler
+            .analysis_thread()
+            .run(|| ())
+            .await?;
+        Ok(())
+    })
+}
+
+#[test]
+fn root_reselected_during_the_debounce_reaches_the_scheduler_request() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let root_a = PathBuf::from("root-a");
+        let root_b = PathBuf::from("root-b");
+        let (service, socket) = LspService::new(|client| Backend::new(client, root_a.clone()));
+        drop(socket);
+        let backend = service.inner();
+        backend.initialize_test_workspace_root();
+
+        let completed = AtomicU64::new(0);
+        let mut open = pin!(interactive_did_open(backend, &completed));
+        let mut window_opened = pin!(async {
+            for _ in 0..10_000 {
+                if backend
+                    .interactive_debounce_window_open
+                    .load(Ordering::Acquire)
+                {
+                    return Ok(());
+                }
+                tokio::task::yield_now().await;
+            }
+            Err("didOpen refresh never entered the debounce window".to_string())
+        });
+        tokio::select! {
+            result = &mut window_opened => result?,
+            () = &mut open => {
+                return Err(
+                    "didOpen refresh finished before its debounce window opened".to_string(),
+                );
+            }
+        }
+
+        // A -> unavailable -> B while the didOpen handler is parked. The
+        // parked future is not polled during the transitions, so it resumes
+        // only after both have committed. The second step is an initial
+        // selection (None -> Some) and lands directly in an analysable state.
+        let epoch_before = backend.workspace_root_epoch_for_test();
+        backend
+            .apply_workspace_root_authority(WorkspaceRootAuthority::unavailable(
+                "workspace folder removed",
+            ))
+            .await;
+        backend
+            .apply_workspace_root_authority(WorkspaceRootAuthority::selected(root_b.clone()))
+            .await;
+        let epoch_b = backend.workspace_root_epoch_for_test();
+        if epoch_b != epoch_before + 2 {
+            return Err(format!(
+                "fixture: expected two committed root transitions, epoch {epoch_before} -> {epoch_b}"
+            ));
+        }
+        let authority = backend.workspace_root_authority();
+        if authority.effective_root.as_ref() != Some(&root_b) || !authority.allows_analysis() {
+            return Err(format!(
+                "fixture: root B must be selected and analysable, got {authority:?}"
+            ));
+        }
+
+        tokio::time::advance(INTERACTIVE_REFRESH_DEBOUNCE).await;
+        let mut saw_request = pin!(async {
+            for _ in 0..10_000 {
+                if backend.refresh_telemetry_for_test().did_open_requests >= 1 {
+                    return Ok(());
+                }
+                tokio::task::yield_now().await;
+            }
+            Err("didOpen never reached the scheduler after the debounce".to_string())
+        });
+        tokio::select! {
+            result = &mut saw_request => result?,
+            () = &mut open => {}
+        }
+
+        let (requested_root, requested_epoch) = backend
+            .last_requested_root_for_test()
+            .ok_or("didOpen scheduler request recorded no root")?;
+        if requested_epoch != epoch_b {
+            return Err(format!(
+                "didOpen request must carry the current authority epoch {epoch_b}, got {requested_epoch}"
+            ));
+        }
+        if requested_root != root_b {
+            return Err(format!(
+                "didOpen request paired the authority epoch of {} with the pre-debounce root {}",
+                root_b.display(),
+                requested_root.display()
             ));
         }
         backend.refresh_scheduler.stop();

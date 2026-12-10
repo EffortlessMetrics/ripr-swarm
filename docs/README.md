@@ -18,7 +18,8 @@ result means.
 | Add advisory CI or review a PR | [CI strategy](CI.md) · [PR review guidance](PR_REVIEW_GUIDANCE.md) | Generate advisory GitHub Actions, read summaries and artifacts, and keep gate authority explicit. |
 | Wire ripr into your coding agent | [Agent quickstart](AGENT_QUICKSTART.md) | One command writes the find-gap, write-test, verify loop with a done and stop rule for Claude Code, Codex, or Cursor, plus optional MCP registration. |
 | Use RIPR in Muse | [Native Muse plugin](../plugins/muse/ripr/README.md) · [Integration contract](interop/muse-code.md) | Install and update the native package, approve its MCP server, and use the two skills with an MCP-capable RIPR build. |
-| Hand work to a coding agent | [LLM operator guide](LLM_OPERATOR_GUIDE.md) · [Agent workflows](AGENT_WORKFLOWS.md) | Give an agent a bounded packet with evidence, edit limits, verification, and stop conditions. |
+| Hand work to a coding agent | [Agent dispatch playbook](AGENT_DISPATCH_WORKFLOW.md) | Use the installed CLI, inspect compact context, prepare one repair, verify the test separately, and retain a recoverable handoff. |
+| Debug agent artifacts or build an integration | [LLM operator guide](LLM_OPERATOR_GUIDE.md) · [Repair attempt identity](REPAIR_ATTEMPT.md) | Manual artifact plumbing, attempt-bound receipts, source identity and recovery; not required reading for every focused test. |
 | Configure RIPR or consume its output | [Configuration](CONFIGURATION.md) · [Output schema](OUTPUT_SCHEMA.md) · [Stability policy](SEMVER.md) | Repository policy, CLI and editor settings, JSON contracts, machine-readable states, and compatibility promises. |
 | Understand why you would want RIPR | [Why ripr](WHY_RIPR.md) | The problem, a checked example, and how it differs from coverage, mutation testing and formal verification. |
 | Switch from cargo-mutants | [Coming from cargo-mutants](FROM_CARGO_MUTANTS.md) | Command, flag, config, CI and output map, and where the gaps are. |
@@ -53,6 +54,7 @@ result means.
 ## Contributing and repository operation
 
 - [Contributing](../CONTRIBUTING.md) — development setup and validation.
+- [Agent instructions](../AGENTS.md) and [repository agent workflows](AGENT_WORKFLOWS.md) — skill routing, bounded claims, review and delivery for agents developing RIPR itself; distinct from using RIPR in another project.
 - [Scoped PR contract](SCOPED_PR_CONTRACT.md) — keep one coherent change and evidence denominator.
 - [PR automation](PR_AUTOMATION.md) — repository review and integration mechanics.
 - Agent context: [repository map](agent-context/repo-map.md), [review invariants](agent-context/review-invariants.md), [validation](agent-context/validation.md), and the [PR convergence runbook](agent-context/convergence-runbook.md).

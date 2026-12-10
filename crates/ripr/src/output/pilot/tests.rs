@@ -1512,6 +1512,59 @@ fn pilot_terminal_keeps_unchecked_count_guidance_when_limit_cut_an_empty_ranking
     );
 }
 
+/// #16534: with zero actionable seams the Markdown Next Commands names no
+/// focused test to add and prints no snapshot pair, matching the terminal;
+/// a seam limit keeps its unchecked-count guidance, and a ranked gap keeps
+/// the focused-test preamble with its comparison commands.
+#[test]
+fn pilot_markdown_next_commands_prescribe_no_edit_when_nothing_ranked() {
+    let gripped = [
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/a.rs", "a::f", 1),
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/b.rs", "b::g", 2),
+    ];
+    let artifacts = pilot_artifacts();
+
+    let clean = render_pilot_summary_md(&gripped, pilot_context(&artifacts));
+    assert!(
+        clean.contains("No gap was found, so there is no test to add;"),
+        "{clean}"
+    );
+    assert!(!clean.contains("After adding one focused test"), "{clean}");
+    assert!(!clean.contains("```bash"), "{clean}");
+
+    let limit = crate::analysis::SeamLimitInfo {
+        analyzed: 2,
+        total: 9,
+        source: crate::analysis::SeamLimitSource::Configured,
+    };
+    let limited = PilotSummaryContext {
+        seam_limit: Some(&limit),
+        repo_exposure_byte_bound: None,
+        inventory_evidence_limitations: &[],
+        ..pilot_context(&artifacts)
+    };
+    let capped = render_pilot_summary_md(&gripped, limited);
+    assert!(
+        capped.contains("7 of 9 were not checked and may hold gaps"),
+        "{capped}"
+    );
+    assert!(
+        !capped.contains("After adding one focused test"),
+        "{capped}"
+    );
+    assert!(!capped.contains("so there is no test to add"), "{capped}");
+
+    let gap = [classified_in_owner(
+        SeamGripClass::Ungripped,
+        "src/a.rs",
+        "a::f",
+        1,
+    )];
+    let ranked = render_pilot_summary_md(&gap, pilot_context(&artifacts));
+    assert!(!ranked.contains("so there is no test to add"), "{ranked}");
+    assert!(ranked.contains("```bash"), "{ranked}");
+}
+
 /// #10694 review: declined Rust files keep the limited-result closing line.
 #[test]
 fn pilot_terminal_qualifies_empty_ranking_when_rust_files_were_declined() {
@@ -4335,6 +4388,24 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
         no_rust_terminal.contains("scope: no repository-wide ranking"),
         "a no-Rust route must not claim a Rust inspection: {no_rust_terminal}"
     );
+    // #17401: with a change, the change-first line must not say "gaps in
+    // Rust code ... rank first" for a repository that has no Rust code.
+    let change = changed("pricing.py", 2);
+    let no_rust_changed = PilotSummaryContext {
+        language_routes: Some(&no_rust_required),
+        current_change: Some(&change),
+        ..context
+    };
+    let terminal_changed = render_pilot_terminal(&[], no_rust_changed);
+    let md_changed = render_pilot_summary_md(&[], no_rust_changed);
+    for text in [&terminal_changed, &md_changed] {
+        assert!(
+            text.contains("change-first (no Rust code here for pilot to rank;")
+                && !text.contains("in Rust code on lines changed")
+                && !text.contains("Rust seams on lines changed"),
+            "{text}"
+        );
+    }
     let md = render_pilot_summary_md(&[], context);
     assert!(
         md.contains("## Languages Outside The Rust Seam Scan"),

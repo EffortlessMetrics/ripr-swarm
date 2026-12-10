@@ -1909,6 +1909,118 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
     Ok(())
 }
 
+/// #16955: a typo'd `--base` in a shallow single-branch clone is a spelling
+/// problem first. A close ref name leads as a did-you-mean before the
+/// conditional widening; a name with no close match says "no ref named" before the conditional
+/// widening; the genuinely missing `origin/<branch>` keeps the widening advice.
+#[test]
+fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Result<()> {
+    let origin = unique_fixture_root("typo-base-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["checkout", "-b", "feat"])?;
+    fs::write(origin.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
+    run_git_checked(&origin, &["add", "."])?;
+    run_git_checked(&origin, &["commit", "-m", "feat"])?;
+    run_git_checked(&origin, &["checkout", "main"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("typo-base-shallow");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--branch",
+            "feat",
+            &origin_url,
+            &dir_arg,
+        ],
+    )?;
+    assert!(origin_tracks_a_single_branch(&dir, None));
+
+    let err = load_diff(&dir, Some("fea"), None, None).expect_err("`fea` is a typo");
+    // A close match leads with the spelling fix, but `fea` could still be a
+    // real upstream branch this single-branch clone never fetched, so the
+    // root-bound widening follows as the conditional repair.
+    let mean_at = err.find("did you mean `feat`");
+    let widen_at = err.find("remote set-branches origin \"*\"");
+    assert!(
+        err.starts_with("the base `fea` does not resolve")
+            && err.contains("No ref named `fea`")
+            && err.contains("If `fea` is a branch on origin")
+            && err.contains("git -C ")
+            && err.contains("fetch --unshallow origin")
+            && err.contains("rerun with `--base origin/fea`")
+            && matches!((mean_at, widen_at), (Some(m), Some(w)) if m < w),
+        "a close typo leads with a did-you-mean, then the conditional widening, got: {err}"
+    );
+    let err = load_diff(&dir, Some("origin/fea"), None, None).expect_err("typo");
+    assert!(
+        err.contains("did you mean `origin/feat`")
+            && err.contains("If `fea` is a branch on origin"),
+        "a close remote-qualified typo gets the did-you-mean and names the upstream branch, got: {err}"
+    );
+    // The widening fetches from origin, so a near-miss qualified by another
+    // configured remote gets the did-you-mean alone.
+    run_git_checked(&dir, &["remote", "add", "upstream", &origin_url])?;
+    run_git_checked(&dir, &["update-ref", "refs/remotes/upstream/feat", "HEAD"])?;
+    let err = load_diff(&dir, Some("upstream/fea"), None, None).expect_err("typo");
+    assert!(
+        err.contains("did you mean `upstream/feat`") && !err.contains("set-branches"),
+        "another remote's near-miss is not told to widen origin, got: {err}"
+    );
+    // A ref that exists but names no commit is never its own correction.
+    run_git_checked(&dir, &["tag", "treetag", "HEAD^{tree}"])?;
+    let err = load_diff(&dir, Some("treetag"), None, None).expect_err("a tree is no commit");
+    assert!(
+        err.contains("`treetag` exists here but does not name a commit")
+            && !err.contains("No ref named")
+            && !err.contains("did you mean `treetag`"),
+        "a present ref is not suggested as its own spelling, got: {err}"
+    );
+    // Nor is a commitless ref offered as the correction for a near name.
+    let err = load_diff(&dir, Some("treeta"), None, None).expect_err("`treeta` matches nothing");
+    assert!(
+        err.contains("No ref named `treeta`") && !err.contains("did you mean"),
+        "a ref that names no commit is never suggested, got: {err}"
+    );
+    let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
+    assert!(
+        err.starts_with("the base `nope` does not resolve")
+            && err.contains("No ref named `nope`")
+            && err.contains("check the spelling")
+            && err.contains("remote set-branches origin \"*\"")
+            && err.contains("git -C ")
+            && !err.contains("did you mean"),
+        "a name with no close match says so before the widening, got: {err}"
+    );
+    // The widening creates `origin/main`, never a local `main`, so the
+    // advice names the remote-tracking rerun.
+    let err = load_diff(&dir, Some("main"), None, None).expect_err("`main` was never fetched");
+    assert!(
+        err.contains("No ref named `main`") && err.contains("rerun with `--base origin/main`"),
+        "a plain upstream branch name gets the remote-tracking rerun, got: {err}"
+    );
+    let err = load_diff(&dir, Some("origin/main"), None, None).expect_err("never fetched");
+    assert!(
+        err.contains(WIDEN_ORIGIN_COMMAND) && !err.contains("No ref named"),
+        "a plausible upstream ref keeps the widening advice, got: {err}"
+    );
+    // Following the printed widening makes the named rerun base resolve.
+    run_git_checked(&dir, &["remote", "set-branches", "origin", "*"])?;
+    run_git_checked(&dir, &["fetch", "-q", "--unshallow", "origin"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "-q", "origin/main^{commit}"],
+    )?;
+    for path in [&origin, &dir] {
+        ignore_remove_dir_all(path);
+    }
+    Ok(())
+}
+
 /// `git clone --depth 1` is single-branch: `--unshallow` alone deepens
 /// the tracked branch and never creates `origin/main`. The advice must
 /// name the widening step, and following it must make the default base
@@ -2473,6 +2585,64 @@ fn missing_ref_repair_names_the_add_remote_step_when_no_remote_exists() -> std::
     );
 
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A first run often passes the wrong default branch name (`--base main`
+/// in a `master` repository) or mistypes a local branch. The repair leads
+/// with the local branch it meant; a name with no close local branch keeps
+/// the spelling and remote advice.
+#[test]
+fn missing_ref_repair_suggests_the_local_branch_it_meant() -> std::io::Result<()> {
+    let dir = unique_fixture_root("missing-ref-local-near-miss")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "master")?;
+    run_git_checked(&dir, &["branch", "feature"])?;
+
+    let repair = missing_ref_repair(&dir, "main", "--base", None);
+    assert_eq!(
+        repair, "No ref named `main` exists here; did you mean `master` (`--base master`)",
+        "the default-branch swap leads, and a remote-less repo gets no add-remote step"
+    );
+    let repair = missing_ref_repair(&dir, "featrue", "--base", None);
+    assert!(
+        repair.starts_with("No ref named `featrue` exists here; did you mean `feature`"),
+        "a close local branch is the did-you-mean, got: {repair}"
+    );
+    let repair = missing_ref_repair(&dir, "nope", "--base", None);
+    assert!(
+        repair.contains("Check the spelling of `nope`") && !repair.contains("did you mean"),
+        "no close local branch keeps the spelling advice, got: {repair}"
+    );
+
+    // With a remote, the branch may still live there: the fetch stays as
+    // the conditional alternative after the did-you-mean.
+    run_git_checked(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/r.git"],
+    )?;
+    let repair = missing_ref_repair(&dir, "main", "--base", None);
+    let mean_at = repair.find("did you mean `master` (`--base master`)");
+    let fetch_at = repair.find(
+        "If `main` is a branch on a remote instead: Fetch the ref (for example `git fetch origin`)",
+    );
+    assert!(
+        matches!((mean_at, fetch_at), (Some(m), Some(f)) if m < f),
+        "the did-you-mean leads and the fetch follows as the alternative, got: {repair}"
+    );
+
+    // `main` in a repository that has neither `master` nor a near name.
+    let bare = unique_fixture_root("missing-ref-no-counterpart")?;
+    ignore_remove_dir_all(&bare);
+    init_git_repo(&bare, "trunk")?;
+    let repair = missing_ref_repair(&bare, "main", "--base", None);
+    assert!(
+        !repair.contains("did you mean"),
+        "no counterpart branch means no suggestion, got: {repair}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&bare);
     Ok(())
 }
 
@@ -3612,7 +3782,8 @@ fn working_tree_probe_error_warning_names_both_failure_arms() {
 }
 
 #[test]
-fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io::Result<()> {
+fn git_operation_probe_detects_rebase_merge_cherry_pick_and_revert_markers() -> std::io::Result<()>
+{
     let dir = unique_fixture_root("git-operation-markers")?;
     ignore_remove_dir_all(&dir);
     init_git_repo(&dir, "main")?;
@@ -3622,6 +3793,7 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
         ("rebase-apply", GitOperation::RebaseApply),
         ("MERGE_HEAD", GitOperation::Merge),
         ("CHERRY_PICK_HEAD", GitOperation::CherryPick),
+        ("REVERT_HEAD", GitOperation::Revert),
     ] {
         let marker_path = git_marker_path(&dir, marker)?;
         if marker.ends_with("-merge") || marker.ends_with("-apply") {
@@ -3650,6 +3822,87 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
 }
 
 #[test]
+fn git_operation_probe_tells_git_am_from_an_apply_backend_rebase() -> std::io::Result<()> {
+    // `git am` and `git rebase --apply` share `rebase-apply`; Git's own status
+    // tells them apart by the `applying` / `rebasing` file inside it. Naming
+    // an `am` a rebase sends the user to `git rebase --continue`, which Git
+    // refuses while an `am` is in progress.
+    let dir = unique_fixture_root("git-operation-am")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    let rebase_apply = git_marker_path(&dir, "rebase-apply")?;
+    fs::create_dir_all(&rebase_apply)?;
+
+    fs::write(rebase_apply.join("applying"), "")?;
+    assert_eq!(
+        git_operation_in_progress(&dir, None),
+        Some(GitOperation::Am)
+    );
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains("mid-am"), "{advisory}");
+    assert!(advisory.contains("`git am --continue`"), "{advisory}");
+    assert!(advisory.contains("`git am --abort`"), "{advisory}");
+    assert!(!advisory.contains("rebase"), "{advisory}");
+
+    fs::remove_file(rebase_apply.join("applying"))?;
+    fs::write(rebase_apply.join("rebasing"), "")?;
+    assert_eq!(
+        git_operation_in_progress(&dir, None),
+        Some(GitOperation::RebaseApply)
+    );
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains("`git rebase --continue`"), "{advisory}");
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn git_operation_names_and_commands_match_each_operation() {
+    for (operation, name, finish, abort) in [
+        (
+            GitOperation::RebaseMerge,
+            "rebase",
+            "git rebase --continue",
+            "git rebase --abort",
+        ),
+        (
+            GitOperation::RebaseApply,
+            "rebase",
+            "git rebase --continue",
+            "git rebase --abort",
+        ),
+        (
+            GitOperation::Am,
+            "am",
+            "git am --continue",
+            "git am --abort",
+        ),
+        (
+            GitOperation::Merge,
+            "merge",
+            "git merge --continue",
+            "git merge --abort",
+        ),
+        (
+            GitOperation::CherryPick,
+            "cherry-pick",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+        ),
+        (
+            GitOperation::Revert,
+            "revert",
+            "git revert --continue",
+            "git revert --abort",
+        ),
+    ] {
+        assert_eq!(operation.name_and_commands(), (name, finish, abort));
+        assert!(git_operation_warning(operation).contains(&format!("mid-{name};")));
+    }
+}
+
+#[test]
 fn git_operation_warning_qualifies_head_and_conflict_markers() {
     let rebase_warning = git_operation_warning(GitOperation::RebaseMerge);
     assert!(rebase_warning.contains("mid-rebase"));
@@ -3664,6 +3917,14 @@ fn git_operation_warning_qualifies_head_and_conflict_markers() {
     let cherry_pick_warning = git_operation_warning(GitOperation::CherryPick);
     assert!(cherry_pick_warning.contains("mid-cherry-pick"));
     assert!(!cherry_pick_warning.contains("ephemeral replay commit"));
+
+    let revert_warning = git_operation_warning(GitOperation::Revert);
+    assert!(revert_warning.contains("mid-revert"));
+    assert!(!revert_warning.contains("ephemeral replay commit"));
+
+    let am_warning = git_operation_warning(GitOperation::Am);
+    assert!(am_warning.contains("mid-am"));
+    assert!(am_warning.contains("ephemeral replay commit"));
 }
 
 fn git_marker_path(dir: &Path, marker: &str) -> std::io::Result<PathBuf> {

@@ -60,7 +60,9 @@ The hooks use `language: system`: `ripr` must already be on `PATH` (see
 [Install channels](INSTALL_CHANNELS.md)). It deliberately does not use
 `language: rust`, which would compile the whole crate in every consumer's hook
 environment. The manifest is new in 0.11.0: no tag before `v0.11.0` contains
-it, and `rev` must name a release tag that does. The hook runs
+it, and `rev` must name a release tag that does. Until `v0.11.0` is
+published, the `rev: v0.11.0` snippet above does not resolve; use the local
+form below in the meantime. The hook runs
 `ripr check --worktree --base HEAD --quiet` when a Rust, Python, JavaScript or
 TypeScript file is selected, with
 `pass_filenames: false` and `verbose: true` so findings show even when the hook
@@ -89,12 +91,12 @@ pre-commit appends to the entry:
         args: [--format, agent]
 ```
 
-The alternative below defines the same hook locally so nothing is fetched from
-this repository. `ripr check` exits 0 with or without findings and exits 2 only
+The alternative below defines the same two hooks locally so nothing is fetched
+from this repository. `ripr check` exits 0 with or without findings and exits 2 only
 when analysis could not run, so either form is advisory unless the analysis
 fails.
 
-Local form, equivalent to the shipped hook:
+Local form of the shipped hooks:
 
 ```yaml
 repos:
@@ -107,7 +109,20 @@ repos:
         types_or: [rust, python, javascript, jsx, ts, tsx]
         pass_filenames: false
         verbose: true   # show findings even when the hook passes
+        stages: [pre-commit, pre-merge-commit, manual]
+      - id: ripr-push   # optional; needs `pre-commit install --hook-type pre-push`
+        name: ripr (static test-gap check of the branch against its base)
+        entry: ripr check --committed --quiet
+        language: system
+        types_or: [rust, python, javascript, jsx, ts, tsx]
+        pass_filenames: false
+        verbose: true
+        stages: [pre-push]
 ```
+
+Keep the `stages:` lines. A local entry without them runs at every installed
+hook type, so the worktree check would also run at push time against a clean
+tree instead of the committed check `ripr-push` performs.
 
 The shipped hooks select every pre-commit file tag ripr can analyze, so a Python or
 TypeScript repository that copies the first snippet is not silently skipped

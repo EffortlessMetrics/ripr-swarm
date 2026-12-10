@@ -182,6 +182,7 @@ impl FindingSpec {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: self.source_currentness,
             base_line: None,
         }

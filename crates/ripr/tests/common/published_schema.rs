@@ -367,6 +367,16 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            AFTER_PHASE_COMMAND_PATTERN => {
+                if !text.starts_with("ripr agent repair ") || !text.contains("--phase after") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
+            WORKFLOW_PACKET_PATH_PATTERN => {
+                if !text.ends_with("target/ripr/workflow/agent-packet.json") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             RELATIVE_WORKDIR_PATTERN => {
                 if !is_relative_working_directory(text) {
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
@@ -388,7 +398,7 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
             }
             other => {
                 return Err(format!(
-                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
+                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {AFTER_PHASE_COMMAND_PATTERN:?}, {WORKFLOW_PACKET_PATH_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
                 ));
             }
         }
@@ -404,6 +414,11 @@ pub const HEX_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
 /// Unanchored at the end: a long flag is `--` then a lowercase letter, then
 /// anything.
 pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
+/// The `ripr agent repair ... --phase after` command a repair start names
+/// (`agent-packet.schema.json` `repair_start`); the `.*` is any root, attempt and suffix.
+pub const AFTER_PHASE_COMMAND_PATTERN: &str = "^ripr agent repair .*--phase after";
+/// The root-resolved workflow packet path a repair start renders from.
+pub const WORKFLOW_PACKET_PATH_PATTERN: &str = "target/ripr/workflow/agent-packet\\.json$";
 /// A report timestamp: `unix_ms:` then one or more ASCII digits, or the
 /// literal `unavailable`. Anchored at both ends.
 pub const GENERATED_AT_PATTERN: &str = "^(unix_ms:[0-9]+|unavailable)$";
@@ -498,6 +513,8 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
                         SHA256_DIGEST_PATTERN
                             | HEX_DIGEST_PATTERN
                             | LONG_FLAG_PATTERN
+                            | AFTER_PHASE_COMMAND_PATTERN
+                            | WORKFLOW_PACKET_PATH_PATTERN
                             | RELATIVE_WORKDIR_PATTERN
                             | GENERATED_AT_PATTERN
                             | SNAPSHOT_PREFIX_PATTERN
