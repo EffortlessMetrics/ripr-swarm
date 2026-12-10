@@ -2147,12 +2147,16 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #18250: `python_moved_bound_new_constant_input` adds one direct-aligned
+    // boundary card: its test sits at the new constant, where the old and
+    // the new comparison agree. The control at the separating input stays
+    // exposed and carries no card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
