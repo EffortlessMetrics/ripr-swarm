@@ -150,6 +150,7 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
 pub(crate) fn owner_function_replaced_in_file(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    graph: &super::ReExportIndex,
 ) -> bool {
     let names_owner =
         |member: &str| member == owner.name || (owner.exported_as_default && member == "default");
@@ -161,6 +162,7 @@ pub(crate) fn owner_function_replaced_in_file(
             None => names_owner(entry),
             Some((local, member)) => {
                 (member == "*" || names_owner(member))
+                    && !(member == "default" && graph.is_other_default_spy(test, owner, local))
                     && (test
                         .imports_in_file
                         .iter()

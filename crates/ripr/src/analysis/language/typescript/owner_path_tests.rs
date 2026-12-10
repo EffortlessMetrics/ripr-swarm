@@ -105,7 +105,14 @@ fn check(case: &Case) -> Result<(), String> {
     // The disposition is the gates' own answer: recomputing it from the
     // candidate's relation reproduces the retained value.
     assert_eq!(
-        owner_path_disposition(candidate.test, candidate.relation, &owner, None, None),
+        owner_path_disposition(
+            candidate.test,
+            candidate.relation,
+            &owner,
+            &index,
+            None,
+            None
+        ),
         case.disposition,
         "{}: recomputed disposition",
         case.name
@@ -270,6 +277,7 @@ fn owner_path_unrelated_import_is_rejected_at_the_gate() -> Result<(), String> {
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None
         ),
