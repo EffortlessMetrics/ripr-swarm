@@ -29,10 +29,33 @@ fn ava_and_chai_spell_their_own_forms() {
         ),
         "t.is(clamp(/* boundary input for x == 10 */), expected)"
     );
+    // The expected error type survives: a bare `t.throws` would pass for a
+    // RangeError as well as a TypeError.
     assert_eq!(
         respell("expect(parse(x)).toThrow(TypeError)", Ava),
+        "t.throws(() => parse(x), { instanceOf: TypeError })"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(errors.ParseError)", Ava),
+        "t.throws(() => parse(x), { instanceOf: errors.ParseError })"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(/bad input/i)", Ava),
+        "t.throws(() => parse(x), { message: /bad input/i })"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow()", Ava),
         "t.throws(() => parse(x))"
     );
+    // A string is a substring check in Jest but exact in AVA, and other
+    // arguments have no AVA spelling here: left unchanged, never weakened.
+    for kept in [
+        "expect(parse(x)).toThrow('bad input')",
+        "expect(parse(x)).toThrow(new TypeError('x'))",
+        "expect(parse(x)).toThrow(expectedError)",
+    ] {
+        assert_eq!(respell(kept, Ava), kept, "{kept}");
+    }
     assert_eq!(
         respell("expect(f([1, 2])).toBe(expected)", Chai),
         "expect(f([1, 2])).to.equal(expected)"

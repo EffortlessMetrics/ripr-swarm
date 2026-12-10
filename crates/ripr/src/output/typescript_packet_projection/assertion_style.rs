@@ -97,9 +97,19 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
             format!("t.assert.throws(() => {value}, {argument})")
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
-        // AVA's expectation is an object (`{ instanceOf: E }`), not the
-        // matcher's argument; name the throw without guessing its shape.
-        (AssertionStyle::Ava, Matcher::ToThrow) => format!("t.throws(() => {value})"),
+        (AssertionStyle::Ava, Matcher::ToThrow) if argument.is_empty() => {
+            format!("t.throws(() => {value})")
+        }
+        // AVA's expectation is an object, not the matcher's argument. Keep a
+        // recognized error constructor (`{ instanceOf: E }`) or message
+        // pattern (`{ message: /re/ }`); dropping it would suggest a throw
+        // check that passes for the wrong error type too. Any other argument
+        // (a string is a substring in Jest but an exact match in AVA) leaves
+        // the shape unchanged rather than weaken it.
+        (AssertionStyle::Ava, Matcher::ToThrow) => match ava_throw_expectation(argument) {
+            Some(expectation) => format!("t.throws(() => {value}, {expectation})"),
+            None => shape.to_string(),
+        },
         (AssertionStyle::Chai, Matcher::ToBe) => format!("expect({value}).to.equal({argument})"),
         (AssertionStyle::Chai, Matcher::ToThrow) if argument.is_empty() => {
             format!("expect(() => {value}).to.throw()")
@@ -109,6 +119,34 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         }
         (AssertionStyle::Matcher, _) => shape.to_string(),
     }
+}
+
+/// The AVA `t.throws` expectation object for a Jest `toThrow` argument, when
+/// the argument is an error constructor name or a regex literal.
+fn ava_throw_expectation(argument: &str) -> Option<String> {
+    // `TypeError` or `errors.ParseError`: identifier segments, the last one
+    // capitalized as a constructor is.
+    let identifier = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    };
+    let is_constructor = argument.split('.').all(identifier)
+        && argument
+            .rsplit('.')
+            .next()
+            .and_then(|last| last.chars().next())
+            .is_some_and(|first| first.is_ascii_uppercase());
+    if is_constructor {
+        return Some(format!("{{ instanceOf: {argument} }}"));
+    }
+    let is_regex = argument.len() > 2
+        && argument.starts_with('/')
+        && argument.rfind('/').is_some_and(|end| {
+            end > 0 && argument[end + 1..].chars().all(|c| c.is_ascii_alphabetic())
+        });
+    is_regex.then(|| format!("{{ message: {argument} }}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
