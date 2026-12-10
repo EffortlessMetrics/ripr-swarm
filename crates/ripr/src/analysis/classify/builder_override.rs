@@ -258,21 +258,45 @@ fn normalized(text: &str) -> String {
 }
 
 /// Parser-backed read of one test body for [`overridden_fields_read`]: tree
-/// and a line index built once per test per worker thread.
+/// and a line index built once per matching body text per worker thread.
 struct TestBodySyntax {
     tree: SourceFile,
     lines: LineIndex,
 }
 
+/// Stable test identity within one index; body bytes are checked separately.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct TestBodyKey {
+struct TestBodyIdentity {
     file: PathBuf,
     start_line: usize,
     name: String,
 }
 
+struct TestBodyCacheSlot {
+    body_len: usize,
+    body_hash: u64,
+    syntax: Option<Rc<TestBodySyntax>>,
+}
+
+/// Thread-local cache of parsed test bodies for [`overridden_fields_read`].
+/// Each slot stores the body length and hash observed at parse time; a hit on
+/// `(file, start_line, name)` with a different body re-parses so a long-lived
+/// worker does not keep an edited test's old tree. When the map is full, it
+/// clears before inserting a new identity (same bound as the small-text parse
+/// memo in `syntax::nesting`).
+fn overridden_test_body_cache_capacity() -> usize {
+    if cfg!(test) { 4 } else { 512 }
+}
+
+fn body_fingerprint(body: &str) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut hasher);
+    (body.len(), hasher.finish())
+}
+
 thread_local! {
-    static OVERRIDDEN_TEST_BODY: RefCell<BTreeMap<TestBodyKey, Option<Rc<TestBodySyntax>>>> =
+    static OVERRIDDEN_TEST_BODY: RefCell<BTreeMap<TestBodyIdentity, TestBodyCacheSlot>> =
         const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -289,28 +313,58 @@ pub(super) fn overridden_test_body_parse_count() -> usize {
     OVERRIDDEN_TEST_BODY_PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
-    let key = TestBodyKey {
-        file: test.file.clone(),
-        start_line: test.start_line,
-        name: test.name.clone(),
-    };
-    if let Some(hit) = OVERRIDDEN_TEST_BODY.with(|cache| cache.borrow().get(&key).cloned()) {
-        return hit;
-    }
-    let body = test.body.as_str();
+#[cfg(test)]
+pub(super) fn overridden_test_body_cache_len() -> usize {
+    OVERRIDDEN_TEST_BODY.with(|cache| cache.borrow().len())
+}
+
+#[cfg(test)]
+pub(super) fn clear_overridden_test_body_cache() {
+    OVERRIDDEN_TEST_BODY.with(|cache| cache.borrow_mut().clear());
+}
+
+fn parse_test_body_syntax(body: &str) -> Option<Rc<TestBodySyntax>> {
     #[cfg(test)]
     OVERRIDDEN_TEST_BODY_PARSE_COUNT.with(|count| count.set(count.get() + 1));
-    let value = parse_clean_source_file(body).map(|parse| {
+    parse_clean_source_file(body).map(|parse| {
         Rc::new(TestBodySyntax {
             tree: parse.tree(),
             lines: LineIndex::new(body),
         })
-    });
+    })
+}
+
+fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
+    let identity = TestBodyIdentity {
+        file: test.file.clone(),
+        start_line: test.start_line,
+        name: test.name.clone(),
+    };
+    let body = test.body.as_str();
+    let fingerprint = body_fingerprint(body);
     OVERRIDDEN_TEST_BODY.with(|cache| {
-        cache.borrow_mut().insert(key, value.clone());
-    });
-    value
+        let mut cache = cache.borrow_mut();
+        if let Some(slot) = cache.get(&identity)
+            && slot.body_len == fingerprint.0
+            && slot.body_hash == fingerprint.1
+        {
+            return slot.syntax.clone();
+        }
+        let syntax = parse_test_body_syntax(body);
+        let capacity = overridden_test_body_cache_capacity();
+        if cache.len() >= capacity && !cache.contains_key(&identity) {
+            cache.clear();
+        }
+        cache.insert(
+            identity,
+            TestBodyCacheSlot {
+                body_len: fingerprint.0,
+                body_hash: fingerprint.1,
+                syntax: syntax.clone(),
+            },
+        );
+        syntax
+    })
 }
 
 /// The subset of `fields` whose every mention in `assertion` is a field read
