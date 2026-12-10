@@ -107,6 +107,49 @@ and that binary's help. The 0.10 CLI resolves its default base by trying
 `origin/HEAD`, then `origin/main`, `origin/master`, `main`, and `master`; use
 `--base REF` with another existing branch or commit when needed.
 
+### Python and npm packages (prerelease)
+
+Python and JavaScript developers can install ripr without Rust or a manual
+download. These registries carry 0.11 alpha prereleases for Linux x86-64 only;
+on macOS, Windows or ARM64, use an archive above.
+
+Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
+project):
+
+```bash
+uv tool install ripr-rs     # or: pipx install ripr-rs
+ripr --version
+```
+
+JavaScript or TypeScript, as a project dev dependency:
+
+```bash
+npm install --save-dev --save-exact @effortlessmetrics/ripr
+npx ripr --version
+```
+
+Use `npx ripr ...` (or `npm exec -- ripr ...`) for every command below, since a
+dev dependency is not on your PATH.
+
+These prereleases predate the development build this guide describes:
+
+- They analyze Python with no `ripr.toml`, but analyze TypeScript or
+  JavaScript only when a `ripr.toml` at the repository root enables it:
+
+  ```toml
+  [languages]
+  enabled = ["typescript"]
+  ```
+
+  Without it, `ripr check` reports the TypeScript files as not analyzed.
+- They do not read uncommitted edits by default. Commit the change on a
+  branch, then run `ripr check` (or `ripr check --base main` to name the
+  base).
+
+The [Python package README](../packaging/python/README.md) and
+[npm package README](../packaging/npm/launcher/README.md) cover the details,
+and [Install channels](INSTALL_CHANNELS.md) lists what each registry serves.
+
 ### Development build
 
 To use this guide's development features, install the development build
@@ -560,7 +603,8 @@ or `ripr pilot`, and `ripr agent stub
 
 Install [EffortlessMetrics.ripr](https://marketplace.visualstudio.com/items?itemName=EffortlessMetrics.ripr)
 from VS Code Marketplace or [Open VSX](https://open-vsx.org/extension/EffortlessMetrics/ripr),
-then open a Rust/Cargo workspace. The released extension normally resolves a
+then open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released extension normally resolves a
 matching native server without `cargo install ripr`.
 
 Open Problems and hover a ripr diagnostic to inspect the changed behavior,
@@ -606,6 +650,11 @@ whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
 settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
+The summary comment and the changed-line annotations list Rust findings. For
+changed Python, TypeScript or JavaScript files, read the job summary: it
+counts their findings and names the first one, and the full list is
+`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
+each also appears as a code-scanning comment on its line).
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
