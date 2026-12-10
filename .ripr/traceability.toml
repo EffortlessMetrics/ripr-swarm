@@ -9197,6 +9197,7 @@ id = "RIPR-SPEC-0090"
 name = "all-no-path aggregate disclosure"
 spec = "docs/specs/RIPR-SPEC-0090-all-no-path-disclosure.md"
 tests = [
+  "crates/ripr/tests/agent_unreferenced_owner_gap.rs::first_test_guidance_requires_an_empty_complete_rust_index",
   "crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path",
   "crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings",
   "crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_exposed_finding_exists",
