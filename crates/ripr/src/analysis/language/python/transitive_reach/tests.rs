@@ -536,3 +536,118 @@ class Table:
         Some(true)
     );
 }
+
+#[test]
+fn same_class_callees_follow_a_local_bound_to_the_receivers_class() {
+    // #17472 (python-semver): `cls = type(self)` then `cls._helper(..)` calls a
+    // same-class staticmethod; so does `kind = self.__class__`. A local bound
+    // to anything else (`other = type(value)`) is not the class.
+    let owners = extract_owners(
+        Path::new("src/version.py"),
+        r#"
+class Version:
+    @staticmethod
+    def _increment(token):
+        return token + ".1"
+
+    @classmethod
+    def _parse(cls, text):
+        return cls()
+
+    def bump(self, token):
+        cls = type(self)
+        return cls(cls._increment(token))
+
+    def again(self, text):
+        kind = self.__class__
+        return kind._parse(text)
+
+    def unrelated(self, value):
+        other = type(value)
+        return other._increment(value)
+"#,
+    );
+    let callees = |name: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.name == name)
+            .map(|owner| owner.same_class_callees.clone())
+    };
+    assert_eq!(callees("bump"), Some(vec!["_increment".to_string()]));
+    assert_eq!(callees("again"), Some(vec!["_parse".to_string()]));
+    assert_eq!(callees("unrelated"), Some(Vec::new()));
+}
+
+#[test]
+fn classmethod_type_of_cls_names_the_metaclass_not_the_class() {
+    // #17472 review: in a `@classmethod`, `type(cls)` and `cls.__class__` are
+    // the metaclass. When the class and its metaclass both define `helper`,
+    // `meta.helper()` calls the metaclass's, so the class's `helper` is not a
+    // same-class callee. The plain `cls.helper()` call still is.
+    let owners = extract_owners(
+        Path::new("src/version.py"),
+        r#"
+class Meta(type):
+    def helper(cls):
+        return "meta"
+
+class Version(metaclass=Meta):
+    @staticmethod
+    def helper():
+        return "class"
+
+    @classmethod
+    def through_type(cls):
+        meta = type(cls)
+        return meta.helper()
+
+    @classmethod
+    def through_dunder(cls):
+        meta = cls.__class__
+        return meta.helper()
+
+    @classmethod
+    def direct(cls):
+        return cls.helper()
+"#,
+    );
+    let callees = |name: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.name == name)
+            .map(|owner| owner.same_class_callees.clone())
+    };
+    assert_eq!(callees("through_type"), Some(Vec::new()));
+    assert_eq!(callees("through_dunder"), Some(Vec::new()));
+    assert_eq!(callees("direct"), Some(vec!["helper".to_string()]));
+}
+
+#[test]
+fn staticmethod_reached_through_a_type_self_alias_names_limitation() -> Result<(), String> {
+    // #17472: the changed staticmethod is reached from `bump` through
+    // `cls = type(self)`, and the test constructs the class.
+    let source = r#"
+class Version:
+    def __init__(self, prerelease=None):
+        self.prerelease = prerelease
+
+    @staticmethod
+    def _increment(token, prerelease):
+        if prerelease is None:
+            return token + ".2"
+        return prerelease + ".1"
+
+    def bump(self, token="rc"):
+        cls = type(self)
+        return cls(cls._increment(token, self.prerelease))
+"#;
+    let finding = classify_owner(
+        source,
+        "from src.version import Version\n\ndef test_bump():\n    assert Version().bump().prerelease == \"rc.1\"\n",
+        "src/version.py",
+        "tests/test_version.py",
+        "            return token + \".2\"",
+    )?;
+    assert_named_limitation(&finding);
+    Ok(())
+}
