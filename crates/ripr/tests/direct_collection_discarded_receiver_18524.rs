@@ -206,6 +206,35 @@ fn a_later_escape_discard_or_parameter_shadow_is_not_credited() -> Result<(), St
             "assert_eq!(v, vec![11]);",
         ),
         ("        v.push(5);\n", "assert_eq!(v.first(), Some(&11));"),
+        (
+            "        let s = &mut v[..];\n        s.fill(11);\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
+            "        let r = &mut v[0];\n        *r = 11;\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
+            "        let mut w = 11;\n        std::mem::swap(&mut v[0], &mut w);\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
+            "        for x in &mut v[..] {\n            *x = 11;\n        }\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        ("        v[..].fill(11);\n", "assert_eq!(v, vec![11]);"),
+        (
+            "        v[0..1].copy_from_slice(&[11]);\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
+            "        let ref mut r = v;\n        r.clear();\n        r.push(11);\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
+            "        macro_rules! wipe {\n            () => {\n                v.clear();\n                v.push(11);\n            };\n        }\n        wipe!();\n",
+            "assert_eq!(v, vec![11]);",
+        ),
     ] {
         for class in classes(middle, assertion)? {
             if class == ExposureClass::Exposed {
@@ -230,6 +259,8 @@ fn an_untouched_or_read_only_receiver_keeps_its_credit() -> Result<(), String> {
         "        let n = v.len();\n        let _ = v.first().copied().unwrap_or(n as u32);\n",
         "        v.clear();\n        add(&mut v, 11);\n",
         "        fn helper(v: &mut Vec<u32>) {\n            v.clear();\n        }\n",
+        "        println!(\"{} {:?}\", v[0], v);\n        dbg!(&v[0]);\n",
+        "        let _ = matches!(v.first(), Some(&11)) && v.starts_with(&[11]);\n",
     ] {
         for class in classes(middle, "assert_eq!(v, vec![11]);")? {
             if class != ExposureClass::Exposed {

@@ -317,6 +317,16 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
     let Some(first_loan) = first_loan else {
         return false;
     };
+    // #18524: a first loan that is not a call argument is an alias
+    // (`let r = &mut v; add(r, 11); r.clear();`) whose later writes this
+    // name-based walk cannot follow.
+    if first_loan
+        .syntax()
+        .parent()
+        .is_none_or(|parent| !ast::ArgList::can_cast(parent.kind()))
+    {
+        return false;
+    }
     let loan_at = first_loan.syntax().text_range().start();
     if read.syntax().text_range().end() <= loan_at {
         return false;
@@ -428,13 +438,19 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
 /// `iter_mut`, `pop`, ...), and an additive call can mask a partial read.
 const CONTENT_PRESERVING_METHODS: &[&str] = &[
     "as_slice",
+    "binary_search",
     "capacity",
+    "chunks",
     "clone",
+    "concat",
     "contains",
+    "ends_with",
     "first",
     "get",
     "is_empty",
+    "is_sorted",
     "iter",
+    "join",
     "last",
     "len",
     "reserve",
@@ -447,8 +463,12 @@ const CONTENT_PRESERVING_METHODS: &[&str] = &[
     "sort_unstable",
     "sort_unstable_by",
     "sort_unstable_by_key",
+    "split_first",
+    "split_last",
+    "starts_with",
     "to_owned",
     "to_vec",
+    "windows",
 ];
 
 /// Std macros that only format or check their arguments.
@@ -463,8 +483,12 @@ const READ_ONLY_MACROS: &[&str] = &[
     "eprint",
     "eprintln",
     "format",
+    "format_args",
+    "matches",
+    "panic",
     "print",
     "println",
+    "unreachable",
 ];
 
 /// #18524: may `statement` rewrite the contents the owner wrote into
@@ -479,8 +503,10 @@ fn statement_may_rewrite_receiver(
     loan: &SyntaxNode,
     owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
 ) -> bool {
-    if matches!(statement, ast::Stmt::Item(_)) {
-        return false;
+    // A nested `fn` cannot capture the local, but a `macro_rules!` body
+    // that names it can write it when invoked.
+    if let ast::Stmt::Item(item) = statement {
+        return !matches!(item, ast::Item::Fn(_)) && mentions_binding(item.syntax(), receiver);
     }
     let after_loan = loan.text_range().end();
     let reaches = |node: &SyntaxNode| {
@@ -506,12 +532,23 @@ fn statement_may_rewrite_receiver(
         .filter(reaches)
         .any(|node| {
             if let Some(borrow) = ast::RefExpr::cast(node.clone()) {
-                return borrows_local(&borrow, receiver) && !lent_to_owner(&borrow, owner_call);
+                // `&mut v`, `&mut v[..]`, `&mut v[0]`, `&raw mut v`.
+                return borrow.mut_token().is_some()
+                    && borrow
+                        .expr()
+                        .is_some_and(|place| rooted_at_local(&place, receiver))
+                    && !(borrows_local(&borrow, receiver) && lent_to_owner(&borrow, owner_call));
+            }
+            // `let ref mut r = v;` / `match v { ref mut r => .. }`.
+            if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
+                return pattern.ref_token().is_some()
+                    && pattern.mut_token().is_some()
+                    && mentions_binding(statement.syntax(), receiver);
             }
             if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
                 return call
                     .receiver()
-                    .is_some_and(|place| bare_local(&place, receiver))
+                    .is_some_and(|place| rooted_at_local(&place, receiver))
                     && call
                         .name_ref()
                         .is_none_or(|name| !CONTENT_PRESERVING_METHODS.contains(&&*name.text()));
@@ -542,6 +579,26 @@ fn lent_to_owner(
     args.args()
         .position(|arg| arg.syntax() == borrow.syntax())
         .is_some_and(|position| owner_call(&call, position))
+}
+
+/// A place expression whose root is the bare local: `v`, `(v)`, `v[..]`,
+/// `v[0].field`, `*v`.
+fn rooted_at_local(place: &ast::Expr, local: &str) -> bool {
+    match place {
+        ast::Expr::IndexExpr(index) => index
+            .base()
+            .is_some_and(|base| rooted_at_local(&base, local)),
+        ast::Expr::FieldExpr(field) => field
+            .expr()
+            .is_some_and(|inner| rooted_at_local(&inner, local)),
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| rooted_at_local(&inner, local)),
+        ast::Expr::PrefixExpr(prefix) => prefix
+            .expr()
+            .is_some_and(|inner| rooted_at_local(&inner, local)),
+        _ => bare_local(place, local),
+    }
 }
 
 fn indexes_local(place: &ast::Expr, local: &str) -> bool {
@@ -592,11 +649,46 @@ fn macro_may_rewrite(call: &ast::MacroCall, receiver: &str) -> bool {
             let next = tokens.get(at + 1).map(|next| next.kind());
             let method = tokens.get(at + 2);
             previous.is_some_and(|before| before.kind() == SyntaxKind::MUT_KW)
-                || matches!(next, Some(SyntaxKind::EQ | SyntaxKind::L_BRACK))
+                || next == Some(SyntaxKind::EQ)
+                || (next == Some(SyntaxKind::L_BRACK) && index_is_written(&tokens, at + 1))
                 || (next == Some(SyntaxKind::DOT)
                     && method
                         .is_none_or(|method| !CONTENT_PRESERVING_METHODS.contains(&method.text())))
         })
+}
+
+/// Is the bracket group opening at `open` followed by an assignment
+/// (`v[0] = ..`, `v[0] += ..`)? An unmatched group fails closed.
+fn index_is_written(tokens: &[ra_ap_syntax::SyntaxToken], open: usize) -> bool {
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        match token.kind() {
+            SyntaxKind::L_BRACK => depth += 1,
+            SyntaxKind::R_BRACK => {
+                depth -= 1;
+                if depth == 0 {
+                    return tokens.get(at + 1).is_some_and(|next| {
+                        matches!(
+                            next.kind(),
+                            SyntaxKind::EQ
+                                | SyntaxKind::PLUSEQ
+                                | SyntaxKind::MINUSEQ
+                                | SyntaxKind::STAREQ
+                                | SyntaxKind::SLASHEQ
+                                | SyntaxKind::PERCENTEQ
+                                | SyntaxKind::AMPEQ
+                                | SyntaxKind::PIPEEQ
+                                | SyntaxKind::CARETEQ
+                                | SyntaxKind::SHLEQ
+                                | SyntaxKind::SHREQ
+                        )
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 fn binds_local(pat: &ast::Pat, local: &str) -> bool {
