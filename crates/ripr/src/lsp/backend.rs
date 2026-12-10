@@ -367,6 +367,8 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
+    /// Root-anchored pytest glob registrations depend on saved project configuration.
+    python_doctest_patterns: Vec<String>,
     /// Only acknowledged registrations have an ID to release on a root change.
     ordinary_registered: bool,
     /// The ordinary registration is attempted once per root, as before the
@@ -2020,10 +2022,12 @@ impl Backend {
         if !watch.armed {
             return;
         }
-        if watch.synced_root != root {
+        let root_changed = watch.synced_root != root;
+        let doctest_patterns = self.python_doctest_patterns(root.as_deref());
+        if root_changed || watch.python_doctest_patterns != doctest_patterns {
             let removals = [
                 (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
-                (watch.stack_registered, REFTABLE_WATCH_ID),
+                (root_changed && watch.stack_registered, REFTABLE_WATCH_ID),
             ]
             .into_iter()
             .filter(|(registered, _)| *registered)
@@ -2047,10 +2051,13 @@ impl Backend {
             }
             watch.ordinary_registered = false;
             watch.ordinary_attempted = false;
-            watch.stack_registered = false;
-            watch.primary_reftable = None;
-            watch.checkout = None;
-            watch.synced_root = root.clone();
+            watch.python_doctest_patterns = doctest_patterns;
+            if root_changed {
+                watch.stack_registered = false;
+                watch.primary_reftable = None;
+                watch.checkout = None;
+                watch.synced_root = root.clone();
+            }
         }
         let Some(root) = root else { return };
         let relative = self
@@ -2058,7 +2065,11 @@ impl Backend {
             .load(Ordering::SeqCst);
         if !watch.ordinary_attempted {
             watch.ordinary_attempted = true;
-            let watchers = match Self::root_input_watchers(&root, relative) {
+            let watchers = match Self::root_input_watchers(
+                &root,
+                relative,
+                &watch.python_doctest_patterns,
+            ) {
                 Ok(watchers) => watchers,
                 Err(reason) => {
                     self.client
@@ -2096,8 +2107,14 @@ impl Backend {
     fn root_input_watchers(
         root: &Path,
         relative_pattern_support: bool,
+        python_doctest_patterns: &[String],
     ) -> Result<Vec<LSPAny>, String> {
         let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
+        watchers.extend(anchored_input_watchers(
+            root,
+            relative_pattern_support,
+            python_doctest_patterns.iter().map(String::as_str),
+        )?);
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
@@ -4296,6 +4313,7 @@ impl Backend {
             };
             kinds.diagnostics_input_changed |= kind == WorkspaceInputKind::DiagnosticsInput;
         }
+        kinds.python_doctest_input_changed = self.python_doctest_event(changes);
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
         if !kinds.config_changed
             && let Some(root) = self.effective_root()
@@ -5313,6 +5331,8 @@ pub(super) struct WatchedFileChanges {
     /// the analysis input is invalidated and refreshed even if the reloaded
     /// configuration is unchanged.
     pub(super) typescript_input_changed: bool,
+    /// A saved pytest collection input can change evidence on another Python file.
+    pub(super) python_doctest_input_changed: bool,
     /// A non-buffer diagnostics input changed without changing configuration
     /// or the Cargo graph: only a diagnostics refresh is needed (#4896).
     pub(super) diagnostics_input_changed: bool,
@@ -5797,6 +5817,7 @@ fn anchored_input_watchers<'a>(
 
 #[cfg(test)]
 mod flat_python_watch_tests;
+mod python_doctest_watch;
 #[cfg(test)]
 mod reftable_watch_tests;
 
@@ -7183,16 +7204,27 @@ impl LanguageServer for Backend {
         if changes.config_changed {
             self.reload_repository_config().await;
         }
-        if changes.workspace_graph_changed || changes.typescript_input_changed {
+        if changes.workspace_graph_changed
+            || changes.typescript_input_changed
+            || changes.python_doctest_input_changed
+        {
             let reason = if changes.workspace_graph_changed {
                 "workspace_manifest_or_lockfile_changed"
-            } else {
+            } else if changes.typescript_input_changed {
                 "typescript_project_input_changed"
+            } else {
+                "python_doctest_input_changed"
             };
             self.invalidate_analysis_input_and_end_queued_progress(reason)
                 .await;
             self.publish_analysis_status().await;
-            self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
+            let refresh_reason =
+                if changes.workspace_graph_changed || changes.typescript_input_changed {
+                    RefreshReason::ConfigReload
+                } else {
+                    RefreshReason::WatchedInput
+                };
+            self.refresh_diagnostics(RefreshScope::Interactive, refresh_reason)
                 .await;
         } else if changes.diagnostics_input_changed {
             // A rewritten gap ledger or a branch checkout changes published
@@ -7478,6 +7510,9 @@ impl LanguageServer for Backend {
         if open_matches_saved
             && session_has_analysis
             && !self.opened_file_differs_from_committed_snapshot(&uri)
+            // Doctest text has no committed source digest. A clean open may
+            // be the first event advertising a newly persisted example.
+            && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
         {
             return;
