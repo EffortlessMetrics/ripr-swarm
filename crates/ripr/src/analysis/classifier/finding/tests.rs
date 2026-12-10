@@ -1525,6 +1525,10 @@ fn name_in_an_earlier_arm_body_is_not_a_match_arm_pattern() {
         "match x {\n A => 1,\n (other, Some(amount)) => 2,\n}",
         "match x {\n A => {}\n Some(amount) if amount > 1 => 2,\n}",
         "match x {\n Some(amount) => 2,\n}",
+        // First arm head of a nested match inside an outer arm body.
+        "match a { X => match b { Some(amount) => 1, _ => {} }, _ => {} }",
+        "match a { X => {} Y => match b { (amount, y) => 1, _ => {} }, _ => {} }",
+        "match a { X => f(|v| match v { Some(amount) => 1, _ => 2 }), _ => {} }",
     ] {
         let at = head.find("amount").unwrap_or(0);
         assert!(!occurrence_in_arm_body(head, at), "{head}");

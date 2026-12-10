@@ -137,6 +137,19 @@ fn tuple_arm_pattern_binding_rebinds_the_name() -> Result<(), String> {
     )
 }
 
+/// The first arm head of a nested match sits after an outer arm's `=>`; it is
+/// still a pattern binding, not an arm body (#18365 review). End-to-end control
+/// only: an assertion inside a match arm is not credited yet for a separate
+/// reason, so the discriminating row is the `occurrence_in_arm_body` unit test.
+#[test]
+fn nested_match_first_arm_binding_rebinds_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "nested match first arm",
+        "        let amount = tax(100);\n        match Some(1) {\n            Some(_) => match Some(90) {\n                Some(amount) => assert_eq!(amount, 90),\n                None => {}\n            },\n            None => {}\n        }",
+        "reachable_unrevealed",
+    )
+}
+
 /// The name only appears in the body of a non-final arm, so the next arm's
 /// `=>` must not read as the name being a pattern binding (#18365).
 #[test]

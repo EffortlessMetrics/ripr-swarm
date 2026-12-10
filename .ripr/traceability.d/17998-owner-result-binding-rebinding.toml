@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/tests/owner_result_binding_rebinding.rs::projected_initializers_are_not_the_owner_result",
   "crates/ripr/tests/owner_result_binding_rebinding.rs::tuple_arm_pattern_binding_rebinds_the_name",
   "crates/ripr/tests/owner_result_binding_rebinding.rs::name_in_a_non_final_arm_body_keeps_owner_result_credit",
+  "crates/ripr/tests/owner_result_binding_rebinding.rs::nested_match_first_arm_binding_rebinds_the_name",
 ]
 fixtures = [
   "fixtures/owner_result_rebound_index_write",

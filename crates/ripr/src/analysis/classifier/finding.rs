@@ -1253,7 +1253,7 @@ fn bound_identifiers_from_owner_calls(
                 head.ends_with("let") || head.ends_with("mut") || head.ends_with("ref");
             if !binds_here
                 && (closure_parameter_at(body, at, from)
-                    || (!occurrence_in_arm_body(body, at) && match_arm_pattern_at(body, from))
+                    || (match_arm_pattern_at(body, from) && !occurrence_in_arm_body(body, at))
                     || destructuring_assignment_at(body, from))
             {
                 // A closure parameter, a match-arm binding and a destructuring
@@ -1455,8 +1455,10 @@ fn closure_parameter_at(text: &str, at: usize, from: usize) -> bool {
 /// later arm's `=>` says nothing about it (#18365). Scans backward level by
 /// level: an arrow reached with no `,` or `}` at its level in between is the
 /// arrow of the arm that holds the occurrence. A `,` or `}` first means an arm
-/// boundary sits between, so the occurrence is in a head. Anything unproven
-/// (no arrow found) is not a body, which keeps the caller's rebinding rule.
+/// boundary sits between, so the occurrence is in a head. The scan never
+/// leaves the innermost enclosing `{`, so the first arm head of a nested match
+/// is not mistaken for the outer arm's body. Anything unproven (no arrow found)
+/// is not a body, which keeps the caller's rebinding rule.
 fn occurrence_in_arm_body(text: &str, at: usize) -> bool {
     let bytes = text.as_bytes();
     let mut index = at;
@@ -1483,7 +1485,15 @@ fn occurrence_in_arm_body(text: &str, at: usize) -> bool {
                 }
                 continue;
             }
-            b'(' | b'[' | b'{' => boundary_at_level = false,
+            b'(' | b'[' => boundary_at_level = false,
+            // An unclosed `{` ends the scan: the occurrence is the start of
+            // that block. Only a block arm body (`=> {`) counts as a body; a
+            // match block, so the first arm head of a (nested) match, or any
+            // other block stays unproven so an outer arm's `=>` is never
+            // reached.
+            b'{' => {
+                return !boundary_at_level && text[..index - 1].trim_end().ends_with("=>");
+            }
             b',' => boundary_at_level = true,
             _ => {}
         }
