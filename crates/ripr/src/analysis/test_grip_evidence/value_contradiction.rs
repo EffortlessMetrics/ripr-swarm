@@ -3360,10 +3360,12 @@ impl<'a> Parser<'a> {
     /// type (`-a as i64`, `a as u16 as u8`). `as` binds tighter than `*` and
     /// looser than unary `-`. A cast is evaluated only where its operand's
     /// own type is known exactly: a parameter of declared width, that
-    /// parameter negated, or an earlier cast in the same chain. Any other
-    /// operand (a literal, whose type is inferred; a parenthesized
-    /// expression, whose intermediates may overflow a narrower type than the
-    /// fold checks) leaves the fold unevaluated. The chain's last target must
+    /// parameter negated, an earlier cast in the same chain, or a
+    /// parenthesized group of same-width parameters and literals
+    /// ([`Self::cast_operand_group`], #17347), whose intermediates are held
+    /// to that width. Any other operand (a literal, whose type is inferred;
+    /// any other parenthesized expression, whose intermediates may overflow a
+    /// narrower type than the fold checks) leaves the fold unevaluated. The chain's last target must
     /// be the return width every later result is checked against, so
     /// arithmetic on the cast value is held to its own type (see
     /// [`admits_width_sensitive_reads`]). The cast wraps
@@ -3387,11 +3389,82 @@ impl<'a> Parser<'a> {
                 return self.apply_casts(value, low, high);
             }
         }
+        if let Some((close, low, high)) = self.cast_operand_group() {
+            return self.parse_cast_operand_group(close, low, high);
+        }
         let value = self.parse_unary()?;
         if self.peek_ident() == Some("as") {
             return None;
         }
         Some(value)
+    }
+
+    /// #17347: the closing parenthesis and the operand width of a
+    /// parenthesized cast operand at the cursor (`(b - 48) as u64`), when its
+    /// type is known exactly. Inside the group stand only parameters, integer
+    /// literals, parentheses and `+ - * / %`, at least one parameter, and
+    /// every parameter has the same declared width. Rust's integer arithmetic
+    /// takes two operands of one type and converts none, so every value in
+    /// such a group, each literal included, has that width. `None` for any
+    /// other group, and when no `as` follows it.
+    fn cast_operand_group(&self) -> Option<(usize, i128, i128)> {
+        let widths = self.widths?;
+        if self.peek_symbol() != Some("(") {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut shared: Option<(i128, i128)> = None;
+        let mut close = None;
+        for (offset, token) in self.tokens.get(self.position..)?.iter().enumerate() {
+            match token {
+                Token::Symbol("(") => depth += 1,
+                Token::Symbol(")") => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        close = Some(self.position + offset);
+                        break;
+                    }
+                }
+                Token::Symbol("+" | "-" | "*" | "/" | "%") | Token::Int(_) => {}
+                Token::Ident(name) => {
+                    let width = *widths.get(name)?;
+                    if shared.is_some_and(|seen| seen != width) {
+                        return None;
+                    }
+                    shared = Some(width);
+                }
+                Token::Symbol(_) => return None,
+            }
+        }
+        let close = close?;
+        let (low, high) = shared?;
+        match self.tokens.get(close + 1) {
+            Some(Token::Ident(next)) if next == "as" => Some((close, low, high)),
+            _ => None,
+        }
+    }
+
+    /// Evaluate the group [`Self::cast_operand_group`] found, with every
+    /// result and literal inside it held to the operand width `low..=high`
+    /// (a value outside it is one the real owner overflows on), then apply
+    /// the cast chain that follows.
+    fn parse_cast_operand_group(&mut self, close: usize, low: i128, high: i128) -> Option<Value> {
+        let outer = (self.range, self.literal_range, self.uniform, self.widths);
+        self.range = Some((low, high));
+        self.literal_range = Some((low, high));
+        self.uniform = None;
+        self.widths = None;
+        self.position += 1;
+        let inner = self.parse_expression();
+        (self.range, self.literal_range, self.uniform, self.widths) = outer;
+        let Value::Int(value) = inner? else {
+            return None;
+        };
+        if self.position != close {
+            return None;
+        }
+        self.position += 1;
+        self.apply_casts(value, low, high)
     }
 
     /// Apply the `as` chain at the cursor to `value`, whose type has the
