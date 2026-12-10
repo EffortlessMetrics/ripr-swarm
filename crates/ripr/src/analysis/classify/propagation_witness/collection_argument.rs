@@ -247,7 +247,14 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    collection_binding_reaches_read(test, assertion, receiver, |call, position| {
+    let std_names = std::cell::OnceCell::new();
+    let std_bound = |name: &str| {
+        std_names
+            .get_or_init(|| std_imported_names(index, test))
+            .as_ref()
+            .is_none_or(|names: &Vec<String>| names.iter().any(|known| known == name))
+    };
+    let owner_call = |call: &ast::CallExpr, position: usize| {
         let Some(ast::Expr::PathExpr(path)) = call.expr() else {
             return false;
         };
@@ -280,14 +287,76 @@ pub(in crate::analysis) fn direct_collection_call_reaches_read(
                 matches!(pat, ast::Pat::IdentPat(name)
                 if name.name().is_some_and(|name| name.text() == receiver))
             })
-    })
+    };
+    collection_binding_reaches_read_with(test, assertion, receiver, owner_call, &std_bound)
 }
 
+/// Names the test's file binds from `std`, `core` or `alloc` (`use
+/// std::mem::take as wipe;` binds `wipe`, `use std::mem as m;` binds `m`),
+/// from `use` items at any depth. `None` when the file is not indexed or
+/// does not parse: every name then counts (fail closed).
+fn std_imported_names(index: &RustIndex, test: &TestSummary) -> Option<Vec<String>> {
+    fn leaves(tree: &ast::UseTree, prefix: &[String], out: &mut Vec<String>) {
+        let mut segments = prefix.to_vec();
+        if let Some(path) = tree.path() {
+            for segment in path.segments() {
+                segments.push(
+                    segment
+                        .name_ref()
+                        .map_or_else(String::new, |name| name.text().to_string()),
+                );
+            }
+        }
+        if let Some(list) = tree.use_tree_list() {
+            for child in list.use_trees() {
+                leaves(&child, &segments, out);
+            }
+            return;
+        }
+        if !matches!(
+            segments.first().map(String::as_str),
+            Some("std" | "core" | "alloc")
+        ) {
+            return;
+        }
+        let bound = match tree.rename() {
+            Some(rename) => rename.name().map(|name| name.text().to_string()),
+            None if tree.star_token().is_some() => None,
+            None => segments
+                .iter()
+                .rev()
+                .find(|segment| segment.as_str() != "self")
+                .cloned(),
+        };
+        out.extend(bound);
+    }
+    let source = &index.files().get(&test.file)?.source;
+    let file = parse_clean_source_file(source)?.tree();
+    let mut names = Vec::new();
+    for item in file.syntax().descendants().filter_map(ast::Use::cast) {
+        if let Some(tree) = item.use_tree() {
+            leaves(&tree, &[], &mut names);
+        }
+    }
+    Some(names)
+}
+
+#[cfg(test)]
 pub(in crate::analysis::classify) fn collection_binding_reaches_read(
     test: &TestSummary,
     assertion: &OracleFact,
     receiver: &str,
     owner_call: impl Fn(&ast::CallExpr, usize) -> bool,
+) -> bool {
+    collection_binding_reaches_read_with(test, assertion, receiver, owner_call, &|_| false)
+}
+
+fn collection_binding_reaches_read_with(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    receiver: &str,
+    owner_call: impl Fn(&ast::CallExpr, usize) -> bool,
+    std_bound: &dyn Fn(&str) -> bool,
 ) -> bool {
     use crate::analysis::syntax::{parse_clean_source_file_memoized, ra::LineIndex};
     let Some(parse) = parse_clean_source_file_memoized(&test.body) else {
@@ -421,7 +490,13 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
         // #18524: the name still holds the lent value, but the test may have
         // emptied or overwritten what the owner wrote (`v.clear()`,
         // `mem::take(&mut v)`, `v[0] = ..`) and refilled it. Fail closed.
-        if statement_may_rewrite_receiver(&stmt, receiver, first_loan.syntax(), &owner_call) {
+        if statement_may_rewrite_receiver(
+            &stmt,
+            receiver,
+            first_loan.syntax(),
+            &owner_call,
+            std_bound,
+        ) {
             replaced = true;
             break;
         }
@@ -516,6 +591,7 @@ fn statement_may_rewrite_receiver(
     receiver: &str,
     loan: &SyntaxNode,
     owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
+    std_bound: &dyn Fn(&str) -> bool,
 ) -> bool {
     // A nested `fn` cannot capture the local, but a `macro_rules!` body
     // that names it can write it when invoked.
@@ -552,7 +628,7 @@ fn statement_may_rewrite_receiver(
                         .expr()
                         .is_some_and(|place| rooted_at_local(&place, receiver))
                     && !(borrows_local(&borrow, receiver)
-                        && lent_to_possible_wrapper(&borrow, owner_call));
+                        && lent_to_possible_wrapper(&borrow, owner_call, std_bound));
             }
             // `let ref mut r = v;` / `match v { ref mut r => .. }`.
             if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
@@ -593,6 +669,7 @@ fn statement_may_rewrite_receiver(
 fn lent_to_possible_wrapper(
     borrow: &ast::RefExpr,
     owner_call: &impl Fn(&ast::CallExpr, usize) -> bool,
+    std_bound: &dyn Fn(&str) -> bool,
 ) -> bool {
     let Some(args) = borrow.syntax().parent().and_then(ast::ArgList::cast) else {
         return false;
@@ -628,6 +705,11 @@ fn lent_to_possible_wrapper(
     };
     let head = head.text();
     let head = head.trim_start_matches("r#");
+    // A name the file imports from std (`use std::mem::take as wipe;`,
+    // `use std::mem as m;`) is not a crate-local wrapper.
+    if std_bound(head) {
+        return false;
+    }
     if segments.len() == 1 {
         return !matches!(head, "take" | "replace" | "swap");
     }

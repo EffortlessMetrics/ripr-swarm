@@ -224,6 +224,14 @@ fn a_later_escape_discard_or_parameter_shadow_is_not_credited() -> Result<(), St
         ),
         ("        v[..].fill(11);\n", "assert_eq!(v, vec![11]);"),
         (
+            "        use std::mem::swap as exchange;\n        let mut w = vec![11];\n        exchange(&mut v, &mut w);\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
+            "        use std::mem as m;\n        let mut w = vec![11];\n        m::swap(&mut v, &mut w);\n",
+            "assert_eq!(v, vec![11]);",
+        ),
+        (
             "        use std::mem::swap;\n        let mut w = vec![11];\n        swap(&mut v, &mut w);\n",
             "assert_eq!(v, vec![11]);",
         ),
