@@ -33,6 +33,12 @@ const MAX_PARAMETRIZE_CASES: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonParametrizeCases {
     pub(super) cases: Vec<BTreeMap<String, String>>,
+    /// Some condition-free `xfail` row was left out of `cases` (#17845).
+    /// Under `--runxfail` pytest runs that row as an ordinary case, so the
+    /// collection-config pass drops the whole reading when the project's
+    /// pytest configuration sets or may set that option.
+    #[serde(default)]
+    pub(super) dropped_expected_failures: bool,
 }
 
 impl PythonParametrizeCases {
@@ -73,6 +79,7 @@ pub(super) fn parametrize_cases(
 ) -> Option<PythonParametrizeCases> {
     let mut product: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
     let mut any = false;
+    let mut dropped_expected_failures = false;
     for decorator in decorators {
         // The same pytest mark the routing read accepts (#10867): a mark
         // that may be another library's `parametrize` records nothing.
@@ -82,7 +89,9 @@ pub(super) fn parametrize_cases(
             Some((call, MarkKind::Pytest)) => call,
         };
         any = true;
-        let rows = decorator_cases(source, call, scope)?.rows;
+        let decorator = decorator_cases(source, call, scope)?;
+        dropped_expected_failures |= decorator.expected_failures > 0;
+        let rows = decorator.rows;
         // Every row skipped or expected to fail: keep the unread reading
         // rather than an empty table (`every_row_skipped` and
         // `test_activation.rs` own whole-test activation).
@@ -108,7 +117,10 @@ pub(super) fn parametrize_cases(
         }
         product = next;
     }
-    (any && !product.is_empty()).then_some(PythonParametrizeCases { cases: product })
+    (any && !product.is_empty()).then_some(PythonParametrizeCases {
+        cases: product,
+        dropped_expected_failures,
+    })
 }
 
 /// How a parametrize argname reaches the test, read from `indirect=`.
