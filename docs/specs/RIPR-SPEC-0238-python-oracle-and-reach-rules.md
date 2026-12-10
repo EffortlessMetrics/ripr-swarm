@@ -1899,7 +1899,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     run.** `numpy.testing.assert_array_equal(a, b)`,
     `numpy.testing.assert_equal(a, b)` and
     `assertpy.assert_that(a).is_equal_to(b)` fail exactly when the two
-    operands differ, like `assert a == b`. Extraction still assigns them
+    operands differ, like `assert a == b`. Diff analysis and complete native repo
+    analysis use the same helper proof. Comparing a result to another value derived
+    from the same owner remains a relational observation (rule 25). Extraction still assigns them
     `unknown`, `unknown_custom_helper` (rule 3), because the name alone does
     not say whose helper it is. A pass over the test file then reads such a
     call as `assert a == b`, `exact_value` / strong, only when all of these

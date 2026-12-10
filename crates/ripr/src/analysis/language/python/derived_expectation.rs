@@ -49,9 +49,9 @@ const MAX_FORWARD_DEPTH: usize = 4;
 /// Each test is decided from its own assertions, its file's bindings and the
 /// read-only owner index, so files are bound and tests decided in parallel;
 /// the result does not depend on the order.
-pub(super) fn demote_derived_expectations<'a, 'b>(
+pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
     tests: &mut [PythonTest],
-    owners: &[PythonOwner],
+    owners: impl IntoIterator<Item = &'o PythonOwner>,
     read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
     stored_bindings: impl Fn(&Path) -> Option<&'b FileBindings> + Sync,
 ) {
@@ -128,10 +128,23 @@ pub(super) fn needs_bindings(test: &PythonTest) -> bool {
         .iter()
         .filter(|assertion| is_exact_comparison(assertion))
         .any(|assertion| {
-            assertion.observed_operands.chunks(2).any(|pair| {
-                matches!(pair, [(left, _), (right, _)] if reads_a_name(left) && reads_a_name(right))
-            })
+            comparison_pairs(assertion)
+                .any(|(left, right)| reads_a_name(left) && reads_a_name(right))
         })
+}
+
+/// A repo run can stream production files when there is no workspace-dependent
+/// expectation. Besides a pair of names, a value may cancel itself against a literal.
+pub(super) fn needs_owner_check(test: &PythonTest) -> bool {
+    needs_bindings(test)
+        || test
+            .assertions
+            .iter()
+            .filter(|a| is_exact_comparison(a))
+            .any(|a| {
+                comparison_pairs(a)
+                    .any(|(left, right)| cancels_itself(left) || cancels_itself(right))
+            })
 }
 
 /// Whether the operand text holds an identifier outside strings and comments.
@@ -144,8 +157,25 @@ pub(super) fn reads_a_name(operand: &str) -> bool {
 fn is_exact_comparison(assertion: &PythonAssertion) -> bool {
     assertion.oracle_kind == OracleKind::ExactValue
         && assertion.oracle_strength == OracleStrength::Strong
-        && assertion.observed_operands.len() >= 2
-        && assertion.observed_operands.len().is_multiple_of(2)
+        && (assertion
+            .known_equality_helper
+            .as_ref()
+            .is_some_and(|helper| helper.established == Some(true))
+            || (assertion.observed_operands.len() >= 2
+                && assertion.observed_operands.len().is_multiple_of(2)))
+}
+
+/// A library helper stores the operands of its equality separately from
+/// unittest and plain assert operand ranges.
+fn comparison_pairs(assertion: &PythonAssertion) -> impl Iterator<Item = (&str, &str)> {
+    let helper = assertion.known_equality_helper.as_ref().filter(|helper| {
+        assertion.observed_operands.is_empty() && helper.established == Some(true)
+    });
+    assertion
+        .observed_operands
+        .chunks_exact(2)
+        .map(|pair| (pair[0].0.as_str(), pair[1].0.as_str()))
+        .chain(helper.map(|helper| (helper.left.as_str(), helper.right.as_str())))
 }
 
 /// Whether every compared pair of the assertion relates the owner to itself.
@@ -155,10 +185,7 @@ fn derived(
     imports: &BTreeMap<String, String>,
     index: &OwnerIndex<'_, '_>,
 ) -> bool {
-    assertion.observed_operands.chunks(2).all(|pair| {
-        let [(left, _), (right, _)] = pair else {
-            return false;
-        };
+    comparison_pairs(assertion).all(|(left, right)| {
         cancels_itself(left) || cancels_itself(right) || scope.relates(left, right, imports, index)
     })
 }
@@ -219,12 +246,15 @@ struct OwnerIndex<'o, 'a> {
 }
 
 impl<'o, 'a> OwnerIndex<'o, 'a> {
-    fn new(
-        owners: &'o [PythonOwner],
+    fn new<'owner: 'o>(
+        owners: impl IntoIterator<Item = &'owner PythonOwner>,
         read_source: &'o (dyn Fn(&Path) -> Option<&'a str> + Sync),
     ) -> Self {
         let mut sites: BTreeMap<&str, Vec<(&Path, usize, usize)>> = BTreeMap::new();
-        for owner in owners.iter().filter(|owner| owner.owner_kind.is_some()) {
+        for owner in owners
+            .into_iter()
+            .filter(|owner| owner.owner_kind.is_some())
+        {
             sites.entry(owner.name.as_str()).or_default().push((
                 owner.file.as_path(),
                 owner.start_line,
