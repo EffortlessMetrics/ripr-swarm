@@ -103,6 +103,19 @@ fn named_member_calls_preserve_the_registration_without_oracle_credit()
             .is_some_and(|step| step.contains("test/registration.test.ts:3"))
     );
     assert_eq!(f["related_tests"].as_array().map(Vec::len), Some(0));
+    // Sibling tests may reuse a local alias name; each callback still has
+    // exactly one declaration in scope.
+    let siblings = "it('first', () => {\n    const setup = require('project/internal').options.onFocus;\n    setup(jest.fn());\n});\nit('second', () => {\n    const setup = require('project/internal').options.onFocus;\n    setup(jest.fn());\n});\n";
+    let f = finding("sibling aliases", EXPORT, siblings)?;
+    assert_eq!(f["classification"], "static_unknown", "{f}");
+    let mut names: Vec<_> = f["related_tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["first", "second"], "{f}");
     Ok(())
 }
 
@@ -159,6 +172,11 @@ fn unrelated_and_replaced_named_bindings_supply_no_test_site()
             "unrelated registration",
             EXPORT,
             "let a; it('first', () => { a = require('project/internal').options.onFocus; }); it('second', () => a(cb));",
+        ),
+        (
+            "redeclared in one test",
+            EXPORT,
+            "it('x', () => { { const alias = require('project/internal').options.onFocus; } { const alias = other; alias(cb); } });",
         ),
         (
             "nested helper",

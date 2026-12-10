@@ -30,6 +30,7 @@ pub(super) fn test_reads(file: &Path, source: &str) -> Vec<Read> {
             registration: None,
             reads: Vec::new(),
             bindings: HashMap::new(),
+            registration_bindings: HashMap::new(),
             mocks: HashSet::new(),
             replaced_members: HashSet::new(),
             calls: HashMap::new(),
@@ -67,17 +68,47 @@ pub(super) fn test_reads(file: &Path, source: &str) -> Vec<Read> {
                         .filter(|w| *w > read.start)
                         .min()
                         .unwrap_or(u32::MAX);
-                    reader.bindings.get(name).copied() == Some(1)
-                        && reader.calls.get(&key).is_some_and(|calls| {
-                            calls
-                                .iter()
-                                .any(|&pos| read.start < pos && pos < next_write)
-                        })
+                    local_binding_is_unique(
+                        &reader.bindings,
+                        &reader.registration_bindings,
+                        read.registration_offset,
+                        name,
+                    ) && reader.calls.get(&key).is_some_and(|calls| {
+                        calls
+                            .iter()
+                            .any(|&pos| read.start < pos && pos < next_write)
+                    })
                 })
         });
         reader.reads
     })
     .unwrap_or_default()
+}
+
+/// The local alias resolves to exactly one declaration from inside
+/// `registration`: one in the callback and none outside every
+/// registration, or none in the callback and one outside every
+/// registration. Declarations in sibling registrations are out of scope.
+/// A declaration in a nested helper function counts as outside, which
+/// only drops links.
+fn local_binding_is_unique(
+    bindings: &HashMap<String, usize>,
+    registration_bindings: &HashMap<(u32, String), usize>,
+    registration: u32,
+    name: &str,
+) -> bool {
+    let total = bindings.get(name).copied().unwrap_or(0);
+    let in_registrations: usize = registration_bindings
+        .iter()
+        .filter(|((_, local), _)| local == name)
+        .map(|(_, count)| *count)
+        .sum();
+    let outside = total.saturating_sub(in_registrations);
+    let own = registration_bindings
+        .get(&(registration, name.to_owned()))
+        .copied()
+        .unwrap_or(0);
+    matches!((own, outside), (1, 0) | (0, 1))
 }
 
 struct Reader<'s> {
@@ -86,6 +117,10 @@ struct Reader<'s> {
     registration: Option<u32>,
     reads: Vec<Read>,
     bindings: HashMap<String, usize>,
+    /// Declarations made directly in a registration callback, keyed by
+    /// registration. Sibling tests declaring the same local name do not
+    /// shadow each other.
+    registration_bindings: HashMap<(u32, String), usize>,
     mocks: HashSet<String>,
     calls: HashMap<(u32, String), Vec<u32>>,
     writes: HashMap<(u32, String), Vec<u32>>,
@@ -156,6 +191,12 @@ impl Reader<'_> {
 impl<'a> Visit<'a> for Reader<'_> {
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
         *self.bindings.entry(id.name.to_string()).or_default() += 1;
+        if let Some(registration) = self.registration {
+            *self
+                .registration_bindings
+                .entry((registration, id.name.to_string()))
+                .or_default() += 1;
+        }
     }
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let previous = self.registration;
