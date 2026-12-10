@@ -91,3 +91,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — same_line_call_inputs_masked (9)
+
+Reason:
+RIPR-SPEC-0001: #17872 assert_eq!(band(9) * 0, 0) folds to 0 on both versions, so it is no longer reported as a strong oracle; class is unchanged
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`
+
+Updated:
+- `expected/check.json`

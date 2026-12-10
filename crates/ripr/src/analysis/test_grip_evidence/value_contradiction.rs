@@ -460,8 +460,10 @@ pub(in crate::analysis) enum InvisibilityReason {
     /// difference.
     SameValueAtEveryAssertedInput,
     /// A relational assertion's comparison folds to the same truth value on
-    /// both versions: the asserted inputs may evaluate differently, yet no
-    /// assertion's outcome distinguishes them.
+    /// both versions, or an equality's operand carries the owner's value
+    /// through arithmetic that folds to one value on both (#17872): the
+    /// asserted inputs may evaluate differently, yet no assertion's outcome
+    /// distinguishes them.
     RelationalTruthUnchanged,
 }
 
@@ -656,7 +658,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
                 // (`owner(100).max(5)`, `owner(100) * 0`). The assertion
                 // compares that whole operand, so fold it at each version's
                 // owner value.
-                return !peeled_payload
+                let collapsed = !peeled_payload
                     && transformed_operand_folds_equal(
                         actual,
                         &owner.name,
@@ -664,6 +666,11 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
                         &current_fold,
                         &baseline_fold,
                     );
+                // The owner's own value may differ at this input; it is the
+                // asserted operand that does not. The value-equality wording
+                // would misstate that, so it takes the assertion-outcome one.
+                relational_seen |= collapsed;
+                return collapsed;
             };
             // #14840: each version flattens a record literal argument into
             // the fields it reads.
