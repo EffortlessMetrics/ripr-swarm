@@ -357,13 +357,37 @@ impl AttemptFailure {
 /// Project the root fact already resolved at server startup. This is not a
 /// root discovery or a filesystem recheck: unavailable sessions need a
 /// restart, and refresh and snapshot reads must name the same recovery.
-pub(crate) fn available_root(root: Option<&Path>) -> Result<&Path, AttemptFailure> {
+///
+/// The failure names the startup cause the root owner recorded
+/// (`RootErrorCode`, the wording the stderr startup warning and the status
+/// text already use, #9895) in `detail` and `data.root_error_code`, so an
+/// agent that cannot see stderr learns why without a status round trip
+/// (#17445). The recovery stays the restart route.
+pub(crate) fn available_root<'a>(
+    root: Option<&'a Path>,
+    status: &crate::workspace_status::WorkspaceStatus,
+) -> Result<&'a Path, AttemptFailure> {
     root.ok_or_else(|| {
+        let (code, cause, next) = match status.root.error_code {
+            Some(code) => (
+                code.as_str(),
+                code.cause(status.root.source),
+                code.next_step(status.root.source),
+            ),
+            None => (
+                "unknown",
+                "the root could not be validated".to_string(),
+                "pass `--root <repository>`",
+            ),
+        };
         AttemptFailure::new(
             CODE_WORKSPACE_UNAVAILABLE,
-            "the workspace root is not usable, so no analysis can run",
+            format!(
+                "the workspace root is not usable, so no analysis can run: {cause} ({code}); {next}"
+            ),
             "restart the server with `ripr mcp --stdio --root <repository>`",
         )
+        .with_data(json!({ "root_error_code": code }))
     })
 }
 
