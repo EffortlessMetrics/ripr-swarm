@@ -872,6 +872,21 @@ fn a_comment_whose_gap_was_fixed_is_rewritten_in_place_not_left_standing() {
 }
 
 #[test]
+fn the_fixed_seam_counted_as_a_policy_omission_does_not_hold_its_comment() {
+    // What a real run writes once the test is added: the seam on the changed
+    // line is judged, found not actionable, and counted in
+    // `omitted_by_policy`. That count is the fixed gap, not a missing one.
+    let guidance = scoped_with(NOTHING_REPORTED, |scope| {
+        scope["omitted_by_policy"] = serde_json::json!(1);
+    });
+    let report = plan_for_guidance(&guidance, Some(&existing_fixed_gap(false)));
+    assert_eq!(
+        planned(&report),
+        [("resolve", "ripr:gone:src/lib.rs:16", Some(42))]
+    );
+}
+
+#[test]
 fn a_comment_already_marked_as_no_longer_reported_is_kept_not_rewritten_again() {
     let report = plan_for_guidance(&scoped(NOTHING_REPORTED), Some(&existing_fixed_gap(true)));
     assert_eq!(
@@ -952,8 +967,19 @@ fn a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap() {
             unscoped(|scope| scope["cap_omitted_seams"] = serde_json::json!(1)),
         ),
         (
-            "seams withheld by policy",
-            unscoped(|scope| scope["omitted_by_policy"] = serde_json::json!(1)),
+            "changed seams ripr could not judge",
+            unscoped(|scope| {
+                scope["omitted_by_policy"] = serde_json::json!(1);
+                scope["static_limited_omitted_seams"] = serde_json::json!(1);
+            }),
+        ),
+        (
+            "an undisclosed policy omission count",
+            unscoped(|scope| {
+                if let Some(scope) = scope.as_object_mut() {
+                    scope.remove("omitted_by_policy");
+                }
+            }),
         ),
         (
             "a producer that predates the omission counts",

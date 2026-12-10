@@ -3664,73 +3664,15 @@ fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> 
     let capped = serde_json::json!({
         "analysis_scope": capped_scope, "comments": [], "summary_only": [], "suppressed": []
     });
-    // One push: capture what GitHub holds, plan, write the requests.
+    // One push: write the guidance, then run the workflow's three commands.
     let push = |guidance: &serde_json::Value,
                 held: Option<&str>|
      -> Result<Vec<PublishRequest>, Box<dyn Error>> {
-        let review = root.join("target/ripr/review");
-        fs::write(review.join("comments.json"), guidance.to_string())?;
-        let comments = held.map_or_else(Vec::new, |body| {
-            vec![serde_json::json!({
-                "id": 4847205137u64,
-                "user": {"login": "github-actions[bot]", "type": "Bot"},
-                "path": "src/lib.rs", "line": 16, "position": 3, "side": "RIGHT",
-                "body": body
-            })]
-        });
         fs::write(
-            review.join("pages.json"),
-            serde_json::json!([comments]).to_string(),
+            root.join("target/ripr/review/comments.json"),
+            guidance.to_string(),
         )?;
-        for args in [
-            &[
-                "pr-comments",
-                "existing",
-                "--root",
-                ".",
-                "--raw",
-                "target/ripr/review/pages.json",
-            ][..],
-            &[
-                "pr-comments",
-                "plan",
-                "--root",
-                ".",
-                "--pr-guidance",
-                "target/ripr/review/comments.json",
-                "--existing-comments",
-                "target/ripr/review/existing-comments.json",
-                "--mode",
-                "inline",
-                "--event-name",
-                "pull_request",
-                "--pull-request",
-                "42",
-                "--head-repo",
-                "o/r",
-                "--base-repo",
-                "o/r",
-                "--out",
-                "target/ripr/review/comment-publish-plan.json",
-                "--out-md",
-                "target/ripr/review/comment-publish-plan.md",
-                "--token-available",
-                "--write-permission",
-            ][..],
-        ] {
-            let output = run_ripr_in(root, args)?;
-            if !output.status.success() {
-                return Err(format!(
-                    "ripr {args:?} failed: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                )
-                .into());
-            }
-        }
-        let plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(
-            review.join("comment-publish-plan.json"),
-        )?)?;
-        Ok(run_pr_comments_requests(root, &plan)?.0)
+        comment_push(root, held.map(|body| ("src/lib.rs", 16, body)))
     };
     let calls = |requests: &[PublishRequest]| -> Vec<(String, String)> {
         requests
@@ -3780,6 +3722,182 @@ fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> 
     let fourth = push(&reported, Some(&resolved))?;
     assert_eq!(calls(&fourth), [patch]);
     assert_eq!(fourth[0].payload["body"], card.as_str());
+    Ok(())
+}
+
+/// What the generated workflow runs for inline comments on one push, over
+/// the `target/ripr/review/comments.json` already in `root`: capture the
+/// comment GitHub holds (`held`: path, line, body), plan, write the requests.
+fn comment_push(
+    root: &std::path::Path,
+    held: Option<(&str, u64, &str)>,
+) -> Result<Vec<PublishRequest>, Box<dyn Error>> {
+    let review = root.join("target/ripr/review");
+    let comments = held.map_or_else(Vec::new, |(path, line, body)| {
+        vec![serde_json::json!({
+            "id": 4847205137u64,
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "path": path, "line": line, "position": 3, "side": "RIGHT",
+            "body": body
+        })]
+    });
+    fs::write(
+        review.join("pages.json"),
+        serde_json::json!([comments]).to_string(),
+    )?;
+    for args in [
+        &[
+            "pr-comments",
+            "existing",
+            "--root",
+            ".",
+            "--raw",
+            "target/ripr/review/pages.json",
+        ][..],
+        &[
+            "pr-comments",
+            "plan",
+            "--root",
+            ".",
+            "--pr-guidance",
+            "target/ripr/review/comments.json",
+            "--existing-comments",
+            "target/ripr/review/existing-comments.json",
+            "--mode",
+            "inline",
+            "--event-name",
+            "pull_request",
+            "--pull-request",
+            "42",
+            "--head-repo",
+            "o/r",
+            "--base-repo",
+            "o/r",
+            "--out",
+            "target/ripr/review/comment-publish-plan.json",
+            "--out-md",
+            "target/ripr/review/comment-publish-plan.md",
+            "--token-available",
+            "--write-permission",
+        ][..],
+    ] {
+        let output = run_ripr_in(root, args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+    }
+    let plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+        review.join("comment-publish-plan.json"),
+    )?)?;
+    Ok(run_pr_comments_requests(root, &plan)?.0)
+}
+
+/// #17596 with nothing written by hand: the guidance on both pushes comes
+/// from `ripr review-comments` on a real two-commit pull request. The loop
+/// above uses hand-written guidance, which cannot show that the document a
+/// real run writes once the test is added lets the comment be rewritten. It
+/// does not carry zero policy omissions: the fixed seam is itself counted
+/// there.
+#[test]
+fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
+-> Result<(), Box<dyn Error>> {
+    if !replay::tool_available("git") {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err("`git` is not on PATH under GitHub Actions".into());
+        }
+        eprintln!("SKIPPED a_real_run_rewrites_the_inline_comment: `git` is not on PATH");
+        return Ok(());
+    }
+    let base = replay::unique_temp_dir("fixed-gap-real")?;
+    let ran = real_fixed_gap_run(&base.join("repo"));
+    let _ = fs::remove_dir_all(&base);
+    ran
+}
+
+fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    replay::write_pr_fixture(root)?;
+    let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
+        fs::create_dir_all(root.join("target/ripr/review"))?;
+        let output = run_ripr_in(
+            root,
+            &[
+                "review-comments",
+                "--root",
+                ".",
+                "--base",
+                "origin/trunk",
+                "--head",
+                "HEAD",
+                "--out",
+                "target/ripr/review/comments.json",
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr review-comments failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(serde_json::from_str(&fs::read_to_string(
+            root.join("target/ripr/review/comments.json"),
+        )?)?)
+    };
+
+    // Push 1: the boundary gap is reported and posted.
+    let first_guidance = review(root)?;
+    let first = comment_push(root, None)?;
+    assert_eq!(first.len(), 1, "{first_guidance}");
+    assert_eq!(first[0].endpoint, "pulls/42/reviews");
+    let posted = &first[0].payload["comments"][0];
+    let path = posted["path"]
+        .as_str()
+        .ok_or("posted comment has no path")?;
+    let line = posted["line"]
+        .as_u64()
+        .ok_or("posted comment has no line")?;
+    let card = posted["body"]
+        .as_str()
+        .ok_or("posted comment has no body")?;
+    assert_eq!(path, "src/lib.rs");
+
+    // Push 2: the author adds the boundary test the comment asked for.
+    let tests = fs::read_to_string(root.join("tests/pricing.rs"))?;
+    fs::write(
+        root.join("tests/pricing.rs"),
+        format!(
+            "{tests}\n#[test]\nfn at_threshold_discounts() {{\n    assert_eq!(discounted_total(10_000), 9_000);\n}}\n"
+        ),
+    )?;
+    replay::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
+    let second_guidance = review(root)?;
+    // Precondition: the real run no longer lists the gap.
+    assert_eq!(
+        second_guidance["comments"],
+        serde_json::json!([]),
+        "{second_guidance}"
+    );
+    let second = comment_push(root, Some((path, line, card)))?;
+    assert_eq!(second.len(), 1, "{second_guidance}");
+    assert_eq!(second[0].method, "PATCH");
+    assert_eq!(second[0].endpoint, "pulls/comments/4847205137");
+    let resolved = second[0].payload["body"]
+        .as_str()
+        .ok_or("the PATCH carries no body")?;
+    assert!(
+        resolved.starts_with(
+            "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123abc`."
+        ),
+        "{resolved}"
+    );
+
+    // Push 3: nothing changed, so nothing is sent.
+    let third = comment_push(root, Some((path, line, resolved)))?;
+    assert!(third.is_empty(), "{third:?}");
     Ok(())
 }
 

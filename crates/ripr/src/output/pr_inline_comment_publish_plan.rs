@@ -3,7 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::baseline_delta::{PreparedAnalysisScope, absence_not_evaluated_reason};
+use super::baseline_delta::{PreparedAnalysisScope, reported_gap_absence_not_evaluated_reason};
 use super::markdown::{code_span, code_span_content, inline_prose, inline_prose_literal, prose};
 use super::review_comments::SUMMARY_REASON_INLINE_CAP_REACHED;
 
@@ -394,12 +394,14 @@ pub(crate) fn build_comment_publish_plan_report(
 /// Fail closed: the rewrite states that RIPR no longer reports the gap, so it
 /// is planned only when the analysis completed, the guidance names neither
 /// the comment's key nor its line in any collection, and the disclosed
-/// `analysis_scope` covers the comment's file with no seam dropped. That last
-/// part is the baseline's own predicate for reading absence as resolved
-/// (#9301), so the two cannot disagree: seams omitted by the cap or by policy,
-/// seams the staged scope or review budget skipped, a file that was not
-/// parsed or not analyzed, and a document with no scope disclosure all keep
-/// the comment a review-only `delete`. So does an outdated comment.
+/// `analysis_scope` covers the comment's file. That last part is the
+/// baseline's own predicate for reading absence as resolved (#9301), in its
+/// form for a reported gap: seams dropped by the cap, seams withheld because
+/// ripr could not judge them, seams the staged scope or review budget
+/// skipped, a file that was not parsed or not analyzed, and a document with
+/// no scope disclosure all keep the comment a review-only `delete`. So does
+/// an outdated comment. A seam the run judged and found not actionable is
+/// the fixed gap itself and does not refuse.
 struct StaleScope<'a> {
     complete: bool,
     analysis_scope: PreparedAnalysisScope<'a>,
@@ -443,8 +445,11 @@ impl<'a> StaleScope<'a> {
         self.complete
             && !comment.outdated
             && !self.still_listed(comment)
-            && absence_not_evaluated_reason(&self.analysis_scope, Some(&comment.placement.path))
-                .is_none()
+            && reported_gap_absence_not_evaluated_reason(
+                &self.analysis_scope,
+                &comment.placement.path,
+            )
+            .is_none()
     }
 }
 

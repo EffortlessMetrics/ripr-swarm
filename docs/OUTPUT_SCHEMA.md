@@ -11803,7 +11803,8 @@ Field contract:
   `comments[]`, `summary_only[]` or `suppressed[]` item names the comment's
   `dedupe_key` or its path, line and side, and the guidance `analysis_scope`
   lets absence be read as resolved for the comment's file (the baseline
-  delta's rule: `cap_omitted_seams` and `omitted_by_policy` disclosed as 0, no
+  delta's rule in its form for a reported gap: `cap_omitted_seams` disclosed
+  as 0, `omitted_by_policy` disclosed, no `static_limited_omitted_seams`,
   `unevaluated_seams` or `budget_stopped_seams`, the file in
   `changed_production_files` and neither parser-declined nor absent);
   otherwise the comment stays a `delete`. A comment already rewritten (`resolved: true` in the

@@ -177,10 +177,15 @@ Each publishable or stale-comment operation in `operations[]` must have one
   no `comments[]`, `summary_only[]` or `suppressed[]` item names the
   comment's `dedupe_key` or sits on its path, line and side, and the guidance
   `analysis_scope` passes the baseline delta's rule for reading absence as
-  resolved for the comment's file (#9301): a diff-scoped disclosure with
-  `cap_omitted_seams` and `omitted_by_policy` present and 0, no
+  resolved for the comment's file (#9301), in its form for a reported gap: a
+  diff-scoped disclosure with `cap_omitted_seams` present and 0,
+  `omitted_by_policy` present, no `static_limited_omitted_seams`,
   `unevaluated_seams` or `budget_stopped_seams`, and the file listed in
-  `changed_production_files` and neither parser-declined nor absent. Guidance
+  `changed_production_files` and neither parser-declined nor absent.
+  `omitted_by_policy` may be above 0: once the test is added, the seam on the
+  changed line is judged, found not actionable and counted there, so that
+  count is the fixed gap itself. Seams ripr could not judge are counted in
+  `static_limited_omitted_seams` and do refuse. Guidance
   with no `analysis_scope` never yields `resolve`. A recommendation that is
   still listed but not posted inline (over the cap, summary-only, suppressed,
   no test to suggest, too large) leaves its comment a `delete`, and a
