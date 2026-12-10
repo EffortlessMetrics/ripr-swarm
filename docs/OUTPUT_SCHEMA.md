@@ -119,9 +119,9 @@ map is:
 | `ripr doctor --json` | `schema_version` | `0.4` |
 | `ripr diff --json` (`kind: "ripr_diff"`; published as `schemas/ripr/diff.schema.json`) | `schema_version` | `0.1` |
 | `ripr capabilities --json` (`kind: "ripr_language_capabilities"`; published as `schemas/ripr/capabilities.schema.json`, #14067) | `schema_version` | `0.1` |
-| `ripr check --format repo-exposure-json` | `schema_version` | `0.5` |
+| `ripr check --format repo-exposure-json` (published as `schemas/ripr/repo-exposure.schema.json`) | `schema_version` | `0.5` |
 | `ripr check --format repo-exposure-summary-json` | `schema_version` | `0.1` |
-| `ripr check --format repo-seams-json` | `schema_version` | `0.3` |
+| `ripr check --format repo-seams-json` (published as `schemas/ripr/repo-seams.schema.json`) | `schema_version` | `0.3` |
 | `ripr rerun --json` | `schema_version` | `ripr-targeted-rerun-v1` |
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
 | `ripr agent brief` | `schema_version` | `0.2` |
@@ -196,6 +196,8 @@ records that distinction.
 | `schemas/ripr/agent-packet-refusal.schema.json` | `0.5` | `crates/ripr/src/app.rs`; the refusal envelope `ripr agent packet --json` writes when it cannot produce a seam packet, keyed with the packet's version |
 | `schemas/ripr/context-refusal.schema.json` | `1.1` | `crates/ripr/src/cli/commands/context.rs` operational refusal, including an unusable root or check artifact |
 | `schemas/ripr/doctor.schema.json` | `0.4` | `crates/ripr/src/output/doctor.rs`; doctor environment report (#5214) |
+| `schemas/ripr/repo-seams.schema.json` | `0.3` | `crates/ripr/src/output/repo_seams.rs` (`REPO_SEAMS_SCHEMA_VERSION`); repository seam inventory (`ripr check --format repo-seams-json`) and its refusal form |
+| `schemas/ripr/repo-exposure.schema.json` | `0.5` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SCHEMA_VERSION`); classified repository seam inventory (`ripr check --format repo-exposure-json` and `ripr pilot`'s `repo-exposure.json`) and its refusal form |
 | `schemas/ripr/executed-control.schema.json` | `1` | `crates/ripr-contract/src/domain/executed_control.rs` and `crates/ripr/src/output/executed_control.rs`; executed-control obligation/result/packet vocabulary (#4641) |
 | `schemas/ripr/muse-plugin-eval.schema.json` | `muse-plugin-eval-v1` | `xtask/src/reports/dx_scoreboard/muse_plugin.rs`; canonical Muse evaluation record with optional structured observations; [contract](verification/muse-plugin-eval.md) |
 | `schemas/ripr/gate-decision.schema.json` | `0.1` | `crates/ripr/src/output/gate.rs`; gate decision envelope |
@@ -5773,6 +5775,14 @@ no runtime mutation execution and no runtime adequacy claim.
 introduced by RIPR-SPEC-0005. The artifact lands at
 `target/ripr/reports/repo-seams.json` when generated via
 `cargo xtask repo-seam-inventory`.
+The document is published as
+[`schemas/ripr/repo-seams.schema.json`](../schemas/ripr/repo-seams.schema.json)
+(#17458, #17932), and `crates/ripr/tests/repo_seams_json_schema.rs` validates
+real CLI output against it. Each seam `kind` fixes its
+`required_discriminator.kind`; its `expected_sink.kind` is fixed too, except
+that a `predicate_boundary` whose branches only run side effects expects
+`side_effect` rather than `return_value`. A refusal (`run_status: "refused"`,
+#14499) has no `artifact`, exactly one limitation and an empty `seams` array.
 
 ```json
 {
@@ -5891,6 +5901,24 @@ Lane 1 `evidence_record` projection. Large repositories should use
 `repo-exposure-summary-json` for ordinary metrics, badge, planning, or CI
 summary workflows, and reserve the full artifact for explicit deep inspection.
 
+The document is published as
+[`schemas/ripr/repo-exposure.schema.json`](../schemas/ripr/repo-exposure.schema.json)
+(#17458, #17932), and `crates/ripr/tests/repo_exposure_json_schema.rs`
+validates real `ripr check` and `ripr pilot` output against it. The schema
+covers the `ripr check` document with its `artifact` envelope, the
+`repo-exposure.json` that `ripr pilot` writes (with an `artifact` only when its
+seam population matches `ripr check`: no pilot seam or byte budget cut, no
+current-change seams added and no diff-bound corpus), each `run_status`, and
+the refusal form (`run_status: "refused"`: one limitation, zeroed
+`metrics`, no seams and no `artifact`). A `complete` run may carry only the
+TypeScript, Python and generated-Rust guidance limitations; every other
+non-refused status requires a `limitations[]` array, though the schema does not
+check that it holds the entry naming that status. Each seam's `headline_eligible` follows
+its `grip_class` exactly as `metrics.headline_eligible` counts it, and
+`seams[].evidence_record` reuses the agent packet's definition. It describes
+shape only: a conforming document says nothing about whether a grip class or
+an evidence record is right.
+
 Every producer-generated `repo-exposure-json` snapshot also carries an
 additive top-level `artifact` envelope before it is suitable for
 `ripr agent verify`:
@@ -5960,8 +5988,12 @@ A producer-generated snapshot also carries an additive top-level
 run, of every workspace file a seam entry names under a `file`, `path`,
 `source_file`, `target_file`, `target_test`, `related_test`, `test`, or
 `related_test_or_observer` key at any depth. The shape is described under
-[Gap artifact source subject](#gap-artifact-source-subject). It is omitted when
-no seam names a file or a named file cannot be read. `content_sha256` covers it
+[Gap artifact source subject](#gap-artifact-source-subject). When no seam
+names a file it is omitted, unless the run captured a Rust corpus key: then it
+is present with an empty `files` array beside its `corpus`. When a named file
+cannot be read it is omitted too, except that a run with a corpus key again
+keeps it with an empty `files` array, so an empty list beside a `corpus` does
+not prove that no seam named a file. `content_sha256` covers it
 like any other member. The gap ledger and `actionable-gaps.json` derived from
 this snapshot copy their stamps from it.
 

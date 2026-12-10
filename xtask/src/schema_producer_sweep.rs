@@ -534,6 +534,42 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         edge_fixtures: &[],
         excluded: &[],
     },
+    Binding {
+        schema_path: "schemas/ripr/repo-seams.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_seams_json_conforms_to_the_published_schema in crates/ripr/tests/repo_seams_json_schema.rs validates the real CLI bytes of an inventory that reaches every seam kind, a span-less `match` keyword seam, an owner opt-out, a tree outside Git and the refusal forms, and published_repo_seams_schema_rejects_documents_it_forbids is the negative experiment; the report path target/ripr/reports/repo-seams.json is gitignored and names the host root, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-seams-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-seams-unavailable-git.valid.json",
+            "tests/fixtures/verification/ripr/repo-seams.valid.json",
+        ],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/repo-exposure.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_exposure_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_json_schema.rs validates the real CLI bytes of an inventory with strongly gripped and ungripped seams and an owner opt-out, a seam limit, a declined non-UTF-8 file, a tree outside Git, the refusal and ripr pilot's complete, seam-budget and byte-bound documents, evidence_record_defs_match_the_agent_packet_schema holds the copied evidence record definitions equal to agent-packet.schema.json, and published_repo_exposure_schema_rejects_documents_it_forbids is the negative experiment; the report path target/ripr/reports/repo-exposure.json is gitignored and names the host root, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-exposure-pilot-byte-bound.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-seam-limit.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure.valid.json",
+        ],
+        excluded: &[
+            (
+                "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/",
+                "portable-normalized router stimulus captured before the artifact envelope gained `generated_at` (#14230), not current producer bytes",
+            ),
+            (
+                "fixtures/evidence-promotion-honesty-corpus/reports/",
+                "hand-written `source_report` stimulus read by check-evidence-promotion-honesty, not `ripr check` output",
+            ),
+        ],
+    },
 ];
 
 /// One `--artifact SCHEMA[#POINTER]=FILE[#POINTER]` input: live producer bytes
