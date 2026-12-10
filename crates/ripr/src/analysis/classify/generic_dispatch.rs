@@ -26,7 +26,9 @@
 //!   the workspace spells, either an indexed impl or a `macro_rules!` impl
 //!   whose invocation binds every metavariable as a plain identifier. Two
 //!   spellings, a `cfg` on the impl, or an unread macro that may implement the
-//!   trait for the type refuse;
+//!   trait for the type refuse (a workspace macro defined in another file is
+//!   read by its identifiers; an item-position call of a macro no workspace
+//!   file defines refuses every type it names);
 //! - inside such an impl, `Trait::method(self, ..)` dispatches again on the
 //!   same type, and a bare call of a free function no other indexed function
 //!   shares, in the same package, is followed.
@@ -143,6 +145,19 @@ struct Entry {
     method: String,
 }
 
+/// Stands for every trait in an opaque impl whose definition is unread; no
+/// identifier can spell it.
+const ANY_TRAIT: &str = "*";
+
+/// Whether a macro call sits where an item can: a file or module body.
+fn is_item_position(call: &ast::MacroCall) -> bool {
+    call.syntax().parent().is_some_and(|parent| {
+        ast::SourceFile::can_cast(parent.kind())
+            || ast::ItemList::can_cast(parent.kind())
+            || ast::MacroItems::can_cast(parent.kind())
+    })
+}
+
 struct Model {
     /// How many indexed functions carry each name: a hop or entry is bound by
     /// a name only when it is the one function of that name.
@@ -185,6 +200,7 @@ impl Model {
             entries: Vec::new(),
         };
         let mut macro_rules: BTreeMap<String, usize> = BTreeMap::new();
+        let mut macro_idents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut parsed: Vec<(PathBuf, SyntaxNode)> = Vec::new();
         for (path, facts) in index.files().iter() {
             // An unparsable file may declare a trait or impl this model
@@ -200,15 +216,18 @@ impl Model {
                         .or_default()
                         .push(trait_decl(&item));
                 } else if let Some(rules) = ast::MacroRules::cast(node.clone()) {
-                    *macro_rules
-                        .entry(rules.name()?.text().to_string())
-                        .or_default() += 1;
+                    let name = rules.name()?.text().to_string();
+                    macro_idents
+                        .entry(name.clone())
+                        .or_default()
+                        .extend(idents(rules.syntax()));
+                    *macro_rules.entry(name).or_default() += 1;
                 }
             }
             parsed.push((path.to_path_buf(), root));
         }
         for (path, root) in &parsed {
-            model.read_macro_impls(path, root, &macro_rules);
+            model.read_macro_impls(path, root, &macro_rules, &macro_idents);
         }
         for function in index.functions().iter() {
             if let FunctionContainer::TraitImpl {
@@ -246,25 +265,37 @@ impl Model {
         path: &std::path::Path,
         root: &SyntaxNode,
         definitions: &BTreeMap<String, usize>,
+        workspace_definitions: &BTreeMap<String, BTreeSet<String>>,
     ) {
         let rules: Vec<ast::MacroRules> = root
             .descendants()
             .filter_map(ast::MacroRules::cast)
             .collect();
         for call in root.descendants().filter_map(ast::MacroCall::cast) {
-            let Some(name) = call
-                .path()
-                .filter(|path| path.qualifier().is_none())
-                .and_then(|path| path.segment())
+            let Some(arguments) = call.token_tree() else {
+                continue;
+            };
+            let call_idents = idents(arguments.syntax());
+            let Some(macro_path) = call.path() else {
+                continue;
+            };
+            // A path-qualified macro (`dep::impls!(..)`) is no `macro_rules!`
+            // this reading resolves; in item position it may implement any
+            // trait for a type its call names.
+            if macro_path.qualifier().is_some() {
+                if is_item_position(&call) {
+                    self.opaque_impls
+                        .push((BTreeSet::from([ANY_TRAIT.to_string()]), call_idents));
+                }
+                continue;
+            }
+            let Some(name) = macro_path
+                .segment()
                 .and_then(|segment| segment.name_ref())
                 .map(|name| name.text().to_string())
             else {
                 continue;
             };
-            let Some(arguments) = call.token_tree() else {
-                continue;
-            };
-            let call_idents = idents(arguments.syntax());
             let same_file = rules.iter().find(|rule| {
                 rule.name()
                     .is_some_and(|rule_name| rule_name.text() == name.as_str())
@@ -289,11 +320,25 @@ impl Model {
                 None => {
                     // An unread call of a definition that spells an impl may
                     // implement any trait it names for any type it is handed.
-                    let definition_idents = same_file
-                        .map(|rule| idents(rule.syntax()))
-                        .unwrap_or_default();
-                    if same_file.is_none() || definition_idents.contains("impl") {
-                        self.opaque_impls.push((definition_idents, call_idents));
+                    // A definition in another workspace file (`#[macro_use]`)
+                    // is read by its identifiers like a same-file one. An
+                    // item-position call of a macro the workspace does not
+                    // define (another crate's) may implement any trait, so it
+                    // refuses every type its call names.
+                    let definition_idents = match same_file {
+                        Some(rule) => Some(idents(rule.syntax())),
+                        None => workspace_definitions.get(&name).cloned(),
+                    };
+                    match definition_idents {
+                        Some(definition) if definition.contains("impl") => {
+                            self.opaque_impls.push((definition, call_idents));
+                        }
+                        Some(_) => {}
+                        None if is_item_position(&call) => {
+                            self.opaque_impls
+                                .push((BTreeSet::from([ANY_TRAIT.to_string()]), call_idents));
+                        }
+                        None => {}
                     }
                 }
             }
@@ -442,10 +487,10 @@ impl Model {
 
     /// The one usable impl method of `<self_ty as trait_name>::method`.
     fn resolve_impl(&self, trait_name: &str, self_ty: &str, method: &str) -> Option<&ImplMethod> {
-        let opaque = self
-            .opaque_impls
-            .iter()
-            .any(|(definition, call)| definition.contains(trait_name) && call.contains(self_ty));
+        let opaque = self.opaque_impls.iter().any(|(definition, call)| {
+            (definition.contains(trait_name) || definition.contains(ANY_TRAIT))
+                && call.contains(self_ty)
+        });
         if opaque {
             return None;
         }

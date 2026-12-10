@@ -14,7 +14,9 @@
 //! entry's identity is about: a second same-named call on a receiver ripr does
 //! not type, a call in dead code (an `if false` body, the `else` of `if true`,
 //! an uncalled closure, a nested `fn`), a free call through another crate's
-//! path or import, and a shadowed free name read nothing.
+//! path or import, and a shadowed free name read nothing. An impl macro this
+//! reading cannot expand (another file's, another crate's) refuses the types
+//! its call names.
 
 #![cfg(feature = "lang-rust")]
 
@@ -497,4 +499,67 @@ fn shadowed_free_entry_name_reaches_nothing() -> Result<(), String> {
         &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
         "a local binding that shadows encode must not select an impl",
     )
+}
+
+/// A second spelling of `impl Unsigned for u128` that this reading cannot
+/// expand: a workspace macro defined in another file, and another crate's
+/// macro (bare after `use`, or path-qualified). Either may be the impl that
+/// runs, so the source-spelled one is not followed.
+#[test]
+fn impl_macro_this_reading_cannot_expand_refuses_the_type() -> Result<(), String> {
+    const OTHER_FILE_MACRO: &str = r#"macro_rules! impl_unsigned {
+    ($t:ty) => {
+        impl Unsigned for $t {
+            fn fmt(self, buf: &mut [u8; 40]) -> usize {
+                buf.len()
+            }
+        }
+    };
+}
+"#;
+    let mut failures = Vec::new();
+    for (shape, prefix, call) in [
+        (
+            "macro defined in another workspace file",
+            "#[macro_use]\nmod other;\n",
+            "impl_unsigned!(u128);",
+        ),
+        (
+            "another crate's macro, imported",
+            "use dep::impl_unsigned;\n",
+            "impl_unsigned!(u128);",
+        ),
+        (
+            "another crate's macro, path-qualified",
+            "",
+            "dep::impl_unsigned!(u128);",
+        ),
+    ] {
+        let lib = format!("{prefix}{}\n{call}\n", lib(SOURCE_IMPLS));
+        let fixture = Fixture::create(&lib, "0u128")?;
+        fixture.write("src/other.rs", OTHER_FILE_MACRO)?;
+        if let Err(error) = assert_no_dispatch_reach(
+            &fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?,
+            &format!("an unexpanded impl macro ({shape}) may spell the u128 impl"),
+        ) {
+            failures.push(error);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// An item-position call of another crate's macro that names no dispatched
+/// type leaves the reading in place.
+#[test]
+fn unrelated_item_macro_keeps_the_dispatch() -> Result<(), String> {
+    let lib = format!(
+        "use dep::declare;\n{}\ndeclare!(Marker);\n",
+        lib(SOURCE_IMPLS)
+    );
+    let fixture = Fixture::create(&lib, "0u128")?;
+    assert_dispatch_reach(&fixture.finding(&lib, OLD_FMT_LINE, NEW_FMT_LINE)?)
 }
