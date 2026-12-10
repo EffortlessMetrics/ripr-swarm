@@ -107,7 +107,7 @@ fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
 /// gate only withholds credit; it grants none.
 #[test]
 fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), String> {
-    let rows: [Row; 17] = [
+    let rows: [Row; 22] = [
         (
             "or-rewrite-skipped",
             "return name.startswith(\"a\") or name.endswith(\"z\")",
@@ -242,6 +242,46 @@ fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), S
             "if a > 0 and name.startswith(\"q\"):",
             "return \"yes\"",
             "check(1, 0, name=\"pq\") == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-added-one-call-false",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0, flag=False) == \"yes\" and check(1, 0, flag=True) == \"yes\"",
+            "exposed",
+        ),
+        (
+            "and-added-default-true",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-added-positional-false",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0, \"x\", True) == \"yes\"",
+            "exposed",
+        ),
+        (
+            "return-or-rewrite-skipped",
+            "return a or b",
+            "return a or name",
+            "",
+            "check(3, 1) == 3",
+            "weakly_exposed",
+        ),
+        (
+            "or-rewrite-skipped-by-string",
+            "if name == \"x\" or a > 0:",
+            "if name == \"x\" or a > 1:",
+            "return \"yes\"",
+            "check(1, 0, name=\"x\") == \"yes\"",
             "weakly_exposed",
         ),
     ];
