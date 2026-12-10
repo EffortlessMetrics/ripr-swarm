@@ -272,7 +272,8 @@ fn a_collaborator_the_owner_reads_back_keeps_exposed() -> Result<(), String> {
 
 #[test]
 fn a_method_print_is_not_credited_through_the_return_value() -> Result<(), String> {
-    let old = "class Doubler:\n    def run(self, n):\n        print(\"ran\", n)\n        return n * 2\n";
+    let old =
+        "class Doubler:\n    def run(self, n):\n        print(\"ran\", n)\n        return n * 2\n";
     reads_as(
         old,
         &old.replace("\"ran\"", "\"done\""),
