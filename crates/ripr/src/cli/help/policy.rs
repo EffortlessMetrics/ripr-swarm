@@ -171,7 +171,9 @@ Usage:
   ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
 
 Create options:
-  --from PATH    Gate-decision JSON from `ripr gate evaluate`.
+  --from PATH    Gate-decision JSON from `ripr gate evaluate` or `ripr gate
+                 check`. A decision with status config_error is refused: that
+                 run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
                  `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
