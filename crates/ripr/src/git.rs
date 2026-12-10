@@ -577,7 +577,11 @@ fn filter_pins_for_probe_exit(
     with_scope: bool,
 ) -> Option<RepositoryFilterPins> {
     match code {
-        Some(0) => Some(filter_pins_from_listing(stdout, with_scope)),
+        Some(0) => Some(filter_pins_from_listing_with(
+            stdout,
+            with_scope,
+            &ssh_command_fallback(std::env::var_os("GIT_SSH").as_deref()),
+        )),
         // No matching key.
         Some(1) => Some(RepositoryFilterPins::Overrides(Vec::new())),
         // Git before 2.26 has no `--show-scope`: list again without it
@@ -598,7 +602,33 @@ fn filter_pins_for_probe_exit(
 /// `<key> LF <value> NUL`. `system`, `global` and `command` scopes are the
 /// user's; everything else (`local`, `worktree`, an unknown scope, or any
 /// entry of an unscoped listing) is the repository's.
+#[cfg(test)]
 fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilterPins {
+    filter_pins_from_listing_with(stdout, with_scope, "ssh")
+}
+
+/// The `core.sshCommand` value that stands in for a repository's when the
+/// user configured none: what git would run without the repository's key.
+/// Git reads `core.sshCommand` before `GIT_SSH`, so a plain `ssh` override
+/// would hide a `GIT_SSH` the user exported; the override names that program
+/// instead, single-quoted because `core.sshCommand` goes through the shell
+/// and `GIT_SSH` does not. `GIT_SSH_COMMAND` needs nothing: it outranks both.
+fn ssh_command_fallback(git_ssh: Option<&std::ffi::OsStr>) -> String {
+    match git_ssh.and_then(std::ffi::OsStr::to_str) {
+        Some(program) if !program.is_empty() => {
+            format!("'{}'", program.replace('\'', "'\\''"))
+        }
+        _ => "ssh".to_string(),
+    }
+}
+
+/// [`filter_pins_from_listing`] with the `core.sshCommand` stand-in from
+/// [`ssh_command_fallback`].
+fn filter_pins_from_listing_with(
+    stdout: &[u8],
+    with_scope: bool,
+    ssh_fallback: &str,
+) -> RepositoryFilterPins {
     // `None` is a key written with no value, which git reads as boolean true
     // and which differs from an empty value (false).
     let mut trusted: std::collections::BTreeMap<String, Option<String>> =
@@ -674,9 +704,9 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
                 Some(None) => "",
                 None if required => "false",
                 // An empty `core.sshCommand` is a command git would try
-                // to run; plain `ssh` is what git uses when no
+                // to run; the stand-in is what git uses when no
                 // configuration names one.
-                None if key == "core.sshcommand" => "ssh",
+                None if key == "core.sshcommand" => ssh_fallback,
                 None => "",
             };
             format!("{key}={value}")

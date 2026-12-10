@@ -52,8 +52,9 @@ checkout can carry one. Every `ripr` git call therefore:
   you exported your own), so a repository-configured `file://` remote's
   `uploadpack` program, an `ext::` command or a `git://` proxy never runs.
   The repository's own `core.sshCommand`, `core.askPass` and credential
-  helpers are reset like filter drivers: your system or global values keep
-  working, so a partial clone over `https` or `ssh` still fetches. Calls that
+  helpers are reset like filter drivers: your system or global values, and
+  an exported `GIT_SSH`, keep working, so a partial clone over `https` or
+  `ssh` still fetches. Calls that
   never need a missing object (such as `rev-parse` and `merge-base`) do not
   fetch at all.
 
