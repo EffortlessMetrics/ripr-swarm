@@ -6752,7 +6752,11 @@ pub(crate) fn owner_path_disposition(
     if !contains_call_name(&test.body_text, &owner.name) {
         return TypeScriptOwnerPathDisposition::HeuristicOnly;
     }
-    if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
+    // A declaration of the owner name in the test body or in an enclosing
+    // `describe` scope (#6940) binds the call to that local, not the owner.
+    if local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        || enclosing_scope_shadows(test, &owner.name)
+    {
         return TypeScriptOwnerPathDisposition::RejectedLocalShadow;
     }
     let import_binding = owner_name_import_binding_mismatch(test, owner, alias_map, workspace_root);
