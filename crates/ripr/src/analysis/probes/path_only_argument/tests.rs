@@ -62,3 +62,78 @@ fn given_literals_or_comments_then_it_fails_closed() {
     ));
     assert!(!differs("f(Ordering::Release)", "f(Ordering::Release, 1)"));
 }
+
+/// #9080: the value-family rule. A returned atomic operation whose only edit is
+/// an ordering argument is unobservable; an `Ordering` that is itself a value
+/// is not.
+#[test]
+fn given_an_atomic_operation_argument_swap_then_a_value_family_reads_it_as_ordering_only() {
+    use super::only_atomic_operation_ordering_differs as operation_differs;
+    assert!(operation_differs(
+        "self.v.compare_exchange(0, owner, Ordering::AcqRel, Ordering::Acquire).is_ok()",
+        "self.v.compare_exchange(0, owner, Ordering::Release, Ordering::Acquire).is_ok()",
+    ));
+    assert!(operation_differs(
+        "self.count.load(Ordering::SeqCst) > 0",
+        "self.count.load(Ordering::Relaxed) > 0",
+    ));
+    assert!(operation_differs(
+        "n.fetch_add(1, atomic::Ordering::SeqCst) + 1",
+        "n.fetch_add(1, atomic::Ordering::Relaxed) + 1",
+    ));
+    assert!(operation_differs(
+        "{ fence(Ordering::SeqCst); x }",
+        "{ fence(Ordering::Acquire); x }",
+    ));
+    assert!(operation_differs(
+        "x.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(v + 1))",
+        "x.fetch_update(Ordering::AcqRel, Ordering::SeqCst, |v| Some(v + 1))",
+    ));
+}
+
+#[test]
+fn given_an_ordering_that_is_itself_the_value_then_a_value_family_keeps_it() {
+    use super::only_atomic_operation_ordering_differs as operation_differs;
+    // Returned, stored in a field, or handed to a non-atomic function: an
+    // exact assertion on the value sees the variant.
+    assert!(!operation_differs("Ordering::Release", "Ordering::Acquire"));
+    assert!(!operation_differs(
+        "Config { order: Ordering::Relaxed }",
+        "Config { order: Ordering::SeqCst }",
+    ));
+    assert!(!operation_differs(
+        "Mode::new(Ordering::Relaxed)",
+        "Mode::new(Ordering::SeqCst)",
+    ));
+    assert!(!operation_differs(
+        "self.pick(Ordering::Relaxed)",
+        "self.pick(Ordering::SeqCst)",
+    ));
+    assert!(!operation_differs(
+        "x.load(if hot { Ordering::Relaxed } else { o })",
+        "x.load(if hot { Ordering::SeqCst } else { o })",
+    ));
+    assert!(!operation_differs(
+        "x.load(vec![Ordering::Relaxed][0])",
+        "x.load(vec![Ordering::SeqCst][0])",
+    ));
+    assert!(!operation_differs(
+        "my::fence(Ordering::SeqCst)",
+        "my::fence(Ordering::Acquire)",
+    ));
+    // `.fence(` is a method of some other type, not `atomic::fence`.
+    assert!(!operation_differs(
+        "q.fence(Ordering::SeqCst)",
+        "q.fence(Ordering::Acquire)",
+    ));
+    // An `Ordering` used as an operand inside the argument is a value.
+    assert!(!operation_differs(
+        "x.store(Ordering::Relaxed as usize, Ordering::SeqCst)",
+        "x.store(Ordering::SeqCst as usize, Ordering::SeqCst)",
+    ));
+    // Anything else on the line still differs.
+    assert!(!operation_differs(
+        "x.load(Ordering::SeqCst) > 0",
+        "x.load(Ordering::Relaxed) > 1",
+    ));
+}

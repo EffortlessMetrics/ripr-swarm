@@ -4045,6 +4045,70 @@ fn atomic_ordering_swap_is_static_unknown_and_value_argument_change_is_not() {
     );
 }
 
+/// #9080: a returned atomic operation whose only edit is an ordering argument
+/// seeds no value family, while a returned `Ordering` value keeps its value
+/// family. Driven through a parsed index: without one the lexical classifier
+/// reads the returned call as `call_deletion`, which the statement rule already
+/// demoted, so the `return_value` path this fixes would not be reached.
+#[test]
+fn returned_atomic_ordering_swap_is_static_unknown_and_a_returned_ordering_value_is_not()
+-> Result<(), String> {
+    let families = |candidate: &str, old: &str, new: &str| -> Result<Vec<ProbeFamily>, String> {
+        let path = PathBuf::from("src/lib.rs");
+        let mut index = RustIndex::default();
+        index.insert_file_only(
+            path.clone(),
+            crate::analysis::rust_index::summarize_file(path.clone(), candidate.to_string()),
+        );
+        let diff = format!(
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n use std::sync::atomic::{{AtomicUsize, Ordering}};\n pub fn f(v: &AtomicUsize) -> R {{\n-{old}\n+{new}\n }}\n"
+        );
+        let changed = crate::analysis::diff::parse_unified_diff(&diff)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "diff fixture yields no changed file".to_string())?;
+        Ok(probes_for_file(Path::new("workspace"), &changed, &index)
+            .into_iter()
+            .map(|probe| probe.family)
+            .collect())
+    };
+    let source = |line: &str, ret: &str| {
+        format!(
+            "use std::sync::atomic::{{AtomicUsize, Ordering}};\npub fn f(v: &AtomicUsize) -> {ret} {{\n{line}\n}}\n"
+        )
+    };
+    let swapped = "    v.compare_exchange(0, 1, Ordering::Release, Ordering::Acquire).is_ok()";
+    let returned = families(
+        &source(swapped, "R"),
+        "    v.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()",
+        swapped,
+    )?;
+    assert!(
+        !returned.is_empty() && returned.iter().all(|f| *f == ProbeFamily::StaticUnknown),
+        "a returned ordering-only swap seeds no value family: {returned:?}"
+    );
+    let changed_value = "    v.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()";
+    let value = families(
+        &source(changed_value, "R"),
+        "    v.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()",
+        changed_value,
+    )?;
+    assert!(
+        value.contains(&ProbeFamily::ReturnValue),
+        "premise: the same returned call with a value edit is a return_value probe: {value:?}"
+    );
+    let ordering_value = families(
+        &source("    Ordering::Acquire", "R"),
+        "    Ordering::Release",
+        "    Ordering::Acquire",
+    )?;
+    assert!(
+        ordering_value.contains(&ProbeFamily::ReturnValue),
+        "a returned Ordering is a value an exact assertion sees: {ordering_value:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn probes_for_file_falls_back_to_static_unknown_without_syntax_shape() {
     let changed = ChangedFile {
