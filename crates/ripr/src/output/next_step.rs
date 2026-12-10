@@ -131,18 +131,6 @@ impl StaticLimitRoute {
             Self::CoLocatedTest
         }
     }
-
-    /// The route clause the agent `stop=` lines print after their lead.
-    pub(crate) fn agent_route(self) -> &'static str {
-        match self {
-            Self::AnalyzerLimitation => {
-                "a test cannot close this analyzer limitation; confirm independently that an existing test observes the changed behavior (for example run the real tests) and add a test only for an independently confirmed gap"
-            }
-            Self::CoLocatedTest => {
-                "the documented route is a co-located test that reaches and observes the changed behavior"
-            }
-        }
-    }
 }
 
 /// The closing clause of the human no-path `Note:` when every finding is an
