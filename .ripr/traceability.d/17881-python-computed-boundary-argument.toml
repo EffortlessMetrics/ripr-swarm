@@ -7,6 +7,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::a_computed_input_away_from_the_boundary_does_not_credit",
   "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::a_computed_input_on_the_boundary_keeps_its_credit",
   "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::an_unfolded_computed_argument_reads_as_it_did_before",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::single_row_folded_integer_operand_reads_like_its_literal",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/computed_argument.rs",
