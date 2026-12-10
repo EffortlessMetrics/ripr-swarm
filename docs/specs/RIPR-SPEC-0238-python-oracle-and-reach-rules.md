@@ -736,7 +736,13 @@ Relations, first match wins (rank, oracle-eligible):
   `alias.name(`, or a submodule receiver by full dotted path;
 - R3: `api_client_route_call` (4, eligible): `client.<verb>(` whose first
   argument is a string literal equal to one of the owner's static route
-  paths, ignoring any query string. A whole-segment path parameter
+  paths, ignoring any query string. A route on a Flask blueprint bound
+  once at module level as `NAME = Blueprint(..., url_prefix="...")` (or
+  `flask.Blueprint`, with `Blueprint` or `flask` imported by an absolute
+  flask import and bound nowhere else in the module) with a plain string
+  prefix is read at the prefixed path, joined as Flask joins it (#17647);
+  any other blueprint keeps the decorator's path. A
+  whole-segment path parameter
   (braces or angle brackets, with or without a converter) matches one
   concrete segment the router accepts for its converter: untyped and
   `str` take any non-empty segment, `int`, `float` and `uuid` validate

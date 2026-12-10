@@ -779,6 +779,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
     }
+    super::blueprint_prefix::apply_blueprint_prefixes(
+        &module.body,
+        &module_rebound_names,
+        &mut snapshot.owners,
+    );
     mark_rebound_decorators(source, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
         source,

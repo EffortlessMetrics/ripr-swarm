@@ -1,0 +1,11 @@
+diff --git a/app/auth.py b/app/auth.py
+index bc57a23..45d9cc9 100644
+--- a/app/auth.py
++++ b/app/auth.py
+@@ -8,5 +8,5 @@ bp = Blueprint("auth", __name__, url_prefix="/auth")
+ def register():
+     error = None
+     if not request.form.get("username"):
+-        error = "Username is required."
++        error = "Username needed."
+     return error or "ok"
