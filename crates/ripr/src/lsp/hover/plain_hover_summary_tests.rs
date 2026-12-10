@@ -225,10 +225,9 @@ fn hover_prose(summary: &str) -> String {
     if super::SOURCE_TEXT_AFTER_COLON_PREFIXES
         .iter()
         .any(|prefix| summary.starts_with(prefix))
+        && let Some((head, _)) = prose.split_once(": ")
     {
-        if let Some((head, _)) = prose.split_once(": ") {
-            return head.to_string();
-        }
+        return head.to_string();
     }
     prose
 }
