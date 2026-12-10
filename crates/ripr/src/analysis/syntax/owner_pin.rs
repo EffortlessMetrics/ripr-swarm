@@ -5006,6 +5006,9 @@ pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
     let Some(body) = function.body() else {
         return Vec::new();
     };
+    if node_has_macro_escape(body.syntax()) {
+        return Vec::new();
+    }
     let Some(stmts) = body.stmt_list() else {
         return Vec::new();
     };
@@ -5021,9 +5024,7 @@ pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
                 return None;
             };
             let call = expr.macro_call()?;
-            if opaque_macro_operand(&call.token_tree()?)
-                || eager_path(call.syntax().clone(), &function, false, first_exit).is_err()
-            {
+            if eager_path(call.syntax().clone(), &function, false, first_exit).is_err() {
                 return None;
             }
             Some(call)

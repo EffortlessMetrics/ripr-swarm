@@ -13723,22 +13723,30 @@ fn doctest_reads_claims_operand(
     {
         return false;
     }
-    let bindings = trusted_macro_binding_sites(
+    let masked = mask_comments_and_strings(source);
+    let ambiguous: BTreeSet<_> = trusted_macro_binding_sites(
         source,
         index.macro_scope_crates(),
-        &imported,
+        &assertion_context_macros(),
         &|_, _| false,
         &|krate| krate == "claims",
-    );
+    )
+    .into_iter()
+    .map(|(name, _)| name)
+    .collect();
+    // A rebound assertion before the call may expand to an early return.
+    if macro_invocations(&masked)
+        .iter()
+        .any(|(name, _)| ambiguous.contains(*name))
+    {
+        return false;
+    }
     let admitted_offsets: BTreeSet<_> = eager_doctest_let_macros(source)
         .into_iter()
         .filter_map(|call| {
             let text = call.syntax().text().to_string();
             let (name, operand) = claims_payload_call(&text)?;
-            if !imported.contains(&name)
-                || bindings.iter().any(|(bound, _)| bound == name)
-                || !is_bare_owner_call(operand, owner)
-            {
+            if !imported.contains(&name) || !is_bare_owner_call(operand, owner) {
                 return None;
             }
             Some(usize::from(
@@ -13747,7 +13755,7 @@ fn doctest_reads_claims_operand(
         })
         .collect();
     !admitted_offsets.is_empty()
-        && !bound_by_macro_unless(&mask_comments_and_strings(source), owner, |_, offset| {
+        && !bound_by_macro_unless(&masked, owner, |_, offset| {
             admitted_offsets.contains(&offset)
         })
 }
