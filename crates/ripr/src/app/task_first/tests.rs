@@ -3118,7 +3118,7 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
         "{python}"
     );
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
