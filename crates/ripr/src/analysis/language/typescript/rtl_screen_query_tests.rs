@@ -212,31 +212,40 @@ fn badge_finding_for(
         line_text.contains(new_marker),
         "fixture line must be the edited return"
     );
-    // The render relation resolves `./Badge` against files on disk, so the
-    // fixture lives in a scratch workspace.
-    let root = crate::analysis::language::typescript::tests::ts_unique_tempdir("rtl-screen-query")?;
-    crate::analysis::language::typescript::tests::ts_write_file(
-        &root.join("src/Badge.tsx"),
-        badge,
-    )?;
-    crate::analysis::language::typescript::tests::ts_write_file(
-        &root.join("src/Badge.test.tsx"),
-        test_source,
-    )?;
-    let finding = classify_change_with_alias_state(
-        Path::new("src/Badge.tsx"),
-        2,
-        line_text,
-        Some(old_line),
-        &owners,
-        &tests,
-        Some(&root),
-        &ReExportIndex::empty(),
-        None,
-        None,
+    // Run the adapter's diff path on a scratch workspace, as `ripr check`
+    // does: it resolves `./Badge` on disk and reads the probe shape from the
+    // removed and added lines.
+    use crate::analysis::language::typescript::{
+        ChangedFile, LanguageAdapter, OraclePolicy, TypeScriptAdapter,
+        tests::{ts_analysis_options, ts_unique_tempdir, ts_write_file},
+    };
+    let root = ts_unique_tempdir("rtl-screen-query")?;
+    ts_write_file(&root.join("src/Badge.tsx"), badge)?;
+    ts_write_file(&root.join("src/Badge.test.tsx"), test_source)?;
+    let changed = ChangedFile {
+        path: PathBuf::from("src/Badge.tsx"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 2,
+            text: line_text.to_string(),
+            new_side_line: 2,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 2,
+            text: old_line.to_string(),
+            new_side_line: 2,
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
     );
     let _ = std::fs::remove_dir_all(&root);
-    finding.ok_or_else(|| "fixture must produce a finding".to_string())
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or_else(|| "fixture must produce a finding".to_string())
 }
 
 fn rtl_test(body: &str) -> String {
