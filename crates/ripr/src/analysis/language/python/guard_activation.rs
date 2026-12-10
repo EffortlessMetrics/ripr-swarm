@@ -1313,6 +1313,12 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
 /// Every owner-body line (zero-based index into `owner_source`, trimmed text)
 /// that binds `name`, by the same over-refusing reading as
 /// [`name_rebound_in_owner`].
+///
+/// The answer depends only on the source, the owner's span and `name`, and
+/// the boundary readers ask it again for every changed line of the owner.
+/// One owner's answers are kept per thread, so many changed lines in one
+/// large function scan its body once per name instead of once per line
+/// (#16443).
 pub(super) fn owner_binding_lines<'a>(
     owner_source: &'a str,
     owner: &PythonOwner,
@@ -1324,11 +1330,66 @@ pub(super) fn owner_binding_lines<'a>(
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    let spans = LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry)
+                if entry.body_start == body_start
+                    && entry.end_line == owner.end_line
+                    && entry.source == owner_source =>
+            {
+                entry
+            }
+            _ => last.insert(OwnerBindings {
+                source: owner_source.to_owned(),
+                body_start,
+                end_line: owner.end_line,
+                by_name: std::collections::HashMap::new(),
+            }),
+        };
+        entry
+            .by_name
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                scan_owner_binding_lines(owner_source, body_start, owner.end_line, name)
+            })
+            .clone()
+    });
+    spans
+        .into_iter()
+        .filter_map(|(index, start, end)| Some((index, owner_source.get(start..end)?)))
+        .collect()
+}
+
+/// One owner's binding lines per name, as `(line index, byte start, byte
+/// end)` of the trimmed line in `source`.
+struct OwnerBindings {
+    source: String,
+    body_start: usize,
+    end_line: usize,
+    by_name: std::collections::HashMap<String, Vec<(usize, usize, usize)>>,
+}
+
+thread_local! {
+    static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> =
+        const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_owner_binding_lines(
+    owner_source: &str,
+    body_start: usize,
+    end_line: usize,
+    name: &str,
+) -> Vec<(usize, usize, usize)> {
+    #[cfg(test)]
+    OWNER_BINDING_SCANS.with(|count| count.set(count.get() + 1));
+    let base = owner_source.as_ptr().addr();
     owner_source
         .lines()
         .enumerate()
         .skip(body_start)
-        .take(owner.end_line.saturating_sub(body_start))
+        .take(end_line.saturating_sub(body_start))
         .map(|(index, line)| (index, line.trim()))
         .filter(|(_, line)| {
             // A condition header ends in `:`, which the annotated-assignment
@@ -1341,6 +1402,10 @@ pub(super) fn owner_binding_lines<'a>(
                 return false;
             }
             line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
+        })
+        .map(|(index, line)| {
+            let start = line.as_ptr().addr() - base;
+            (index, start, start + line.len())
         })
         .collect()
 }

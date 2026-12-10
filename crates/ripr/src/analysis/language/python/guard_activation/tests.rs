@@ -625,3 +625,34 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
     assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
     Ok(())
 }
+
+#[test]
+fn owner_binding_lines_scan_each_name_once_per_owner() -> Result<(), String> {
+    let source = "def quote(total, rate):\n    if total > 0:\n        rate = rate + 1\n    for total in range(3):\n        pass\n    return rate\n";
+    let owner = quote_owner(source)?;
+    let scans = || OWNER_BINDING_SCANS.with(std::cell::Cell::get);
+    let start = scans();
+    for _ in 0..6 {
+        assert_eq!(
+            owner_binding_lines(source, &owner, "rate"),
+            vec![(2, "rate = rate + 1")]
+        );
+        assert_eq!(
+            owner_binding_lines(source, &owner, "total"),
+            vec![(3, "for total in range(3):")]
+        );
+        assert!(owner_binding_lines(source, &owner, "other").is_empty());
+    }
+    assert_eq!(scans() - start, 3, "one scan per name for one owner");
+
+    // Different text is scanned afresh, and its answer is its own.
+    let rebound = source.replace("rate = rate + 1", "pass");
+    assert!(owner_binding_lines(&rebound, &owner, "rate").is_empty());
+    assert_eq!(scans() - start, 4);
+    assert_eq!(
+        owner_binding_lines(source, &owner, "rate"),
+        vec![(2, "rate = rate + 1")]
+    );
+    assert_eq!(scans() - start, 5);
+    Ok(())
+}
