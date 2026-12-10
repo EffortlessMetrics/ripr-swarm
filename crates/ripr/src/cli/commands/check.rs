@@ -2077,13 +2077,13 @@ fn check_inner(
         && !input_diff_file_is_some
         && candidate_tree.is_none()
         && !format.is_repo_scope())
-    .then(|| super::check_pr_target::github_pull_request_target(|name| std::env::var(name).ok()))
+    .then(|| super::check_pr_target::ci_review_target(|name| std::env::var(name).ok()))
     .flatten();
     let mut output = match output_result {
         Ok(output) => output,
         Err(err) => {
-            // #17756: in a pull-request job, name the branch it merges into.
-            let err = match (err, pr_target.as_deref()) {
+            // #17756/#18115: in a CI review job, name the branch it merges into.
+            let err = match (err, pr_target.as_ref()) {
                 (
                     crate::core_error::CoreError::CheckFailure {
                         kind: crate::core_error::CheckFailureKind::BaseUnresolvable,
@@ -2207,14 +2207,14 @@ fn check_inner(
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
         }
     }
-    // #17756: a pull-request job whose default base is not the branch it
+    // #17756/#18115: a CI review job whose default base is not the branch it
     // merges into. The base is unchanged; stderr names the `--base` to use.
-    if let (Some(target), Some(base)) = (pr_target.as_deref(), output.base.as_deref())
+    if let (Some(target), Some(base)) = (pr_target.as_ref(), output.base.as_deref())
         && base != app::diff_source::LAST_COMMIT_BASE
     {
         let root = &limited_check_input.root;
         let timeout = limited_check_input.git_timeout;
-        let target_ref = format!("origin/{target}");
+        let target_ref = format!("origin/{}", target.branch);
         let target_fetched =
             analysis::resolve_base_commit(root, Some(&target_ref), timeout).is_some();
         // Only a clone that tracks `origin` can be on the wrong remote

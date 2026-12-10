@@ -1,4 +1,5 @@
-//! #17756: in a GitHub Actions pull-request job, a bare `ripr check` keeps
+//! #17756/#18115: in a GitHub Actions pull-request job or a GitLab
+//! merge-request pipeline, a bare `ripr check` keeps
 //! its default base but names the branch the pull request merges into when
 //! the default is a different branch, and an unresolved default base names
 //! the fetch for that branch.
@@ -76,6 +77,8 @@ fn check(work: &Path, args: &[&str], env: &[(&str, &str)]) -> TestResult<std::pr
         ("RIPR_CACHE_DIR", ""),
         ("GITHUB_ACTIONS", ""),
         ("GITHUB_BASE_REF", ""),
+        ("GITLAB_CI", ""),
+        ("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", ""),
     ];
     env_all.extend_from_slice(env);
     Ok(run_command_with_env(
@@ -242,5 +245,45 @@ fn single_branch_checkout_note_names_a_fetch_that_makes_the_base_resolve() -> Te
     let stderr = String::from_utf8_lossy(&with_base.stderr);
     assert_eq!(with_base.status.code(), Some(0), "{stderr}");
     assert!(!stderr.contains("GITHUB_BASE_REF"), "{stderr}");
+    Ok(())
+}
+
+/// #18115: a GitLab merge-request pipeline gets the same note, naming
+/// `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`; the default base is unchanged.
+#[test]
+fn gitlab_merge_request_pipeline_names_its_target_when_the_default_base_differs() -> TestResult {
+    let root = unique_temp_workspace("mr-target-base");
+    fs::create_dir_all(&root)?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    let work = pull_request_into_develop(&root)?;
+
+    let in_pipeline = check(
+        &work,
+        &[],
+        &[
+            ("GITLAB_CI", "true"),
+            ("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "develop"),
+        ],
+    )?;
+    let stderr = String::from_utf8_lossy(&in_pipeline.stderr);
+    let stdout = String::from_utf8_lossy(&in_pipeline.stdout);
+    assert_eq!(in_pipeline.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains(
+            "this merge request merges into `develop` (CI_MERGE_REQUEST_TARGET_BRANCH_NAME)"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`ripr check --base origin/develop`"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("base origin/main"), "{stdout}");
+
+    // Control: a branch pipeline (no target variable) prints no note.
+    let branch_pipeline = check(&work, &[], &[("GITLAB_CI", "true")])?;
+    let stderr = String::from_utf8_lossy(&branch_pipeline.stderr);
+    assert_eq!(branch_pipeline.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("merges into"), "{stderr}");
     Ok(())
 }
