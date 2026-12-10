@@ -465,3 +465,59 @@ fn excluded_dunders_need_their_name_not_generic_syntax() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #18854: a reader counts only on an instance of the owner class. A
+/// same-named method on another class's object reads another value.
+#[test]
+fn a_reader_name_on_another_class_does_not_observe_the_value() -> Result<(), String> {
+    for tests in [
+        // The issue's shape: the owner is built, but `.years(` runs on Cart.
+        "from cart import Cart\nfrom clock import Clock\n\n\ndef test_days():\n    clock = Clock(48)\n    assert clock.days() == 2\n    assert Cart().years(24) == 0\n",
+        // An unrelated local named like a reader's receiver.
+        "from cart import Cart\nfrom clock import Clock\n\n\ndef test_days():\n    assert Clock(48).days() == 2\n    other = Cart()\n    assert other.total(24) == 0\n",
+        // A local bound to the owner class and then rebound to another one.
+        "from cart import Cart\nfrom clock import Clock\n\n\ndef test_days():\n    clock = Clock(48)\n    assert clock.days() == 2\n    clock = Cart()\n    assert clock.years(24) == 0\n",
+    ] {
+        let finding = classify(CLOCK, 2, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{tests}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #18854 controls: a reader on the class, an inline construction, a
+/// once-bound local or a property read on it still observes the value.
+#[test]
+fn a_reader_on_an_owner_instance_still_observes_the_value() -> Result<(), String> {
+    for tests in [
+        "from clock import Clock\n\n\ndef test_years():\n    clock = Clock(1)\n    assert clock.years(24) == 2\n",
+        "from clock import Clock\n\n\ndef test_total():\n    clock = Clock(1)\n    assert clock.total(24) == 3\n",
+        "from clock import Clock as C\n\n\ndef test_years():\n    assert C(1).years(24) == 2\n",
+    ] {
+        let finding = classify(CLOCK, 2, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{tests}: {finding:?}"
+        );
+    }
+    let with_property = CLOCK.replace(
+        "    def years(self, months):",
+        "    @property\n    def yearly(self):\n        return self._PER_YEAR * 2\n\n    def years(self, months):",
+    );
+    for tests in [
+        "from clock import Clock\n\n\ndef test_yearly():\n    clock = Clock(1)\n    assert clock.yearly == 26\n",
+        "from clock import Clock\n\n\ndef test_yearly():\n    assert Clock(1).yearly == 26\n",
+    ] {
+        let finding = classify(&with_property, 2, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{tests}: {finding:?}"
+        );
+    }
+    Ok(())
+}

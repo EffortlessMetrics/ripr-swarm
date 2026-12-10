@@ -96,7 +96,17 @@ pub(super) fn python_class_attr_reader_gap(
         .filter(|candidate| candidate.relation.uses_oracle())
         .any(|candidate| {
             let body = &candidate.test.body_text;
-            mentions_word(body, &name) || readers.iter().any(|reader| reads_attribute(body, reader))
+            // #18854: a reader counts only on an instance of this class; a
+            // same-named method of another class (`Cart().total()`) does not
+            // read the changed value.
+            mentions_word(body, &name)
+                || readers.iter().any(|reader| {
+                    bound_receiver::test_reads_reader_on_owner_instance(
+                        candidate.test,
+                        owner,
+                        reader,
+                    )
+                })
         });
     // A test that reads the name without building the class
     // (`assert Clock._PER_YEAR == 12`) is not a related candidate, but it may
@@ -437,6 +447,8 @@ fn line_of(source: &str, offset: usize) -> usize {
         .map_or(0, |head| head.matches('\n').count())
         + 1
 }
+
+mod bound_receiver;
 
 #[cfg(test)]
 mod tests;
