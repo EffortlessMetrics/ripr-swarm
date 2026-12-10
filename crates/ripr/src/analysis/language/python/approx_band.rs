@@ -393,12 +393,23 @@ impl Band {
         };
         if !approx_name(&Expr::Call(call.clone()))
             || !resolves_to_pytest_approx(&call.func, test)
-            || call.args.is_empty()
             || call.args.len() > 4
         {
             return None;
         }
-        let expected = band_value(call.args.first()?, test)?;
+        // `expected` is positional or passed by keyword; both together is a
+        // `TypeError`, and neither is not a comparison.
+        let keyword_expected = call.keywords.iter().find(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "expected")
+        });
+        let expected = match (call.args.first(), keyword_expected) {
+            (Some(argument), None) => band_value(argument, test)?,
+            (None, Some(keyword)) => band_value(&keyword.value, test)?,
+            _ => return None,
+        };
         let (mut rel, mut abs) = (None, None);
         let mut given = [false; 3];
         for (index, argument) in call.args.iter().enumerate().skip(1) {
@@ -413,6 +424,7 @@ impl Band {
         for keyword in &call.keywords {
             let name = keyword.arg.as_ref()?.as_str();
             let slot = match name {
+                "expected" => continue,
                 "rel" => 0,
                 "abs" => 1,
                 "nan_ok" => 2,
@@ -448,8 +460,9 @@ impl Band {
     }
 }
 
-/// Whether the assertion compares through a bare `approx(<expected>)`: one
-/// non-spread argument, so pytest's default band applies (#17641).
+/// Whether the assertion compares through a bare `approx(<expected>)` or
+/// `approx(expected=<expected>)`: one non-spread argument, so pytest's
+/// default band applies (#17641).
 fn approx_call_has_default_band(assertion: &str) -> bool {
     [false, true]
         .into_iter()
@@ -460,9 +473,18 @@ fn approx_call_has_default_band(assertion: &str) -> bool {
             let arguments = super::no_behavior::split_top_level_args(arglist);
             matches!(arguments.as_slice(), [only] if {
                 let only = only.trim();
-                !only.is_empty() && !only.starts_with('*') && !only.contains('=')
+                let value = keyword_value(only, "expected").unwrap_or(only);
+                !value.is_empty() && !value.starts_with('*') && !value.contains('=')
             })
         })
+}
+
+/// The value of a `name=value` keyword argument, or `None` when `argument`
+/// is not that keyword (`name == value` is a comparison, not a keyword).
+fn keyword_value<'a>(argument: &'a str, name: &str) -> Option<&'a str> {
+    let rest = argument.strip_prefix(name)?.trim_start();
+    let value = rest.strip_prefix('=')?;
+    (!value.starts_with('=')).then(|| value.trim_start())
 }
 
 /// The relative change, and the absolute change, below which a numeric

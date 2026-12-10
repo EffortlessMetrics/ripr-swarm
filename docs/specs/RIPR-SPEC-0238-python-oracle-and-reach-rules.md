@@ -1508,7 +1508,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     run without the old line (repo mode). `py-bands-spread-band` pins the
     `**` spread abstention: a dict constant is mutable and its keys are
     not read.
-    A bare `approx(<expected>)` (one non-spread argument) is read the same
+    A bare `approx(<expected>)` (one non-spread argument, positional or
+    passed as `expected=`) is read the same
     way with pytest's default band, `rel=1e-6` and `abs=1e-12` (#17641):
     an edit it absorbs is `weakly_exposed` and an edit it rejects is
     `exposed`. Where the edit is outside the read shape, the bare form
