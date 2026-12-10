@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs::every_claims_macro_is_trusted_test_scoped_and_dropped_in_from_claims",
+]
