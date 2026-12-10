@@ -866,7 +866,15 @@ pub(crate) struct CachedSeamLimitInfo {
 /// in repo seam grip (#16469).
 /// `1.240`: the both-versions fold reads integer casts and record-parameter
 /// fields, so an asserted input at which they agree withholds credit (#14840).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.240";
+/// `1.241`: a seam takes only the match arm its column sits in, and the
+/// emptiness arm reading skips `#[cfg(any())]` arms and reads nothing past
+/// an unsettled `cfg` (#16945).
+/// `1.243`: a test whose one owner call the shared arm reading reads as
+/// selecting an enum-variant arm starts a match-arm repair (#11111); 1.242
+/// is claimed in flight (#17103).
+/// `1.248`: a changed binding returned as one tuple element is evaluated
+/// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1137,7 +1145,10 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.240";
 /// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
+/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
+/// `0.245`: same variant-arm repair start as full `1.243` (#11111).
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1410,7 +1421,10 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
 /// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.242";
+/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
+/// `0.245`: same variant-arm repair start as full `1.243` (#11111).
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -2293,7 +2307,19 @@ pub(crate) struct WorkspaceKeyContext<'a> {
 }
 
 impl WorkspaceKeyContext<'_> {
+    #[cfg(test)]
     pub(crate) fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
+        self.cache_key_for_pass(
+            files_content_hash,
+            &super::workspace::ProviderPass::new(self.workspace_root),
+        )
+    }
+
+    pub(crate) fn cache_key_for_pass(
+        &self,
+        files_content_hash: String,
+        providers: &super::workspace::ProviderPass,
+    ) -> RepoSeamCacheKey {
         let workspace_root_hash = hash_str(&self.workspace_root.to_string_lossy());
 
         // Encode the effective seam limit into the key so capped runs and
@@ -2303,48 +2329,34 @@ impl WorkspaceKeyContext<'_> {
         // store.
         let seam_limit_key = seam_limit_key_for(repo_exposure_seam_limit());
 
-        let workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
-        // Rule 7a is initially limited to a standalone owning package. A fresh
-        // locked dependency/config receipt participates before every classified
-        // cache lookup, so stale favorable results cannot survive replacement,
-        // unavailable resolution or an ambient configuration change.
-        let workspace_manifests_hash = if super::workspace::eligible_manifest(self.workspace_root) {
-            let dependency = super::workspace::verified_anyhow_identity(self.workspace_root)
-                .map_or_else(
-                    || "unverified".to_string(),
-                    |receipt| receipt.validation_digest,
-                );
-            hash_str(&format!(
-                "{workspace_manifests_hash}:fallible-check:{dependency}"
-            ))
-        } else {
-            workspace_manifests_hash
-        };
-        let workspace_manifests_hash = if super::workspace::eligible_json_root(self.workspace_root)
-        {
-            let identity = super::workspace::verified_json_identity(self.workspace_root)
-                .map_or_else(
-                    || "unverified".to_string(),
-                    |receipt| receipt.validation_digest,
-                );
-            hash_str(&format!(
-                "{workspace_manifests_hash}:literal-json:{identity}"
-            ))
-        } else {
-            workspace_manifests_hash
-        };
-        let workspace_manifests_hash =
-            if super::workspace::eligible_proptest_root(self.workspace_root) {
-                let identity = proptest_cache_identity(
-                    super::workspace::verified_proptest_identity_result(self.workspace_root)
-                        .map(|identity| identity.map(|receipt| receipt.validation_digest)),
-                );
-                hash_str(&format!(
-                    "{workspace_manifests_hash}:proptest-1.11-singleton:{identity}"
-                ))
-            } else {
-                workspace_manifests_hash
-            };
+        let mut workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
+        // An eligible provider changes the domain even on refusal: old entries
+        // could pair a key and evidence from different verifications (#16445).
+        for (provider, outcome) in [
+            (
+                "fallible-check",
+                providers.anyhow().key_input(|r| &r.validation_digest),
+            ),
+            (
+                "literal-json",
+                providers.json().key_input(|r| &r.validation_digest),
+            ),
+            (
+                "proptest-1.11-singleton",
+                providers.proptest().key_input(|r| &r.validation_digest),
+            ),
+            (
+                "bolero-0.13.7",
+                providers.bolero().key_input(|r| &r.validation_digest),
+            ),
+        ] {
+            if let Some(outcome) = outcome {
+                let identity = provider_cache_identity(outcome);
+                workspace_manifests_hash = hash_str(&format!(
+                    "{workspace_manifests_hash}:provider-pass:{provider}:{identity}"
+                ));
+            }
+        }
         // #12189 (before the Cargo identity, whose unavailable marker must stay
         // the key's suffix): a committed `.snap` file decides whether a file-backed
         // snapshot assertion can fail, so adding, deleting or (un)tracking
@@ -5326,10 +5338,45 @@ fn collect_named_workspace_files_by_name(
         } else if matches!(name, "Cargo.toml" | "Cargo.lock") {
             let index = usize::from(name == "Cargo.lock");
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
+            let bytes = read_workspace_input(&path, name == "Cargo.lock");
             files[index].push((relative, bytes));
         }
+    }
+}
+
+/// Size bound for one workspace `Cargo.toml` read by the scans below: the same
+/// bound the metadata TOML readers use, because the TOML parser amplifies its
+/// input (#11563).
+const MAX_WORKSPACE_MANIFEST_BYTES: u64 = crate::bounded_input::MAX_METADATA_TOML_BYTES;
+
+/// Size bound for one workspace `Cargo.lock`, which is hashed but never parsed
+/// here.
+const MAX_WORKSPACE_LOCK_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Bytes of one workspace `Cargo.toml` or `Cargo.lock` found by the scans
+/// below, for cache identity and path-dependency capture (#17494).
+///
+/// A symlink or any other non-regular entry is not followed: the analyzed tree
+/// is untrusted, and a link to `/dev/zero` would exhaust memory while a link
+/// to a file outside the root would put that file's bytes (or, through a TOML
+/// parse error, one of its lines) into ripr's output. The analysis manifest
+/// reader refuses the same entries (`committed_source::read_cargo_manifest`).
+/// Each kind of refusal reads as its own fixed placeholder, so the identity
+/// still changes when the entry does.
+fn read_workspace_input(path: &Path, lock: bool) -> Vec<u8> {
+    let limit = if lock {
+        MAX_WORKSPACE_LOCK_BYTES
+    } else {
+        MAX_WORKSPACE_MANIFEST_BYTES
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => crate::bounded_input::read_with_limit(path, limit)
+            .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec()),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            b"<workspace input is a symbolic link>".to_vec()
+        }
+        Ok(_) => b"<workspace input is not a regular file>".to_vec(),
+        Err(_) => b"<workspace input unreadable>".to_vec(),
     }
 }
 
@@ -5355,8 +5402,7 @@ pub(super) fn collect_named_workspace_files(
             collect_named_workspace_files(root, &path, file_name, files);
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
+            let bytes = read_workspace_input(&path, name == "Cargo.lock");
             files.push((relative, bytes));
         }
     }
@@ -5431,7 +5477,7 @@ fn ignore_remove_dir_all(path: &std::path::Path) {
 
 /// Operationally different provider refusals require different classified
 /// evidence: a capture failure must not retain missing-input recovery advice.
-fn proptest_cache_identity(
+fn provider_cache_identity(
     identity: Result<Option<String>, super::workspace::MetadataProbeFailure>,
 ) -> String {
     match identity {

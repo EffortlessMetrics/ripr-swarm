@@ -909,16 +909,47 @@ fn wait_file(path: &Path) -> Result<String, String> {
 }
 
 fn live(pid: u32) -> Result<bool, String> {
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+    stat_reports_live(fs::read_to_string(format!("/proc/{pid}/stat")))
+}
+
+/// Read a `/proc/<pid>/stat` answer as liveness. A task reaped between the
+/// directory lookup and the read answers `ESRCH`, not `ENOENT`; both mean the
+/// process is gone, as `linux_group_is_quiescent` in `process_owner` already
+/// reads them. Treating `ESRCH` as an error made the descendant-death check
+/// fail at random right after the SIGKILL it was verifying.
+fn stat_reports_live(stat: std::io::Result<String>) -> Result<bool, String> {
+    match stat {
         Ok(stat) => {
             let (_, fields) = stat
                 .rsplit_once(')')
                 .ok_or("malformed control process stat")?;
             Ok(!matches!(fields.split_whitespace().next(), Some("Z" | "X")))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+        {
+            Ok(false)
+        }
         Err(error) => Err(error.to_string()),
     }
+}
+
+#[test]
+fn stat_liveness_reads_a_reaped_task_as_gone() {
+    let gone = |code: rustix::io::Errno| {
+        stat_reports_live(Err(std::io::Error::from_raw_os_error(code.raw_os_error())))
+    };
+    assert_eq!(gone(rustix::io::Errno::SRCH), Ok(false));
+    assert_eq!(gone(rustix::io::Errno::NOENT), Ok(false));
+    assert_eq!(
+        gone(rustix::io::Errno::ACCESS),
+        Err(
+            std::io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error()).to_string()
+        )
+    );
+    assert_eq!(stat_reports_live(Ok("1 (sh) S 0".to_string())), Ok(true));
+    assert_eq!(stat_reports_live(Ok("1 (a) b) Z 0".to_string())), Ok(false));
 }
 
 fn live_children(text: &str) -> Result<[u32; 2], String> {

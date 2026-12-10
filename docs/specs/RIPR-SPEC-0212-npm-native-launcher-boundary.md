@@ -186,7 +186,8 @@ The package `@effortlessmetrics/ripr`:
 12. `check-release-targets` fails when `editors/vscode/package.json`, its
     `package-lock.json` or the launcher version differs from the workspace
     version (`xtask/src/version.rs::check_release_version_sync`, #10731).
-13. `cargo xtask vscode-verify-vsix` fails when `ripr-<version>.vsix` carries a
+13. Both `npm run package` in `editors/vscode` and standalone
+    `cargo xtask vscode-verify-vsix` fail when `ripr-<version>.vsix` carries a
     different `extension/package.json` or `extension.vsixmanifest` Identity
     version, including when an Identity-like comment or CDATA precedes a stale
     real Identity (`xtask/src/main.rs::verify_packaged_vsix_version`).

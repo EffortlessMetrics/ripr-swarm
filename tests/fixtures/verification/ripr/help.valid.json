@@ -91,7 +91,7 @@
           "name": "--base",
           "takes_value": true,
           "values": [],
-          "required": true,
+          "required": false,
           "repeatable": false,
           "env": null
         },
@@ -99,7 +99,7 @@
           "name": "--diff",
           "takes_value": true,
           "values": [],
-          "required": true,
+          "required": false,
           "repeatable": false,
           "env": null
         },
@@ -107,7 +107,7 @@
           "name": "--files",
           "takes_value": true,
           "values": [],
-          "required": true,
+          "required": false,
           "repeatable": false,
           "env": null
         },
@@ -147,7 +147,7 @@
           "name": "--seam-id",
           "takes_value": true,
           "values": [],
-          "required": true,
+          "required": false,
           "repeatable": false,
           "env": null
         }
@@ -819,7 +819,7 @@
           "name": "--base",
           "takes_value": true,
           "values": [],
-          "required": true,
+          "required": false,
           "repeatable": false,
           "env": null
         },

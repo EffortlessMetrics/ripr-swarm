@@ -1,13 +1,13 @@
 use crate::agent::loop_commands::shell_arg;
-use crate::config::{CONFIG_FILE_NAME, detect_python_project};
+use crate::config::CONFIG_FILE_NAME;
 use crate::output::path::human_path;
 use serde_json::{Value, json};
 use std::path::Path;
 
 use super::options::FirstPrOptions;
 use super::{
-    base_fetch_refspec, command_problem, detect_typescript_project, git_args, missing_base_command,
-    resolve_path, run_git,
+    PreviewProject, base_fetch_refspec, command_problem, git_args, missing_base_command,
+    preview_project, resolve_path, run_git,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -496,20 +496,30 @@ fn preflight_project_check(root: &Path) -> PreflightCheck {
             "Cargo.toml was found at the workspace root.",
         )
         .with_path(human_path(&manifest))
-    } else if detect_python_project(root) {
-        PreflightCheck::ok(
-            "python_project",
-            "Python project",
-            "Python project markers were found; first-pr can consume Python preview gap-ledger records.",
-        )
-        .with_path(human_path(root))
-    } else if detect_typescript_project(root) {
-        PreflightCheck::ok(
-            "typescript_project",
-            "TypeScript project",
-            "TypeScript project markers were found; first-pr can consume TypeScript preview gap-ledger records.",
-        )
-        .with_path(human_path(root))
+    } else if let Some(project) = preview_project(root) {
+        let (id, label, detail) = match project {
+            PreviewProject::Python => (
+                "python_project",
+                "Python project",
+                "Python project markers were found; first-pr can consume Python preview gap-ledger records.",
+            ),
+            PreviewProject::TypeScript => (
+                "typescript_project",
+                "TypeScript project",
+                "TypeScript project markers were found; first-pr can consume TypeScript preview gap-ledger records.",
+            ),
+            PreviewProject::ConfiguredPython => (
+                "python_project",
+                "Python project",
+                "ripr.toml enables Python and Python source was found below the root; first-pr can consume Python preview gap-ledger records.",
+            ),
+            PreviewProject::ConfiguredTypeScript => (
+                "typescript_project",
+                "TypeScript project",
+                "ripr.toml enables TypeScript and TypeScript or JavaScript source was found below the root; first-pr can consume TypeScript preview gap-ledger records.",
+            ),
+        };
+        PreflightCheck::ok(id, label, detail).with_path(human_path(root))
     } else {
         PreflightCheck::needs_attention(
             "cargo_workspace",

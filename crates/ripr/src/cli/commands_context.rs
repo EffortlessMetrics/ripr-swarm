@@ -78,6 +78,27 @@ pub(super) fn ensure_command_root(root: &Path, command_name: &str) -> Result<(),
         .map_err(|error| format!("{command_name}: {error}"))
 }
 
+/// [`ensure_command_root`] for a command with no report envelope of its own:
+/// under `--json` the refusal is also the shared `cli_refusal` document
+/// (`input_unusable`, the root as typed), so an agent reading stdout is not
+/// left with nothing (#15260 did this for `cache status`). Commands that
+/// write their own refusal envelope for a bad root (`check`, `diff`,
+/// `context`, `rerun`, `agent brief`, `agent packet`) keep the plain gate, or
+/// stdout would carry two documents.
+pub(super) fn ensure_command_root_noted(root: &Path, command_name: &str) -> Result<(), String> {
+    ensure_command_root(root, command_name).map_err(|message| note_root_unusable(root, &message))
+}
+
+/// The directory-only form of [`ensure_command_root_noted`].
+pub(super) fn ensure_command_root_dir_noted(root: &Path, command_name: &str) -> Result<(), String> {
+    ensure_command_root_dir(root, command_name)
+        .map_err(|message| note_root_unusable(root, &message))
+}
+
+fn note_root_unusable(root: &Path, message: &str) -> String {
+    crate::cli::usage_refusal::input_unusable(Some(&root.to_string_lossy()), message)
+}
+
 /// The directory-only part of [`ensure_command_root`] (#15249): refuse a
 /// missing or non-directory `--root` with the shared wording naming the command
 /// actually run. A read-only command uses this form so a hostile `target` link
@@ -304,6 +325,28 @@ pub(super) fn write_stdout_chunked(text: &str) -> Result<(), String> {
     }
 }
 
+/// Error-message markers produced when the reading end of a stdout pipe has
+/// closed: `EPIPE` on Unix, `ERROR_NO_DATA` (232) or `ERROR_BROKEN_PIPE`
+/// (109) on Windows.
+pub const CLOSED_PIPE_MARKERS: [&str; 3] = ["Broken pipe", "(os error 232)", "(os error 109)"];
+
+const CLOSED_STDOUT_WRITE_PREFIXES: [&str; 3] = [
+    "write to stdout failed",
+    "flush stdout failed",
+    "write repo exposure JSON failed",
+];
+
+/// A typed stdout write error whose cause is a closed pipe, as produced by
+/// the chunked stdout writers and the streamed repo-exposure JSON writer.
+pub fn is_closed_stdout_error(message: &str) -> bool {
+    CLOSED_STDOUT_WRITE_PREFIXES
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
+        && CLOSED_PIPE_MARKERS
+            .iter()
+            .any(|marker| message.contains(marker))
+}
+
 /// Typed refusal for a [`load_for_root`] failure (#6834, shared #7331).
 ///
 /// A present-but-unloadable config entry is `config_invalid`. No config
@@ -397,12 +440,7 @@ fn refuse_json_envelope_checked_with_format(
         },
         &error,
     );
-    match rendered {
-        Ok(document) => {
-            write_stdout_refusal_json(crate::output::compact_json::finish(document, &format))?
-        }
-        Err(render) => return Err(render),
-    }
+    write_stdout_refusal_json(crate::output::compact_json::finish(rendered?, &format))?;
     Ok(error.to_string())
 }
 

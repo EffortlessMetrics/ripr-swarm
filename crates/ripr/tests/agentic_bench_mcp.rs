@@ -1322,7 +1322,11 @@ fn b2_mcp_happy_path_journey() -> Result<(), String> {
     // (2026-11-11), with the default text mode carrying each document twice.
     // The ceiling leaves about 4% for temp-path length; a failure means a
     // result document or the listing grew and needs an explicit decision.
-    const B2_JOURNEY_REPLY_BYTE_CEILING: usize = 88_000;
+    // #17116 decided one: the ready packet's `next` (the card's test goal,
+    // the worktree re-check and the gap close-out) adds about 1.2 KB to each
+    // of the three frames that carry the packet (prepare, its replay, and the
+    // attempt read), 85,065 -> 88,653 bytes measured on 2026-12-06.
+    const B2_JOURNEY_REPLY_BYTE_CEILING: usize = 92_000;
     if audit.total_frame_bytes > B2_JOURNEY_REPLY_BYTE_CEILING {
         return Err(format!(
             "b2: the journey's {} replies total {} bytes, over the {B2_JOURNEY_REPLY_BYTE_CEILING}-byte ceiling",

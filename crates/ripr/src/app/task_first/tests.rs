@@ -825,6 +825,24 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         "repair must return the full widened entry rather than the ordinary prefix"
     );
 
+    // #17045: the scoped repair start reaches the same widening verdict and
+    // total as the whole-repository walk, and classifies only the kept file.
+    let in_m1 = |seam: &crate::analysis::RepoSeam| {
+        normalized_relative_path(seam.file()).ends_with("/m1.rs")
+    };
+    let scoped = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    assert!(
+        scoped.limit_info.is_none(),
+        "scoped start widens like repair"
+    );
+    assert_eq!(scoped.total_seams, classified.len());
+    assert!(!scoped.classified.is_empty() && scoped.classified.len() < classified.len());
+
     // Agent-status gate: same answer, not withheld as truncated.
     let gate = load_gate_state(&root, false);
     assert!(
@@ -843,6 +861,22 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         (cut.analyzed, cut.total, cut.source),
         (plain.analyzed, plain.total, plain.source.clone())
     );
+    // #17045: past the ceiling the scoped start keeps the same cut and
+    // classifies nothing, since its caller refuses a cut inventory.
+    let scoped_cut = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 1,
+        &in_m1,
+    )?;
+    let scoped_info = scoped_cut
+        .limit_info
+        .ok_or("the scoped start must keep the cut past the ceiling")?;
+    assert_eq!(
+        (scoped_info.analyzed, scoped_info.total, scoped_info.source),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
+    assert!(scoped_cut.classified.is_empty());
     assert!(
         past_ceiling
             .classified
@@ -860,9 +894,27 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
     let cut = info.ok_or("declined file must preserve the original cut")?;
     assert_eq!(
         (cut.analyzed, cut.total, cut.source),
-        (plain.analyzed, plain.total, plain.source)
+        (plain.analyzed, plain.total, plain.source.clone())
     );
     assert_eq!(declined.len(), plain.analyzed);
+    // #17045: a declined Rust file keeps the scoped start's cut as well.
+    let scoped_declined = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    let declined_info = scoped_declined
+        .limit_info
+        .ok_or("a declined file must keep the scoped start's cut")?;
+    assert_eq!(
+        (
+            declined_info.analyzed,
+            declined_info.total,
+            declined_info.source
+        ),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
 
     // Later plain reads still return their ordinary cap.
     let (_, after) = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?;
@@ -1613,17 +1665,23 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
     );
     assert_eq!(
         seam_commit_step_refusal(&output(None, false), &dirty),
-        Some("could not establish which revisions the check analyzed")
+        Some(crate::app::navigation::RepairRouteRefusal::PatchHasNoRevisions)
     );
     assert_eq!(
         seam_commit_step_refusal(&output(Some(revisions(false)), false), &dirty),
         Some(
-            "the committed-only check excluded dirty tracked files; commit or restore them before rerunning"
+            crate::app::navigation::RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "the committed-only check excluded dirty tracked files; commit or restore them before rerunning"
+            }
         )
     );
     assert_eq!(
         seam_commit_step_refusal(&output(Some(revisions(true)), true), &dirty),
-        Some("the working tree contains source or test changes that were not analyzed")
+        Some(
+            crate::app::navigation::RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "the working tree contains source or test changes that were not analyzed"
+            }
+        )
     );
 }
 
@@ -3016,16 +3074,43 @@ fn reuse_skips_an_attempt_that_spent_its_retry_budget() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0310: only TypeScript has a gap-bound verify route; Python
-/// keeps the plain manual route of #9102.
+/// RIPR-SPEC-0026: routing is adapter identity, while user-facing repair
+/// ownership keeps JavaScript's output label for the TypeScript family's JS
+/// suffixes. This is the owner the terminal no-seam route and gap-bound
+/// record dispatch both read.
 #[test]
-fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
+fn non_rust_language_preserves_javascript_output_label() {
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.js")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.mjs")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.ts")),
+        Some("TypeScript")
+    );
+    assert_eq!(non_rust_language(std::path::Path::new("src/lib.rs")), None);
+}
+
+/// RIPR-SPEC-0310: TypeScript-family languages have a gap-bound verify
+/// route; Python keeps the plain manual route of #9102.
+#[test]
+fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages() {
     let typescript = no_seam_inventory_reason("TypeScript", "src/pricing.ts");
     assert!(
         typescript.contains("--format check-findings-json"),
         "{typescript}"
     );
     assert!(typescript.contains("--gap-id"), "{typescript}");
+    let javascript = no_seam_inventory_reason("JavaScript", "src/pricing.js");
+    assert!(
+        javascript.contains("--format check-findings-json"),
+        "{javascript}"
+    );
+    assert!(javascript.contains("--gap-id"), "{javascript}");
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
     assert!(
@@ -3041,6 +3126,7 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
 fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
+        ("JavaScript", "src/pricing.js"),
         ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
@@ -3192,6 +3278,19 @@ fn disabled_python_scope_languages_requires_all_routed_python_and_disabled() {
             "{scope:?} under {enabled:?} must not read as disabled-Python"
         );
     }
+}
+
+/// TypeScript-family and Python items carry the conditional gap-bound start;
+/// unsupported non-Rust languages do not.
+#[test]
+fn gap_bound_start_pointer_includes_javascript_and_excludes_perl() {
+    for language in ["TypeScript", "JavaScript", "Python"] {
+        assert!(
+            gap_bound_start_pointer(language).contains("--gap-id"),
+            "{language}"
+        );
+    }
+    assert!(gap_bound_start_pointer("Perl").is_empty());
 }
 
 /// #13791: the route names `check --format agent` first (the remedy a
