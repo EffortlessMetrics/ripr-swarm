@@ -43,7 +43,7 @@ fn a_lex_error_refuses_only_the_lines_the_lexer_reached_it_before() -> Result<()
     // erroring module does not parse.
     let owners = extract_owners(Path::new("mod.py"), &source.replace("oops", "ok\""));
     let f = owners.iter().find(|o| o.name == "f").ok_or("f")?;
-    // The first token two lines below the changed line ends the read before
+    // The first token on the line after the changed line ends the read before
     // the error is reached; `d` on the last line still lexes cleanly.
     for changed in 1..=3 {
         assert!(
