@@ -56,7 +56,12 @@ fn workspace_collection_memo_preserves_refusals_and_constructor_keys() {
         ("mod r#core {}", (true, false)),
         ("use external as std;", (true, false)),
         ("fn Bag() {}", (false, true)),
-        ("#[derive(Clone)] pub struct Bag;", (false, true)),
+        // A prelude derive and an inert built-in expand to no binding (#18073).
+        ("#[derive(Clone)] pub struct Bag;", (false, false)),
+        ("#[allow(dead_code)] pub struct Bag;", (false, false)),
+        // A non-prelude derive, or one the file can rebind, still refuses.
+        ("#[derive(serde::Serialize)] pub struct Bag;", (false, true)),
+        ("use other::Clone;\n#[derive(Clone)] pub struct Bag;", (false, true)),
         ("unknown!();", (false, true)),
         ("pub struct Bag {", (false, true)),
     ] {
