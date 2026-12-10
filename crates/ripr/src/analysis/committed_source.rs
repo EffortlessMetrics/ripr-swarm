@@ -457,17 +457,17 @@ pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result
 /// `HEAD` through the worktree.
 pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> Option<bool> {
     let relative = file.strip_prefix(workspace_root).ok()?;
-    if let Some(overlay) = current_overlay() {
-        if overlay.serves(workspace_root) {
-            let key = normalized_key(relative)?;
-            if overlay.untracked.contains(&key) {
-                return Some(false);
-            }
-            if let Some(content) = overlay.entries.get(&key) {
-                return Some(content.is_some());
-            }
-            return regular_file_at_head_snapshot(workspace_root, relative);
+    if let Some(overlay) = current_overlay()
+        && overlay.serves(workspace_root)
+    {
+        let key = normalized_key(relative)?;
+        if overlay.untracked.contains(&key) {
+            return Some(false);
         }
+        if let Some(content) = overlay.entries.get(&key) {
+            return Some(content.is_some());
+        }
+        return regular_file_at_head_snapshot(workspace_root, relative);
     }
     match lookup(workspace_root, relative) {
         CommittedSourceRead::Committed(_) => Some(true),
