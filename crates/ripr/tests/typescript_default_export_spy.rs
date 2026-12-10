@@ -11,7 +11,7 @@ const DEFAULT: &str = "import other from '../other/lib';";
 const SPY: &str = "jest.spyOn(other, 'default').mockReturnValue(0);";
 
 fn check(other: &str, imports: &str, setup: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    check_with(other, imports, setup, "expect(price(150)).toBe(130)", None)
+    check_with(other, imports, setup, "expect(price(150)).toBe(130)", &[])
 }
 
 fn check_with(
@@ -19,7 +19,7 @@ fn check_with(
     imports: &str,
     setup: &str,
     assertion: &str,
-    config: Option<&str>,
+    files: &[(&str, &str)],
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
@@ -35,8 +35,8 @@ fn check_with(
         root.join("package.json"),
         r#"{"name":"fixture","devDependencies":{"jest":"30.2.0"}}"#,
     )?;
-    if let Some(config) = config {
-        fs::write(root.join("jest.config.cjs"), config)?;
+    for (path, text) in files {
+        fs::write(root.join(path), text)?;
     }
     fs::write(
         root.join("test/lib.test.ts"),
@@ -109,7 +109,7 @@ fn unrelated_default_spies_keep_the_owner_oracle() -> Result<(), Box<dyn std::er
 
 #[test]
 fn unrelated_spy_preserves_the_non_crossing_input() -> Result<(), Box<dyn std::error::Error>> {
-    let f = check_with(FUNCTION, NAMESPACE, SPY, "expect(price(50)).toBe(50)", None)?;
+    let f = check_with(FUNCTION, NAMESPACE, SPY, "expect(price(50)).toBe(50)", &[])?;
     assert_eq!(f["classification"], "reachable_unrevealed", "{f}");
     assert!(!has_fabrication(&f), "{f}");
     Ok(())
@@ -117,17 +117,76 @@ fn unrelated_spy_preserves_the_non_crossing_input() -> Result<(), Box<dyn std::e
 
 #[test]
 fn runner_remaps_the_apparently_unrelated_receiver() -> Result<(), Box<dyn std::error::Error>> {
-    let f = check_with(
-        FUNCTION,
-        NAMESPACE,
-        SPY,
-        "expect(price(150)).toBe(130)",
-        Some(
-            "module.exports = { moduleNameMapper: { '^[.][.]/other/lib$': '<rootDir>/src/lib' } };",
+    let mapper = [(
+        "jest.config.cjs",
+        "module.exports = {moduleNameMapper:{'^[.][.]/other/lib$':'<rootDir>/src/lib'}};",
+    )];
+    let resolver = [
+        (
+            "jest.config.cjs",
+            "module.exports = {resolver:'<rootDir>/custom.cjs'};",
         ),
-    )?;
-    assert!(has_fabrication(&f), "{f}");
-    assert_ne!(f["classification"], "exposed", "{f}");
+        (
+            "custom.cjs",
+            "module.exports = (name, options) => options.defaultResolver(name === '../other/lib' ? '../src/lib' : name, options);",
+        ),
+    ];
+    let vite = [
+        ("vite.config.ts", "export {default} from './plugins';"),
+        (
+            "plugins.ts",
+            "export default {plugins:[{name:'redirect', resolveId(id) {return id === '../other/lib' ? '/src/lib.ts' : null}}]};",
+        ),
+    ];
+    let manifest = [(
+        "package.json",
+        r#"{"devDependencies":{"jest":"30.2.0"},"jest":{"resolver":"<rootDir>/custom.cjs"}}"#,
+    )];
+    for files in [&mapper[..], &resolver, &vite, &manifest] {
+        let f = check_with(
+            FUNCTION,
+            NAMESPACE,
+            SPY,
+            "expect(price(150)).toBe(130)",
+            files,
+        )?;
+        assert!(has_fabrication(&f), "{f}");
+        assert_ne!(f["classification"], "exposed", "{f}");
+    }
+    Ok(())
+}
+
+#[test]
+fn imported_setup_can_redirect_the_receiver_without_a_runner_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let bootstrap = [(
+        "bootstrap.ts",
+        "jest.setMock('./other/lib', jest.requireActual('./src/lib'));",
+    )];
+    for (imports, other) in [
+        (
+            "import '../bootstrap'; import * as other from '../other/lib';",
+            FUNCTION,
+        ),
+        (
+            NAMESPACE,
+            "import '../bootstrap'; export default function other(){return 5;}",
+        ),
+        (
+            NAMESPACE,
+            "jest.setMock('./lib', jest.requireActual('../src/lib')); export default function other(){return 5;}",
+        ),
+    ] {
+        let f = check_with(
+            other,
+            imports,
+            SPY,
+            "expect(price(150)).toBe(130)",
+            &bootstrap,
+        )?;
+        assert!(has_fabrication(&f), "{f}");
+        assert_ne!(f["classification"], "exposed", "{f}");
+    }
     Ok(())
 }
 

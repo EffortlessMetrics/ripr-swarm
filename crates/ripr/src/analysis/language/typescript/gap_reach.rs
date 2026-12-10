@@ -585,7 +585,7 @@ fn mentions_alias_key(text: &str) -> bool {
 }
 
 /// Build, transpile and test-runner configs that can alias module names.
-fn is_tool_config(name: &str) -> bool {
+pub(super) fn is_tool_config(name: &str) -> bool {
     [
         "babel.config",
         ".babelrc",

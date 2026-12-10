@@ -37,48 +37,74 @@ impl ReExportIndex {
             .map(|file| (normalized_module_path(file), file))
             .collect();
         let mut fresh_defaults = HashMap::new();
+        let mut checked_dirs = HashMap::new();
+        let Some(parents) = super::super::committed_snapshot::directories_above_root(root, 16)
+        else {
+            return;
+        };
+        if parents.iter().any(|dir| !default_runner_directory(dir)) {
+            return;
+        }
         for file in files {
             let Some(source) = sources.get(file) else {
                 continue;
             };
-            let directory = normalized_path(file.parent().unwrap_or_else(|| Path::new("")));
-            for (receiver, specifier, namespace) in isolated_spies(file, source) {
-                if !is_relative_specifier(&specifier) || specifier.contains('\\') {
-                    continue;
-                }
-                let Some(joined) = super::super::gap_reach::join_normalized(&directory, &specifier)
-                else {
+            let Some(reads) = isolated_spies(file, source) else {
+                continue;
+            };
+            let directory = file.parent().unwrap_or_else(|| Path::new(""));
+            if directory.ancestors().any(|ancestor| {
+                crate::analysis::committed_source::snapshot_inputs_differ_in(root, ancestor)
+                    || !*checked_dirs
+                        .entry(ancestor.to_owned())
+                        .or_insert_with(|| default_runner_directory(&root.join(ancestor)))
+            }) {
+                continue;
+            }
+            // A third import can register a mock of either module before the
+            // test runs. Check every project import for an inert module body.
+            let defaults: Option<HashMap<_, _>> = reads
+                .project_imports
+                .iter()
+                .map(|specifier| {
+                    if !is_relative_specifier(specifier) || specifier.contains('\\') {
+                        return None;
+                    }
+                    let joined = super::super::gap_reach::join_normalized(
+                        &normalized_path(directory),
+                        specifier,
+                    )?;
+                    let module =
+                        normalized_relative_import_module(file, specifier, aliases, Some(root))?;
+                    let module = self.canonical_module(&module);
+                    if module != strip_typescript_module_extension(&joined)
+                        || self.ambiguous_modules.contains(&module)
+                        || !self.indexed_modules.contains(&module)
+                    {
+                        return None;
+                    }
+                    let target = modules.get(&module)?;
+                    let kind = (*fresh_defaults.entry(module.clone()).or_insert_with(|| {
+                        sources
+                            .get(*target)
+                            .and_then(|text| callable_default(target, text))
+                    }))?;
+                    Some((specifier.as_str(), (module, kind)))
+                })
+                .collect();
+            let Some(defaults) = defaults else { continue };
+            for (receiver, specifier, namespace) in reads.receivers {
+                let Some((module, kind)) = defaults.get(specifier.as_str()) else {
                     continue;
                 };
-                let Some(module) =
-                    normalized_relative_import_module(file, &specifier, aliases, Some(root))
-                else {
-                    continue;
-                };
-                let module = self.canonical_module(&module);
-                if module != strip_typescript_module_extension(&joined)
-                    || self.ambiguous_modules.contains(&module)
-                    || !self.indexed_modules.contains(&module)
-                {
-                    continue;
-                }
-                let Some(target) = modules.get(&module) else {
-                    continue;
-                };
-                let kind = fresh_defaults.entry(module.clone()).or_insert_with(|| {
-                    sources
-                        .get(*target)
-                        .and_then(|text| callable_default(target, text))
-                });
                 if matches!(
-                    (*kind, namespace),
-                    (Some(DefaultValue::Function), true)
-                        | (Some(DefaultValue::ObjectWithDefaultMethod), false)
+                    (kind, namespace),
+                    (DefaultValue::Function, true) | (DefaultValue::ObjectWithDefaultMethod, false)
                 ) {
                     self.default_spy_modules
                         .entry(file.clone())
                         .or_default()
-                        .insert(receiver, module);
+                        .insert(receiver, module.clone());
                 }
             }
         }
@@ -97,6 +123,41 @@ impl ReExportIndex {
     }
 }
 
+/// A runner can replace both module names with a single object. A config
+/// module can install custom resolvers or plugins without naming an alias.
+fn default_runner_directory(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name == "package.json" {
+            let Ok(text) = super::super::bounded_read::read_config_capped(&entry.path()) else {
+                return false;
+            };
+            let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+                return false;
+            };
+            if !manifest.is_object()
+                || ["jest", "vitest", "vite", "babel"]
+                    .iter()
+                    .any(|key| manifest.get(key).is_some())
+                || super::super::committed_snapshot::passes_config_by_path(&text)
+            {
+                return false;
+            }
+        } else if super::super::gap_reach::is_tool_config(name)
+            || (!name.ends_with(".snap")
+                && crate::analysis::language::snapshot_input(Path::new(name)))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy)]
 enum DefaultValue {
     Function,
@@ -113,7 +174,18 @@ fn callable_default(file: &Path, source: &str) -> Option<DefaultValue> {
         }
         let mut mixed = MixedExports::default();
         mixed.visit_program(&tree.program);
-        if mixed.0 {
+        // A fresh export does not prove an unrelated module if its top-level
+        // code or an import it runs can install a mock before the assertion.
+        if mixed.0
+            || tree.program.body.iter().any(|statement| {
+                !matches!(
+                    statement,
+                    Statement::ExportDefaultDeclaration(_)
+                        | Statement::FunctionDeclaration(_)
+                        | Statement::EmptyStatement(_)
+                )
+            })
+        {
             return None;
         }
         let mut defaults = tree.program.body.iter().filter_map(|stmt| match stmt {
@@ -137,7 +209,17 @@ fn callable_default(file: &Path, source: &str) -> Option<DefaultValue> {
                         let ObjectPropertyKind::ObjectProperty(property) = entry else {
                             return None;
                         };
-                        if property.computed {
+                        if property.computed
+                            || !matches!(
+                                property.value,
+                                Expression::FunctionExpression(_)
+                                    | Expression::ArrowFunctionExpression(_)
+                                    | Expression::StringLiteral(_)
+                                    | Expression::NumericLiteral(_)
+                                    | Expression::BooleanLiteral(_)
+                                    | Expression::NullLiteral(_)
+                            )
+                        {
                             return None;
                         }
                         let key = property.key.static_name()?;
@@ -182,13 +264,23 @@ struct Spies {
     bindings: HashMap<String, usize>,
     keys: BTreeMap<String, Vec<String>>,
     references: HashMap<String, usize>,
+    runner_calls: HashMap<String, usize>,
     has_mock: bool,
     writes: HashSet<String>,
 }
 
 impl<'a> Visit<'a> for Spies {
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.has_mock |= matches!(
+            id.name.as_str(),
+            "require" | "module" | "eval" | "global" | "globalThis" | "Function"
+        );
         *self.references.entry(id.name.to_string()).or_default() += 1;
+    }
+
+    fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
+        self.has_mock = true;
+        walk::walk_import_expression(self, import);
     }
 
     fn visit_binding_identifier(&mut self, binding: &BindingIdentifier<'a>) {
@@ -209,6 +301,12 @@ impl<'a> Visit<'a> for Spies {
         if let Expression::StaticMemberExpression(member) = call.callee.without_parentheses()
             && (member.object.is_specific_id("jest") || member.object.is_specific_id("vi"))
         {
+            let runner = if member.object.is_specific_id("jest") {
+                "jest"
+            } else {
+                "vi"
+            };
+            *self.runner_calls.entry(runner.into()).or_default() += 1;
             match member.property.name.as_str() {
                 "mock" | "doMock" | "setMock" | "unstable_mockModule" | "enableAutomock" => {
                     self.has_mock = true
@@ -230,23 +328,34 @@ impl<'a> Visit<'a> for Spies {
                             });
                     }
                 }
-                _ => {}
+                "restoreAllMocks" | "clearAllMocks" => {}
+                _ => self.has_mock = true,
             }
         }
         walk::walk_call_expression(self, call);
     }
 }
 
-fn isolated_spies(file: &Path, source: &str) -> Vec<(String, String, bool)> {
+struct SpyReads {
+    project_imports: BTreeSet<String>,
+    receivers: Vec<(String, String, bool)>,
+}
+
+fn isolated_spies(file: &Path, source: &str) -> Option<SpyReads> {
     parse_on_worker(file, source, |file, source, allocator| {
         let tree = Parser::new(allocator, source, source_type_for(file)).parse();
         if !tree.errors.is_empty() {
-            return Vec::new();
+            return None;
         }
         let mut spies = Spies::default();
         spies.visit_program(&tree.program);
-        if spies.has_mock || spies.keys.is_empty() {
-            return Vec::new();
+        if spies.has_mock
+            || spies.keys.is_empty()
+            || ["jest", "vi"]
+                .iter()
+                .any(|runner| spies.references.get(*runner) != spies.runner_calls.get(*runner))
+        {
+            return None;
         }
         let imports = extract_imports_for_test_file(&tree.program.body);
         for positions in spies.keys.values_mut() {
@@ -266,6 +375,7 @@ fn isolated_spies(file: &Path, source: &str) -> Vec<(String, String, bool)> {
         spies.keys.retain(|_, positions| !positions.is_empty());
         // Withhold if the receiver escapes or appears in another replacement:
         // a nested member could itself hold the changed module's namespace.
+        let mut project_imports = BTreeSet::new();
         let mut imports = Vec::new();
         for stmt in &tree.program.body {
             let Statement::ImportDeclaration(decl) = stmt else {
@@ -273,6 +383,9 @@ fn isolated_spies(file: &Path, source: &str) -> Vec<(String, String, bool)> {
             };
             if decl.import_kind.is_type() {
                 continue;
+            }
+            if !matches!(decl.source.value.as_str(), "@jest/globals" | "vitest") {
+                project_imports.insert(decl.source.value.to_string());
             }
             for specifier in decl.specifiers.iter().flatten() {
                 use oxc_ast::ast::ImportDeclarationSpecifier as Specifier;
@@ -302,7 +415,11 @@ fn isolated_spies(file: &Path, source: &str) -> Vec<(String, String, bool)> {
                 }
             }
         }
-        imports
+        Some(SpyReads {
+            project_imports,
+            receivers: imports,
+        })
     })
-    .unwrap_or_default()
+    .ok()
+    .flatten()
 }

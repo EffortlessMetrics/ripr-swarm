@@ -1322,9 +1322,10 @@ identify a different workspace module (#7814). A namespace receiver must
 point to that module's own default function. A default-import receiver must
 point to a fresh object with a callable `default` property. The test keeps
 the changed owner's assertion when source resolution establishes this
-separation. A mock, shadow, escaped receiver, forwarded value, hidden module
-remapping, path outside the workspace or bare package spelling keeps the
-fabrication guard.
+separation. The proof requires an unconfigured runner and direct project
+imports with inert module bodies. A mock, shadow, escaped receiver, forwarded
+value, hidden module remapping, path outside the workspace or bare package
+spelling keeps the fabrication guard.
 
 Setup-file mocks (#15949): a mock registered by a runner setup file counts
 for every test file under the config's directory, exactly like a mock
