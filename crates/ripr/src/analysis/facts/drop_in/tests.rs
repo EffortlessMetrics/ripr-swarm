@@ -173,6 +173,17 @@ fn an_audited_lock_must_satisfy_the_manifest_requirement() -> Result<(), String>
             manifest("[dependencies]\ntokio = \"latest\""),
             false,
         ),
+        // #17169: valid TOML, invalid Cargo requirement.
+        (
+            "req-empty-pre",
+            manifest("[dependencies]\ntokio = \"=1.54.1-\""),
+            false,
+        ),
+        (
+            "req-empty-build",
+            manifest("[dependencies]\ntokio = \"=1.54.1+\""),
+            false,
+        ),
         (
             "req-non-string",
             manifest("[dependencies]\ntokio = { version = 1 }"),

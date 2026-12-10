@@ -79,6 +79,17 @@ fn an_unparsable_requirement_or_version_is_never_satisfied() {
         ("1.0-pre", "1.0.0"),
         ("1", "1.0"),
         ("1", "v1.0.0"),
+        // #17169: an empty pre-release or build suffix is not a version, so
+        // it must not read as the bare release.
+        ("=1.54.1-", "1.54.1"),
+        ("=1.54.1+", "1.54.1"),
+        ("1.54.1-+build", "1.54.1"),
+        ("=1.54.1+build.", "1.54.1"),
+        ("=1.54.1-alpha..1", "1.54.1"),
+        ("=1.54.1-01", "1.54.1-01"),
+        ("=1.54.1-a_b", "1.54.1-a_b"),
+        ("1", "1.54.1-"),
+        ("1", "1.54.1+"),
     ] {
         assert!(
             !satisfies(requirement, version),

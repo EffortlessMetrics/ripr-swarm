@@ -756,6 +756,13 @@ fn audited_qualified_value_macro_wrapper_forwards_the_helper_result() -> Result<
             &[("serde_json", "1.0.154")][..],
             json,
         ),
+        // #17169: an empty pre-release suffix is not the bare release.
+        (
+            "empty pre-release requirement",
+            "serde_json = \"=1.0.154-\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
         (
             "unparsable requirement",
             "serde_json = \"latest\"",

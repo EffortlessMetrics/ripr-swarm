@@ -36,13 +36,43 @@ fn number(text: &str) -> Option<u64> {
     text.parse().ok()
 }
 
-fn split_pre(text: &str) -> (&str, &str) {
-    let text = text.split_once('+').map_or(text, |(core, _)| core);
-    text.split_once('-').unwrap_or((text, ""))
+/// Split `core[-pre][+build]` into `(core, pre)`. A `-` or `+` must be
+/// followed by valid semver identifiers: `1.54.1-` and `1.54.1+` are not
+/// versions, and are `None` rather than read as the bare release (#17169).
+fn split_pre(text: &str) -> Option<(&str, &str)> {
+    let text = match text.split_once('+') {
+        Some((head, build)) => {
+            if !identifiers(build, false) {
+                return None;
+            }
+            head
+        }
+        None => text,
+    };
+    match text.split_once('-') {
+        Some((core, pre)) => identifiers(pre, true).then_some((core, pre)),
+        None => Some((text, "")),
+    }
+}
+
+/// Dot-separated semver identifiers: each non-empty and made of ASCII
+/// alphanumerics and `-`. In a pre-release, a numeric identifier has no
+/// leading zero.
+fn identifiers(text: &str, pre_release: bool) -> bool {
+    text.split('.').all(|identifier| {
+        !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !(pre_release
+                && identifier.len() > 1
+                && identifier.starts_with('0')
+                && identifier.bytes().all(|byte| byte.is_ascii_digit()))
+    })
 }
 
 fn parse_version(text: &str) -> Option<Version> {
-    let (core, pre) = split_pre(text.trim());
+    let (core, pre) = split_pre(text.trim())?;
     let mut parts = core.split('.');
     let version = Version {
         major: number(parts.next()?)?,
@@ -101,7 +131,7 @@ fn parse_comparator(text: &str) -> Option<Option<Comparator>> {
         // `*` alone; `>=*` and the like are not Cargo grammar.
         return (op == Op::Caret && rest == text).then_some(None);
     }
-    let (core, pre) = split_pre(rest);
+    let (core, pre) = split_pre(rest)?;
     let mut parts = core.split('.');
     let major = number(parts.next()?)?;
     let minor = partial_field(parts.next())?;
