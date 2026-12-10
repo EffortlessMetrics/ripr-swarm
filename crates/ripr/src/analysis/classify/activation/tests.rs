@@ -6537,3 +6537,22 @@ fn rebound_memo_keeps_binding_detection_behavior() {
     assert!(!macro_names_rebound(&index, &["assert"]));
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
 }
+
+#[test]
+fn single_comparison_reads_one_operator_and_its_operands() {
+    // #18641: the operator-edit reader takes exactly one comparison; a
+    // chain, a shift, an arrow or a second comparison is not one.
+    assert_eq!(
+        single_comparison("left <= right"),
+        Some(("<=", "left".to_string(), "right".to_string()))
+    );
+    assert_eq!(
+        single_comparison("x == 10"),
+        Some(("==", "x".to_string(), "10".to_string()))
+    );
+    assert_eq!(single_comparison("a < b && b < c"), None);
+    assert_eq!(single_comparison("a == b || a == c"), None);
+    assert_eq!(single_comparison("a << 2 == b"), None);
+    assert_eq!(single_comparison("a < b < c"), None);
+    assert_eq!(single_comparison("left + right"), None);
+}
