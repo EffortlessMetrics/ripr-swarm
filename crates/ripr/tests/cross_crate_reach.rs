@@ -1822,6 +1822,8 @@ fn a_method_call_in_a_closure_the_test_invokes_reaches_the_owner() -> Result<(),
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let outer = || check();\n    assert!(outer());\n",
         // Either asserted operand of `assert_eq!`, before a failure message.
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(true, check(), \"kind {}\", 1);\n",
+        // Negation is not a nested macro.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(!!check());\n",
     ] {
         let test = format!("#[test]\nfn method_call() {{\n{body}}}\n");
         let case = member_method_case(member_other_lib("Flag"), &test);
@@ -1862,6 +1864,9 @@ fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_o
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ drop(async { check() }); true }, true);\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ #[cfg(any())] check(); true }, true);\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ let a: [bool; 0] = [check(); 0]; a.is_empty() }, true);\n",
+        // Only as tokens of a nested macro that never runs them.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(stringify!(check()).len(), 7);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(concat!(stringify!(check())).len(), 7);\n",
         // Only in the failure message's format arguments.
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(true, \"{}\", check());\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(1, 1, \"{:?}\", check());\n",

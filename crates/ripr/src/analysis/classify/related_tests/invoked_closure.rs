@@ -254,8 +254,9 @@ const KEYWORDS: &[&str] = &[
 /// The operand spells `name(` and is plain enough that the call runs
 /// whenever the assertion does. The tokens are not parsed, so the test
 /// fails closed: a block or statement (`{`, `;`), an attribute (`#`), a
-/// closure or short-circuit (`|`, `||`, `&&`), an early return (`?`) or a
-/// keyword other than [`PLAIN_KEYWORDS`] makes the operand count nothing.
+/// closure or short-circuit (`|`, `||`, `&&`), an early return (`?`), a
+/// nested macro call (`!` before a delimiter) or a keyword other than
+/// [`PLAIN_KEYWORDS`] makes the operand count nothing.
 fn operand_calls(tokens: &[SyntaxToken], name: &str) -> bool {
     let conditional = tokens.iter().any(|token| {
         matches!(
@@ -273,9 +274,16 @@ fn operand_calls(tokens: &[SyntaxToken], name: &str) -> bool {
         let [first, second] = pair else {
             return false;
         };
-        first.kind() == SyntaxKind::AMP
+        (first.kind() == SyntaxKind::AMP
             && second.kind() == SyntaxKind::AMP
-            && first.text_range().end() == second.text_range().start()
+            && first.text_range().end() == second.text_range().start())
+            // A nested macro call (`stringify!(check())`) may never run its
+            // tokens; `!check()` negation is followed by the name instead.
+            || (first.kind() == SyntaxKind::BANG
+                && matches!(
+                    second.kind(),
+                    SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+                ))
     });
     !conditional
         && tokens.windows(2).enumerate().any(|(at, pair)| {
