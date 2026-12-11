@@ -3106,3 +3106,48 @@ fn batch_document_lookup_preserves_exact_alias_and_overflow_authority() -> Resul
     }
     Ok(())
 }
+
+/// #18070 review: a write time alone can be preserved by a copy made after
+/// the analysis started (Windows has no change time in std), so adoption
+/// also needs a change or creation time, and every reported one must
+/// predate the analysis start.
+#[test]
+fn persisted_timestamps_need_change_or_creation_evidence() -> Result<(), String> {
+    let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let old = Some(started - Duration::from_secs(600));
+    let new = Some(started + Duration::from_secs(5));
+    let within_slack = Some(started - Duration::from_secs(1));
+    let decide = |modified, changed, created| {
+        persisted_timestamps_predate(
+            started,
+            PersistedTimestamps {
+                modified,
+                changed,
+                created,
+            },
+        )
+    };
+    let cases = [
+        ("old write, change and creation", old, old, old, true),
+        ("old write and change, no creation", old, old, None, true),
+        ("old write and creation, no change", old, None, old, true),
+        ("copy: old write, new creation", old, None, new, false),
+        ("copy: old write, new change", old, new, old, false),
+        (
+            "old write with no change or creation",
+            old,
+            None,
+            None,
+            false,
+        ),
+        ("new write", new, old, old, false),
+        ("missing write", None, old, old, false),
+        ("creation within the slack", old, None, within_slack, false),
+    ];
+    for (name, modified, changed, created, expected) in cases {
+        if decide(modified, changed, created) != expected {
+            return Err(format!("{name}: expected adoption {expected}"));
+        }
+    }
+    Ok(())
+}

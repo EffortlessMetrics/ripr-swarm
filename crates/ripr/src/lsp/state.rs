@@ -3299,41 +3299,75 @@ pub(super) fn format_duration(duration: Duration) -> String {
 /// with it, so it is not treated as older (#18070).
 const PERSISTED_PREDATES_SLACK: Duration = Duration::from_secs(2);
 
-/// Whether the file at `path` was last written (and, on Unix, last changed)
-/// clearly before `analysis_started`, so an analysis that began then read
-/// its current bytes. Unreadable metadata, a missing timestamp, or a write
-/// within [`PERSISTED_PREDATES_SLACK`] of the start returns `false`, the
-/// conservative answer (#18070).
+/// Whether the file at `path` was last written, changed and created clearly
+/// before `analysis_started`, so an analysis that began then read its
+/// current bytes. Unreadable metadata, a missing required timestamp, or a
+/// timestamp within [`PERSISTED_PREDATES_SLACK`] of the start returns
+/// `false`, the conservative answer (#18070).
 pub(super) fn persisted_file_predates(path: &Path, analysis_started: SystemTime) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    let predates = |instant: SystemTime| {
-        analysis_started
-            .duration_since(instant)
-            .is_ok_and(|age| age > PERSISTED_PREDATES_SLACK)
-    };
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    if !predates(modified) {
-        return false;
-    }
     #[cfg(unix)]
-    {
+    let changed = {
         use std::os::unix::fs::MetadataExt;
-        let changed = match (
+        match (
             u64::try_from(meta.ctime()),
             u32::try_from(meta.ctime_nsec()),
         ) {
             (Ok(secs), Ok(nanos)) => SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)),
             _ => None,
-        };
-        if !changed.is_some_and(predates) {
-            return false;
         }
-    }
-    true
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    persisted_timestamps_predate(
+        analysis_started,
+        PersistedTimestamps {
+            modified: meta.modified().ok(),
+            changed,
+            created: meta.created().ok(),
+        },
+    )
+}
+
+/// The persisted-file timestamps [`persisted_file_predates`] weighs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PersistedTimestamps {
+    /// Last write time. A copy or archive extraction can preserve it, so it
+    /// is never enough alone.
+    pub(super) modified: Option<SystemTime>,
+    /// Inode change time (Unix). No writer can set it back, so a file put in
+    /// place after the analysis started always shows it.
+    pub(super) changed: Option<SystemTime>,
+    /// Creation (birth) time where the platform reports it. On Windows,
+    /// which has no change time in std, a file copied into place keeps the
+    /// source's write time but gets a new creation time.
+    pub(super) created: Option<SystemTime>,
+}
+
+/// The decision behind [`persisted_file_predates`]: the write time must
+/// predate the analysis start, every reported change or creation time must
+/// too, and at least one of those two must be reported, because a write
+/// time alone can be preserved by a copy made after the analysis started.
+pub(super) fn persisted_timestamps_predate(
+    analysis_started: SystemTime,
+    timestamps: PersistedTimestamps,
+) -> bool {
+    let predates = |instant: SystemTime| {
+        analysis_started
+            .duration_since(instant)
+            .is_ok_and(|age| age > PERSISTED_PREDATES_SLACK)
+    };
+    let PersistedTimestamps {
+        modified,
+        changed,
+        created,
+    } = timestamps;
+    modified.is_some_and(predates)
+        && (changed.is_some() || created.is_some())
+        && changed.is_none_or(predates)
+        && created.is_none_or(predates)
 }
 
 #[cfg(test)]
