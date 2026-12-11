@@ -777,7 +777,7 @@ closure are also refused. Direct standard assertions and supported eagerly calle
 local check helpers retain their credit. Admission filters assertion facts while
 preserving the original test summary and assertion cardinality.
 
-The public API controls in `crates/ripr/tests/match_arm_assert_admission.rs` bind a
+The public API controls in `crates/ripr/tests/assertion_contracts/match_arm_assert_admission.rs` bind a
 changed unknown-option parser arm to out-of-line tests. The adversarial fixture
 `fixtures/match_arm_shadowed_assert` additionally pins this false-promotion in
 the evidence-promotion honesty corpus. Qualified assertion macros, fallible

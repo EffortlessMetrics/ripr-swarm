@@ -2855,7 +2855,7 @@ fn owner_crate_imports_type_name(
         in_owner_crate
             && (!owner_in_src || normalized.starts_with(&src_dir))
             && imports_type_name_from_another_crate(
-                &strip_comments_and_strings(&facts.source),
+                &stripped_file_and_imports(&facts.source).0,
                 self_type,
             )
     })
@@ -3358,7 +3358,7 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     {
         return false;
     }
-    let stripped_file = strip_comments_and_strings(&facts.source);
+    let stripped_file = stripped_file_and_imports(&facts.source);
     // Any import that may bind the crate name to something else, in the
     // file or in the test body: a glob, or a path ending in that name
     // (`use some_dep::qual_reach;`). `as` renames are read by
@@ -3373,7 +3373,7 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
                     || import.alias.as_deref().map(unraw).as_deref() == Some(crate_name)
             })
     };
-    !file_may_bind_name(&stripped_file, crate_name)
+    !file_may_bind_name(&stripped_file.0, crate_name)
         && !body_binds_owner_name(body, crate_name)
         && !super::owner_pin::file_renames_to(&facts.source, crate_name)
         && !super::owner_pin::file_renames_to(&facts.source, &format!("r#{crate_name}"))
@@ -3765,9 +3765,9 @@ fn imported_own_crate_prefix_is_bound_to_the_library(
                     || import.alias.as_deref().map(unraw).as_deref() == Some(crate_name)
             })
     };
-    let stripped_file = strip_comments_and_strings(&facts.source);
+    let stripped_file = stripped_file_and_imports(&facts.source);
     !super::call_identity::source_may_splice_items(&facts.source, true)
-        && !file_may_bind_name(&stripped_file, crate_name)
+        && !file_may_bind_name(&stripped_file.0, crate_name)
         && !body_binds_owner_name(&test.body, crate_name)
         && !super::owner_pin::file_renames_to(&facts.source, crate_name)
         && !super::owner_pin::file_renames_to(&facts.source, &format!("r#{crate_name}"))
@@ -3899,6 +3899,9 @@ thread_local! {
     /// Whole-file walks [`declared_value_names`] ran on this thread, so a test
     /// can prove the walk happens once per source within a run.
     static DECLARED_VALUE_NAME_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Actual stripped-source computations, independent of memo consultations.
+    static STRIPPED_FILE_IMPORTS_COMPUTATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Whether the test body binds `name` (a `let`, a closure or function
@@ -4063,16 +4066,17 @@ fn has_callable_forward_dependency(
 }
 
 /// The comment-and-string-stripped `source` and its file-level `use` text.
-/// The dependency-edge rule asks for this pair once per candidate test per
-/// probe, so a check that classifies many probes against one test file
-/// rescanned the whole file each time; the run memo keeps one pair per
-/// source text for the scope.
+/// Related-test import and crate-name rules share this pair, so repeated
+/// queries of one file strip it once per source text in the current run scope.
+/// Outside a scope the product is computed eagerly, including its imports.
 fn stripped_file_and_imports(source: &str) -> std::rc::Rc<(String, String)> {
     crate::analysis::syntax::run_memo::memoize(
         crate::analysis::syntax::run_memo::Product::StrippedFileImports,
         0,
         source,
         || {
+            #[cfg(test)]
+            STRIPPED_FILE_IMPORTS_COMPUTATIONS.with(|count| count.set(count.get() + 1));
             let stripped = strip_comments_and_strings(source);
             let imports = file_level_use_text(&stripped);
             std::rc::Rc::new((stripped, imports))

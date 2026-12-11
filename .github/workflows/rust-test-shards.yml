@@ -45,6 +45,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
+      RIPR_SCOREBOARD_PREPARED_PRODUCT: "1"
     strategy:
       # Queue runs stop the sibling shard as soon as one shard fails. A failed
       # shard already makes the group's Result red, and the hosted stop job in
@@ -211,6 +212,11 @@ jobs:
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable"
 
+      - name: Authorize native product for scoreboard and debug pilot fixtures
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 -I tools/ci/scoreboard-product.py freeze || echo "::notice::optional scoreboard product unavailable"
+
       # Freeze before tests can write runtime state. This is still a candidate
       # artifact: readers require the complete native G to pass and then land.
       - name: Freeze registry dependency seed
@@ -340,6 +346,12 @@ jobs:
             exit 1
           fi
           exit "$test_exit"
+
+      - name: Report scoreboard and debug pilot product selections
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 -I tools/ci/scoreboard-product.py report || echo "::notice::scoreboard selection observations unavailable"
 
       # A failed or aborted shard keeps its context and status but must not inherit
       # a stale XML; `verify` treats a missing status file as a failed shard.

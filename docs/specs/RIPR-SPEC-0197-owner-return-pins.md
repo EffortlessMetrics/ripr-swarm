@@ -3715,7 +3715,7 @@ assertions. This repair shares the existing callback without that larger migrati
   directions, the non-`return_value` families, and multi-line invocations: credited
   when the closing line holds only the `;` and a comment, unknown otherwise).
   The inventory rows `claims_assert_ok_eq` / `claims_assert_some_eq` in
-  `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs` use a
+  `crates/ripr/tests/assertion_contracts/rust_assertion_provider_macro_inventory.rs` use a
   `predicate` probe and therefore stay `unknown` on purpose; the
   return-value twins are in the test above.
   (#13558) The same file pins that the claims forms do not credit the
@@ -3794,7 +3794,7 @@ assertions. This repair shares the existing callback without that larger migrati
   syntax boundary, scope/order, alias depth and other-method refusals.
   `facts/test_helpers/tests/cloned_callbacks.rs` exercises the real producer
   and flat/per-file fact agreement, with ordinary-value and call-less positives.
-  `crates/ripr/tests/assertion_helper_credit.rs` tests
+  `crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs` tests
   `cloned_unused_callbacks_have_no_public_observation_or_oracle` and
   `invoked_literal_and_ordinary_value_clones_keep_public_oracles` require the
   two intended findings and related test before checking observation and oracle
@@ -3946,7 +3946,7 @@ assertions. This repair shares the existing callback without that larger migrati
   `owner_pin_requires_test_item_ancestry_and_enabled_cfg` in the same test module.
 - Bitwise tails (#6675): `a_bitwise_or_tail_is_unconditional_but_closures_and_lazy_or_are_not`
   and `bitwise_pipe_reading_distinguishes_operand_position`; the public-API
-  controls in `crates/ripr/tests/bitwise_or_return_pin.rs`.
+  controls in `crates/ripr/tests/return_value_contracts/bitwise_or_return_pin.rs`.
 - Clone field pins (#6692): `a_clone_compared_with_its_own_receiver_pins_its_fields`,
   `a_clone_field_pin_needs_derived_equality_and_the_returned_literal` and
   `a_clone_field_pin_needs_a_field_type_that_compares_by_value` and
@@ -4058,13 +4058,13 @@ assertions. This repair shares the existing callback without that larger migrati
   unconditional tail.
 
 - Let-bound lone-equality pins (#14085):
-  `crates/ripr/tests/let_bound_lone_equality_pin.rs`
+  `crates/ripr/tests/return_value_contracts/let_bound_lone_equality_pin.rs`
   (`a_let_bound_result_compared_by_a_lone_equality_pins_the_owner`,
   `refused_bindings_and_conditions_lend_no_lone_equality_pin`,
   `an_equality_the_test_never_runs_stays_unrevealed`); message-argument
   mentions (#14158): `a_binding_named_again_in_the_message_arguments_still_pins`,
   `a_message_mention_lends_nothing_the_compared_operands_do_not`.
-- Check-helper argument pins: `crates/ripr/tests/check_helper_argument_pins.rs`
+- Check-helper argument pins: `crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs`
   (`a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes`,
   `a_direct_template_rendering_pins_a_scalar_owner`,
   `decoy_helper_arguments_lend_no_pin`); unit
@@ -4537,8 +4537,9 @@ Renames are read from syntax, including intervening newlines and `as _`, and nev
 turn into unrenamed owner credit. A `cfg`/`cfg_attr`-gated use remains a possible
 binding that cannot establish owner credit, so it cannot silently reveal an owner
 glob underneath it (#10047). The nested positive and dependency-glob, renamed-leaf
-and cfg controls are pinned in `returned_comparison_boundary` and the
-`rust_nested_use_*` fixtures; the conservative fixtures also join RIPR-SPEC-0108.
+and cfg controls are pinned in `return_value_contracts::returned_comparison_boundary`
+and the `rust_nested_use_*` fixtures; the conservative fixtures also join
+RIPR-SPEC-0108.
 These controls assert the infection-stage boundary summary and presence or absence
 of the exact `x == 101` input row, independently of final gap admission. The
 three non-owner fixtures (`rust_nested_use_cfg`, `rust_nested_use_dependency_alias`,

@@ -637,6 +637,15 @@ covered_by = ["cargo xtask check-supply-chain"]
 # ---------------------------------------------------------------------------
 
 [[allow]]
+glob = "editors/vscode/.cargo/config.toml"
+kind = "cargo_config"
+owner = "lsp/editor"
+surface = "editor"
+classification = "config"
+reason = "Cargo applies the archive codec profile to builds launched from the VS Code extension."
+covered_by = ["cd editors/vscode && npm run test:e2e"]
+
+[[allow]]
 glob = "editors/vscode/**/*.json"
 kind = "editor_extension_config"
 owner = "lsp/editor"
@@ -1554,6 +1563,26 @@ surface = "ci"
 classification = "test"
 reason = "#13906: actual isolated Git/offline Cargo controls exercise prepared help, missing capture, content-preserving-mtime edits, wrong artifacts and failed rebuilds without mutating the shared Cargo home."
 covered_by_linux = ["cargo test -p xtask --test ripr_help_process_contract guide_prepared_help_handoff_requires_fresh_source_and_product"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/scoreboard-product.py"
+kind = "scoreboard_native_product_lease"
+owner = "ci/scoreboard-product"
+surface = "ci"
+classification = "tooling"
+reason = "#14640: stdlib Python authorizes the existing same-job workspace product for two named scoreboard fixtures and one debug pilot case, binding current source, completed native captures, executable bytes and the actual Nextest consumer. Missing or unsupported custody retains Cargo; configured invalid custody refuses."
+covered_by_linux = ["cargo test -p xtask --bin xtask reports::dx_scoreboard::tests::prepared_product::native_scoreboard_product_controls_preserve_source_and_scope", "cargo test -p xtask --bin xtask reports::release::tests::pilot_debug_selection_preserves_cargo_fallback_and_refusals"]
+covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
+
+[[allow]]
+glob = "tools/ci/test_scoreboard_product.py"
+kind = "scoreboard_native_product_controls"
+owner = "ci/scoreboard-product"
+surface = "ci"
+classification = "test"
+reason = "#14640: real isolated Git and dependency-free Cargo fixtures exercise native product selection, changed source and bytes, foreign contexts, malformed records, missing partition membership and retained Cargo fallback, including release-profile exclusion. The Linux Rust wrapper executes all fifteen native fixture controls."
+covered_by_linux = ["cargo test -p xtask --bin xtask reports::dx_scoreboard::tests::prepared_product::native_scoreboard_product_controls_preserve_source_and_scope", "cargo test -p xtask --bin xtask reports::release::tests::pilot_debug_selection_preserves_cargo_fallback_and_refusals"]
 covered_by = ["cargo xtask check-file-policy", "cargo xtask check-process-policy"]
 
 [[allow]]

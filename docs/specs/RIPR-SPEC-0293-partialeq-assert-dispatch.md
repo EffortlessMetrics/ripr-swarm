@@ -114,7 +114,7 @@ operands typed through any other expression. Any such case yields no relation.
 
 ## Test Mapping
 
-- `crates/ripr/tests/partialeq_assert_dispatch.rs` (all controls named
+- `crates/ripr/tests/assertion_contracts/partialeq_assert_dispatch.rs` (all controls named
   in Required Evidence; registered in `.ripr/traceability.toml`)
 - `crates/ripr/src/analysis/classify/related_tests/equality_dispatch.rs`
   unit tests (operand typing, import refusal, rebinding, macro splitting)

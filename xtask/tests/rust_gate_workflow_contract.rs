@@ -1177,7 +1177,11 @@ fn dependency_seed_error_scope_is_closed(shards: &str) -> bool {
         return false;
     };
     let mut expected = Vec::new();
-    for body in OPTIONAL_DEPENDENCY_SEED_STEPS {
+    for body in OPTIONAL_DEPENDENCY_SEED_STEPS
+        .iter()
+        .copied()
+        .chain(SCOREBOARD_PRODUCT_STEPS.iter().copied())
+    {
         let source = format!("- {}\n", body.replace("\n        ", "\n  "));
         let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
             return false;
@@ -1519,6 +1523,125 @@ fn native_discovery_hook_preserves_calls_and_scope() {
     assert!(!global.contains("run-wrapper"));
 }
 
+const SCOREBOARD_PRODUCT_STEPS: &[&str] = &[
+    r#"name: Authorize native product for scoreboard and debug pilot fixtures
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 -I tools/ci/scoreboard-product.py freeze || echo "::notice::optional scoreboard product unavailable""#,
+    r#"name: Report scoreboard and debug pilot product selections
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 -I tools/ci/scoreboard-product.py report || echo "::notice::scoreboard selection observations unavailable""#,
+];
+
+fn scoreboard_product_handoff_is_closed(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let job = &document["jobs"]["rust-test-shard"];
+    if job["env"]["RIPR_SCOREBOARD_PREPARED_PRODUCT"].as_str() != Some("1")
+        || count(shards, "tools/ci/scoreboard-product.py") != 2
+    {
+        return false;
+    }
+    let Some(steps) = job["steps"].as_vec() else {
+        return false;
+    };
+    let mut positions = Vec::new();
+    for expected in SCOREBOARD_PRODUCT_STEPS {
+        let source = format!("- {}\n", expected.replace("\n        ", "\n  "));
+        let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(&source) else {
+            return false;
+        };
+        let found: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step == &parsed[0][0]).then_some(index))
+            .collect();
+        let [position] = found.as_slice() else {
+            return false;
+        };
+        positions.push(*position);
+    }
+    let location = |name| {
+        let found: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        match found.as_slice() {
+            [position] => Some(*position),
+            _ => None,
+        }
+    };
+    matches!(
+        (
+            location("Prepare the existing CLI for guide help"),
+            location("Required Rust tests (shard ${{ matrix.shard }} of 2)"),
+            location("Upload shard results"),
+        ),
+        (Some(freeze), Some(tests), Some(upload))
+            if freeze < positions[0] && positions[0] < tests
+                && positions[1] == tests + 1 && upload == positions[1] + 1
+    )
+}
+
+#[test]
+fn scoreboard_lease_cannot_change_its_native_owner_or_optional_order() {
+    assert!(scoreboard_product_handoff_is_closed(SHARDS));
+    assert!(dependency_seed_error_scope_is_closed(SHARDS));
+    for step in SCOREBOARD_PRODUCT_STEPS {
+        for changed in [
+            SHARDS.replacen(step, "name: absent scoreboard handoff", 1),
+            SHARDS.replacen(step, &step.replace("|| echo", "; echo"), 1),
+            SHARDS.replacen(step, &step.replace("continue-on-error: true", ""), 1),
+            SHARDS.replacen(
+                step,
+                &step.replace("continue-on-error: true", "continue-on-error: false"),
+                1,
+            ),
+            SHARDS.replacen(
+                step,
+                &step.replace("run: python3", "run: true # python3"),
+                1,
+            ),
+            SHARDS.replacen(step, &format!("{step}\n      - {step}"), 1),
+        ] {
+            assert_ne!(changed, SHARDS, "control must change the scoreboard step");
+            assert!(!scoreboard_product_handoff_is_closed(&changed));
+            assert!(!dependency_seed_error_scope_is_closed(&changed));
+        }
+        let original = format!("      - {step}\n");
+        assert_eq!(SHARDS.matches(&original).count(), 1);
+        let removed = SHARDS.replacen(&original, "", 1);
+        let moved_to_verifier = format!("{removed}\n{original}");
+        assert!(!scoreboard_product_handoff_is_closed(&moved_to_verifier));
+        assert!(!dependency_seed_error_scope_is_closed(&moved_to_verifier));
+    }
+    let changed = SHARDS.replace(
+        "RIPR_SCOREBOARD_PREPARED_PRODUCT: \"1\"",
+        "RIPR_SCOREBOARD_PREPARED_PRODUCT: \"0\"",
+    );
+    assert!(!scoreboard_product_handoff_is_closed(&changed));
+    let freeze = format!("      - {}\n", SCOREBOARD_PRODUCT_STEPS[0]);
+    let report = format!("      - {}\n", SCOREBOARD_PRODUCT_STEPS[1]);
+    let removed = SHARDS.replacen(&freeze, "", 1);
+    let late = removed.replacen(&report, &format!("{report}{freeze}"), 1);
+    assert_ne!(late, SHARDS);
+    assert!(!scoreboard_product_handoff_is_closed(&late));
+    let test_step = "      - name: Required Rust tests (shard ${{ matrix.shard }} of 2)\n";
+    let removed = SHARDS.replacen(&report, "", 1);
+    assert_eq!(removed.matches(test_step).count(), 1);
+    let early = removed.replacen(test_step, &format!("{report}{test_step}"), 1);
+    assert_ne!(early, SHARDS);
+    assert!(!scoreboard_product_handoff_is_closed(&early));
+    assert!(guide_help_handoff_is_closed(&early));
+}
+
 fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
     for (label, command) in [
@@ -1552,6 +1675,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     }
     if !discovery_hook_is_closed(shards) {
         findings.push("shards: native listing supervision must retain its exact scope".into());
+    }
+    if !scoreboard_product_handoff_is_closed(shards) {
+        findings.push("shards: scoreboard lease must remain optional and scope-bound".into());
     }
     if !guide_help_handoff_is_closed(shards) {
         findings

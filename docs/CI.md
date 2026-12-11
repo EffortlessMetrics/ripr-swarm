@@ -748,6 +748,34 @@ and single-platform CI was the root cause enabling both.
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
+
+  Two scoreboard behavior fixtures and one debug pilot fixture select the
+  already-built native workspace CLI through an optional
+  `ripr-scoreboard-product/v1` lease (#14640):
+  `measured_consumers_use_the_private_pin_and_preserve_the_cached_source`,
+  `a_non_draft_checkout_config_still_produces_a_draft_warm_check_sample`, and
+  `packaged_pilot_step_passes_when_the_packet_bound_really_fires_and_fails_on_a_seam_limit`.
+  This deliberately selects the workspace-test producer; it does not assert
+  recursive Cargo-unit equality with a package-native build. The lease binds
+  successful native captures and commands, current source/compiler/config,
+  copied product and running harness bytes, and the current Nextest consumer
+  and partition context. Changed source or a configured invalid lease refuses.
+  Missing leases and unsupported contexts retain the Cargo freshness path,
+  including isolated mixed-feature targets and their private intermediate output.
+  The real CLI/LSP, draft-mode, cache and private-pin assertions remain intact.
+  Guide help retains its separate six-consumer authority. The selected pilot
+  case keeps both real CLI runs, six-seam input, packet-bound acceptance and
+  seam-limit refusal. Its release or other-profile harnesses, isolated variants,
+  and absent or unsupported leases retain Cargo's actual artifact selection;
+  packaging checks keep their own preparation. The optional post-test log names
+  observed lease selections; absent rows remain unavailable and the native
+  list/JUnit verifier remains the complete execution authority. Measure all
+  preparation, validation, fallback and test allocation before claiming savings.
+  Both lease preparation and selection reporting explicitly continue on error,
+  including their two-minute and one-minute step limits. Only these named
+  advisory steps gain that allowance; compilation, tests and verification remain
+  required. Absent or incomplete optional preparation retains the normal fallback.
+
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
   path; fewer workers alone does not prove a shorter qualification.

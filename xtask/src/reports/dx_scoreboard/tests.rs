@@ -16,6 +16,7 @@ use crate::run::{MeasuredOutput, TimedOutput, capture_output_measured};
 mod compiler_tests;
 mod consumer_checkout;
 mod partial;
+mod prepared_product;
 #[path = "workload_tests.rs"]
 mod workload_tests;
 
@@ -5373,48 +5374,125 @@ fn warm_check_mode_checkout(
 
 fn scoreboard_test_ripr_binary() -> Result<String, String> {
     static BINARY: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
-    BINARY
-        .get_or_init(|| {
-            // `cargo test -p xtask` runs with cwd at the xtask package, so a
-            // relative `target/debug/ripr` lookup misses the workspace binary
-            // that `cargo build -p ripr` actually writes.
-            crate::run::run("cargo", &["build", "-p", "ripr"]).map(|_| ())?;
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
+    BINARY.get_or_init(prepared_product::binary).clone()
+}
+
+fn build_scoreboard_ripr() -> Result<String, String> {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = crate::repo_root()?;
+    let mut envs = Vec::new();
+    let mut args = Vec::from(
+        [
+            "build",
+            "-p",
+            "ripr",
+            "--bin",
+            "ripr",
+            "--message-format=json-render-diagnostics",
+        ]
+        .map(String::from),
+    );
+    let target;
+    let config;
+    if std::env::var_os(crate::reports::FIXTURE_BINARY_ISOLATE_ENV)
+        .is_some_and(|value| value == "1")
+    {
+        // Both tests need the default CLI. Reuse the fixture producer's final
+        // and intermediate output directories even if the suite overrides them.
+        let environment = consumer_checkout::consumer_cargo_environment(
+            &workspace,
+            std::env::var_os("CARGO_TARGET_DIR").map(|dir| package.join(dir)),
+        )?;
+        target = PathBuf::from(&environment[0].1);
+        let dir = crate::path_to_utf8(&target, "scoreboard fixture target")?;
+        envs.push(("CARGO_TARGET_DIR", dir));
+        if dir.contains(['{', '}']) {
+            // A --config file resolves relative paths from its grandparent
+            // after template expansion. Keep the literal parent out of the
+            // template, and retain Cargo's exact (dot-free) intermediate path.
+            fs::create_dir_all(&target).map_err(|err| err.to_string())?;
+            config = tempfile::NamedTempFile::new_in(&target)
+                .map_err(|err| err.to_string())?
+                .into_temp_path();
+            let leaf = target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("missing private fixture target name")?;
+            let value = toml::Value::String(leaf.to_owned());
+            fs::write(&config, format!("[build]\nbuild-dir = {value}\n"))
+                .map_err(|err| err.to_string())?;
+            args.extend([
+                "--config".into(),
+                crate::path_to_utf8(&config, "scoreboard Cargo config")?.into(),
+            ]);
+        } else {
+            envs.push(("CARGO_BUILD_BUILD_DIR", dir));
+        }
+    }
+    let output =
+        crate::run::capture_process_output_in("cargo", &args, Some(package), &[], &[], &envs)
+            .map_err(|err| err.message)?;
+    scoreboard_ripr_artifact(
+        &String::from_utf8_lossy(&output),
+        &workspace.join("crates/ripr/Cargo.toml"),
+    )
+}
+
+fn scoreboard_ripr_artifact(output: &str, manifest: &Path) -> Result<String, String> {
+    let manifest = manifest
+        .canonicalize()
+        .map_err(|err| format!("resolve ripr manifest: {err}"))?;
+    let mut executables = Vec::new();
+    for line in output.lines() {
+        let message: Value = serde_json::from_str(line)
+            .map_err(|err| format!("invalid scoreboard Cargo message: {err}"))?;
+        if message["reason"] != "compiler-artifact"
+            || message["target"]["name"] != "ripr"
+            || message["target"]["kind"] != json!(["bin"])
+            || message["profile"]["test"] != false
+        {
+            continue;
+        }
+        let path = message["manifest_path"]
+            .as_str()
+            .ok_or("Cargo omitted the ripr manifest path")?;
+        if Path::new(path)
+            .canonicalize()
+            .map_err(|err| format!("resolve Cargo manifest {path}: {err}"))?
+            != manifest
+        {
+            continue;
+        }
+        let executable = message["executable"]
+            .as_str()
+            .ok_or("Cargo omitted the ripr executable")?;
+        executables.push(PathBuf::from(executable));
+    }
+    match executables.as_slice() {
+        [path] if path.is_absolute() && path.is_file() => {
+            let path = path
                 .canonicalize()
-                .map_err(|err| format!("workspace root: {err}"))?;
-            let target = match std::env::var_os("CARGO_TARGET_DIR") {
-                Some(dir) => {
-                    let path = PathBuf::from(dir);
-                    if path.is_absolute() {
-                        path
-                    } else {
-                        workspace.join(path)
-                    }
-                }
-                None => workspace.join("target"),
-            };
-            let binary = target
-                .join("debug")
-                .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));
-            binary
-                .canonicalize()
-                .map(|path| path.display().to_string())
-                .map_err(|err| {
-                    format!(
-                        "ripr binary {} missing after cargo build -p ripr: {err}",
-                        binary.display()
-                    )
-                })
-        })
-        .clone()
+                .map_err(|err| format!("resolve Cargo executable {}: {err}", path.display()))?;
+            crate::path_to_utf8(&path, "scoreboard Cargo executable").map(str::to_owned)
+        }
+        _ => Err(format!(
+            "expected one existing absolute executable for the workspace ripr bin, got {executables:?}"
+        )),
+    }
 }
 
 fn run_measured_check(args: &[String], cache: &Path) -> Result<MeasuredOutput, String> {
-    let binary = scoreboard_test_ripr_binary()?;
+    run_measured_check_with_binary(&scoreboard_test_ripr_binary()?, args, cache)
+}
+
+fn run_measured_check_with_binary(
+    binary: &str,
+    args: &[String],
+    cache: &Path,
+) -> Result<MeasuredOutput, String> {
     let cache_text = cache.display().to_string();
     capture_output_measured(
-        &binary,
+        binary,
         args,
         None,
         &[("RIPR_CACHE_DIR", cache_text.as_str())],

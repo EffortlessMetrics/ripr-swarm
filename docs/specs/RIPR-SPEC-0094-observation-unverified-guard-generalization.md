@@ -1027,7 +1027,7 @@ Static evidence only.
 
 Proof: `a_kept_field_is_read_only_whole_or_through_that_field` in
 `crates/ripr/src/analysis/classify/owner_value_sink.rs`, and
-`crates/ripr/tests/predicate_record_field_masked.rs` through `check_workspace`.
+`crates/ripr/tests/assertion_contracts/predicate_record_field_masked.rs` through `check_workspace`.
 
 ## A bare `assert!` on the changed bool field (#14701)
 
@@ -1114,7 +1114,7 @@ was. The field rule matches the field by name, not by literal identity.
 Proof: `a_bare_assert_on_the_kept_field_is_a_field_pin` in
 `owner_value_sink.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
 and `a_bare_assert_on_anything_else_stays_weak` in
-`crates/ripr/tests/predicate_record_field_masked.rs`.
+`crates/ripr/tests/assertion_contracts/predicate_record_field_masked.rs`.
 
 ## A literal-only assertion observes nothing (#14968)
 
@@ -1242,7 +1242,7 @@ Known limits:
 
 Proof: `literal_only_assertions_are_recognized_and_reads_are_not` in
 `crates/ripr/src/analysis/extract/oracles/arguments.rs`, and
-`crates/ripr/tests/literal_only_assertion_credit.rs` through `check_workspace`
+`crates/ripr/tests/assertion_contracts/literal_only_assertion_credit.rs` through `check_workspace`
 (bare-call, owner-read, guarded-literal, implicit-observer,
 owner-reading-assertion, scoped-rebinding, unrelated-sibling and same-line
 twin rows), `owner_result_readers_call_the_owner_or_read_its_binding` in
@@ -1332,7 +1332,7 @@ Static evidence only.
 
 Proof: `closed_call_assertions_are_constants_only_on_literal_arguments` in
 `crates/ripr/src/analysis/classify/literal_assertion.rs`, and
-`crates/ripr/tests/predicate_constant_assertion.rs` through `check_workspace`
+`crates/ripr/tests/assertion_contracts/predicate_constant_assertion.rs` through `check_workspace`
 (the issue's constant rows, an owner assertion beside a constant, and the
 global-state helper and binding-argument controls). The fixture
 `fixtures/predicate_constant_of_other_function` is registered in the

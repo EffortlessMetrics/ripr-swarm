@@ -840,7 +840,7 @@ Reach on that rewritten finding is `unknown` and the stop reason is
 
 ## Test Mapping
 
-`crates/ripr/tests/concat_literal_return.rs` covers direct and forwarded
+`crates/ripr/tests/return_value_contracts/concat_literal_return.rs` covers direct and forwarded
 literal returns and opaque or shadowed macro refusals.
 
 `analysis/classify/helper_transfer.rs` `tests`;

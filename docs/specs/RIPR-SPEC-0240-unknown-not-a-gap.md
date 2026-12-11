@@ -327,7 +327,7 @@ rule requires. A hand-written mirror of the pin's gates read the test body
 and kept diverging from it (an `Ok(1)` pin of a changed early `Err` exit,
 checks after an earlier `return`, `#[should_panic]` tests, `Some(..)` tails,
 `async` owners), withholding gaps the `assert_eq!` twin keeps. The
-`debug_assertion_limit` tests pin the twin contract: for each body, the
+`assertion_contracts::debug_assertion_limit` tests pin the twin contract: for each body, the
 `debug_assert_eq!` spelling reads as a profile limit exactly where the
 `assert_eq!` twin is credited, and keeps a gap otherwise. A `std::`/`core::`
 (or `::std::`/`::core::`) qualified `debug_assert_eq!` is read like its
@@ -1449,7 +1449,7 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 
 ## Test Mapping
 
-- `crates/ripr/tests/refused_assertion_beside_weak_oracle.rs::an_analyzer_limit_refusal_beside_a_weak_oracle_is_not_a_gap` (#5431)
+- `crates/ripr/tests/assertion_contracts/refused_assertion_beside_weak_oracle.rs::an_analyzer_limit_refusal_beside_a_weak_oracle_is_not_a_gap` (#5431)
 
 Recording credit is exercised by `crates/ripr/tests/recording_double_credit.rs`:
 `exact_recorded_argument_is_credited`,

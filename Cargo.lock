@@ -2882,6 +2882,7 @@ dependencies = [
  "sha2 0.10.9",
  "signal-hook",
  "tar",
+ "tempfile",
  "toml",
  "yaml-rust2",
  "zip",
