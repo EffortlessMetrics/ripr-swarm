@@ -83,6 +83,8 @@ pub(super) struct RowMissChange<'a> {
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
+    /// Names the owner declares `global` or `nonlocal` (#17644).
+    pub(super) scope_declared: &'a [String],
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -224,6 +226,7 @@ fn strong_row_miss(
         prep,
         change.guard_entered,
         change.literal_pair,
+        change.scope_declared,
     );
     if alignment.observes() {
         let oracle_shape = selected_assertion_shape(row, candidate);
@@ -248,6 +251,7 @@ fn strong_row_miss(
         prep,
         change.guard_entered,
         change.literal_pair,
+        change.scope_declared,
     );
     match row_states.first().map(|state| state.state) {
         Some(PythonRowSinkAlignmentState::AffirmativelyOtherSink) => None,

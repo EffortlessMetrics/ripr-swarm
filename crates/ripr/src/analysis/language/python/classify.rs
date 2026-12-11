@@ -45,7 +45,7 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair, sink_alignment_and_rows,
+    enclosing_literal_pair, owner_scope_declared_names, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -968,6 +968,9 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let scope_declared = owner_source
+        .map(|source| owner_scope_declared_names(source, owner))
+        .unwrap_or_default();
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -986,6 +989,7 @@ fn classify_change_for_owner_inner<'a>(
         alignment_prep,
         guard_entered,
         literal_pair.as_ref(),
+        &scope_declared,
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -2470,6 +2474,7 @@ fn classify_change_for_owner_inner<'a>(
             alignment_prep,
             guard_entered,
             literal_pair.as_ref(),
+            &scope_declared,
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"
@@ -3091,6 +3096,7 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             guard_entered,
             literal_pair: literal_pair.as_ref(),
+            scope_declared: &scope_declared,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

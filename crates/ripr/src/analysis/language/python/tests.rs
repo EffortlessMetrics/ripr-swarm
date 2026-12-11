@@ -798,6 +798,7 @@ use super::owners_tests::{extract_owners, extract_tests};
 use super::sink_alignment::{
     enclosing_literal_pair, oracle_compares_whole_collection, oracle_contains_value_literal,
     oracle_observes_changed_dict_element, oracle_observes_changed_list_element,
+    owner_scope_declared_names,
 };
 use super::*;
 use std::path::{Path, PathBuf};
@@ -12828,6 +12829,25 @@ fn a_local_assignment_target_is_not_a_changed_sink_token() -> Result<(), String>
     assert_eq!(
         classify_status_view_edit(old, new, direct)?,
         ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #17644 review: a name the owner declares `global` or `nonlocal` is module
+/// or enclosing state, so the local-target filter must leave it a token.
+#[test]
+fn global_and_nonlocal_declarations_are_read_from_the_owner_body() -> Result<(), String> {
+    let source = "code = 0\n\n\ndef refresh(ok):\n    global code, other  # module state\n    \
+                  global_ish = 1\n    code = 200 if ok else 500\n\n\n\
+                  def unrelated():\n    global elsewhere\n";
+    let owners = extract_owners(Path::new("app/status.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "refresh")
+        .ok_or("refresh owner")?;
+    assert_eq!(
+        owner_scope_declared_names(source, owner),
+        vec!["code".to_string(), "other".to_string()]
     );
     Ok(())
 }
