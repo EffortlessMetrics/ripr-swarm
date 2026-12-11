@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_cjs_matching_class_value (2)
+
+Reason:
+RIPR-SPEC-0243: main's Jest verify command now passes --coverage=false (#17346); refreshed after merging main (#18258)
+
+Command:
+`cargo xtask goldens bless javascript_cjs_matching_class_value --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

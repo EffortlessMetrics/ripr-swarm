@@ -67,7 +67,7 @@ JavaScript preview card (advisory)
   related test: shop/tests/cart.test.js:4 Cart takes five off at the threshold
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest tests/cart.test.js
+  verify: npx --no-install jest --coverage=false tests/cart.test.js
   repair packet ready: false
   why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
