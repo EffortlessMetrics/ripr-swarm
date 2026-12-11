@@ -865,6 +865,19 @@ jobs:
         id: pr_evidence
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
+          # Only the long scoped child consumes this optional live observation.
+          # Unknown observations retain the original analysis and final checks.
+          RIPR_PR_EVIDENCE_QUEUE_GUARD: "1"
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_EVENT: ${{ github.event_name }}
+          QUEUE_ACTION: ${{ github.event.action }}
+          QUEUE_SERVER: ${{ github.server_url }}
+          QUEUE_REPOSITORY: ${{ github.repository }}
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          QUEUE_NATIVE_REF: ${{ github.ref }}
+          QUEUE_NATIVE_SHA: ${{ github.sha }}
           BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           GITHUB_PR_LABELS: ${{ inputs.pr-labels || join(github.event.pull_request.labels.*.name, ',') }}

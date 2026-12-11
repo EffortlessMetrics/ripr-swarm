@@ -16,12 +16,20 @@ runs:
         QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         QUEUE_NATIVE_REF: ${{ github.ref }}
         QUEUE_NATIVE_SHA: ${{ github.sha }}
+        QUEUE_OBSERVATION_ONLY: ""
       run: |
         # Unavailable metadata retains normal proof and terminal eligibility checks.
         set +e
         set -uo pipefail
-        api_reads=0 api_seconds=0
+        api_reads=0 api_seconds=0 observed=
         report() {
+          if [ "${QUEUE_OBSERVATION_ONLY:-}" = 1 ]; then
+            jq -cn --arg repository "${QUEUE_REPOSITORY:-}" --arg head_ref "${QUEUE_HEAD_REF:-}" \
+              --arg head_sha "${QUEUE_HEAD_SHA:-}" --arg observed "$observed" --arg status "$1" --arg reason "$2" \
+              --argjson api_reads "$api_reads" \
+              '{protocol:"ripr-queue-observation-v1",repository:$repository,head_ref:$head_ref,head_sha:$head_sha,observed:$observed,status:$status,reason:$reason,api_reads:$api_reads}' || true
+            return 0
+          fi
           printf 'queue_group_currentness=%s reason=%s api_reads=%s api_seconds=%s\n' "$1" "$2" "$api_reads" "$api_seconds" || true
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf 'Queue phase guard: **%s** (%s); API reads: %s; API seconds: %s.\n' "$1" "$2" "$api_reads" "$api_seconds" >> "$GITHUB_STEP_SUMMARY" || true
@@ -45,7 +53,9 @@ runs:
         trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
         started=$SECONDS
         api_reads=1
-        timeout --kill-after=1s 5s gh api --hostname github.com --method GET --include \
+        timeout_mode=()
+        [ "${QUEUE_OBSERVATION_ONLY:-}" != 1 ] || timeout_mode=(--foreground)
+        timeout "${timeout_mode[@]}" --kill-after=1s 5s gh api --hostname github.com --method GET --include \
           "repos/$QUEUE_REPOSITORY/git/matching-refs/${QUEUE_HEAD_REF#refs/}" > "$frame" 2>/dev/null
         native=$?
         api_seconds=$((SECONDS - started))
@@ -107,5 +117,5 @@ runs:
         fi
         [ "$observed" = absent ] && reason=exact_ref_absent || reason=exact_ref_changed
         report superseded "$reason"
-        echo '::error::The native queue ref no longer names this composition; the next proof phase is withheld.' || true
+        [ "${QUEUE_OBSERVATION_ONLY:-}" = 1 ] || echo '::error::The native queue ref no longer names this composition; the next proof phase is withheld.' || true
         exit 1

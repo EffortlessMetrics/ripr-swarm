@@ -1,0 +1,1 @@
+xtask/src/run/stop_tests.rs|Command::new|1|ci/scoped-currentness-controls|#14500: Linux test-only unrelated sleep child establishes that stopping the owned scoped-analysis tree does not stop another process; both children use the existing isolated owner and are settled before fixture removal.
