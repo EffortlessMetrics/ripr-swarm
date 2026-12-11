@@ -1,0 +1,1 @@
+{"name": "profile", "version": "1.0.0", "type": "module", "scripts": {"test": "ava"}, "devDependencies": {"ava": "^6.0.0", "tsx": "^4.0.0"}, "ava": {"extensions": {"ts": "module"}, "nodeArguments": ["--import=tsx"]}}

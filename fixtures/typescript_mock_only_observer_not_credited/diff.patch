@@ -1,0 +1,9 @@
+diff --git a/src/price.ts b/src/price.ts
+index 4c6cbe0..d99c5e6 100644
+--- a/src/price.ts
++++ b/src/price.ts
+@@ -4,3 +4,3 @@ export function price(amount: number): number {
+   if (amount > 100) {
+-    return fee(amount - 10);
++    return fee(amount - 20);
+   }
