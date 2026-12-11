@@ -207,14 +207,15 @@ pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
-    ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
-    DiffScopedCacheStatsAttribution, FileSeamIndex, PilotInventoryDefault,
-    PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput, REPAIR_SEAM_CEILING,
-    REPO_EXPOSURE_SEAM_LIMIT_ENV, ScopedClassifiedSeamInventory, ScopedEvidenceConsumer,
-    SeamLimitInfo, SeamLimitSource, SecondStageScope, TargetedTestInventoryError,
-    announce_seam_facts_cache_misses, apply_pilot_seam_budget,
-    classify_seams_in_file_with_shared_index, classify_seams_in_files_at_with_config,
-    diff_only_rust_files, evaluate_diff_scoped_classified_seams_from_prepared,
+    CanonicalSnapshotSeamPolicy, ClassifiedChangeReport, ClassifiedSeamsReport,
+    DEFAULT_REPO_EXPOSURE_SEAM_LIMIT, DiffScopedCacheStatsAttribution, FileSeamIndex,
+    PilotInventoryDefault, PreparedDiffScopedClassifiedWorkspace,
+    PreparedDiffScopedEvaluationInput, REPAIR_SEAM_CEILING, REPO_EXPOSURE_SEAM_LIMIT_ENV,
+    ScopedClassifiedSeamInventory, ScopedEvidenceConsumer, SeamLimitInfo, SeamLimitSource,
+    SecondStageScope, TargetedTestInventoryError, announce_seam_facts_cache_misses,
+    apply_pilot_seam_budget, classify_seams_in_file_with_shared_index,
+    classify_seams_in_files_at_with_config, diff_only_rust_files,
+    evaluate_diff_scoped_classified_seams_from_prepared,
     inventory_changed_test_classified_seams_at_with_config_node,
     inventory_classified_seams_at_with_config, inventory_classified_seams_report_at_with_config,
     inventory_compact_classified_seams_at_with_config,

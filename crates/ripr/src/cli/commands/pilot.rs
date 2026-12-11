@@ -162,7 +162,13 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // Refuse an invalid RIPR_PILOT_SEAM_BUDGET (#4529) before the analysis
     // it would bound, not after it.
     // The same guard bounds the built-in inventory cap by that budget (#10726).
-    let _pilot_inventory_default = analysis::PilotInventoryDefault::enter()?;
+    // A canonical snapshot instead runs with both seam caps removed, as the
+    // source-repository driver's child pilot does (#19196): the two guards
+    // share one lock, so exactly one is held.
+    let (_pilot_inventory_default, _snapshot_seam_policy) = match output {
+        PilotOutput::Packet => (Some(analysis::PilotInventoryDefault::enter()?), None),
+        PilotOutput::Snapshot => (None, Some(analysis::CanonicalSnapshotSeamPolicy::enter())),
+    };
     // Refuse an invalid RIPR_PILOT_REPO_EXPOSURE_BYTES (#12108) the same way.
     let repo_exposure_byte_budget = output::repo_exposure::pilot_repo_exposure_byte_budget()?;
     // RIPR_GIT_TIMEOUT bounds pilot's current-change git calls as it bounds

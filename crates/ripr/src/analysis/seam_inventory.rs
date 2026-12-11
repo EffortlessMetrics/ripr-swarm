@@ -136,6 +136,46 @@ impl PilotInventoryDefault {
     }
 }
 
+/// Set while a canonical comparison snapshot is written in this process.
+/// Both seam caps then read as removed, whatever the environment holds.
+static CANONICAL_SNAPSHOT_UNBOUNDED: AtomicBool = AtomicBool::new(false);
+
+/// Scopes one canonical comparison snapshot to the unbounded seam policy the
+/// source-repository driver gives its child pilot through
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` and `RIPR_PILOT_SEAM_BUDGET=0` (#19196).
+/// The installed writer runs pilot in this process and cannot set those
+/// variables, so an inherited cap, or the built-in defaults on a large
+/// workspace, would make its two snapshots cover fewer seams than the
+/// driver's. While the guard is held `repo_exposure_seam_limit` and
+/// `pilot_seam_budget` return no cap and do not read the environment.
+///
+/// It holds the same mutator lock as [`PilotInventoryDefault`], so a snapshot
+/// and an ordinary pilot run never overlap in one process.
+#[must_use = "the unbounded seam policy lasts only while the guard is held"]
+pub(crate) struct CanonicalSnapshotSeamPolicy {
+    previous: bool,
+    _exclusive: std::sync::MutexGuard<'static, ()>,
+}
+
+impl CanonicalSnapshotSeamPolicy {
+    pub(crate) fn enter() -> Self {
+        let exclusive = PILOT_CAP_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = CANONICAL_SNAPSHOT_UNBOUNDED.swap(true, Ordering::Relaxed);
+        Self {
+            previous,
+            _exclusive: exclusive,
+        }
+    }
+}
+
+impl Drop for CanonicalSnapshotSeamPolicy {
+    fn drop(&mut self) {
+        CANONICAL_SNAPSHOT_UNBOUNDED.store(self.previous, Ordering::Relaxed);
+    }
+}
+
 /// Serializes changes to the process-wide pilot cap.
 static PILOT_CAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -4176,6 +4216,9 @@ fn normalize_scope_key_bytes(bytes: &[u8]) -> Vec<u8> {
 /// - Anything else → `Err` naming the variable (#4529). Only an explicit `0`
 ///   removes the cap, so a typo never turns the memory guard off.
 pub(crate) fn repo_exposure_seam_limit() -> Result<Option<(usize, SeamLimitSource)>, String> {
+    if CANONICAL_SNAPSHOT_UNBOUNDED.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
     let pilot_default = PILOT_INVENTORY_DEFAULT.load(Ordering::Relaxed);
     seam_limit_from_env(
         REPO_EXPOSURE_SEAM_LIMIT_ENV,
@@ -4319,6 +4362,9 @@ pub(crate) fn apply_pilot_seam_budget_inner(
 /// - Env var = N > 0 → `Some((N, Configured))`.
 /// - Anything else → `Err` naming the variable (#4529).
 pub(crate) fn pilot_seam_budget() -> Result<Option<(usize, SeamLimitSource)>, String> {
+    if CANONICAL_SNAPSHOT_UNBOUNDED.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
     seam_limit_from_env(
         PILOT_SEAM_BUDGET_ENV,
         DEFAULT_PILOT_SEAM_BUDGET,
