@@ -1254,6 +1254,7 @@ impl ClassifiedProbeEvidence {
                 &proximity_reach.effect_methods,
             )
         });
+        let boolean_refresh = std::cell::OnceCell::new();
         let package_defeats_by_file = FileDefeatMemo::default();
         // The run-level graph is lazy and shared with reach-limit disclosure
         // (#6778). Keep this owner walk local to the probe; unused proximity
@@ -1858,6 +1859,22 @@ impl ClassifiedProbeEvidence {
                     context.owner_fn.and_then(|owner| {
                         expected_operand_value(context.index, test, operand, owner)
                     })
+                },
+                boolean_refresh_observed: &|test, assertion| {
+                    let Some(owner) = context.owner_fn else {
+                        return false;
+                    };
+                    boolean_refresh
+                        .get_or_init(|| {
+                            effect_carrier.as_ref()?.boolean_refresh(
+                                context.probe,
+                                owner,
+                                &proximity_reach.effect_methods,
+                                pin_syntax,
+                            )
+                        })
+                        .as_ref()
+                        .is_some_and(|pin| pin.observes(owner, test, assertion, context.index))
                 },
                 effect_state_carried: &|test, assertion| {
                     effect_carrier
