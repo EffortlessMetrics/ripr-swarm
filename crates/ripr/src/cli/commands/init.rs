@@ -520,6 +520,13 @@ fn plan_mcp_target(path: PathBuf, force: bool) -> Result<InitTarget, String> {
             "existing {shown} is a symlink; add the `ripr` server to its target by hand, nothing was written"
         ));
     }
+    // A FIFO (or other special file) passes the symlink check and would block
+    // `open` forever (#19017); refuse it by name like the agent files do.
+    if !path.is_file() {
+        return Err(format!(
+            "existing {shown} is not a regular file; remove it or pass another --root, nothing was written"
+        ));
+    }
     let text = std::fs::read_to_string(&path).map_err(|err| {
         format!("cannot read existing {shown}: {err}; check you can read that file, then rerun")
     })?;
