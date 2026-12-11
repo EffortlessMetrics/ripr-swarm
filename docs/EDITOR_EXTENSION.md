@@ -135,9 +135,9 @@ selected source in the `ripr` output channel:
 1. ripr.server.path
 2. bundled server binary, if present
 3. downloaded cached server binary
-4. ripr on PATH, when ripr.server.version is empty and its version is not older than the expected server version (before any download)
+4. ripr on PATH, when ripr.server.version is empty, automatic download is enabled, and its version is not older than the expected server version (before any download)
 5. verified first-run download from GitHub Releases
-6. ripr on PATH, when ripr.server.version is set or the download failed
+6. ripr on PATH, when ripr.server.version is set, automatic download is off, or the download failed
 7. actionable error
 ```
 
@@ -712,45 +712,68 @@ LSP diagnostics include a stable JSON `data` payload for editor commands:
 }
 ```
 
-Diagnostics remain advisory. By default, `weakly_exposed`,
-`reachable_unrevealed`, `no_static_path` and `infection_unknown` findings
-render as warnings; `exposed`, `propagation_unknown` and `static_unknown` are
-informational.
+Diagnostics remain advisory. By default (`[severity.findings]`),
+`weakly_exposed`, `reachable_unrevealed`, `no_static_path` and
+`infection_unknown` findings render as warnings; `exposed`,
+`propagation_unknown` and `static_unknown` are informational. A warning is
+lowered to information when the analysis run is not `full` (for example a
+limited or deferred run), and for preview-language findings and findings that
+carry a static limit.
 
 ## Hover Content
 
 When the cursor is on a diagnostic range and a matching analysis snapshot is
-available, the hover renders evidence-rich finding content:
+available, the hover renders evidence-rich finding content. This is the hover
+for the weak boundary finding in `examples/rust-discount-threshold`:
 
 ```text
-**ripr** `weakly_exposed`
+**ripr** finding: weak
 
-Add an exact boundary assertion.
+Missing check: `subtotal == DISCOUNT_THRESHOLD`. Add boundary tests for below, equal, and above the changed threshold with exact assertions.
 
 ## RIPR Evidence
+* reach yes: Related tests appear to reach discounted_total: above_threshold_is_discounted, below_threshold_is_unchanged
+* infection weak: Related tests contain input values, but the equality-boundary check is missing
+* propagation yes: Changed behavior appears to influence returned value: subtotal - 500
+* observation yes: A related test observes a value or effect near the changed behavior
+* missing check: `subtotal == DISCOUNT_THRESHOLD`; related oracle: Strong oracle found: exact value or pattern assertion
 
-* reach yes: related tests found
-* infection yes: predicate can alter branch behavior
-* propagation yes: branch influences return value
-* observation weak: return value asserted
-* discriminator weak: boundary value missing
+## Gap ID
+ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal==discount_threshold`
+
+## Missing check details
+- kind: `static_discriminator_gap`
+- probe family: `predicate`
+- changed expression: `subtotal >= DISCOUNT_THRESHOLD`
+- before: `subtotal > DISCOUNT_THRESHOLD`
+- after: `subtotal >= DISCOUNT_THRESHOLD`
+- expected sink: `return_value`
+- missing value or check: `subtotal == DISCOUNT_THRESHOLD` — No related test call uses subtotal equal to DISCOUNT_THRESHOLD; observed subtotal values: 10_001, 9_999; target DISCOUNT_THRESHOLD value: 10_000
+- fix site: `tests/pricing.rs:9` `above_threshold_is_discounted`
+- current oracle: `assert_eq!(discounted_total(10_001), 9_501);` (exact_value/strong)
+- explain: `ripr explain --root <root> --worktree probe:src_lib.rs:predicate:76d6a745`
+- confidence: 0.92 (static_only)
+- limitation: `oracle_source_location_unavailable` — The producer did not provide an exact assertion source location.
+- limitation: `suggested_assertion_unavailable` — No producer-owned symbol-resolved assertion template is available.
+
+**Fix instruction:** fix site ready — navigate to the test and inspect the oracle
 
 ## Related Tests
-
-- `tests/pricing.rs:12` `discount_boundary_is_exact` — strong exact_value oracle: assert_eq!(total, expected)
+- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: assert_eq!(discounted_total(10_001), 9_501); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: assert_eq!(discounted_total(9_999), 9_999); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
 
 ## Weakness
-
-- no equality-boundary case was found
+- Missing check value: subtotal == DISCOUNT_THRESHOLD
 
 ---
-Analysis snapshot: generated 2 seconds ago; last refresh took 138 ms.
+Analysis snapshot: generated 20 seconds ago; last refresh took 79 ms.
 ```
 
 Fallback behavior preserves three levels:
 
 1. **Snapshot + matching finding** — evidence-rich hover with RIPR stage
-   summaries, related tests, weakness notes, and snapshot age.
+   summaries, the gap ID and missing-check details when a gap record matches,
+   related tests, weakness notes, and snapshot age.
 2. **Diagnostic without matching finding** — diagnostic-only hover showing the
    classification, message, and finding or probe identifiers.
 3. **No diagnostic at position** — generic guidance hover.

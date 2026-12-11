@@ -78,7 +78,7 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
     let environment: BTreeMap<String, i128> =
         names.into_iter().zip(arguments.iter().copied()).collect();
     if let Some(tail) = RangeTail::of_block(&block) {
-        return tail.fold(&environment, fold_range);
+        return tail.fold(&environment, fold_range, &declared);
     }
     // Comments and strings carry no arithmetic; masking them first keeps the
     // tokenizer away from brace-bearing content inside either.

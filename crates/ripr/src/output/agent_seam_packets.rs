@@ -647,7 +647,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
 /// cannot score (#7204): the rendered document discloses it and the plain
 /// summary replaces the after-edit directive with the ambiguity warning
 /// and the clean-state restart route.
-pub(crate) const TYPESCRIPT_TEST_CACHE_GUIDANCE: &str = "Some TypeScript test runners write ignored cache files that the edit cage still observes. To avoid a terminal cache-only refusal, run the focused test after continue succeeds and record its result separately; the receipt reports static evidence and does not record a test run. Vitest cache files written after continue do not make the receipt stale in agent status.";
+pub(crate) const TYPESCRIPT_TEST_CACHE_GUIDANCE: &str = "Vitest cache files under a Git-ignored node_modules (node_modules/.vite, node_modules/.vitest-cache) are not an attempt edit, so the focused test may run before continue. Other ignored output, or a node_modules that Git does not ignore, still ends the attempt: add node_modules/ to .gitignore first. Run the focused test and record its result separately; the receipt reports static evidence and does not record a test run. Vitest cache files written after continue do not make the receipt stale in agent status.";
 
 pub(crate) struct BeforePhaseAttemptContinuation {
     pub(crate) attempt_id: String,
@@ -1026,6 +1026,15 @@ pub(crate) struct GapRecordQueueModel {
     pub(crate) excluded_by_reason: BTreeMap<String, usize>,
 }
 
+/// Queue language selector meaning "no language filter": every record in the
+/// ledger is considered, whatever its language (#17769).
+pub(crate) const QUEUE_ALL_LANGUAGES: &str = "all";
+
+/// Whether a record's language is selected by the queue's language filter.
+fn queue_language_matches(record_language: &str, filter: &str) -> bool {
+    filter == QUEUE_ALL_LANGUAGES || record_language == filter
+}
+
 /// Build the typed GapRecord-backed queue model over explicit GapRecords that
 /// are already eligible for bounded agent-packet projection.
 pub(crate) fn build_gap_record_queue_model(
@@ -1037,7 +1046,7 @@ pub(crate) fn build_gap_record_queue_model(
     let mut language_records_total = 0usize;
 
     for (source_index, record) in records.iter().enumerate() {
-        if record.language != language {
+        if !queue_language_matches(&record.language, language) {
             continue;
         }
         language_records_total += 1;
@@ -1311,7 +1320,7 @@ pub(crate) fn render_agent_gap_record_queue_wrong_root_json(
 ) -> Result<String, String> {
     let language_records_total = records
         .iter()
-        .filter(|record| record.language == language)
+        .filter(|record| queue_language_matches(&record.language, language))
         .count();
     let reason = format!(
         "gap ledger root {ledger_root} does not match requested --root {root}; regenerate the gap decision ledger for the selected root before assigning swarm work"
@@ -1382,7 +1391,7 @@ pub(crate) fn render_agent_gap_record_queue_missing_root_json(
 ) -> Result<String, String> {
     let language_records_total = records
         .iter()
-        .filter(|record| record.language == language)
+        .filter(|record| queue_language_matches(&record.language, language))
         .count();
     let reason = format!(
         "gap ledger {} is missing root metadata; regenerate the gap decision ledger for requested --root {root} before assigning swarm work",

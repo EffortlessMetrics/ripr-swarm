@@ -57,7 +57,11 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
+use crate::config::{detect_python_project, detect_typescript_project};
+use crate::domain::LanguageId;
+use std::time::Duration;
 
 fn start_here_cli_summary(packet: &Value, json_path: &Path, markdown_path: &Path) -> String {
     super::start_here_cli_summary("first-pr", packet, json_path, markdown_path)
@@ -985,8 +989,17 @@ fn missing_gap_ledger_writes_recovery_packet_after_repo_exposure_exists() -> Res
     cleanup(&repo)
 }
 
-/// A pilot report with the producer identity pilot stamps on a complete run.
-const PILOT_REPORT: &str = r#"{"artifact":{"kind":"repo-exposure"}}"#;
+/// A pilot report with the producer identity pilot stamps on a complete run,
+/// recorded for `head`.
+fn pilot_report_for(head: &str) -> String {
+    json!({"artifact": {"kind": "repo_exposure", "repository": {"head": head}}}).to_string()
+}
+
+/// A pilot report written for the repository's current `HEAD`.
+fn pilot_report(repo: &Path) -> Result<String, String> {
+    let head = run_git(repo, &git_args(&["rev-parse", "HEAD"]))?;
+    Ok(pilot_report_for(head.stdout.trim()))
+}
 
 /// #3905: `ripr pilot` writes its own repo-exposure report, so the
 /// `pilot` then `first-pr` route must not call that input missing. The
@@ -996,7 +1009,7 @@ fn pilot_repo_exposure_satisfies_first_pr_repo_exposure_input() -> Result<(), St
     let repo = temp_repo("first-pr-pilot-repo-exposure")?;
     fs::create_dir_all(repo.join("target/ripr/pilot"))
         .map_err(|err| format!("mkdir pilot dir: {err}"))?;
-    fs::write(repo.join(PILOT_REPO_EXPOSURE), PILOT_REPORT)
+    fs::write(repo.join(PILOT_REPO_EXPOSURE), pilot_report(&repo)?)
         .map_err(|err| format!("write pilot repo exposure: {err}"))?;
     let options = FirstPrOptions::default();
     write_first_pr(&repo, &options)?;
@@ -1034,12 +1047,13 @@ fn default_repo_exposure_wins_and_existing_ledger_keeps_default() -> Result<(), 
     let repo = temp_repo("first-pr-default-over-pilot")?;
     let options = FirstPrOptions::default();
     assert_eq!(available_repo_exposure(&repo, &options), None);
+    let report = pilot_report(&repo)?;
     let write = |path: &str| -> Result<(), String> {
         let file = repo.join(path);
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent).map_err(|err| format!("mkdir {path}: {err}"))?;
         }
-        fs::write(&file, PILOT_REPORT).map_err(|err| format!("write {path}: {err}"))
+        fs::write(&file, &report).map_err(|err| format!("write {path}: {err}"))
     };
     // A truncated pilot run writes no identity: that snapshot stays missing.
     fs::create_dir_all(repo.join("target/ripr/pilot")).map_err(|err| format!("mkdir: {err}"))?;
@@ -1072,6 +1086,51 @@ fn default_repo_exposure_wins_and_existing_ledger_keeps_default() -> Result<(), 
         command.contains(&format!("--repo-exposure {default_arg}"))
             && !command.contains("pilot/repo-exposure.json"),
         "default report must win: {command}"
+    );
+    cleanup(&repo)
+}
+
+/// #17727: pilot's report describes the commit pilot analyzed. Once `HEAD`
+/// moves (a repair test is committed), that report still lists the repaired
+/// gap as open, so first-pr stops naming it as the ledger input and asks for
+/// a fresh repo-exposure report instead. A report with no recorded commit is
+/// not reused either.
+#[test]
+fn pilot_repo_exposure_from_an_earlier_commit_is_not_reused() -> Result<(), String> {
+    let repo = temp_repo("first-pr-stale-pilot-repo-exposure")?;
+    let options = FirstPrOptions::default();
+    fs::create_dir_all(repo.join("target/ripr/pilot"))
+        .map_err(|err| format!("mkdir pilot dir: {err}"))?;
+    let write = |report: String| {
+        fs::write(repo.join(PILOT_REPO_EXPOSURE), report)
+            .map_err(|err| format!("write pilot repo exposure: {err}"))
+    };
+    // Control: the report for the current commit is the reused input.
+    write(pilot_report(&repo)?)?;
+    assert_eq!(
+        available_repo_exposure(&repo, &options),
+        Some(PILOT_REPO_EXPOSURE)
+    );
+    // A report that records no commit cannot be tied to this tree.
+    write(json!({"artifact": {"kind": "repo_exposure"}}).to_string())?;
+    assert_eq!(available_repo_exposure(&repo, &options), None);
+    // The same report after a commit moves HEAD.
+    write(pilot_report(&repo)?)?;
+    fs::write(repo.join("repair.txt"), "repair\n").map_err(|err| format!("write: {err}"))?;
+    run_git_setup(&repo, &["add", "repair.txt"])?;
+    run_git_setup(&repo, &["commit", "-m", "repair test"])?;
+    assert_eq!(available_repo_exposure(&repo, &options), None);
+
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_eq!(packet["selected"]["state"], "missing_artifact");
+    assert_eq!(packet["selected"]["artifact"]["id"], "repo_exposure");
+    let command = packet["selected"]["regeneration_command"]
+        .as_str()
+        .ok_or_else(|| "regeneration command missing".to_string())?;
+    assert!(
+        command.contains("repo-exposure-json") && !command.contains("pilot/repo-exposure.json"),
+        "a stale pilot report must not be the named input: {command}"
     );
     cleanup(&repo)
 }
