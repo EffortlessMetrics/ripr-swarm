@@ -126,11 +126,11 @@ fn no_reached_caller_declines_with_the_multi_caller_edge() -> Result<(), String>
 
 #[test]
 fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<(), String> {
-    // `to_string_as` splits the owner call over several lines: the hop
-    // cannot split its arguments.
+    // `to_string_as` spells the owner call with a turbofish: no hop shape
+    // splits it, so the reached caller carries its own stop.
     let source = crate_with(OTHER_CALLER, CALLS).replace(
         "fmt_size(self.0, si_unit)\n",
-        "fmt_size(\n            self.0,\n            si_unit,\n        )\n",
+        "fmt_size::<>(self.0, si_unit)\n",
     );
     let chain = chain_of(&source)?;
     assert!(chain.hops.is_empty(), "{chain:?}");
@@ -141,6 +141,21 @@ fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<()
             .is_some_and(|edge| edge.contains("not statically splittable")),
         "{chain:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_reached_caller_with_a_wrapped_call_binds_its_arguments() -> Result<(), String> {
+    // #18009: `to_string_as` splits the owner call over several lines; the
+    // hop reads the wrapped list like the one-line spelling.
+    let source = crate_with(OTHER_CALLER, CALLS).replace(
+        "fmt_size(self.0, si_unit)\n",
+        "fmt_size(\n            self.0,\n            si_unit,\n        )\n",
+    );
+    let chain = chain_of(&source)?;
+    let hop = chain.hops.first().ok_or_else(|| format!("{chain:?}"))?;
+    assert_eq!(hop.caller.name, "to_string_as", "{chain:?}");
+    assert_eq!(hop.arguments, ["self.0", "si_unit"], "{chain:?}");
     Ok(())
 }
 

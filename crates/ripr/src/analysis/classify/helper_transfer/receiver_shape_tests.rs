@@ -322,11 +322,25 @@ fn wrapped_chain_links_two_hops_above_the_callee() -> Result<(), String> {
 }
 
 #[test]
-fn unclosed_wrapped_list_is_not_a_call_site() -> Result<(), String> {
-    // Reaches `call_sites`: `unit` is the only function of that name.
-    let source = free_chain("    unit(\n        1,\n        2,");
-    let (names, _) = hops_above_unit(&[("src/lib.rs", &source)])?;
-    assert!(!names.contains(&"go".to_string()), "{names:?}");
+fn wrapped_list_still_open_past_the_line_bound_is_not_a_call_site() -> Result<(), String> {
+    // Reaches `call_sites`: `unit` is the only function of that name. The
+    // list closes only after more lines than `MAX_CALL_ARGUMENT_LINES`
+    // completes, so the reader fails closed instead of binding truncated
+    // text. (An unclosed list cannot be indexed at all: the parser refuses
+    // the file.)
+    let long = format!(
+        "    unit(\n{}    )",
+        "        1,\n".repeat(super::MAX_CALL_ARGUMENT_LINES + 1)
+    );
+    let (names, chain) = hops_above_unit(&[("src/lib.rs", &free_chain(&long))])?;
+    assert!(!names.contains(&"go".to_string()), "{chain:?}");
+    // Control: the same list one line inside the bound binds.
+    let inside = format!(
+        "    unit(\n{}    )",
+        "        1,\n".repeat(super::MAX_CALL_ARGUMENT_LINES - 1)
+    );
+    let (names, chain) = hops_above_unit(&[("src/lib.rs", &free_chain(&inside))])?;
+    assert_eq!(names, ["go", "top"], "{chain:?}");
     Ok(())
 }
 
