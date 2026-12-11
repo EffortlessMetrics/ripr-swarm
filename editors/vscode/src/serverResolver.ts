@@ -290,12 +290,25 @@ export async function resolveServer(
     if (relativeFailure) {
       return relativeFailure;
     }
+    // A bare configured command (`ripr`, `ripr.cmd`) on Windows resolves
+    // through PATH like the PATH fallback, so the probe, the launch and the
+    // repair/status actions all run one absolute file, and the actions can see
+    // that it is a .cmd/.bat shim (#17823).
+    const configuredCommand = configuredWindowsBareCommand(configuredPath, runtime);
+    if (configuredCommand === undefined) {
+      return {
+        message: `configured ripr.server.path ${configuredPath} was not found on PATH.`,
+        detail: `No ${configuredPath} (.com, .exe, .bat or .cmd) is in an absolute PATH directory.`,
+        kind: 'missing_binary',
+        remedy: CONFIGURED_PATH_REMEDY
+      };
+    }
     // On Windows, explicit paths may point to .cmd/.bat shims (e.g. npm global
     // or Scoop wrappers), which require cmd.exe shell resolution (#14647).
     // Direct .exe paths do not need a shell and retain native spawn errors.
-    const probeWithShell = process.platform === 'win32' && !/\.exe$/i.test(configuredPath);
+    const probeWithShell = process.platform === 'win32' && !/\.(exe|com)$/i.test(configuredCommand);
     const configuredResult = await runtime.probeCandidate(
-      configuredPath,
+      configuredCommand,
       'configured',
       `configured ripr.server.path ${configuredPath}`,
       probeWithShell,
@@ -461,6 +474,17 @@ function withStaleVersionWarning(
   }
   output.appendLine(versionWarning);
   return { ...resolved, versionWarning };
+}
+
+export function configuredWindowsBareCommand(
+  configuredPath: string,
+  runtime: ServerResolverRuntime,
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  if (platform !== 'win32' || /[\\/:]/.test(configuredPath) || !runtime.resolvePathCommand) {
+    return configuredPath;
+  }
+  return runtime.resolvePathCommand(configuredPath);
 }
 
 async function probePathServer(

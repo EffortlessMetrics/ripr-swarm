@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { RiprConfig } from '../../src/config';
 import { currentRiprPlatform } from '../../src/platform';
 import {
+  configuredWindowsBareCommand,
   expandConfiguredServerPath,
   isWindowsBatchShim,
   missingServerRemedy,
@@ -746,6 +747,29 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
       }
     });
   }
+
+  test('a bare configured command resolves through PATH on Windows only', () => {
+    const shim = win('npm', 'ripr.cmd');
+    const asked: string[] = [];
+    const runtime: ServerResolverRuntime = {
+      resolvePathCommand: (command) => {
+        asked.push(command);
+        return command === 'ripr' || command === 'ripr.cmd' ? shim : undefined;
+      },
+      probeCandidate: async () => {
+        throw new Error('not probed');
+      }
+    };
+    assert.strictEqual(configuredWindowsBareCommand('ripr', runtime, 'win32'), shim);
+    assert.strictEqual(isWindowsBatchShim(configuredWindowsBareCommand('ripr', runtime, 'win32') ?? '', 'win32'), true);
+    assert.strictEqual(configuredWindowsBareCommand('ripr.cmd', runtime, 'win32'), shim);
+    assert.strictEqual(configuredWindowsBareCommand('other', runtime, 'win32'), undefined);
+    const explicit = win('tools', 'ripr.exe');
+    assert.strictEqual(configuredWindowsBareCommand(explicit, runtime, 'win32'), explicit);
+    assert.strictEqual(configuredWindowsBareCommand('ripr', runtime, 'linux'), 'ripr');
+    assert.strictEqual(configuredWindowsBareCommand('ripr', { probeCandidate: runtime.probeCandidate }, 'win32'), 'ripr');
+    assert.deepStrictEqual(asked, ['ripr', 'ripr', 'ripr.cmd', 'other']);
+  });
 
   test('resolveServer reports a missing PATH server without probing when nothing resolves', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-resolver-path-none-'));
