@@ -22,42 +22,51 @@ fn test_source(matcher: &str) -> String {
 /// `with_old_line` is set.
 fn finding_for(label: &str, matcher: &str, with_old_line: bool) -> Result<Finding, String> {
     let test = test_source(matcher);
-    let tests = extract_tests(Path::new("tests/parse.test.ts"), &test);
-    let [parsed] = tests.as_slice() else {
-        return Err(format!("{label}: expected one test, got {tests:?}"));
-    };
-    let [assertion] = parsed.assertions.as_slice() else {
-        return Err(format!(
-            "{label}: expected one assertion, got {:?}",
-            parsed.assertions
-        ));
-    };
+    let [assertion] = parsed_assertions(label, &test)?.try_into().map_err(
+        |assertions: Vec<TypeScriptAssertion>| {
+            format!("{label}: expected one assertion, got {assertions:?}")
+        },
+    )?;
     if assertion.oracle_kind != OracleKind::ExactErrorVariant || assertion.error_payload.is_none() {
         return Err(format!(
             "{label}: the extractor must read an exact error payload, got {assertion:?}"
         ));
     }
-    let root = ts_unique_tempdir(label)?;
-    ts_write_file(&root.join("src/lib.ts"), OWNER)?;
-    ts_write_file(&root.join("tests/parse.test.ts"), &test)?;
-    let mut changed = ChangedFile {
-        path: PathBuf::from("src/lib.ts"),
-        added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: ADDED.0,
-            text: ADDED.1.to_string(),
-            new_side_line: ADDED.0,
-        }],
-        removed_lines: Vec::new(),
+    let removed = with_old_line.then_some((ADDED.0, REMOVED));
+    finding_in(label, OWNER, Some(ADDED), removed, &test, ADDED.0)
+}
+
+/// The assertions of the one test in `test`.
+fn parsed_assertions(label: &str, test: &str) -> Result<Vec<TypeScriptAssertion>, String> {
+    let tests = extract_tests(Path::new("tests/parse.test.ts"), test);
+    let [parsed] = tests.as_slice() else {
+        return Err(format!("{label}: expected one test, got {tests:?}"));
     };
-    if with_old_line {
-        changed
-            .removed_lines
-            .push(crate::analysis::diff::ChangedLine {
-                line: ADDED.0,
-                text: REMOVED.to_string(),
-                new_side_line: ADDED.0,
-            });
-    }
+    Ok(parsed.assertions.clone())
+}
+
+/// The finding on `line` of `src/lib.ts` for one changed line pair.
+fn finding_in(
+    label: &str,
+    owner: &str,
+    added: Option<(usize, &str)>,
+    removed: Option<(usize, &str)>,
+    test: &str,
+    line: usize,
+) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/lib.ts"), owner)?;
+    ts_write_file(&root.join("tests/parse.test.ts"), test)?;
+    let changed_line = |(line, text): (usize, &str)| crate::analysis::diff::ChangedLine {
+        line,
+        text: text.to_string(),
+        new_side_line: line,
+    };
+    let changed = ChangedFile {
+        path: PathBuf::from("src/lib.ts"),
+        added_lines: added.into_iter().map(changed_line).collect(),
+        removed_lines: removed.into_iter().map(changed_line).collect(),
+    };
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
@@ -67,8 +76,8 @@ fn finding_for(label: &str, matcher: &str, with_old_line: bool) -> Result<Findin
     result?
         .findings
         .into_iter()
-        .find(|finding| finding.probe.location.line == ADDED.0)
-        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+        .find(|finding| finding.probe.location.line == line)
+        .ok_or_else(|| format!("{label}: expected a finding on line {line}"))
 }
 
 fn assert_observed_kind(finding: &Finding, kind: &str) {
@@ -110,5 +119,114 @@ fn rule4_string_payload_credits_only_when_it_separates_the_messages() -> Result<
     let unpaired = finding_for("rule4-neither-unpaired", "toThrow(\"x\")", false)?;
     assert_eq!(unpaired.class, ExposureClass::Exposed);
     assert_observed_kind(&unpaired, "exact_error_variant");
+    Ok(())
+}
+
+/// #18987: a template literal with no `${...}` substitution is exactly a
+/// string, so `toThrow(`blank`)` reads as `toThrow("blank")` does, both in
+/// the extractor and in the message-change guard.
+#[test]
+fn substitution_free_template_payload_reads_as_its_string() -> Result<(), String> {
+    let [assertion] = parsed_assertions("template-extract", &test_source("toThrow(`blank`)"))?
+        .try_into()
+        .map_err(|assertions: Vec<TypeScriptAssertion>| format!("{assertions:?}"))?;
+    assert_eq!(
+        assertion.error_payload,
+        Some(TypeScriptErrorPayload {
+            expected: "`blank`".to_string(),
+            kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+        })
+    );
+
+    let new_message = finding_for("template-new-message", "toThrow(`blank`)", true)?;
+    assert_eq!(new_message.class, ExposureClass::Exposed);
+    assert_observed_kind(&new_message, "exact_error_variant");
+
+    let old_message = finding_for("template-old-message", "toThrow(`empty`)", true)?;
+    assert_eq!(old_message.class, ExposureClass::Exposed);
+    assert_observed_kind(&old_message, "exact_error_variant");
+
+    // A substring of neither message passes on both versions.
+    let neither = finding_for("template-neither", "toThrow(`x`)", true)?;
+    assert_eq!(neither.class, ExposureClass::WeaklyExposed);
+    assert_observed_kind(&neither, "broad_error");
+
+    // The same holds when the thrown messages are templates too.
+    let owner = OWNER.replace("\"blank\"", "`blank`");
+    let template_throws = |label: &str, matcher: &str| {
+        finding_in(
+            label,
+            &owner,
+            Some((3, "    throw new Error(`blank`);")),
+            Some((3, "    throw new Error(`empty`);")),
+            &test_source(matcher),
+            3,
+        )
+    };
+    let credited = template_throws("template-both-old", "toThrow(`empty`)")?;
+    assert_eq!(credited.class, ExposureClass::Exposed);
+    let uncredited = template_throws("template-both-neither", "toThrow(`x`)")?;
+    assert_eq!(uncredited.class, ExposureClass::WeaklyExposed);
+    assert_observed_kind(&uncredited, "broad_error");
+    Ok(())
+}
+
+/// #18987: a template with a substitution, or one holding a backslash
+/// escape, is not read as a fixed string; it keeps the broad reading.
+#[test]
+fn template_payload_with_substitution_or_escape_stays_broad() -> Result<(), String> {
+    for matcher in [
+        "toThrow(`bl${\"a\"}nk`)",
+        "toThrow(`blank\\n`)",
+        "toThrow(`bl\\${a}nk`)",
+        "rejects.toThrow(`${reason}`)",
+    ] {
+        let assertions = parsed_assertions(matcher, &test_source(matcher))?;
+        assert!(
+            assertions.iter().all(|assertion| {
+                assertion.error_payload.is_none()
+                    && assertion.oracle_kind != OracleKind::ExactErrorVariant
+            }),
+            "{matcher}: {assertions:?}"
+        );
+    }
+    let finding = finding_in(
+        "template-substitution",
+        OWNER,
+        Some(ADDED),
+        Some((ADDED.0, REMOVED)),
+        &test_source("toThrow(`bl${\"a\"}nk`)"),
+        ADDED.0,
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_observed_kind(&finding, "broad_error");
+    Ok(())
+}
+
+/// #18987 (es-toolkit `trimEnd`): deleting the `throw` is caught by a
+/// `toThrow` whose message is a substitution-free template, as it is by
+/// the same message in quotes; a template with a substitution stays weak.
+#[test]
+fn deleted_throw_is_exposed_by_a_template_message_payload() -> Result<(), String> {
+    let owner =
+        "export function parse(s: string): string {\n  if (s === \"\") {\n  }\n  return s;\n}\n";
+    let deleted = |label: &str, matcher: &str| {
+        finding_in(
+            label,
+            owner,
+            None,
+            Some((3, "    throw new Error(`blank input`);")),
+            &test_source(matcher),
+            3,
+        )
+    };
+    let quoted = deleted("deleted-quoted", "toThrow(\"blank input\")")?;
+    assert_eq!(quoted.class, ExposureClass::Exposed);
+    let template = deleted("deleted-template", "toThrow(`blank input`)")?;
+    assert_eq!(template.class, ExposureClass::Exposed);
+    assert_observed_kind(&template, "exact_error_variant");
+    let substituted = deleted("deleted-substituted", "toThrow(`blank ${\"input\"}`)")?;
+    assert_eq!(substituted.class, ExposureClass::WeaklyExposed);
+    assert_observed_kind(&substituted, "broad_error");
     Ok(())
 }
