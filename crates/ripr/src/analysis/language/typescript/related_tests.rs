@@ -4755,7 +4755,19 @@ fn factory_built_method_call(
     // The method called straight on the factory call (#18389): `match(1)
     // .with(...)` reads as `const m = match(1); m.with(...)` does, through the
     // same callee gates.
-    super::inline_new_receiver::contains_inline_factory_member_call(&masked, &callees, &owner.name)
+    // Type arguments exist only in a TypeScript test file: in JavaScript
+    // `makeCart < limit > (other).apply()` compares values.
+    let type_arguments = test
+        .file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"));
+    super::inline_new_receiver::contains_inline_factory_member_call(
+        &masked,
+        &callees,
+        &owner.name,
+        type_arguments,
+    )
 }
 
 /// Whether the owner's module establishes any factory of the owner's class.

@@ -59,6 +59,17 @@ fn finding_at(
     test: &str,
     changed: &str,
 ) -> Result<Finding, String> {
+    finding_in(label, files, "test/c.test.ts", test, changed)
+}
+
+/// [`finding_at`] with the test written to `test_path` (e.g. a `.js` test).
+fn finding_in(
+    label: &str,
+    files: &[(&str, &str)],
+    test_path: &str,
+    test: &str,
+    changed: &str,
+) -> Result<Finding, String> {
     let owner = files
         .iter()
         .find(|(path, _)| *path == "src/cart.ts")
@@ -73,7 +84,7 @@ fn finding_at(
     for (path, source) in files {
         ts_write_file(&root.join(path), source)?;
     }
-    ts_write_file(&root.join("test/c.test.ts"), test)?;
+    ts_write_file(&root.join(test_path), test)?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
@@ -1080,6 +1091,45 @@ fn inline_factory_call_that_may_not_build_the_class_stays_unreached() -> Result<
     ];
     for (label, imports, setup, body) in rows {
         assert_no_static_path(label, &files, &inline_test_file(imports, setup, body))?;
+    }
+    Ok(())
+}
+
+/// In a JavaScript test `<...>` cannot be type arguments:
+/// `makeCart < limit > (other).apply(..)` compares values and calls
+/// `other.apply`, so it relates nothing, while the same text in a TypeScript
+/// test is a generic factory call and relates. The plain inline call relates
+/// in both languages, so the refusal is the comparison's doing.
+#[test]
+fn inline_factory_comparison_in_a_javascript_test_stays_unreached() -> Result<(), String> {
+    let owner = cart(GENERIC_FACTORY);
+    let files = [("src/cart.ts", owner.as_str())];
+    let named = "import { makeCart } from '../src/cart';";
+    let setup = "const limit = 1;\nconst other = 2;";
+    let compared = "expect(makeCart < limit > (other).apply(100, 100)).toBe(100);";
+    let plain = "expect(makeCart(1).apply(100, 100)).toBe(100);";
+    for (label, path, body, relates) in [
+        ("recv-inline-js-plain-control", "test/c.test.js", plain, true),
+        ("recv-inline-ts-generic-control", "test/c.test.ts", compared, true),
+        ("recv-inline-js-comparison", "test/c.test.js", compared, false),
+        ("recv-inline-mjs-comparison", "test/c.test.mjs", compared, false),
+    ] {
+        let finding = finding_in(
+            label,
+            &files,
+            path,
+            &inline_test_file(named, setup, body),
+            CHANGED,
+        )?;
+        assert_eq!(
+            !finding.related_tests.is_empty(),
+            relates,
+            "{label}: related {:?}",
+            finding.related_tests
+        );
+        if !relates {
+            assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        }
     }
     Ok(())
 }

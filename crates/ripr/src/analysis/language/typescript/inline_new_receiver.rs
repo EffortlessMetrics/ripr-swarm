@@ -128,10 +128,16 @@ fn inline_new_receiver_end(observed: &str, at: usize, constructors: &[String]) -
 /// callee extended into a longer name (`matchAll(`), unbalanced type
 /// arguments or arguments, a spaced member name and any member other than
 /// `method_name` called right after the factory call are no match.
+///
+/// `type_arguments` says whether the test file's language has type
+/// arguments at all. In a JavaScript test `makeCart < limit > (other).apply(`
+/// is two comparisons whose right operand calls `other.apply`, not a generic
+/// factory call, so a `<` after the callee is no match there.
 pub(super) fn contains_inline_factory_member_call(
     masked: &str,
     callees: &[String],
     method_name: &str,
+    type_arguments: bool,
 ) -> bool {
     if method_name.is_empty() || !method_name.chars().all(is_javascript_identifier_char) {
         return false;
@@ -139,7 +145,7 @@ pub(super) fn contains_inline_factory_member_call(
     callees.iter().any(|callee| {
         !callee.is_empty()
             && masked.match_indices(callee.as_str()).any(|(at, _)| {
-                inline_factory_receiver_end(masked, at, callee)
+                inline_factory_receiver_end(masked, at, callee, type_arguments)
                     .and_then(|end| masked[end..].strip_prefix(method_name))
                     .is_some_and(|tail| tail.starts_with('('))
             })
@@ -152,8 +158,14 @@ const MAX_TYPE_ARGUMENTS: usize = 1024;
 
 /// The byte offset just past the member dot of an inline `callee<T>(...)`
 /// receiver whose callee starts at `at` in `masked`, or `None` when the text
-/// there is not one.
-fn inline_factory_receiver_end(masked: &str, at: usize, callee: &str) -> Option<usize> {
+/// there is not one. Without `type_arguments` (a JavaScript test) a `<` after
+/// the callee is a comparison, so the text is not one.
+fn inline_factory_receiver_end(
+    masked: &str,
+    at: usize,
+    callee: &str,
+    type_arguments: bool,
+) -> Option<usize> {
     let before = &masked[..at];
     if before
         .chars()
@@ -183,9 +195,12 @@ fn inline_factory_receiver_end(masked: &str, at: usize, callee: &str) -> Option<
         return None;
     }
     let mut rest = after_callee.trim_start();
-    if let Some(type_arguments) = rest.strip_prefix('<') {
-        let close = type_arguments_close_offset(type_arguments)?;
-        rest = type_arguments[close + 1..].trim_start();
+    if let Some(type_argument_text) = rest.strip_prefix('<') {
+        if !type_arguments {
+            return None;
+        }
+        let close = type_arguments_close_offset(type_argument_text)?;
+        rest = type_argument_text[close + 1..].trim_start();
     }
     let arguments = rest.strip_prefix('(')?;
     let close = balanced_close_offset(arguments)?;
