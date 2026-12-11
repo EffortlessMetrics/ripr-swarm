@@ -28,6 +28,13 @@ carrying an `exact_value`/`strong` assertion.
 
 `python_monorepo_same_named_module_other_project_not_related` is the other half of the pair.
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:libs_a_liba_mathx.py:python_preview:15f124e7 -> exposed
+```
+
 ## Must Not
 
 - Drop the sibling project's test because the package is flat-layout

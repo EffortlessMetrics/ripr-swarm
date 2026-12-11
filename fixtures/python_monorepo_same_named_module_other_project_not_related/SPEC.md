@@ -27,6 +27,13 @@ The finding reads `no_static_path` and lists no related test.
 
 `python_monorepo_installed_package_sibling_test_exposed` is the other half of the pair.
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:libs_a_common_util.py:python_preview:21935824 -> no_static_path
+```
+
 ## Must Not
 
 - Relate `libs/b`'s test to `libs/a`'s function because both modules are

@@ -27,6 +27,13 @@ test carrying an `exact_value`/`strong` assertion.
 
 `python_django_simple_test_case_agreeing_input_weak` is the other half of the pair.
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:app_orders.py:python_preview:fa4bc956 -> exposed
+```
+
 ## Must Not
 
 - Read `no_static_path` because the test class extends Django's

@@ -27,6 +27,13 @@ reaches `is_bulk`, but its input does not sit on the changed boundary.
 
 `python_django_simple_test_case_boundary_input_exposed` is the other half of the pair.
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:app_orders.py:python_preview:fa4bc956 -> weakly_exposed
+```
+
 ## Must Not
 
 - Read `exposed` from an exact assertion whose input both versions answer

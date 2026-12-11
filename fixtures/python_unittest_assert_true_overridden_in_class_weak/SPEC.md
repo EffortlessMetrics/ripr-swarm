@@ -28,6 +28,13 @@ stock unittest method.
 
 `python_unittest_assert_true_beside_local_mixin_class_exposed` is the other half of the pair.
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:app_orders.py:python_preview:fa4bc956 -> weakly_exposed
+```
+
 ## Must Not
 
 - Read `exposed` from an `assertTrue` the test class itself replaces.
