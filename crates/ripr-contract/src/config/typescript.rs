@@ -488,8 +488,9 @@ pub enum NestedDetectionInput {
     PackageLedPresence,
 }
 
-/// The path form of [`detect_nested_typescript_package`]: whether a file at
-/// these root-relative components is one of the inputs that function reads,
+/// The path form of the nested-package rule in [`detect_typescript_project`]:
+/// whether a file at these root-relative components is one of the inputs that
+/// rule reads,
 /// so a file watcher reloads on exactly the paths that can change its answer
 /// (#15988). Names only; nothing is read, so a deleted file classifies like
 /// a created one. Root-level inputs are not this function's: it answers

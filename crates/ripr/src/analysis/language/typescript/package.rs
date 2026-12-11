@@ -939,7 +939,7 @@ fn json_declares_workspace(pkg_json: &str) -> bool {
 /// ```text
 /// framework Bun      -> bun test <file>
 /// framework Vitest   -> <launch> vitest run <file>
-/// framework Jest     -> <launch> jest <file>
+/// framework Jest     -> <launch> jest --coverage=false <file>
 /// framework Ava      -> <launch> ava <file>
 /// framework Mocha    -> <launch> mocha <file>
 /// framework NodeTest -> node --test <file>
@@ -985,8 +985,12 @@ pub(crate) fn verify_command_for_discovery(
             format!("{launch} vitest run {file_str}")
         }
         Some(TsFramework::Jest) => {
+            // A single-file run cannot meet a global `coverageThreshold`, so
+            // with `collectCoverage: true` Jest exits 1 after every test
+            // passes. `--coverage=false` overrides it from any config form
+            // (#17346).
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} jest {file_str}")
+            format!("{launch} jest --coverage=false {file_str}")
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {
