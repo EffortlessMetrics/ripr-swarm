@@ -5804,19 +5804,38 @@ impl OwnerReturnPin {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
     }
 
-    /// #14387: whether a guard-return pin's rebuilt old line is the diff's own
-    /// old text for the owner's only changed line (`sole_change`). Every
-    /// other gate does not read it and answers `true`.
-    pub(in crate::analysis) fn closed_guard_old_line_matches(
-        &self,
+    /// #14387: bind a guard-return pin to the diff's real old owner. The
+    /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
+    /// one-line tail `if` when its condition changed beside the arm. Every
+    /// other gate passes through unchanged.
+    pub(in crate::analysis) fn with_closed_guard_old_owner(
+        mut self,
         sole_change: Option<&str>,
-    ) -> bool {
-        match &self.path {
-            ReturnPathGate::ClosedGuardReturn { old_line, .. } => {
-                sole_change.is_some_and(|old| old.trim() == old_line.trim())
-            }
-            _ => true,
+        owner: &FunctionSummary,
+        probe_line: usize,
+    ) -> Option<Self> {
+        let ReturnPathGate::ClosedGuardReturn { change, old_line } = &mut self.path else {
+            return Some(self);
+        };
+        let old = sole_change?;
+        if old.trim() == old_line.trim() {
+            return Some(self);
         }
+        // #17440 item 12: a one-line tail `if` can change its condition and
+        // one arm in the same replaced line. The arm pin must compare the
+        // real owners, not the synthetic owner made by swapping only the arm
+        // back. Keep the broader changed-guard refusal for multi-line guards
+        // and other owner shapes.
+        let old = old.trim();
+        if super::flow::inline_tail_if_condition_context(old)?
+            != super::flow::inline_tail_if_condition_context(old_line)?
+        {
+            return None;
+        }
+        let changed_line = probe_line.checked_sub(owner.start_line)?;
+        *change =
+            super::owner_value::ClosedChange::read(&owner.body, &self.name, changed_line, old)?;
+        Some(self)
     }
 
     /// #15274 (#17301 review 7491260436): whether an error-variant pin
@@ -5967,8 +5986,25 @@ impl OwnerReturnPin {
                         // #14387: a changed early `return` inside a guard of
                         // an owner the closed subset reads in both versions.
                         .or_else(|| {
+                            // Function facts start at the `fn` token. A compact
+                            // owner's diff and its arm column include visibility
+                            // and indentation, so match both on the physical line.
+                            let definition = if changed_line == 0
+                                && owner.start_line == owner.end_line
+                                && owner.body.contains("else")
+                            {
+                                index
+                                    .files()
+                                    .get(&owner.file)?
+                                    .data()
+                                    .source
+                                    .lines()
+                                    .nth(owner.start_line.checked_sub(1)?)?
+                            } else {
+                                owner.body.as_str()
+                            };
                             closed_guard_return(
-                                &owner.body,
+                                definition,
                                 name,
                                 changed_line,
                                 &probe.expression,
