@@ -14250,7 +14250,8 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     );
     let custom_message = custom_refusal["error"]["message"].as_str().unwrap_or("");
     assert!(
-        custom_message.contains("reviews only target/ripr/reports/agent-receipt.json"),
+        custom_message.contains("reviews only target/ripr/reports/agent-receipt.json")
+            && custom_message.contains("copy this file to that path"),
         "{custom_message}"
     );
 

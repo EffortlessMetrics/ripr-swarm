@@ -325,7 +325,7 @@ pub(crate) fn check_receipt_report(
                 });
             }
             return Err(format!(
-                "receipt at {displayed} is an agent workflow receipt; `{next}` reviews only {default} in the workflow root, so write this receipt there (`ripr agent receipt` without --out) before running it"
+                "receipt at {displayed} is an agent workflow receipt; `{next}` reviews only {default} in the workflow root, so copy this file to that path before running it"
             )
             .into());
         }
