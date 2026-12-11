@@ -443,7 +443,7 @@ fn published_repo_exposure_schema_rejects_documents_it_forbids() -> Result<(), S
         conforms(form, &schema)?;
     }
     let strong = first_class(&document, "strongly_gripped")?;
-    let weak = first_class(&document, "ungripped")?;
+    let ungripped = first_class(&document, "ungripped")?;
     let spanned = document["seams"]
         .as_array()
         .and_then(|rows| rows.iter().position(|seam| seam.get("column").is_some()))
@@ -505,8 +505,8 @@ fn published_repo_exposure_schema_rejects_documents_it_forbids() -> Result<(), S
         ),
         (
             "an ungripped seam left out of the headline",
-            format!("repo_exposure.seams[{weak}].headline_eligible:"),
-            Box::new(move |doc| doc["seams"][weak]["headline_eligible"] = json!(false)),
+            format!("repo_exposure.seams[{ungripped}].headline_eligible:"),
+            Box::new(move |doc| doc["seams"][ungripped]["headline_eligible"] = json!(false)),
         ),
         (
             "an uppercase seam id",
