@@ -1,0 +1,13 @@
+# Registers self-name import classification (#16971).
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/self_name_import_static_unknown_tests.rs::self_name_import_with_exports_to_dist_reads_static_unknown",
+  "crates/ripr/src/analysis/language/typescript/tests/self_name_import_static_unknown_tests.rs::third_party_import_without_owner_name_match_stays_no_static_path",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::unresolved_alias_import_names_the_import_in_no_reach_text",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/static_limit.rs",
+]

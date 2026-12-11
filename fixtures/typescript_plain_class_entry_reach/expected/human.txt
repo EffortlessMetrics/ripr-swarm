@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; no repair packet is emitted because of the named static limitation: typescript_path_alias_unresolved — test `serialize orders object keys` imports `describe` from non-relative specifier `vitest` which plausibly targets owner `describe` in `src/serialize.ts`, but the adapter could not resolve the specifier to a unique workspace file because no tsconfig.json or jsconfig.json exists at the workspace root, and the importing file's nearest package config does not supply a usable `paths` map; the root map reads only those two workspace-root configs; add compilerOptions.paths to the importing package's tsconfig.json (or jsconfig.json), or to the workspace root, for credit; without compilerOptions.baseUrl each target must start with `./`, and a package config is followed only through relative `extends` bases inside the workspace; `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/serialize.ts:23
   Language: typescript
   Language status: preview
@@ -20,18 +20,12 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
   Why no path: no related test was found that reaches this change
   Changed behavior: return keys.join('+');
-  Missing check: Test `serialize orders object keys` imports `describe` through non-relative
-    specifier `vitest`, which ripr did not resolve to a workspace file because no tsconfig.json or
-    jsconfig.json exists at the workspace root, and the importing file's nearest package config does
-    not supply a usable `paths` map; the root map reads only those two workspace-root configs; no
-    resolved test references `describe(`
-  Next step — TypeScript preview advisory: test `serialize orders object keys` imports `describe`
-    through `vitest`, which ripr did not resolve; add compilerOptions.paths to the importing
-    package's tsconfig.json (or jsconfig.json), or to the workspace root, for credit; without
-    compilerOptions.baseUrl each target must start with `./`, and a package config is followed only
-    through relative `extends` bases inside the workspace. If that import does not target the
-    changed owner, add a test that calls the owner and asserts the changed behavior with `toBe` /
-    `toEqual`
+  Missing check: No trusted TypeScript method receiver relation for `describe`. Direct `new
+    ClassName(...)` receiver calls are supported, but factories, dependency injection, mocked
+    modules, prototype aliases, and dynamic property access stay ambiguous in preview
+  Next step — TypeScript preview advisory: method receiver relation is missing context; use a direct
+    `new ClassName(...)` receiver observer when safe, and keep factories, dependency injection,
+    mocked modules, prototype aliases, and dynamic property access advisory
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `describe`

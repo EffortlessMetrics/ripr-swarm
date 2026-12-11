@@ -14272,10 +14272,10 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
 }
 
 /// RIPR-SPEC-0099 test 2 — DEFAULT-OFF CONTROL:
-/// Identical setup, alias_map=None (flag OFF) → stays `no_static_path`,
-/// BUT the `typescript_path_alias_unresolved` disclosure limitation IS emitted.
+/// Identical setup, alias_map=None (flag OFF) → reads `static_unknown` when the
+/// alias gap names the owner (#16971), with the disclosure limitation present.
 #[test]
-fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> Result<(), String> {
+fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -14336,7 +14336,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     let all_owners = [owner];
     let all_tests = [test];
 
-    // Flag OFF (no alias map) → alias cannot resolve → no_static_path.
+    // Flag OFF (no alias map) → alias cannot resolve → static_unknown (#16971).
     let finding = classify_change(
         Path::new("src/owner.ts"),
         1,
@@ -14351,8 +14351,8 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
 
     assert_eq!(
         finding.class,
-        ExposureClass::NoStaticPath,
-        "flag OFF: expected NoStaticPath (alias not resolved), got {:?}",
+        ExposureClass::StaticUnknown,
+        "flag OFF: expected StaticUnknown (unresolved owner import), got {:?}",
         finding.class
     );
     assert!(
@@ -14372,7 +14372,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
 /// through an alias ripr did not resolve, the no-reach `missing` summary and
 /// next step name that import and the limitation's own recovery instead of
 /// claiming no test references the owner. A finding without the limitation
-/// keeps the generic text. The class stays `no_static_path` either way.
+/// keeps the generic text. The class reads `static_unknown` (#16971).
 #[test]
 fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), String> {
     let owner = TypeScriptOwner {
@@ -14452,7 +14452,7 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         "applyDiscount",
         "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);",
     )])?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_evidence_contains(
         &finding,
         "typescript_limitation: typescript_path_alias_unresolved",
@@ -14886,8 +14886,8 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
 
     assert_eq!(
         finding.class,
-        ExposureClass::NoStaticPath,
-        "ambiguous (multi-entry): expected NoStaticPath (fail-closed), got {:?}",
+        ExposureClass::StaticUnknown,
+        "ambiguous (multi-entry): expected StaticUnknown (fail-closed alias gap), got {:?}",
         finding.class
     );
     // Disclosure limitation must be emitted even when flag ON but alias ambiguous.
@@ -23452,6 +23452,7 @@ mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_include_tests;
 mod scope_receiver_tests;
+mod self_name_import_static_unknown_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_write_scan_tests;
