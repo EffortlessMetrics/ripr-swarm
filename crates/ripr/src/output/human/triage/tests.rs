@@ -298,11 +298,58 @@ fn hand_written_step_respects_the_stub_refusal() {
     assert!(plain.contains("exact result each time"), "{plain}");
     let async_step = hand_written_test_step(&finding, TestStubRefusal::OwnerAsync.reason(), true);
     assert!(async_step.contains("await it"), "{async_step}");
+    finding.ripr.reach = StageEvidence::new(StageState::Yes, Confidence::High, "reaches test");
     let routed =
         hand_written_test_step(&finding, TestStubRefusal::ObserverRequired.reason(), false);
     assert!(
         routed.starts_with("Write this test by hand:") && !routed.contains("no repair route"),
         "{routed}"
+    );
+}
+
+/// #2379: without confirmed reach, the hand-written step checks the existing
+/// tests first and makes the new test conditional; confirmed reach (and only
+/// that, not callee-only reach) keeps the direct instruction.
+#[test]
+fn hand_written_step_checks_existing_tests_first_without_confirmed_reach() {
+    let mut finding = test_finding("hand-written-unconfirmed");
+    finding.probe.family = ProbeFamily::ReturnValue;
+    let reason = TestStubRefusal::ObserverRequired.reason();
+    for (state, summary) in [
+        (StageState::Unknown, "reach".to_string()),
+        (
+            StageState::Weak,
+            "No test is seen calling f; tests share only a name token".to_string(),
+        ),
+        (
+            StageState::No,
+            "No static test path found for the changed owner".to_string(),
+        ),
+        (
+            StageState::Yes,
+            format!("{}f", crate::domain::CALLEE_ONLY_REACH_PREFIX),
+        ),
+    ] {
+        finding.ripr.reach = StageEvidence::new(state.clone(), Confidence::Low, summary);
+        for no_route in [true, false] {
+            let step = hand_written_test_step(&finding, reason, no_route);
+            assert!(
+                step.starts_with("Check the existing tests first: ripr could not confirm")
+                    && step
+                        .contains("If none checks it, write this test by hand: call the function")
+                    && !step.contains("Write this test by hand")
+                    && !step.contains("add the test, then rerun"),
+                "{state:?} {no_route}: {step}"
+            );
+        }
+    }
+    finding.ripr.reach = StageEvidence::new(StageState::Yes, Confidence::High, "reaches test");
+    let confirmed = hand_written_test_step(&finding, reason, true);
+    assert!(
+        confirmed.starts_with("Write this test by hand: call the function")
+            && confirmed.contains("add the test, then rerun `ripr check`")
+            && !confirmed.contains("Check the existing tests first"),
+        "{confirmed}"
     );
 }
 

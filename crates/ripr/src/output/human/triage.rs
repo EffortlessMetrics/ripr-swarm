@@ -1412,15 +1412,43 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
             "call the function with an input that reaches the changed line and assert the exact value it returns"
         }
     };
+    // #2379: when no test is confirmed to reach the change, the existing
+    // tests often already catch it (real mutation runs caught most such
+    // changes), so the step checks them first and makes the new test
+    // conditional, matching the Next step printed above it.
+    // The no-route close must stay conditional too: someone who finds a
+    // suitable existing test is not told to add another.
+    let (lead, add_then_rerun) = if reach_confirmed(finding) {
+        (
+            "Write this test by hand",
+            "add the test, then rerun `ripr check`",
+        )
+    } else {
+        (
+            "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand",
+            "if you add one, rerun `ripr check`",
+        )
+    };
     if no_route {
         format!(
-            "Write this test by hand: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; add the test, then rerun `ripr check`.\n"
+            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
         )
     } else {
         // The repair advisory above names its own next step; do not claim
         // that no route exists beside it.
-        format!("Write this test by hand: {shape}; then rerun `ripr check`.\n")
+        format!("{lead}: {shape}; then rerun `ripr check`.\n")
     }
+}
+
+/// Reach is `yes` and not callee-only: the same guard the SARIF message and
+/// the human Summary apply before saying the change is reached (#7003).
+fn reach_confirmed(finding: &Finding) -> bool {
+    finding.ripr.reach.state == crate::domain::StageState::Yes
+        && !finding
+            .ripr
+            .reach
+            .summary
+            .starts_with(crate::domain::CALLEE_ONLY_REACH_PREFIX)
 }
 
 /// The kind of input pair that tells a changed predicate's two outcomes apart.

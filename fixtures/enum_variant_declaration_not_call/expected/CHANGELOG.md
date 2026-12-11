@@ -576,3 +576,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — enum_variant_declaration_not_call (48)
+
+Reason:
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless enum_variant_declaration_not_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

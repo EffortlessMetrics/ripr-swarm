@@ -598,7 +598,12 @@ ordering comparison; equal and different compared values for an equality with
 no ordering operator; the true and false sides for a condition with no
 comparison. String literal contents are ignored, and an angle bracket left
 after removing `=>`, `->`, `<<` and `>>` (an ordering operator, a generic
-argument or a mixed predicate) keeps the limit wording (#14349). A refusal that already names the existing test to
+argument or a mixed predicate) keeps the limit wording (#14349). When test
+reach to the change is not confirmed (reach is not `yes`, or is callee-only),
+the line instead opens `Check the existing tests first: ripr could not confirm
+that any test reaches this change, ... If none checks it, write this test by
+hand: ...`, so it agrees with the Next step above it; real mutation runs caught
+most changes read this way (#2379). A refusal that already names the existing test to
 strengthen (the weak-assertion pointer) gets no such line. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
