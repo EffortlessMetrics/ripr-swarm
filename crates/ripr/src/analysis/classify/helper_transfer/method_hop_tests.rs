@@ -192,10 +192,12 @@ fn more_than_one_call_site_keeps_the_stop() -> Result<(), String> {
 
 #[test]
 fn callee_that_is_not_one_inherent_self_method_keeps_the_stop() -> Result<(), String> {
-    // Not unique: a second `to_string_as` anywhere stops the hop above it.
-    let second = format!(
-        "{METHOD}pub struct Other(pub u64);\nimpl Other {{\n    pub fn to_string_as(&self, si_unit: bool) -> String {{ String::new() }}\n}}\n"
-    );
+    // Not unique: a second `to_string_as` that is not another type's inherent
+    // method (here a free function) stops the hop above it. Another type's
+    // inherent method of the name does not (#19010): the helper's receiver
+    // is declared as the chain's own type, see
+    // `shared_method_name_climbs_through_a_receiver_declared_as_the_chains_type`.
+    let second = format!("{METHOD}pub fn to_string_as(_: u64) {{}}\n");
     let index = index_of(&[("src/lib.rs", &crate_with("", &second, HELPER))])?;
     let chain = resolve_chain("fmt_size", &index, true, &[]);
     assert_eq!(chain.hops.len(), 1, "{chain:?}");
@@ -370,5 +372,141 @@ fn a_non_ascii_receiver_declines_instead_of_panicking() -> Result<(), String> {
         );
         assert_declined(&crate_with("", METHOD, &helper), receiver)?;
     }
+    Ok(())
+}
+
+const RIVAL: &str = "pub struct Other(pub u64);\nimpl Other {\n    pub fn to_string_as(&self, si_unit: bool) -> String {\n        if si_unit { String::new() } else { format!(\"{}\", self.0) }\n    }\n}\n";
+
+/// Hops of the chain above `fmt_size` when only the hop into the method is
+/// bound: exactly the method, with the stop above it.
+fn assert_stops_at_the_method(
+    source: &str,
+    label: &str,
+    stop_contains: &str,
+) -> Result<(), String> {
+    let (hops, stop) = chain_of(source)?;
+    assert_eq!(
+        hops,
+        vec![("to_string_as".to_string(), None)],
+        "{label}: only the direct hop may resolve"
+    );
+    assert!(
+        stop.as_deref()
+            .is_some_and(|edge| edge.contains(stop_contains)),
+        "{label}: {stop:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_method_name_climbs_through_a_receiver_declared_as_the_chains_type() -> Result<(), String>
+{
+    // #19010: `Other` shares the method name, but the helper's parameter is
+    // declared as exactly the chain's impl type, so the hop is that method's.
+    let source = crate_with(RIVAL, METHOD, HELPER);
+    let index = index_of(&[("src/lib.rs", &source)])?;
+    assert!(
+        !callee_is_unique("to_string_as", &index),
+        "premise: the name is shared"
+    );
+    let chain = resolve_chain("fmt_size", &index, true, &[]);
+    assert_eq!(chain.hops.len(), 2, "{chain:?}");
+    assert_eq!(chain.entry_name(), Some("check"));
+    assert_eq!(
+        chain.hops[1].receiver.as_ref().and_then(|r| r.parameter()),
+        Some("b")
+    );
+    // Reference forms keep resolving.
+    for declared in ["b: &ByteSize", "b: &mut ByteSize"] {
+        let helper = format!(
+            "fn check({declared}, si: bool) {{\n    assert_eq!(\"x\", b.to_string_as(si));\n}}\n"
+        );
+        let (hops, _) = chain_of(&crate_with(RIVAL, METHOD, &helper))?;
+        assert_eq!(hops.len(), 2, "{declared}");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_method_name_never_climbs_through_another_types_receiver() -> Result<(), String> {
+    let other = "fn check(b: Other, si: bool) {\n    assert_eq!(\"x\", b.to_string_as(si));\n}\n";
+    assert_stops_at_the_method(
+        &crate_with(RIVAL, METHOD, other),
+        "receiver of the other type",
+        "does not name a receiver declared as its impl type",
+    )?;
+    let other_ref =
+        "fn check(b: &Other, si: bool) {\n    assert_eq!(\"x\", b.to_string_as(si));\n}\n";
+    assert_stops_at_the_method(
+        &crate_with(RIVAL, METHOD, other_ref),
+        "reference to the other type",
+        "does not name a receiver declared as its impl type",
+    )?;
+    // The receiver's type is not declared, so the shared name stays refused.
+    let local = "fn check(si: bool) {\n    let b = ByteSize(1);\n    assert_eq!(\"x\", b.to_string_as(si));\n}\n";
+    assert_stops_at_the_method(
+        &crate_with(RIVAL, METHOD, local),
+        "undeclared receiver",
+        "does not name a receiver declared as its impl type",
+    )?;
+    let generic = "fn check<T>(b: T, si: bool) {\n    assert_eq!(\"x\", b.to_string_as(si));\n}\n";
+    assert_stops_at_the_method(
+        &crate_with(RIVAL, METHOD, generic),
+        "generic parameter",
+        "does not name a receiver declared as its impl type",
+    )
+}
+
+#[test]
+fn shared_method_name_stays_a_uniqueness_stop_unless_it_is_unique_for_its_type()
+-> Result<(), String> {
+    for (label, prelude) in [
+        (
+            "a free function of the name",
+            "pub fn to_string_as(_: u64) {}\n",
+        ),
+        (
+            "a second inherent method of the same type",
+            "impl ByteSize {\n    pub fn to_string_as(&self, _si: bool, _extra: u8) -> String { String::new() }\n}\n",
+        ),
+        (
+            "a trait method of the name",
+            "pub trait Show { fn to_string_as(&self, si_unit: bool) -> String; }\nimpl Show for Other {\n    fn to_string_as(&self, _si: bool) -> String { String::new() }\n}\npub struct Other(pub u64);\n",
+        ),
+    ] {
+        let source = crate_with(prelude, METHOD, HELPER);
+        let index = index_of(&[("src/lib.rs", &source)])?;
+        assert!(
+            !callee_is_unique("to_string_as", &index),
+            "{label}: premise"
+        );
+        assert!(
+            !inherent_method_unique_for_type_name("to_string_as", "ByteSize", &index),
+            "{label}"
+        );
+        let chain = resolve_chain("fmt_size", &index, true, &[]);
+        assert_eq!(chain.hops.len(), 1, "{label}: {chain:?}");
+        assert_eq!(
+            uniqueness_refusal_callee(&chain),
+            Some("to_string_as"),
+            "{label}: {chain:?}"
+        );
+    }
+    // Two modules declaring the type name make the type itself ambiguous.
+    let source = crate_with(
+        "pub mod other {\n    pub struct ByteSize(pub u8);\n}\n",
+        METHOD,
+        HELPER,
+    )
+    .replace(
+        "pub mod other {\n    pub struct ByteSize(pub u8);\n}\n",
+        "pub mod other {\n    pub struct ByteSize(pub u8);\n    impl ByteSize {\n        pub fn to_string_as(&self, _si: bool) -> String { String::new() }\n    }\n}\n",
+    );
+    let index = index_of(&[("src/lib.rs", &source)])?;
+    assert!(!inherent_method_unique_for_type_name(
+        "to_string_as",
+        "ByteSize",
+        &index
+    ));
     Ok(())
 }
