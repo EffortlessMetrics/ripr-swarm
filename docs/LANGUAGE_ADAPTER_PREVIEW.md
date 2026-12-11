@@ -189,7 +189,7 @@ refused files appear as named limitations, never silent skips.
 | --- | --- | --- | --- |
 | `repo-exposure-json` / `repo-exposure-md` / `repo-sarif` | full | seams: none rendered; `typescript_diff_first` limitation | seams: none rendered; `python_diff_first` limitation |
 | `repo-seams-json` / `repo-seams-md` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
-| `repo-badge-json` / `repo-badge-shields` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; capped/partial runs never badge-eligible |
+| `repo-badge-json` / `repo-badge-shields` | full | `limited` (`preview_skipped: ["typescript"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root | `limited` (`preview_skipped: ["python"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root; capped/partial runs never badge-eligible |
 | `agent-seam-packets-json` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
 
 `review-comments` projects only seam-backed findings, so a Python or TypeScript
