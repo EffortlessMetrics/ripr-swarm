@@ -1767,10 +1767,28 @@ impl PythonAdapter {
             &module_attribute_writes,
         );
         collection_config::apply_collection_config(&mut all_tests, &options.root);
+        // Project-relative names (#13675) are indexed before the re-export
+        // pass so a nested project's initializer may name its modules by them
+        // (`from pkg.core import limit`, #13737).
+        let mut project_names = related_tests::ProjectNameIndex::build(
+            reach
+                .as_ref()
+                .map_or(&workspace_files, |admission| &admission.discovered)
+                .iter()
+                .filter(|file| !is_test_file(file)),
+            |path| options.root.join(path).exists(),
+        );
+        // An absolute project-relative name is followed only when no other
+        // file yields it, which a capped inventory cannot show: without the
+        // reach walk's complete discovery, a run that refused files offers the
+        // re-export pass no project names.
+        let inventory_complete = reach.is_some() || refused_files == 0;
         reexports::apply_package_reexports(
             &mut all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
             &|file| star_facts_by_file.get(file),
+            inventory_complete.then_some(&project_names),
+            &workspace_files,
         );
         bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
             workspace_read.sources.get(file).map(String::as_str)
@@ -1794,13 +1812,9 @@ impl PythonAdapter {
                 .iter()
                 .filter(|file| !is_test_file(file)),
         );
-        related_tests::apply_project_module_names(
+        related_tests::apply_project_module_names_with(
             &mut all_owners,
-            reach
-                .as_ref()
-                .map_or(&workspace_files, |admission| &admission.discovered)
-                .iter()
-                .filter(|file| !is_test_file(file)),
+            &mut project_names,
             |path| options.root.join(path).exists(),
         );
         // Test-local helper modules are found by path as well (#13706); every
@@ -2795,6 +2809,8 @@ mod class_identity_tests;
 mod layout_tests;
 #[cfg(test)]
 mod package_alias_tests;
+#[cfg(test)]
+mod project_import_identity_tests;
 #[cfg(test)]
 mod reexport_tests;
 

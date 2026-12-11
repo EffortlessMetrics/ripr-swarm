@@ -74,6 +74,8 @@ fn classify_finding_with_source(
         &mut owners,
         |file| (file == Path::new(OWNER_FILE)).then_some(owner),
         &|_| None,
+        None,
+        &[],
     );
     let tests = extract_tests(Path::new(TEST_FILE), test_source);
     let new_line = owner

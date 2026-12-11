@@ -2154,12 +2154,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
+    // #13737/#14035: `python_star_import_rival_binding` withholds a
+    // re-export a star source replaces, so its test observes a different
+    // `limit`: one more orthogonal card. `python_class_export_constant_boundary`
+    // (weakly exposed: `pkg.LIMIT` is the initializer's constant) carries no
+    // Python repair card, and both controls are `exposed` with no card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 50, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

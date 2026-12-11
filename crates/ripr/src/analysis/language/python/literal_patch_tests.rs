@@ -54,6 +54,14 @@ fn limit_in(
             .iter()
             .filter(|file| !super::source_utils::is_test_file(file)),
     );
+    // A listed `pyproject.toml` marks a nested project (#13675).
+    super::related_tests::apply_project_module_names(
+        &mut owners,
+        files
+            .iter()
+            .filter(|file| !super::source_utils::is_test_file(file)),
+        |path| files.iter().any(|file| file == path),
+    );
     super::related_tests::apply_test_local_shadows(&mut owners, files.iter());
     let owner = owners.iter().find(|owner| owner.name == "stamp");
     assert!(owner.is_some(), "owner stamp in {owner_source}");
@@ -167,6 +175,38 @@ fn a_shadowed_patch_target_module_keeps_the_limit() {
     assert_eq!(case(rival, &[owner, rival]), None);
     assert_eq!(
         case(rival, &[owner, "svc/b/src/clock.py", rival]),
+        Some(StaticLimitKind::MockedModule)
+    );
+}
+
+/// #14035: a patch target may name the owner's module by its project-relative
+/// name (#13675), `patch("clock.time.time")` for `svc/a/clock.py` in the
+/// project `svc/a`, only for a test inside that project.
+#[test]
+fn a_project_relative_patch_target_keeps_its_credit_inside_the_project() {
+    let new = "    return f\"{prefix}_{int(time.time())}\"";
+    let test = "from unittest.mock import patch\n\nfrom svc.a.clock import stamp\n\n\ndef test_stamp_uses_the_patched_clock():\n    with patch(\"clock.time.time\", return_value=1700000000):\n        assert stamp(\"a\") == \"a-1700000000\"\n";
+    let owner = "svc/a/clock.py";
+    let case =
+        |test_file: &str, workspace: &[&str]| limit_in(new, OLD, test, owner, test_file, workspace);
+    let local = "svc/a/tests/test_clock.py";
+    let marker = "svc/a/pyproject.toml";
+    assert_eq!(case(local, &[marker, owner, local]), None);
+    // Control: without the project marker `clock` names no module of the
+    // owner, so the substitution keeps the limit.
+    assert_eq!(
+        case(local, &[owner, local]),
+        Some(StaticLimitKind::MockedModule)
+    );
+    // A test outside the project, or beside a test-local `clock.py`, may not
+    // take the project-relative name.
+    let outside = "tests/test_clock.py";
+    assert_eq!(
+        case(outside, &[marker, owner, outside]),
+        Some(StaticLimitKind::MockedModule)
+    );
+    assert_eq!(
+        case(local, &[marker, owner, "svc/a/tests/clock.py", local]),
         Some(StaticLimitKind::MockedModule)
     );
 }

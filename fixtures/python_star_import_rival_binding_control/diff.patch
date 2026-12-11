@@ -1,0 +1,7 @@
+diff --git a/pkg/core.py b/pkg/core.py
+--- a/pkg/core.py
++++ b/pkg/core.py
+@@ -1,2 +1,2 @@
+ def limit(n):
+-    return n >= 10
++    return n > 10

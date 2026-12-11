@@ -12,7 +12,7 @@
 
 use super::approx_band::parse_expression;
 use super::related_tests::{
-    is_python_identifier_char, module_name_identifies_owner_for, owner_module_paths,
+    is_python_identifier_char, module_name_identifies_owner_for, owner_defining_modules_for,
 };
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
@@ -70,7 +70,7 @@ pub(super) fn literal_patch_calls(
         // test-local module of that name (#13706) or a rival project's module
         // (#4566) is what `patch` would import instead (#14035).
         let prefix = segments[..segments.len() - 2].join(".");
-        if !owner_module_paths(&owner.file)
+        if !owner_defining_modules_for(owner, &test.file)
             .iter()
             .any(|module| module.as_str() == prefix)
             || !module_name_identifies_owner_for(owner, &prefix, &test.file)
