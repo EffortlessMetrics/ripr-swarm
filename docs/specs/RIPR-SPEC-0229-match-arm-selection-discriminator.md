@@ -85,13 +85,22 @@ Three wrong outcomes follow:
 
 For a changed `match_arm` probe, activation collects every related test's
 owner calls whose scrutinee is a parameter of the owner (or, by decision 6,
-one integer `/` or `%` of it by a literal), not shadowed or reassigned
-before the `match`. Each call is either resolved (its argument is
+one integer `/` or `%` of it by a literal), or a tuple of two or more
+distinct plain parameters (`match (a, b)`, #17419), not shadowed or
+reassigned before the `match`. Each call is either resolved (its argument is
 statically resolved, below) or unresolved; an unresolved call is kept as a
 blocker, never dropped. A resolved call **provably selects** an arm when, in
 source order,
 every earlier arm provably does not match the argument and that arm provably
 does.
+
+For a tuple scrutinee the call's input is the tuple of the arguments at
+those parameter positions, and a tuple alternative is judged component by
+component: it matches when every component provably matches, does not match
+when some component provably does not, and is otherwise unknown. An arity
+difference, or a component that cannot be read, stays unknown. A tuple that
+repeats a parameter, names `self`, a field, a call or one element is not
+read as a tuple scrutinee, and its arms stay unknown.
 
 Provable matching is defined for this pattern grammar and no other:
 
@@ -430,8 +439,9 @@ Implemented:
 
 Not yet implemented (each reads as not provable):
 
-- char ranges, path-bounded ranges, tuple patterns, refutable payload
-  subpatterns and `@`;
+- char ranges, path-bounded ranges, tuple patterns against any scrutinee
+  other than a tuple of distinct plain parameters, refutable payload
+  subpatterns other than literal entries (#17419) and `@`;
 - arguments resolved through an immutable `let` in the test;
 - credit through a `let` binding of the call (RIPR-SPEC-0186 pairing).
 
@@ -583,7 +593,7 @@ implies but does not spell out:
 - Except the bounded direct-record field input described below, no scrutinee
   that is not a direct owner parameter (fields, method results,
   computed tuples), except decision 6's single integer `/` or `%` by a
-  literal.
+  literal and a tuple of two or more distinct plain parameters (#17419).
 - No exhaustiveness checking beyond source-order first match.
 - No change to RIPR-SPEC-0164 helper transfer, which keeps its own refusals.
 - No new probe family, class, `static_limit_kind` or schema field.
