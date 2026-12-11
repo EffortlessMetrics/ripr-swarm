@@ -448,7 +448,9 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    read_selected_bytes(root, relative, |path| std::fs::read(path))
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_repository_file_bytes(path)
+    })
 }
 
 fn read_selected_bytes(
@@ -743,14 +745,26 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// wrong and floods the output. `dist` and `build` count only at the root of
 /// the checked-out tree, where they are conventional output directories; a
 /// nested `build/` stays listed because it may hold hand-written sources.
+/// Build-tool cache directories (#17575) count anywhere: Playwright component
+/// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
+/// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
+/// hold framework bundles, so advising `git add -f` on them is wrong too.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 6] = [
+    const ANYWHERE: [&str; 14] = [
         "node_modules",
         ".venv",
         "venv",
         "site-packages",
         "bower_components",
         "vendor",
+        ".cache",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".vite",
+        ".angular",
     ];
     let mut components = path.split('/').filter(|part| !part.is_empty());
     if let Some(first) = components.clone().next()
@@ -856,10 +870,12 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
         // A bare repository resolves a base and then has no work tree to
         // read status from. That state has its own next action (check out a
-        // work tree), not a probe failure to print raw (#14104).
+        // work tree), not a probe failure to print raw (#14104). A non-bare
+        // repository with a broken `core.worktree` says the same; it gets its
+        // own repair (#17408).
         if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
             return Err(CoreError::repository_root_unusable(
-                crate::analysis::bare_repository_message(root),
+                crate::analysis::no_work_tree_message(root, deadline),
             ));
         }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the
