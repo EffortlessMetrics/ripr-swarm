@@ -2785,62 +2785,23 @@ fn name_rebound_in_owner(owner: &FunctionSummary, name: &str) -> bool {
     })
 }
 
-fn plain_integer(text: &str) -> Option<i128> {
-    let digits = text.trim().replace('_', "");
-    let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
-    if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
-}
-
-/// The compared parameter's position and a reader of whether an exact integer
-/// input of it separates the old and new returned comparison, when only the
-/// integer-literal threshold moved. Fail-closed: any shape this cannot read
-/// exactly returns `None`.
+/// The compared parameter's position and the integer-literal threshold move
+/// of a returned comparison, when its left operand is an owner parameter that
+/// is not rebound before the comparison. Fail-closed: any shape this cannot
+/// read exactly returns `None`.
 fn threshold_move_separator(
     view: &Probe,
     owner: &FunctionSummary,
-) -> Option<(usize, impl Fn(i128) -> bool)> {
-    fn parts(expression: &str) -> Option<(&'static str, String, i128)> {
-        for operator in [">=", "<=", "==", "!=", ">", "<"] {
-            if let Some((left, right)) = expression.split_once(operator) {
-                let (left, right) = (clean_operand(left), clean_operand(right));
-                if left.is_empty() {
-                    return None;
-                }
-                return Some((operator, left, plain_integer(&right)?));
-            }
-        }
-        None
-    }
-    fn holds(operator: &str, value: i128, threshold: i128) -> bool {
-        match operator {
-            ">=" => value >= threshold,
-            "<=" => value <= threshold,
-            "==" => value == threshold,
-            "!=" => value != threshold,
-            ">" => value > threshold,
-            _ => value < threshold,
-        }
-    }
+) -> Option<(usize, moved_threshold::ThresholdMove)> {
     let before = view.before.as_deref()?;
-    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) =
-        (parts(before), parts(&view.expression))
-    else {
-        return None;
-    };
-    let parameters = function_parameters(owner);
-    if old_left != new_left
-        || !parameters.contains(&new_left)
-        || parameter_may_be_rebound(owner, &new_left, view.location.line)
-    {
+    let moved = moved_threshold::ThresholdMove::read(before, &view.expression)?;
+    if parameter_may_be_rebound(owner, &moved.left, view.location.line) {
         return None;
     }
-    let position = parameters.iter().position(|name| *name == new_left)?;
-    Some((position, move |value: i128| {
-        holds(old_op, value, old_threshold) != holds(new_op, value, new_threshold)
-    }))
+    let position = function_parameters(owner)
+        .iter()
+        .position(|name| *name == moved.left)?;
+    Some((position, moved))
 }
 
 /// Whether the assertion's one unqualified owner call passes a literal input
@@ -2853,7 +2814,7 @@ pub(in crate::analysis) fn assertion_call_separates_threshold_move(
     owner: &FunctionSummary,
     assertion_text: &str,
 ) -> bool {
-    let Some((position, separates)) = threshold_move_separator(view, owner) else {
+    let Some((position, moved)) = threshold_move_separator(view, owner) else {
         return false;
     };
     let masked = crate::analysis::extract::mask_comments_and_strings(assertion_text);
@@ -2871,8 +2832,8 @@ pub(in crate::analysis) fn assertion_call_separates_threshold_move(
     }
     call_arguments(assertion_text, &owner.name)
         .and_then(|arguments| arguments.get(position).cloned())
-        .and_then(|text| plain_integer(&text))
-        .is_some_and(separates)
+        .and_then(|text| moved_threshold::plain_integer(&text))
+        .is_some_and(|value| moved.separates(value))
 }
 
 /// Whether an observed exact input of the compared parameter separates the old
@@ -2888,12 +2849,31 @@ fn observed_input_separates_threshold_move(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
 ) -> bool {
-    let (position, separates) = match threshold_move_separator(view, owner) {
-        Some(found) => found,
-        None => return false,
-    };
+    view.before
+        .as_deref()
+        .and_then(|before| moved_threshold::ThresholdMove::read(before, &view.expression))
+        .is_some_and(|moved| {
+            !observed_separating_inputs(&moved, view, owner, related_tests).is_empty()
+        })
+}
+
+/// The exact integer inputs of the compared parameter, read from unqualified
+/// owner calls in the related tests, that the old and the new comparison
+/// treat differently. Empty when the left operand is not an owner parameter
+/// or may be rebound before the comparison.
+fn observed_separating_inputs(
+    moved: &moved_threshold::ThresholdMove,
+    view: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Vec<i128> {
+    let new_left = moved.left.clone();
     let parameters = function_parameters(owner);
-    let new_left = parameters[position].clone();
+    if !parameters.contains(&new_left)
+        || parameter_may_be_rebound(owner, &new_left, view.location.line)
+    {
+        return Vec::new();
+    }
     // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
     // may be another function, so a qualified call is never a separating
     // input. Helper-transferred rows are not read.
@@ -2915,8 +2895,61 @@ fn observed_input_separates_threshold_move(
     )
     .iter()
     .filter_map(|row| parameter_value(row, &new_left))
-    .filter_map(|cell| plain_integer(&cell.value))
-    .any(separates)
+    .filter_map(|cell| moved_threshold::plain_integer(&cell.value))
+    .filter(|value| moved.separates(*value))
+    .collect()
+}
+
+/// The probe to read a moved threshold's boundary from (#19067): the new
+/// comparison with its threshold replaced by an input the old and the new
+/// line treat differently, so the equality reading asks for a row that
+/// tells them apart instead of a row at the new threshold. When a related
+/// test already calls the owner with a separating input, the smallest such
+/// input is the value read; otherwise it is the one
+/// [`moved_threshold::ThresholdMove::separating_input`] names.
+///
+/// `old_line` and `new_line` are the owner's only changed line as the diff
+/// gives it. The reading applies only when that line differs in the
+/// comparison alone: with any other edit on the line or in the owner
+/// (`if t > 200 { return t / 5; }`), the branches may agree on a separating
+/// input, so an input that separates the comparisons proves nothing.
+///
+/// None unless the probe is a predicate, the left operand is an owner
+/// parameter that is not rebound, and the edit is a moved threshold. An
+/// operator-only edit and a rewrite that agrees on every integer
+/// (`amount >= 100` -> `amount > 99`) keep the equality reading.
+pub(in crate::analysis) fn moved_threshold_boundary_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    old_line: &str,
+    new_line: &str,
+) -> Option<Probe> {
+    if !matches!(probe.family, ProbeFamily::Predicate) {
+        return None;
+    }
+    let before = probe.before.as_deref()?;
+    let (old_comparison, new_comparison) = (before.trim(), probe.expression.trim());
+    if old_comparison.is_empty()
+        || old_line.matches(old_comparison).count() != 1
+        || old_line.replacen(old_comparison, new_comparison, 1) != new_line
+    {
+        return None;
+    }
+    let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
+    let named = moved.separating_input()?;
+    if !function_parameters(owner).contains(&moved.left)
+        || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
+    {
+        return None;
+    }
+    let value = observed_separating_inputs(&moved, probe, owner, related_tests)
+        .into_iter()
+        .min()
+        .unwrap_or(named);
+    let mut stand_in = probe.clone();
+    stand_in.expression = moved.comparison_at(value);
+    Some(stand_in)
 }
 
 #[allow(
@@ -12213,6 +12246,11 @@ fn looks_like_builder_method(line: &str) -> bool {
 
 #[cfg(test)]
 mod method_hop_rows;
+
+mod moved_threshold;
+
+#[cfg(test)]
+mod moved_threshold_tests;
 
 #[cfg(test)]
 mod rebinding_scan;

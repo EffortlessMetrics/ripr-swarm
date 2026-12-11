@@ -548,7 +548,7 @@ impl ClassifiedProbeEvidence {
             .unwrap_or_else(|| test_summaries.to_vec());
         let withheld_activation_tests = test_summaries.len() - activation_credited.len();
         let mut gathered = activation_and_boundary_input(
-            context.probe,
+            context.boundary_probe(),
             context.owner_fn,
             &activation_credited,
             &flow_sinks,
@@ -2147,7 +2147,7 @@ impl ClassifiedProbeEvidence {
         // asserting test (#6780 review): a run-wide row names no test.
         let one_test_activation = |test: &TestSummary| {
             activation_and_boundary_input(
-                context.probe,
+                context.boundary_probe(),
                 context.owner_fn,
                 &[test],
                 &flow_sinks,
