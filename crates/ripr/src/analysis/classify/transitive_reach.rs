@@ -2487,8 +2487,6 @@ impl<'a> TransitiveReachIndex<'a> {
         }
     }
 
-    /// Declaration context for display only. The lexical candidate walk is
-    /// unchanged; this does not establish runtime reach across this boundary.
     /// The indexed file of the one function `owner_id` names (#18998), in
     /// the form a test's file is indexed in; `None` when the id is not
     /// exactly one indexed function.
@@ -2509,6 +2507,8 @@ impl<'a> TransitiveReachIndex<'a> {
         }
     }
 
+    /// Declaration context for display only. The lexical candidate walk is
+    /// unchanged; this does not establish runtime reach across this boundary.
     pub(in crate::analysis) fn private_helper_boundary(
         &self,
         owner_id: &crate::domain::SymbolId,
