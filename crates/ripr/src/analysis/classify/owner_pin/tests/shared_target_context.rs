@@ -777,9 +777,16 @@ fn unmounted_src_file_belongs_to_no_crate_and_exports_nothing() -> Result<(), St
     const CLAIM: &str = "pub const CLAIMED: u32 = 1;\n";
     let lib = Path::new("src/lib.rs");
     let orphan = Path::new("src/zz.rs");
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let probe = |label: &str, lib_source: &str, extra: &[(&str, &str)]| {
+        // The orphan verdict reads the package manifest for declared
+        // target roots, so every probe carries one unless it drops it.
         let mut files = vec![("src/lib.rs", lib_source)];
+        if !extra.iter().any(|(name, _)| *name == "Cargo.toml") {
+            files.push(("Cargo.toml", MANIFEST));
+        }
         files.extend_from_slice(extra);
+        files.retain(|(name, source)| !(*name == "Cargo.toml" && source.is_empty()));
         let fixture = fixture_from_files(label, &files)?;
         let roots = TargetRoots::new(&fixture);
         Ok::<_, String>((
@@ -791,6 +798,16 @@ fn unmounted_src_file_belongs_to_no_crate_and_exports_nothing() -> Result<(), St
     assert_eq!(
         probe("orphan-empty", LIB, &[("src/zz.rs", "")])?,
         (false, false)
+    );
+    // Without a readable package manifest a `[lib] path` or `[[bin]]` entry
+    // could name the file, so it stays a possible owner and exporter.
+    assert_eq!(
+        probe(
+            "orphan-no-manifest",
+            LIB,
+            &[("Cargo.toml", ""), ("src/zz.rs", "")]
+        )?,
+        (true, true)
     );
     // Even one that declares an exported name is not compiled anywhere.
     assert_eq!(
@@ -817,7 +834,14 @@ fn unmounted_src_file_belongs_to_no_crate_and_exports_nothing() -> Result<(), St
     assert!(probe("include", &included, &[("src/zz.rs", CLAIM)])?.0);
     // A nested `mod a { mod b; }` mounts `src/a/b.rs`.
     let nested = format!("{LIB}mod a {{ mod b; }}\n");
-    let fixture = fixture_from_files("nested", &[("src/lib.rs", &nested), ("src/a/b.rs", CLAIM)])?;
+    let fixture = fixture_from_files(
+        "nested",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", &nested),
+            ("src/a/b.rs", CLAIM),
+        ],
+    )?;
     assert!(TargetRoots::new(&fixture).may_belong(Path::new("src/a/b.rs"), lib, &fixture));
     Ok(())
 }
