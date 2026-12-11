@@ -2202,7 +2202,7 @@ impl ClassifiedProbeEvidence {
                     })
                 })
             && !has_same_test_boundary_oracle_pairing(
-                context.probe,
+                context.boundary_probe(),
                 context.owner_fn,
                 &test_summaries,
                 &activation,
