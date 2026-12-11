@@ -1741,13 +1741,12 @@ impl OwnerReach<'_, '_> {
     }
 
     /// Whether `test` names a call path to the owner (#18943): it calls the
-    /// owner or an indexed function that reaches it, or the name walk is
-    /// blind to the path. Unlike [`Self::test_may_reach`], an unindexed
-    /// lower-case call (`units.len()`) is not such a path.
+    /// owner or an indexed production function that reaches it. Positive
+    /// evidence only, unlike [`Self::test_may_reach`]: an unindexed
+    /// lower-case call (`units.len()`) is not such a path, and neither is a
+    /// blind name walk (implicit dispatch, an untraced path), which would
+    /// admit every test of a `Default::default` or `Clone::clone` owner.
     pub(in crate::analysis) fn test_calls_owner_reaching(&self, test: &TestFact) -> bool {
-        if self.implicit_dispatch || self.path_untraced {
-            return true;
-        }
         test.calls.iter().any(|call| {
             let name = call.name.as_str();
             let own_declaration = name == test.name

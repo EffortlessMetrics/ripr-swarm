@@ -1456,12 +1456,22 @@ rule uses the same opaque-macro allowances as the proximity strength rule
 proximity-only test does not make. A proximity-only test that names a call
 path to the owner keeps its confirmation: it calls an indexed function with a
 name path to the owner (a same-file helper or wrapper, as in
-`assert_eq!(capped(30), LIMIT)` where `capped` calls the owner), or the name
-walk is blind to the path (implicit trait dispatch, a `macro_rules!` body
-naming the owner, or a chain past the transitive depth). An unindexed
-lower-case call (`units.len()`) is not such a path, and neither is an indexed
-helper with no name path to the owner. When no related test reaches the owner
-by a call, the established reading is unchanged (a documented limit). A qualified
+`assert_eq!(capped(30), LIMIT)` where `capped` calls the owner). Only that
+positive evidence counts. An unindexed lower-case call (`units.len()`) is not
+such a path, nor is an indexed helper with no name path to the owner, nor a
+name walk that is blind to the path (implicit trait dispatch for an owner such
+as `Default::default` or `Clone::clone`, a `macro_rules!` body naming the
+owner, a chain past the transitive depth): a blind walk would admit every test.
+
+Documented limits. When no related test reaches the owner by a call, the
+established reading is unchanged. The helper allowance is keyed by name and
+by call, not by what the assertion reads: a proximity test that calls a
+reaching helper but asserts only on the constant, or calls a different function
+sharing a reaching helper's name, keeps the reading it had before this rule
+(fail-open, unchanged). A helper declared inside the test module, or one that
+reaches the owner only through a macro or a chain past the transitive depth,
+is not a named path, so such a test loses the constant-token confirmation
+(conservative: `weakly_exposed` where an owner-result assertion exists). A qualified
 spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
 a type name (`Size`) is not constant-like and is not covered.
 

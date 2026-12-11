@@ -215,6 +215,24 @@ fn a_same_file_helper_that_does_not_reach_the_owner_confirms_nothing() -> Result
     Ok(())
 }
 
+/// A trait-method owner the language can call without naming it
+/// (`Default::default`) makes the name walk blind: any test "may" run it. That
+/// is not a named call path, so the proximity-only constant assertion still
+/// confirms nothing (#18943 review).
+#[test]
+fn a_trait_method_owner_does_not_admit_every_same_file_test() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct W(pub u64);\n\nimpl Default for W {\n    fn default() -> W {\n        W(if 5 >= MIB { 1 } else { 2 })\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn mib_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }\n\n    #[test]\n    fn smoke() {\n        let _ = W::default();\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,1 +7,1 @@\n-        W(if 5 >= 1_048_576 { 1 } else { 2 })\n+        W(if 5 >= MIB { 1 } else { 2 })\n";
+    let finding = return_value_finding_in(lib, diff)?;
+    match classification(&finding) {
+        "exposed" => Err(format!(
+            "a proximity-only constant assertion confirmed a trait-method owner ({})",
+            related_oracle(&finding)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// A crate whose changed owner `clamp` returns `x.min(LIMIT)`, with `helpers`
 /// beside it, a `direct` test that calls the owner and asserts nothing, and a
 /// `beside` test with body `body`. The diff changes the owner's line 4.

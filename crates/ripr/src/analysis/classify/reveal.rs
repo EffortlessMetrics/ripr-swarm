@@ -90,10 +90,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     pub(in crate::analysis) proximity_may_reach_owner: &'a dyn Fn(&TestSummary) -> bool,
     /// #18943: whether a test related only by file or module calls the
     /// owner or an indexed function with a name path to it (a same-file
-    /// helper or wrapper), or the name walk is blind to the path. Narrower
-    /// than `proximity_may_reach_owner`: an unindexed lower-case call
-    /// (`units.len()`) does not count. Such a test keeps its constant-token
-    /// confirmation.
+    /// helper or wrapper). Narrower than `proximity_may_reach_owner`: an
+    /// unindexed lower-case call (`units.len()`) and a blind name walk do
+    /// not count. Such a test keeps its constant-token confirmation.
     pub(in crate::analysis) proximity_calls_owner_reaching: &'a dyn Fn(&TestSummary) -> bool,
     /// #11552: whether the assertion's own calls tie it to a different indexed
     /// function (`tb.reduce(2500)` for a changed arm of `consume`) and to no
