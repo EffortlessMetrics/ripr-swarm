@@ -1,0 +1,23 @@
+# A discarded second owner call and a nested owner call read the bare call's input separation (#19069).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_call_input_separation.rs::issue_case_c_discarded_underscore_binding_reads_weak",
+  "crates/ripr/tests/owner_call_input_separation.rs::case_c_bound_and_asserted_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::case_c_discarded_call_that_overflows_on_the_new_owner_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::issue_case_a_nested_absorbing_call_reads_weak",
+  "crates/ripr/tests/owner_call_input_separation.rs::case_a_nested_separating_input_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::alias_return_discarded_overflow_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::path_qualified_primitive_discarded_overflow_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::byte_alias_discarded_overflow_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::alias_owner_discarded_non_overflowing_call_keeps_the_conservative_reading",
+  "crates/ripr/tests/owner_call_input_separation.rs::alias_owner_nested_absorbing_call_keeps_the_conservative_reading",
+  "crates/ripr/tests/owner_call_input_separation.rs::nested_argument_with_text_after_the_inner_call_stays_exposed",
+  "crates/ripr/tests/owner_call_input_separation.rs::wrapper_around_the_inner_call_is_not_transparent_in_a_nested_argument",
+  "crates/ripr/tests/owner_call_input_separation.rs::nested_path_call_to_another_function_of_the_owner_name_stays_exposed",
+]
+fixtures = [
+  "fixtures/discarded_owner_call_absorbing_input_control",
+  "fixtures/nested_owner_call_absorbing_input_control",
+]
+code = ["crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs"]
