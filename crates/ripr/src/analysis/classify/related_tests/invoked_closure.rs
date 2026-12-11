@@ -25,19 +25,20 @@
 //! around the closure.
 
 use ra_ap_syntax::ast::HasName;
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast};
 
 /// Invoked closures nest at most this deep before the walk gives up.
 const MAX_CLOSURE_DEPTH: usize = 4;
 
-/// The standard assertion macros whose operands run when the macro does.
-const ASSERTION_MACROS: &[&str] = &[
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
+/// The standard assertion macros and how many leading arguments each always
+/// evaluates; the rest are the failure message's format arguments.
+const ASSERTION_MACROS: &[(&str, usize)] = &[
+    ("assert", 1),
+    ("assert_eq", 2),
+    ("assert_ne", 2),
+    ("debug_assert", 1),
+    ("debug_assert_eq", 2),
+    ("debug_assert_ne", 2),
 ];
 
 /// Whether the callee of the call a closure is an inline argument of
@@ -160,13 +161,21 @@ fn direct_call_of(node: &SyntaxNode, name: &str) -> bool {
     })
 }
 
-/// A standard assertion macro whose tokens hold `name` directly followed by
-/// a parenthesised argument list, not as a field or path segment.
+/// A standard assertion macro one of whose asserted operands holds `name`
+/// directly followed by a parenthesised argument list, not as a field or path
+/// segment.
+///
+/// Only the operands the macro always evaluates count: the first for
+/// `assert!`, the first two for `assert_eq!`/`assert_ne!`. The format-message
+/// arguments after them run only when the assertion fails. An operand that
+/// holds a closure (`|`), a short-circuit (`||`, `&&`) or an `if`/`match`
+/// may skip the call (`Some(1).unwrap_or_else(|| check())`), so it counts
+/// nothing: the tokens are not parsed, and an unparsed branch fails closed.
 fn assertion_spells_call(node: &SyntaxNode, name: &str) -> bool {
     let Some(call) = ast::MacroCall::cast(node.clone()) else {
         return false;
     };
-    let is_assertion = call.path().is_some_and(|path| {
+    let operands = call.path().and_then(|path| {
         let text = path.syntax().text().to_string();
         let text = text.trim();
         let text = text
@@ -175,25 +184,90 @@ fn assertion_spells_call(node: &SyntaxNode, name: &str) -> bool {
             .or_else(|| text.strip_prefix("::core::"))
             .or_else(|| text.strip_prefix("core::"))
             .unwrap_or(text);
-        ASSERTION_MACROS.contains(&text)
+        ASSERTION_MACROS
+            .iter()
+            .find(|(macro_name, _)| *macro_name == text)
+            .map(|(_, operands)| *operands)
     });
-    let Some(tokens) = call.token_tree() else {
+    let (Some(operands), Some(tokens)) = (operands, call.token_tree()) else {
         return false;
     };
-    let tokens: Vec<_> = tokens
-        .syntax()
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
-    is_assertion
-        && tokens.windows(3).any(|window| {
-            let [before, ident, open] = window else {
+    asserted_operands(tokens.syntax(), operands)
+        .iter()
+        .any(|operand| operand_calls(operand, name))
+}
+
+/// The non-trivia tokens of the first `count` top-level comma-separated
+/// arguments of a macro's token tree, each argument's tokens in order.
+fn asserted_operands(tree: &SyntaxNode, count: usize) -> Vec<Vec<SyntaxToken>> {
+    let mut operands = vec![Vec::new()];
+    let children: Vec<_> = tree.children_with_tokens().collect();
+    // The outer tree's first and last tokens are its own delimiters.
+    let inner = children
+        .get(1..children.len().saturating_sub(1))
+        .unwrap_or(&[]);
+    for element in inner {
+        match element {
+            NodeOrToken::Token(token) if token.kind() == SyntaxKind::COMMA => {
+                if operands.len() == count {
+                    break;
+                }
+                operands.push(Vec::new());
+            }
+            NodeOrToken::Token(token) => {
+                if !token.kind().is_trivia()
+                    && let Some(operand) = operands.last_mut()
+                {
+                    operand.push(token.clone());
+                }
+            }
+            NodeOrToken::Node(subtree) => {
+                if let Some(operand) = operands.last_mut() {
+                    operand.extend(
+                        subtree
+                            .descendants_with_tokens()
+                            .filter_map(NodeOrToken::into_token)
+                            .filter(|token| !token.kind().is_trivia()),
+                    );
+                }
+            }
+        }
+    }
+    operands
+}
+
+/// The operand spells `name(` and holds nothing that may leave it unrun.
+fn operand_calls(tokens: &[SyntaxToken], name: &str) -> bool {
+    let conditional = tokens.iter().any(|token| {
+        matches!(
+            token.kind(),
+            SyntaxKind::PIPE
+                | SyntaxKind::PIPE2
+                | SyntaxKind::AMP2
+                | SyntaxKind::IF_KW
+                | SyntaxKind::MATCH_KW
+        )
+    }) || tokens.windows(2).any(|pair| {
+        // A token tree keeps `&&` as two adjacent `&`; `& &x` is two borrows.
+        let [first, second] = pair else {
+            return false;
+        };
+        first.kind() == SyntaxKind::AMP
+            && second.kind() == SyntaxKind::AMP
+            && first.text_range().end() == second.text_range().start()
+    });
+    !conditional
+        && tokens.windows(2).enumerate().any(|(at, pair)| {
+            let [ident, open] = pair else {
                 return false;
             };
+            let after_member = at
+                .checked_sub(1)
+                .and_then(|before| tokens.get(before))
+                .is_some_and(|before| matches!(before.kind(), SyntaxKind::DOT | SyntaxKind::COLON));
             ident.kind() == SyntaxKind::IDENT
                 && ident.text() == name
                 && open.kind() == SyntaxKind::L_PAREN
-                && !matches!(before.kind(), SyntaxKind::DOT | SyntaxKind::COLON)
+                && !after_member
         })
 }

@@ -1820,6 +1820,8 @@ fn a_method_call_in_a_closure_the_test_invokes_reaches_the_owner() -> Result<(),
         "    let is_event = |kind| mk::Meta::new(kind).is_event();\n    assert!(is_event(1));\n",
         "    let check = || mk::Meta::new(1).is_event();\n    let got = check();\n    assert!(got);\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let outer = || check();\n    assert!(outer());\n",
+        // Either asserted operand of `assert_eq!`, before a failure message.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(true, check(), \"kind {}\", 1);\n",
     ] {
         let test = format!("#[test]\nfn method_call() {{\n{body}}}\n");
         let case = member_method_case(member_other_lib("Flag"), &test);
@@ -1845,6 +1847,16 @@ fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_o
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let check = || true;\n    assert!(check());\n",
         // Called only from a closure that never runs.
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let _outer = || check();\n    assert!(true);\n",
+        // Inside the assertion, only in a lazy closure that never runs: the
+        // edit leaves `cargo test` passing (over-credit audit case 1).
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(Some(true).unwrap_or_else(|| check()), true);\n",
+        // Behind a short-circuit or a branch the assertion may not take.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(true || check());\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(false && check());\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(if true { true } else { check() });\n",
+        // Only in the failure message's format arguments.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(true, \"{}\", check());\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(1, 1, \"{:?}\", check());\n",
     ] {
         let test = format!(
             "fn run<F: Fn() -> bool>(_f: F) -> bool {{\n    true\n}}\n\n#[test]\nfn method_call() {{\n{body}}}\n"
