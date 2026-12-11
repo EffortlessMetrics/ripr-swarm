@@ -199,11 +199,10 @@ pub(super) const CHECK_HELP_SHORT: &str = r#"Analyze the current diff and name t
 Usage: ripr check [OPTIONS] [PATH...]
 
 Common options:
-  --base REV        Compare against this revision; when omitted, ripr uses
-                    the origin/HEAD ref, then origin/main, origin/master, main, master.
+  --base REV        Compare against this revision. Default: the origin/HEAD
+                    ref, then origin/main, origin/master, main, master.
   --diff PATH       Read a diff file instead of running git diff (`-` = stdin).
-  --worktree        Include staged and unstaged tracked edits (already the
-                    default when the tree has them).
+  --worktree        Include staged and unstaged tracked edits (default if any).
   --committed       Compare committed history only (base...HEAD).
   --format FORMAT   human (default); human-full lists every finding with
                     drill-in commands; json (or --json) for scripts and CI;
@@ -211,23 +210,23 @@ Common options:
                     agent gives compact triage; github/sarif for annotations.
   --mode MODE       instant, draft (default), fast (same as draft), deep, or
                     ready: how much is indexed (never changes a class).
-  --root PATH       Workspace root. Defaults to the current directory, then
-                    walks up to the enclosing workspace or package, or the git
-                    top level (never past the repository); `--root .` pins
-                    this directory.
-  --quiet           Suppress stderr progress; known seam totals as processed_n_of_total.
-                    Unknown totals show no percentage or ETA, and progress makes no speed claim.
-  --timeout SECS    Analysis-worker budget (600s default; 0 off; repo formats skip).
-                    Pre-worker git/post-run rendering outside; in-worker git diff
-                    load counts against it (each git call has its own timeout). Raise/disable on analysis_timeout.
-Exit status: 0 for a completed run, including findings that are `exposed` or weak.
-`unsupported_input` reports exit 2, as do usage errors. Do not build
-a CI gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
+  --root PATH       Workspace root. Default: the current directory, then walks
+                    up to the enclosing workspace or package, or the git top
+                    level (never past the repository); `--root .` pins it.
+  --quiet           Hide progress lines on stderr. Progress never shows a
+                    percentage or ETA for an unknown total, nor a speed claim.
+  --timeout SECS    Seconds for analysis (default 600, 0 = none; repo-wide
+                    formats ignore it). Loading the diff counts; each git call
+                    has its own timeout. If it times out, raise it or pass 0.
+Exit status: 0 for a completed run, including findings that are `exposed` or
+weak. `unsupported_input` reports exit 2, as do usage errors. Do not build a CI
+gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
 Examples:
-  ripr check [src/lib.rs]   (a PATH keeps only that changed file, like --path)
-  ripr check --base origin/main --json --quiet   (--json on a pipe is already quiet; --quiet also silences a terminal)
-More:
-  ripr check --help --all   Every option (--path/--exclude too), format, and env var.
+  ripr check src/lib.rs     Only that changed file (same as --path).
+  ripr check --base origin/main --json --quiet
+                            --json on a pipe is already quiet; --quiet also
+                            silences a terminal.
+More: `ripr check --help --all` lists every option, format and env variable.
 "#;
 pub(super) const CHECK_HELP: &str = r#"Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
 
