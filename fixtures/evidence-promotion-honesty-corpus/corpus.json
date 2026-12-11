@@ -24735,6 +24735,126 @@
       ]
     },
     {
+      "id": "rust_effect_receiver_deref_free_fn_projection",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_effect_receiver_deref_free_fn_projection",
+      "vector": "a_projection_equality_does_not_confirm_a_free_fn_that_borrows_the_receiver_deref",
+      "probe_family": "call_deletion",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_effect_receiver_path_free_fn_projection",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_effect_receiver_path_free_fn_projection",
+      "vector": "a_projection_equality_does_not_confirm_a_module_path_free_fn_that_takes_the_receiver",
+      "probe_family": "call_deletion",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_effect_receiver_field_borrow_free_fn_projection",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_effect_receiver_field_borrow_free_fn_projection",
+      "vector": "a_projection_equality_does_not_confirm_a_free_fn_that_borrows_a_receiver_field",
+      "probe_family": "call_deletion",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_effect_receiver_same_named_module_free_fns_projection",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_effect_receiver_same_named_module_free_fns_projection",
+      "vector": "a_same_named_free_fn_in_another_module_leaves_the_callee_unbounded",
+      "probe_family": "call_deletion",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_effect_receiver_free_fn_writes_projected_field",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_effect_receiver_free_fn_writes_projected_field",
+      "vector": "a_projection_that_reads_a_field_the_free_fn_writes_still_confirms",
+      "probe_family": "call_deletion",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_return_value_inline_tail_if_arm_operator_branch_not_driven",
       "language": "rust",
       "tier": "pure",

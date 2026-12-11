@@ -1248,6 +1248,15 @@ impl ClassifiedProbeEvidence {
                 context.workspace_complete,
                 &proximity_reach.effect_methods,
             )
+            .or_else(|| {
+                EffectStateCarrier::unbounded_receiver_effect(
+                    context.probe,
+                    owner,
+                    context.index,
+                    context.workspace_complete,
+                    &proximity_reach.effect_methods,
+                )
+            })
         });
         let package_defeats_by_file = FileDefeatMemo::default();
         // The run-level graph is lazy and shared with reach-limit disclosure
