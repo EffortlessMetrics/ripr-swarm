@@ -25,6 +25,7 @@ tests = [
   "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_scope_that_drops_nothing",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_the_to_string_spelling",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_file_a_cfg_may_drop",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_impl_outside_the_owner_crate",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",

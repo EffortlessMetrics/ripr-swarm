@@ -770,3 +770,26 @@ fn display_credit_refuses_a_display_file_a_cfg_may_drop() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// Publication review: the only `Display` impl the index sees sits in a file
+/// of another target that nothing compiles into the library, while the
+/// library's real impl is written by a macro and prints something else.
+#[test]
+fn display_credit_refuses_a_display_impl_outside_the_owner_crate() -> Result<(), String> {
+    let library = format!(
+        "{}macro_rules! d {{\n    () => {{\n        impl fmt::Display for Version {{\n            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{\n                write!(f, \"v{{}}\", self.major)\n            }}\n        }}\n    }};\n}}\nd!();\n",
+        lib("")
+    );
+    let stray = format!("use crate::Version;\nuse std::fmt;\n{READS_MINOR}\n");
+    let finding = TempRepo::create_files(
+        &[
+            ("src/lib.rs", library.as_str()),
+            ("benches/old.rs", stray.as_str()),
+        ],
+        &test_file(ISSUE_DISPLAY),
+        DIFF,
+    )?
+    .field()?;
+    assert_gap_survives(&finding, "Display impl in a benches file");
+    Ok(())
+}

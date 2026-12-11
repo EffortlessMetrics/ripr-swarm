@@ -77,7 +77,7 @@ pub(in crate::analysis) fn is_display_fmt_owner(owner: &FunctionSummary) -> bool
 }
 
 /// #18826: whether `fmt`, a `Display::fmt` owner, is the one formatter a
-/// `value.to_string()` or `{}` placeholder of its self type runs: the type is
+/// `{}` placeholder of its self type runs: the type is
 /// declared exactly once, no inherent `to_string` competes with `Display`, and
 /// no `macro_rules!` or non-std `use` rebinds `write!`.
 pub(in crate::analysis) fn display_dispatch_is_unambiguous(

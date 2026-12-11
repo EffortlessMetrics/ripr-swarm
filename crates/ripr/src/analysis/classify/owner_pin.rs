@@ -5842,6 +5842,27 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #18826 review: whether every file holding the `Display` impl or the
+    /// type's definition compiles into the one crate target the constructor's
+    /// file does. A file of another target (a stray `benches/old.rs` nothing
+    /// builds) may hold the only `Display` impl the index sees while the
+    /// crate's real one is written by a macro; an unsettled root refuses.
+    fn display_sources_share_owner_crate(
+        &self,
+        display: &display_field::DisplayPin,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let roots = syntax.target_roots(index);
+        let Some(owner_root) = roots.root(&self.owner_file, index) else {
+            return false;
+        };
+        display
+            .sources()
+            .iter()
+            .all(|source| roots.root(source, index).as_ref() == Some(&owner_root))
+    }
+
     /// #14387: whether a guard-return pin's rebuilt old line is the diff's own
     /// old text for the owner's only changed line (`sole_change`). Every
     /// other gate does not read it and answers `true`.
@@ -7780,6 +7801,7 @@ impl OwnerReturnPin {
                             .sources()
                             .iter()
                             .any(|source| syntax.file_cfg_gated(index, source))
+                        || !self.display_sources_share_owner_crate(display, index, syntax)
                         || !display.pins_rendering(
                             &self.name,
                             self.closed_call_text(call),

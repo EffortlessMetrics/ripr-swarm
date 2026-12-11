@@ -570,7 +570,10 @@ rejected alternative. Any can be reversed later without touching the rest.
     uncfg-gated, in a parsed file (and no cfg may drop, as a whole, a file
     holding the impl or `T`'s definition: a gated `mod display;` on the
     chain that compiles it or an inner `#![cfg(..)]` refuses, since the impl
-    read is then not known to be the one the test's build compiles), whose
+    read is then not known to be the one the test's build compiles; every
+    such file must also compile into the one crate target the constructor's
+    file does, so an impl in a stray file of another target is not read as
+    the type's), whose
     `fmt` is only
     `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
     `}}` are literal braces), every argument spelled exactly `self.<field>`
