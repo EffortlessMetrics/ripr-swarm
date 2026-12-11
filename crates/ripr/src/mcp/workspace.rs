@@ -1010,6 +1010,31 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
     }
 }
 
+/// Marks a retained last-good summary or scope as unverified when the latest
+/// attempt failed (#17007), on the fields an agent reads first. Additive: the
+/// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
+/// and `failed_request_base` say it does not answer the latest request. A
+/// null value stays null.
+fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
+    if session.last_failure.is_none() || session.last_good.is_none() {
+        return;
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("stale".to_string(), json!(true));
+        object.insert(
+            "freshness_state".to_string(),
+            json!(freshness_state(session)),
+        );
+        object.insert("retained_from".to_string(), json!("last_good"));
+        // The base the FAILED request named, recorded on the failure itself so
+        // a newer in-flight request cannot relabel it; `default` when none.
+        object.insert(
+            "failed_request_base".to_string(),
+            json!(session.last_failure_base.as_deref().unwrap_or("default")),
+        );
+    }
+}
+
 /// Mutable session state. `in_flight` marks a running attempt; `last_good`
 /// is the last-known-good completed snapshot; `last_failure` is the most
 /// recent terminal failure. A failure never replaces `last_good`.
@@ -1021,6 +1046,10 @@ pub(crate) struct WorkspaceSession {
     pub(crate) in_flight: bool,
     pub(crate) last_good: Option<Arc<Snapshot>>,
     pub(crate) last_failure: Option<AttemptFailure>,
+    /// The explicit base revision of the request that produced `last_failure`
+    /// (`None` for a default-base request), captured when the failure is
+    /// recorded so a later request cannot relabel it (#17007).
+    pub(crate) last_failure_base: Option<String>,
     /// The explicit base revision of the most recent refresh request, `None`
     /// when it asked for the default branch (or none was requested yet).
     pub(crate) desired_base: Option<String>,
@@ -1736,6 +1765,10 @@ impl WorkspaceSession {
             disclose_owner_opt_outs(&mut summary, snapshot);
             tag_source(summary, snapshot)
         });
+        let last_completed = last_completed.map(|mut summary| {
+            mark_stale_after_failure(&mut summary, self);
+            summary
+        });
         let analysis_outcome = self
             .last_good
             .as_ref()
@@ -1767,6 +1800,12 @@ impl WorkspaceSession {
         if self.desired_source == RefreshSource::Worktree {
             desired_input["source"] = json!(RefreshSource::WORKTREE_NAME);
         }
+        let mut scope = self
+            .last_good
+            .as_ref()
+            .and_then(|snapshot| scope_disclosure(snapshot))
+            .unwrap_or(Value::Null);
+        mark_stale_after_failure(&mut scope, self);
         let mut document = json!({
             "schema_version": SESSION_SCHEMA_VERSION,
             "attempt_state": self.attempt_state(),
@@ -1779,11 +1818,7 @@ impl WorkspaceSession {
             "last_completed_snapshot": last_completed,
             "last_known_good": last_known_good,
             "last_failure": last_failure,
-            "scope": self
-                .last_good
-                .as_ref()
-                .and_then(|snapshot| scope_disclosure(snapshot))
-                .unwrap_or(Value::Null),
+            "scope": scope,
             "freshness": {
                 "state": freshness_state(self),
                 "note": "the server does not watch the worktree; the snapshot is current as of its last completed ripr_refresh, a later failed attempt leaves it unverified for that attempt, so refresh again after edits",
@@ -2282,6 +2317,16 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
         disclose_owner_opt_outs(&mut summary, snapshot);
         tag_source(summary, snapshot)
     });
+    let snapshot = snapshot.map(|mut summary| {
+        mark_stale_after_failure(&mut summary, session);
+        summary
+    });
+    let mut scope = session
+        .last_good
+        .as_ref()
+        .and_then(|snapshot| scope_disclosure(snapshot))
+        .unwrap_or(Value::Null);
+    mark_stale_after_failure(&mut scope, session);
     // `requested_base` appears only when the request named one, so a base-less
     // refresh keeps the unchanged v1 shape.
     let mut document = json!({
@@ -2295,11 +2340,7 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
                 .unwrap_or(Value::Null),
         },
         "snapshot": snapshot,
-        "scope": session
-            .last_good
-            .as_ref()
-            .and_then(|snapshot| scope_disclosure(snapshot))
-            .unwrap_or(Value::Null),
+        "scope": scope,
         "last_known_good": session
             .last_good
             .as_ref()

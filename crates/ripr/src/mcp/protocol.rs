@@ -1534,7 +1534,11 @@ fn scope_disclosure_schema() -> Value {
                 },
                 "required": ["files", "total", "more", "languages_analyzed", "remedy"],
                 "additionalProperties": false
-            }
+            },
+            "stale": { "type": "boolean", "const": true },
+            "freshness_state": { "type": "string", "const": "stale_after_failed_attempt" },
+            "retained_from": { "type": "string", "const": "last_good" },
+            "failed_request_base": { "type": "string" }
         },
         "required": ["analyzed", "uncommitted_edits", "note"],
         "additionalProperties": false

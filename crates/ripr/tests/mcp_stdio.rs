@@ -6065,6 +6065,118 @@ fn unwritable_stderr_does_not_abort_unusable_root_session() -> Result<(), String
     Ok(())
 }
 
+/// #17007: a failed refresh after a good one must not present the retained
+/// snapshot and scope as the answer to the failed request.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String> {
+    let root = install_b4_repair_ready_fixture()?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    fixture_git_ok(&root, &["branch", "-m", "main", "trunk"])?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+
+    let good = session.call_tool("good", "ripr_refresh", json!({ "base": "trunk" }), timeout)?;
+    let good = structured_tool_success(&good, "good ripr_refresh")?;
+    if good.pointer("/attempt/state").and_then(Value::as_str) != Some("completed")
+        || good.pointer("/snapshot/stale").is_some()
+        || good.pointer("/scope/stale").is_some()
+    {
+        return Err(format!("a good refresh must carry no stale marker: {good}"));
+    }
+
+    let bad = session.call_tool(
+        "bad",
+        "ripr_refresh",
+        json!({ "base": "no-such-base-17007" }),
+        timeout,
+    )?;
+    let bad = structured_tool_success(&bad, "failed ripr_refresh")?;
+    if bad.pointer("/attempt/state").and_then(Value::as_str) != Some("failed") {
+        return Err(format!("the bad-base refresh must fail: {bad}"));
+    }
+    for pointer in ["/snapshot", "/scope"] {
+        let value = bad.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base-17007"))
+        {
+            return Err(format!(
+                "{pointer} must be marked stale after failure: {bad}"
+            ));
+        }
+    }
+    let status = session.call_tool("status", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "ripr_workspace_status")?;
+    if status.pointer("/session/last_completed_snapshot/stale") != Some(&json!(true))
+        || status.pointer("/session/last_completed_snapshot/retained_from")
+            != Some(&json!("last_good"))
+        || status.pointer("/session/scope/stale") != Some(&json!(true))
+        || status.pointer("/session/scope/retained_from") != Some(&json!("last_good"))
+    {
+        return Err(format!(
+            "status must mark the retained snapshot and scope stale: {status}"
+        ));
+    }
+
+    // The issue's main scenario: a DEFAULT-base request fails after an
+    // explicit-base snapshot. The marker must name the failed request's base
+    // as `default` even though no base was passed.
+    let default_bad = session.call_tool("default-bad", "ripr_refresh", json!({}), timeout)?;
+    let default_bad = structured_tool_success(&default_bad, "default-base ripr_refresh")?;
+    if default_bad
+        .pointer("/attempt/state")
+        .and_then(Value::as_str)
+        != Some("failed")
+        || default_bad.pointer("/snapshot/stale") != Some(&json!(true))
+        || default_bad.pointer("/snapshot/failed_request_base") != Some(&json!("default"))
+        || default_bad.pointer("/snapshot/retained_from") != Some(&json!("last_good"))
+    {
+        return Err(format!(
+            "a failed default-base request must be marked failed_request_base default: {default_bad}"
+        ));
+    }
+
+    // Recovery: a good refresh clears every marker key.
+    let recovered = session.call_tool(
+        "recovered",
+        "ripr_refresh",
+        json!({ "base": "trunk" }),
+        timeout,
+    )?;
+    let recovered = structured_tool_success(&recovered, "recovered ripr_refresh")?;
+    for pointer in ["/snapshot", "/scope"] {
+        let value = recovered.pointer(pointer).unwrap_or(&Value::Null);
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            if value.get(key).is_some() {
+                return Err(format!("{pointer} kept {key} after recovery: {recovered}"));
+            }
+        }
+    }
+    let status = session.call_tool("status-2", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "recovered ripr_workspace_status")?;
+    if status
+        .pointer("/session/last_completed_snapshot/stale")
+        .is_some()
+        || status.pointer("/session/scope/stale").is_some()
+    {
+        return Err(format!(
+            "status kept the stale marker after recovery: {status}"
+        ));
+    }
+    Ok(())
+}
+
 /// Cold-agent recovery journey for a repository whose default branch is
 /// `trunk` (no main/master/origin): the failed refresh must name a route the
 /// MCP session can take, and that route must work. `ripr mcp` has no `--base`
@@ -6922,7 +7034,25 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
     }
     // #13273 removal control: deriving the retained hint from the request's
     // base again names `no-such-ref-for-the-audit` here and fails this check.
-    if failed["snapshot"] != good_snapshot {
+    // #17007: the retained summary is unchanged except for the additive
+    // stale marker that says it does not answer the failed request.
+    let mut failed_snapshot = failed["snapshot"].clone();
+    if failed_snapshot["stale"] != json!(true) {
+        return Err(format!(
+            "the retained snapshot must be marked stale: {failed}"
+        ));
+    }
+    if let Some(object) = failed_snapshot.as_object_mut() {
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            object.remove(key);
+        }
+    }
+    if failed_snapshot != good_snapshot {
         return Err(format!(
             "a failed attempt must never replace the retained snapshot object: {failed}"
         ));
@@ -6954,10 +7084,27 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
         .pointer("/result/structuredContent")
         .cloned()
         .ok_or("config_invalid refresh omitted structuredContent")?;
+    let mut invalid_snapshot = invalid["snapshot"].clone();
+    if let Some(object) = invalid_snapshot.as_object_mut() {
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            object.remove(key);
+        }
+    }
+    if invalid_snapshot != good_snapshot {
+        return Err(format!(
+            "a config_invalid attempt must never replace the retained snapshot object: {invalid}"
+        ));
+    }
     if invalid.pointer("/attempt/failure/code") != Some(&json!("config_invalid"))
         || invalid.get("requested_base") != Some(&json!("HEAD~1"))
         || invalid.pointer("/last_known_good/snapshot_id") != Some(&snapshot_id)
-        || invalid["snapshot"] != good_snapshot
+        || invalid["snapshot"]["stale"] != json!(true)
+        || invalid["snapshot"]["failed_request_base"] != json!("HEAD~1")
         || invalid.get("empty_scope_hint") != good.get("empty_scope_hint")
     {
         return Err(format!(
@@ -6973,6 +7120,8 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
         || recovered.pointer("/snapshot/outcome_kind") != Some(&json!("no_scope"))
         || recovered.get("empty_scope_hint") != good.get("empty_scope_hint")
         || recovered.get("requested_base").is_some()
+        || recovered.pointer("/snapshot/stale").is_some()
+        || recovered.pointer("/snapshot/retained_from").is_some()
     {
         return Err(format!(
             "the recovered default-base refresh must keep the original no-scope identity and hint: {recovered}"

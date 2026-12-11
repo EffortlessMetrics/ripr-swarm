@@ -238,6 +238,7 @@ impl McpServer {
             self.analysis_root.as_deref(),
             protocol::REFRESH_TOOL_NAME,
         );
+        let request_base = base.clone();
         let worker = tokio::task::spawn_blocking(move || {
             workspace::run_check_cancellable(
                 &root,
@@ -262,12 +263,14 @@ impl McpServer {
             match outcome {
                 Ok(snapshot) => {
                     session.last_failure = None;
+                    session.last_failure_base = None;
                     session.last_good = Some(Arc::new(snapshot));
                 }
                 Err(failure) => {
                     // A failed attempt never replaces the last-known-good
                     // snapshot and never commits a partial one.
                     session.last_failure = Some(failure);
+                    session.last_failure_base = request_base;
                 }
             }
             (
