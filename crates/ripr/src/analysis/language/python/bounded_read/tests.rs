@@ -451,11 +451,13 @@ fn python_source_encoding_follows_the_first_two_physical_lines() -> Result<(), S
     // The same bytes C3 A9 produce two characters in Latin-1 and one in
     // UTF-8. Only the UTF-8 declaration can use the existing diff reader.
     let ambiguous = b"# coding: ISO_8859_1\ns = '\xc3\xa9'\n";
-    assert!(committed_source_capped(ambiguous.to_vec(), 256, 256).is_err());
-    assert!(
-        committed_source_capped(b"# coding: utf-8\ns = '\xc3\xa9'\n".to_vec(), 256, 256).is_ok()
-    );
-    assert!(committed_source_capped(b"# coding: latin-1\ns = 2\n".to_vec(), 256, 256).is_ok());
+    let Err(_) = committed_source_capped(ambiguous.to_vec(), 256, 256) else {
+        return Err("a Latin-1 declaration over non-ASCII bytes decoded".to_string());
+    };
+    committed_source_capped(b"# coding: utf-8\ns = '\xc3\xa9'\n".to_vec(), 256, 256)
+        .map_err(|error| format!("utf-8 declaration refused: {error:?}"))?;
+    committed_source_capped(b"# coding: latin-1\ns = 2\n".to_vec(), 256, 256)
+        .map_err(|error| format!("ASCII Latin-1 source refused: {error:?}"))?;
     Ok(())
 }
 
