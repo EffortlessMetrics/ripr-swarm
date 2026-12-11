@@ -2039,10 +2039,16 @@ are read: a dropped element or replace is observed by any tested input it
 matched, which is a different witness. An element that is not a plain string
 literal, an array that is returned or mapped rather than searched, an
 appended call that is not a replace, and an added `&&` / `||` operand (the
-#16969 rule) keep the ladder verdict. A search callback that does not compare
-the element's text with the input (`(p) => s.length > p.length`) can be
-activated without that text, so that rare shape may read `weakly_exposed`
-where a test does discriminate; the rule never credits.
+#16969 rule) keep the ladder verdict. A callback search (`some`, `find`,
+`findIndex`, `findLast`, `findLastIndex`) is read only when the callback is a
+one-parameter arrow whose body is `X.startsWith(p)`, `X.endsWith(p)`,
+`X.includes(p)`, `X === p` or `p === X`, with `X` a name or member path that
+does not mention the element `p`: only then is the callback true for an
+element just when the input holds it. A reversed test (`(p) =>
+p.startsWith(s)`), a call on the input (`s.toLowerCase().includes(p)`) or any
+other callback can let the added element win for an input that does not hold
+it, where an existing assertion already tells the versions apart, so those
+keep the ladder verdict. The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
