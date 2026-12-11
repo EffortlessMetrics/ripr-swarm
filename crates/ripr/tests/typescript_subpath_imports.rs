@@ -366,3 +366,21 @@ fn workspace_exports_rank_equal_prefix_patterns_like_node() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn every_target_wildcard_takes_the_capture() -> Result<(), String> {
+    // Node substitutes the capture into every `*` of the target:
+    // `#feature/pricing` -> `./src/pricing/index-pricing.ts`.
+    let subject = root_case(
+        r##"{"#feature/*":"./src/*/index-*.ts"}"##,
+        "#feature/pricing",
+        &[
+            ("src/pricing/index-pricing.ts", SOURCE),
+            (
+                "change.diff",
+                "diff --git a/src/pricing/index-pricing.ts b/src/pricing/index-pricing.ts\n--- a/src/pricing/index-pricing.ts\n+++ b/src/pricing/index-pricing.ts\n@@ -1,3 +1,3 @@\n export function discountRate(tier: string): number {\n-  return tier === \"pro\" ? 0.1 : 0;\n+  return tier === \"pro\" ? 0.2 : 0;\n }\n",
+            ),
+        ],
+    )?;
+    expect_related(&subject.json()?, "repeated target wildcard")
+}
