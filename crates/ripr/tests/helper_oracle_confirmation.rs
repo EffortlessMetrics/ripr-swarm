@@ -116,10 +116,20 @@ const HELPER_SHARED_NAME: &str = "use helper_oracle::is_match;\nfn run_case(hay:
 const HELPER_OTHER_NAME: &str = "use helper_oracle::is_match;\nfn run_case(input: &str, want: bool) {\n    assert_eq!(want, is_match(input));\n}\n#[test]\nfn via_helper() {\n    run_case(\"xaby\", true);\n}\n";
 
 const MIXED: &str = "oracle_confirmation_mixed";
+const UNVERIFIED: &str = "(observation_unverified)";
 
+/// The strong oracle stays unconfirmed. Since #17469 the same-file
+/// `unrelated_unit` test (it never calls `is_match`, only unindexed std
+/// names) lends no oracle, so its `is_empty` token no longer offers the
+/// weaker confirmation that read `oracle_confirmation_mixed`; the summary
+/// names the plain unverified observation instead.
 fn assert_unconfirmed(finding: &Value) {
     assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-    assert!(discriminate_summary(finding).contains(MIXED), "{finding}");
+    let summary = discriminate_summary(finding);
+    assert!(
+        summary.contains(UNVERIFIED) && !summary.contains(MIXED),
+        "{finding}"
+    );
 }
 
 fn assert_confirmed(finding: &Value) {
