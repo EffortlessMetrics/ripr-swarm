@@ -642,6 +642,34 @@ pub(crate) fn typescript_boundary_discriminator(line_text: &str) -> Option<Strin
 pub(crate) fn typescript_boundary_discriminator_with_shape(
     line_text: &str,
 ) -> Option<(String, bool)> {
+    match typescript_boundary_comparison_parts(line_text)? {
+        TsBoundaryComparison::Kind(kind_test) => kind_test.map(|boundary| (boundary, false)),
+        TsBoundaryComparison::Operands {
+            left,
+            right,
+            nullish,
+            ..
+        } => Some((format!("{left} == {right}"), nullish)),
+    }
+}
+
+/// The changed comparison read by [`typescript_boundary_discriminator_with_shape`]:
+/// a `typeof` kind test, or its two simple operands with the operator between
+/// them.
+pub(crate) enum TsBoundaryComparison {
+    Kind(Option<String>),
+    Operands {
+        left: String,
+        operator: &'static str,
+        right: String,
+        nullish: bool,
+    },
+}
+
+/// The comparison a changed predicate line names, with its operator (#18978).
+pub(crate) fn typescript_boundary_comparison_parts(
+    line_text: &str,
+) -> Option<TsBoundaryComparison> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
     let line_text = one_line_function_first_statement(line_text);
@@ -663,7 +691,7 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
         operators
             .iter()
             .find(|(_, found)| found == operator)
-            .copied()
+            .map(|(idx, _)| (*idx, *operator))
     })?;
     let left_raw = expression.get(..idx)?.trim();
     let right_raw = expression.get(idx + operator.len()..)?.trim();
@@ -674,14 +702,19 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     // `input == "function"` would name a value the guard never
     // compares (#11196). Name the kind test or name nothing.
     if let Some(kind_test) = typeof_kind_test(&expression, idx, operator) {
-        return kind_test.map(|boundary| (boundary, false));
+        return Some(TsBoundaryComparison::Kind(kind_test));
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
     if is_simple_typescript_discriminator_operand(unsigned_operand(&left))
         && is_simple_typescript_discriminator_operand(unsigned_operand(&right))
     {
-        return Some((format!("{left} == {right}"), nullish));
+        return Some(TsBoundaryComparison::Operands {
+            left,
+            operator,
+            right,
+            nullish,
+        });
     }
     None
 }

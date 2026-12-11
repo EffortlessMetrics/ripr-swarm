@@ -77,6 +77,7 @@ fn evaluate(imports: &str, body: &str, label: &str) -> Result<Row, String> {
         pin_facts: None,
         equality_negation: false,
         reexport_index: Some(&index),
+        witness_literals: None,
     };
     Ok(Row {
         relation: candidate.relation,

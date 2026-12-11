@@ -1,0 +1,10 @@
+diff --git a/src/big.ts b/src/big.ts
+index 0000000..1111111 100644
+--- a/src/big.ts
++++ b/src/big.ts
+@@ -1,4 +1,4 @@
+ export function big(x: number): boolean {
+-    if (x > 5) return true;
++    if (x > 4) return true;
+     return false;
+ }

@@ -1,0 +1,297 @@
+//! A changed predicate whose edit replaces only the constant of one
+//! comparison (`x > 5` to `x > 4`, `op === "replace"` to `op === "add"`,
+//! #18978).
+//!
+//! The new line alone names the new constant as the boundary (`x == 4`), but
+//! the old and new code agree there: the inputs that tell them apart lie
+//! between the two constants (`x == 5`). This module derives the
+//! discriminating input from both lines, or reports that none can be
+//! derived so the boundary is withheld rather than named wrongly.
+
+use super::*;
+
+/// How a constant-only comparison edit changes the boundary the classifier
+/// reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum TsChangedConstant {
+    /// A discriminating input is known.
+    Discriminated {
+        /// The `left == right` text that names a discriminating input, fed
+        /// to the boundary readers in place of the new comparison.
+        boundary_text: String,
+        /// Every literal an owner-call argument may carry to witness the
+        /// change: one end of the range for an ordering comparison, the old
+        /// and the new value for an equality.
+        witness_literals: Vec<String>,
+        /// The single integer input that discriminates, when the range
+        /// holds exactly one, for the module boundary-input fact. `None`
+        /// drops the fact: a range or a two-valued equality has no single
+        /// boundary input, and a fact naming one would read a test at
+        /// another discriminating input as off the boundary.
+        fact_value: Option<i64>,
+    },
+    /// The constant changed but no discriminating input can be named (a
+    /// non-numeric ordering constant, a signed or computed literal form the
+    /// reader does not order). The boundary is withheld.
+    Underived,
+}
+
+impl TsChangedConstant {
+    /// The boundary text the readers use: the discriminating comparison,
+    /// or empty (no boundary) when none was derived.
+    pub(crate) fn boundary_text(&self) -> &str {
+        match self {
+            Self::Discriminated { boundary_text, .. } => boundary_text,
+            Self::Underived => "",
+        }
+    }
+
+    pub(crate) fn witness_literals(&self) -> Option<&[String]> {
+        match self {
+            Self::Discriminated {
+                witness_literals, ..
+            } => Some(witness_literals),
+            Self::Underived => None,
+        }
+    }
+
+    /// The module boundary-input fact for this edit: the fact re-pointed at
+    /// the single discriminating integer, or dropped.
+    pub(crate) fn adjust_fact(
+        &self,
+        fact: TypeScriptBoundaryFact,
+    ) -> Option<TypeScriptBoundaryFact> {
+        let Self::Discriminated {
+            fact_value: Some(value),
+            witness_literals,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        match fact {
+            TypeScriptBoundaryFact::Input(mut input) => {
+                input.operand = witness_literals.first()?.clone();
+                input.value = *value;
+                Some(TypeScriptBoundaryFact::Input(input))
+            }
+            TypeScriptBoundaryFact::Parameters(_) => None,
+        }
+    }
+}
+
+/// The constant-only change of the changed comparison, read from the old
+/// and the new line. `None` when the edit is anything else: a different
+/// operator, a changed non-constant side, a non-literal side, or no old line.
+pub(crate) fn typescript_changed_constant(
+    file: &Path,
+    family: &ProbeFamily,
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TsChangedConstant> {
+    if *family != ProbeFamily::Predicate {
+        return None;
+    }
+    let old_line = old_line?;
+    let new_text = typescript_changed_boundary_text(file, family, Some(old_line), new_line);
+    let old_text = typescript_changed_boundary_text(file, family, Some(new_line), old_line);
+    let new = comparison_operands(&new_text)?;
+    let old = comparison_operands(&old_text)?;
+    let (change, old_constant, new_constant) = changed_constant_between(old, new)?;
+    // The rest of the line must be unchanged: `if (x > 5) return true;` to
+    // `if (x > 4) return false;` also changes the arm, so the input between
+    // the constants need not discriminate. Withhold rather than name it.
+    if only_constant_differs(old_line, new_line, &old_constant, &new_constant) {
+        Some(change)
+    } else {
+        Some(TsChangedConstant::Underived)
+    }
+}
+
+/// `true` when replacing one occurrence of `old_constant` in `old_line` by
+/// `new_constant` yields `new_line` (trailing whitespace aside).
+fn only_constant_differs(
+    old_line: &str,
+    new_line: &str,
+    old_constant: &str,
+    new_constant: &str,
+) -> bool {
+    let (old_line, new_line) = (old_line.trim_end(), new_line.trim_end());
+    old_line.match_indices(old_constant).any(|(start, _)| {
+        let end = start + old_constant.len();
+        old_line.get(..start).is_some_and(|before| {
+            old_line.get(end..).is_some_and(|after| {
+                new_line.len() == before.len() + new_constant.len() + after.len()
+                    && new_line.starts_with(before)
+                    && new_line.ends_with(after)
+                    && new_line.get(before.len()..new_line.len() - after.len())
+                        == Some(new_constant)
+            })
+        })
+    })
+}
+
+/// `(left, operator, right)` of a plain, non-nullish comparison.
+fn comparison_operands(text: &str) -> Option<(String, &'static str, String)> {
+    match typescript_boundary_comparison_parts(text)? {
+        TsBoundaryComparison::Operands {
+            left,
+            operator,
+            right,
+            nullish: false,
+        } => Some((left, operator, right)),
+        _ => None,
+    }
+}
+
+/// The change and its old and new constant texts.
+fn changed_constant_between(
+    old: (String, &'static str, String),
+    new: (String, &'static str, String),
+) -> Option<(TsChangedConstant, String, String)> {
+    let (old_left, _, old_right) = &old;
+    let (new_left, _, new_right) = &new;
+    let (old_constant, new_constant) = if old_left == new_left {
+        (old_right.clone(), new_right.clone())
+    } else {
+        (old_left.clone(), new_left.clone())
+    };
+    let change = changed_constant_kind(old, new)?;
+    Some((change, old_constant, new_constant))
+}
+
+fn changed_constant_kind(
+    old: (String, &'static str, String),
+    new: (String, &'static str, String),
+) -> Option<TsChangedConstant> {
+    let (old_left, old_operator, old_right) = old;
+    let (new_left, new_operator, new_right) = new;
+    if old_operator != new_operator {
+        return None;
+    }
+    // Exactly one side changed, the changed side is a literal on both
+    // lines, and the kept side is not.
+    let (subject, old_constant, new_constant, constant_on_left) =
+        if old_left == new_left && old_right != new_right {
+            (new_left, old_right, new_right, false)
+        } else if old_right == new_right && old_left != new_left {
+            (new_right, old_left, new_left, true)
+        } else {
+            return None;
+        };
+    if !is_constant_literal(&old_constant)
+        || !is_constant_literal(&new_constant)
+        || is_constant_literal(&subject)
+    {
+        return None;
+    }
+    if matches!(new_operator, "===" | "!==" | "==" | "!=") {
+        // Equality: the old and the new value each take one comparison one
+        // way and the other the other way.
+        return Some(TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {new_constant}"),
+            witness_literals: vec![new_constant, old_constant],
+            fact_value: None,
+        });
+    }
+    let (Some(old_value), Some(new_value)) =
+        (ordered_number(&old_constant), ordered_number(&new_constant))
+    else {
+        return Some(TsChangedConstant::Underived);
+    };
+    // The call-input reader matches unsigned decimal literals only, so a
+    // negative end could never be witnessed: a test at it would read as
+    // missing it. Withhold rather than ask for an input the test has.
+    if [&old_constant, &new_constant]
+        .iter()
+        .any(|constant| constant.trim_start().starts_with('-'))
+    {
+        return Some(TsChangedConstant::Underived);
+    }
+    // Read `c < x` as `x > c`.
+    let operator = if constant_on_left {
+        match new_operator {
+            "<" => ">",
+            "<=" => ">=",
+            ">" => "<",
+            ">=" => "<=",
+            _ => return None,
+        }
+    } else {
+        new_operator
+    };
+    // `x > c` and `x <= c` change their answer on `(min, max]`; `x >= c`
+    // and `x < c` on `[min, max)`. The included end is a discriminating
+    // input, and it is always one of the two constants.
+    let take_larger = matches!(operator, ">" | "<=");
+    // Two spellings of one value (`5` and `5.0`) change no answer.
+    let old_is_end = match old_value.partial_cmp(&new_value) {
+        Some(std::cmp::Ordering::Greater) => take_larger,
+        Some(std::cmp::Ordering::Less) => !take_larger,
+        _ => return Some(TsChangedConstant::Underived),
+    };
+    let end = if old_is_end {
+        old_constant.clone()
+    } else {
+        new_constant.clone()
+    };
+    // The module fact takes one integer input: only a range of exactly one
+    // integer has it.
+    let fact_value = match (plain_integer(&old_constant), plain_integer(&new_constant)) {
+        (Some(old), Some(new)) if old.abs_diff(new) == 1 => {
+            Some(if old_is_end { old } else { new }).filter(|value| is_safe_number_integer(*value))
+        }
+        _ => None,
+    };
+    Some(TsChangedConstant::Discriminated {
+        boundary_text: format!("{subject} == {end}"),
+        witness_literals: vec![end],
+        fact_value,
+    })
+}
+
+/// A literal token the comparison treats as a constant: a number (signed or
+/// not), a quoted string, a boolean, `null` or `undefined`.
+fn is_constant_literal(operand: &str) -> bool {
+    let operand = operand.trim();
+    ordered_number(operand).is_some()
+        || matches!(operand, "true" | "false" | "null" | "undefined")
+        || (operand.len() >= 2
+            && ['"', '\'', '`']
+                .iter()
+                .any(|quote| operand.starts_with(*quote) && operand.ends_with(*quote)))
+}
+
+/// An unsigned decimal integer literal (`5`, `1_000`) as its value.
+fn plain_integer(operand: &str) -> Option<i64> {
+    let digits = operand.trim().replace('_', "");
+    if digits.is_empty() || !digits.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// A plain decimal number literal, optionally negated, as a value that
+/// orders. Hex, exponent and bigint forms are not ordered here.
+fn ordered_number(operand: &str) -> Option<f64> {
+    let operand = operand.trim();
+    let (negative, digits) = match operand.strip_prefix('-') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, operand),
+    };
+    let digits = digits.replace('_', "");
+    if digits.is_empty()
+        || !digits.starts_with(|ch: char| ch.is_ascii_digit())
+        || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        || digits.matches('.').count() > 1
+    {
+        return None;
+    }
+    let value: f64 = digits.parse().ok()?;
+    Some(if negative { -value } else { value })
+}
+
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod tests;

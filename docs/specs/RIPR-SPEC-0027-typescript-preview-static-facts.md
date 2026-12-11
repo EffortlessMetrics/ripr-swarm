@@ -570,6 +570,23 @@ operator, are withheld. The named clause is a boundary fact only: under
 `&&` it is observable when the other clauses hold, so it never claims that a
 test can drive that clause independently.
 
+A constant-only edit (#18978) keeps the operator and the non-constant side of
+the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
+`=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new
+code agree at the new constant, so the boundary is read from both lines. For
+an ordering comparison of two unsigned decimal constants the answer changes on
+the half-open range between them (`(min, max]` for `>` and `<=`, `[min, max)`
+for `>=` and `<`, mirrored for a constant on the left), and its included end,
+always one of the two constants, is the named boundary and the only witnessing
+literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
+new value each discriminate: either witnesses, and the new value is named. The
+module boundary-input fact is re-pointed at the end only when the range holds
+exactly one integer; otherwise it is dropped, so a test at another input in the
+range is never read as off the boundary. A negative, non-decimal or
+non-numeric ordering constant names no boundary. A `.length` member of an
+array parameter reads an array-literal argument's element count; a spread, a
+hole or a comment reads no count.
+
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
 
