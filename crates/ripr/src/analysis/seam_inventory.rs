@@ -4046,17 +4046,25 @@ fn repo_seam_limit_from_index(
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let bounded = inventory_seams_from_index_bounded(production_files, index, limit)?;
     let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
+    let total = bounded.total_unique;
+    // The consumer of this fact judges completeness the way `ripr repair`
+    // does: a built-in default cut of a repository within the repair
+    // ceiling is lifted to the exact total when every file was admitted
+    // (`repair_widens_cut`). That verdict needs only the seam count this
+    // walk already has, so it is decided here instead of by a second,
+    // repo-wide classification whose seams were discarded.
+    let widened = every_file_admitted
+        && limit_and_source
+            .as_ref()
+            .is_some_and(|(_, source)| repair_widens_cut(source, total));
+    // #18584: publish the repo-wide seam-limit fact for the work-counts
+    // receipt, so a reader can tell a repository inside the widening band
+    // from one outside it without assuming either.
+    super::work_counts::record_repo_seam_limit(total, widened);
     Ok(Ok(limit_and_source.and_then(|(limit, source)| {
-        // The consumer of this fact judges completeness the way `ripr repair`
-        // does: a built-in default cut of a repository within the repair
-        // ceiling is lifted to the exact total when every file was admitted
-        // (`repair_widens_cut`). That verdict needs only the seam count this
-        // walk already has, so it is decided here instead of by a second,
-        // repo-wide classification whose seams were discarded.
-        let widened = every_file_admitted && repair_widens_cut(&source, bounded.total_unique);
-        (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
+        (total > limit && !widened).then_some(SeamLimitInfo {
             analyzed: bounded.seams.len(),
-            total: bounded.total_unique,
+            total,
             source,
         })
     })))

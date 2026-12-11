@@ -159,3 +159,39 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- parse_work_budget --nocapture` prints
 one `parse-work-budget` line per language.
+
+## MCP refresh work counts
+
+`ripr mcp --stdio` is a long-lived server whose work is spread over many
+refreshes, and it does not go through the CLI's run policy, so it printed no
+work-count receipt at all. The MCP route now prints the same
+`ripr_work_counts` line once, when the server exits, with the process's
+cumulative counts (#18584).
+
+Two counters were added for this route (receipt schema `0.2`):
+
+- `evidence_seams_evaluated`: the seams whose test-grip evidence was
+  evaluated. The scope of one refresh is the changed files and their
+  immediate callers, so a change to one small file in a large repository
+  reports a small number. The shape #1887 cost 168-197 s per edit on, a
+  refresh that reruns the evidence pass over every seam in the repository,
+  shows up here as a count near the repository's own seam total.
+- `repo_seams_total` and `repo_seam_default_cut_lifted`: the repo-wide
+  seam-limit fact the producer computed. The built-in default seam cut is
+  10,000 and the repair ceiling is 20,000, so a repository between them has
+  its cut lifted to its exact total when every file was admitted. The
+  receipt states the total and whether the cut was lifted, so a reader can
+  tell a repository inside that band from one outside it without assuming
+  either.
+
+`cargo test -p ripr --test mcp_refresh_work_counts` drives one
+`ripr mcp --stdio` refresh after one edit in a generated repository inside
+the band, reads the band premise from the receipt's own fact, and bounds
+the evaluated seams between a floor of 1 and a ceiling of 16. That
+repository holds 10,051 seams, so a repository-wide pass is three orders of
+magnitude above the ceiling.
+
+The negative control is in the same test: with
+`RIPR_TEST_MCP_REFRESH_EDIT_ALL=1` the fixture's change touches every file,
+so the scoped pass covers the whole repository, the receipt reports 10,051
+evaluated seams, and the test fails on the ceiling.

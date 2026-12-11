@@ -1007,6 +1007,10 @@ impl<'index> EvidencePass<'index> {
         }
         #[cfg(test)]
         EVIDENCE_SEAMS_EVALUATED.with(|count| count.set(count.get() + seams.len()));
+        // #18584: the process-wide count of seams whose evidence this pass
+        // evaluated. A refresh that evaluates every seam in the repository
+        // instead of the changed ones is the regression this receipt shows.
+        crate::analysis::work_counts::record_evidence_seams_evaluated(seams.len());
         let evidence_started = Instant::now();
         let cost_trace = collect_cost_trace.then(|| Arc::new(SeamCostTrace::default()));
         let memo_before = cost_trace
