@@ -14,6 +14,7 @@ tests = [
   "crates/ripr/tests/owner_call_input_separation.rs::alias_owner_nested_absorbing_call_keeps_the_conservative_reading",
   "crates/ripr/tests/owner_call_input_separation.rs::nested_argument_with_text_after_the_inner_call_stays_exposed",
   "crates/ripr/tests/owner_call_input_separation.rs::wrapper_around_the_inner_call_is_not_transparent_in_a_nested_argument",
+  "crates/ripr/tests/owner_call_input_separation.rs::nested_path_call_to_another_function_of_the_owner_name_stays_exposed",
 ]
 fixtures = [
   "fixtures/discarded_owner_call_absorbing_input_control",

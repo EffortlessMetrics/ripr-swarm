@@ -2412,8 +2412,12 @@ owner keeps its credit (a remaining false `exposed` for such owners).
   own body, then the outer: the reading is invisible only when both versions
   complete and agree, so `owner(owner(1))` (4 against 9) stays `exposed`. Each
   argument of a nested owner call is, after trimming, either free of the owner's
-  name (a literal the fold reads) or exactly one owner call whose closing
-  parenthesis is the argument's last character. Text after the inner call
+  name (a literal the fold reads) or exactly one owner call, spelled with the
+  outer call's own path (`owner(owner(0))`, `crate::owner(crate::owner(0))`),
+  whose closing parenthesis is the argument's last character. Any other path
+  on the inner call (`dep::owner(0)`, `u32::count_zeros(0)` under an owner
+  named `count_zeros`) is not resolved and may name another function, so it
+  is not established and keeps the pin. Text after the inner call
   (`owner(0) + 1`, `owner(0).max(4)`, `owner(0) as i32`), a wrapper around it
   (`inc(owner(0))`), a negation or a parenthesis is not established and keeps
   the pin. The infection fold and the derived-pin fold share this rule

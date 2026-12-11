@@ -76,6 +76,15 @@ const WITH_INC: Owner = Owner {
     module_items: "    use super::*;\n\n    fn inc(x: i32) -> i32 {\n        x + 1\n    }\n",
 };
 
+const COUNT_ZEROS: Owner = Owner {
+    signature: "pub fn count_zeros(input: u32) -> u32",
+    old_line: "    input * 2",
+    new_line: "    input * 3",
+    expression: "input * 3",
+    trailer: "",
+    module_items: "    use super::*;\n",
+};
+
 const BYTE_ALIAS: Owner = Owner {
     signature: "pub fn weight(input: B) -> B",
     old_line: "    input * 2",
@@ -462,6 +471,27 @@ fn wrapper_around_the_inner_call_is_not_transparent_in_a_nested_argument() -> Re
     ] {
         assert_class_of(
             &WITH_INC,
+            &format!("        assert_eq!({call}, {expected});"),
+            ExposureClass::Exposed,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_path_call_to_another_function_of_the_owner_name_stays_exposed() -> Result<(), String> {
+    // `u32::count_zeros(0)` is the std method (32), not the owner: the outer
+    // owner call sees 32, so the old owner returns 64 and the new one 96.
+    // Each assertion fails on exactly one version. A path on the inner call
+    // is not resolved, so it is never folded through the owner's body.
+    for (call, expected) in [
+        ("count_zeros(u32::count_zeros(0))", 64),
+        ("count_zeros(u32::count_zeros(0))", 96),
+        ("vec![count_zeros(u32::count_zeros(0))][0]", 64),
+        ("vec![count_zeros(u32::count_zeros(0))][0]", 96),
+    ] {
+        assert_class_of(
+            &COUNT_ZEROS,
             &format!("        assert_eq!({call}, {expected});"),
             ExposureClass::Exposed,
         )?;

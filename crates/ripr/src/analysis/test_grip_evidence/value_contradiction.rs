@@ -440,20 +440,31 @@ fn fold_call_text(body: &str, call: &str, callee: &str) -> Option<i128> {
     }
     let inside = super::delimited_contents_at(call, open)?;
     let owner_name = callee.rsplit("::").next().unwrap_or(callee).trim();
-    fold_call_arguments(body, super::split_top_level_commas(&inside), owner_name)
+    let outer_path = callee.trim().strip_suffix(owner_name)?;
+    fold_call_arguments(
+        body,
+        super::split_top_level_commas(&inside),
+        owner_name,
+        outer_path,
+    )
 }
 
-fn fold_call_arguments(body: &str, arguments: Vec<String>, owner_name: &str) -> Option<i128> {
+fn fold_call_arguments(
+    body: &str,
+    arguments: Vec<String>,
+    owner_name: &str,
+    outer_path: &str,
+) -> Option<i128> {
     let environment = BTreeMap::new();
     let mut values = Vec::new();
     for argument in arguments {
-        values.push(match nested_argument(&argument, owner_name)? {
+        values.push(match nested_argument(&argument, owner_name, outer_path)? {
             NestedArgument::Literal => fold_expression(&argument, &environment)?,
             NestedArgument::Call(inner) => {
                 if !has_fixed_width_integer_signature(body) {
                     return None;
                 }
-                fold_call_arguments(body, inner, owner_name)?
+                fold_call_arguments(body, inner, owner_name, outer_path)?
             }
         });
     }
@@ -463,7 +474,7 @@ fn fold_call_arguments(body: &str, arguments: Vec<String>, owner_name: &str) -> 
 /// #19069: one rule for an argument of a nested owner call, shared by the
 /// infection fold and the derived-pin fold. The whole trimmed argument is
 /// either free of the owner's name (a literal for the caller's fold to read)
-/// or exactly one owner call, bare or path-qualified, whose closing paren ends it. A wrapper, an
+/// or exactly one owner call, spelled with the outer call's own path, whose closing paren ends it. A wrapper, an
 /// operator, a cast, a method call or a path around the inner call is not
 /// established: `None` keeps the caller's reading.
 enum NestedArgument {
@@ -471,13 +482,36 @@ enum NestedArgument {
     Call(Vec<String>),
 }
 
-fn nested_argument(argument: &str, owner_name: &str) -> Option<NestedArgument> {
+fn nested_argument(argument: &str, owner_name: &str, outer_path: &str) -> Option<NestedArgument> {
     if count_name_tokens(argument, owner_name) == 0 {
         return Some(NestedArgument::Literal);
+    }
+    // The inner call must be spelled with exactly the outer call's path
+    // (`weight(weight(0))`, `crate::weight(crate::weight(0))`). Any other
+    // path (`dep::weight(0)`, `u32::count_zeros(0)` under an owner named
+    // `count_zeros`) is not resolved here and may name another function
+    // whose value the owner's body does not compute, so folding it would
+    // withhold true credit.
+    if call_path_prefix(argument, owner_name)? != outer_path {
+        return None;
     }
     owner_call_arguments(argument, owner_name)
         .or_else(|| qualified_owner_call_arguments(argument, owner_name))
         .map(NestedArgument::Call)
+}
+
+/// #19069: the path text written directly before the first `owner_name(`
+/// call in `text` (`crate::` in `crate::weight(0)`, empty for a bare call).
+fn call_path_prefix(text: &str, owner_name: &str) -> Option<String> {
+    let open = super::named_call_open_paren_index(text, owner_name)?;
+    let before = text.get(..open.checked_sub(owner_name.len())?)?;
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':'))
+        .last()
+        .map_or(before.len(), |(index, _)| index);
+    Some(before.get(start..)?.to_string())
 }
 
 /// #19069: whether `text` is a free function whose return type and every
@@ -2219,9 +2253,11 @@ fn invisible_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<Strin
 /// Anything the fold cannot complete is `None`, which keeps the caller's
 /// reading. Receiver-less owners only: the callers gate on that.
 fn fold_nested_owner_call(operand: &str, owner_name: &str, fold: &OwnerFold) -> Option<Folded> {
+    let outer_path = call_path_prefix(operand, owner_name)?;
     fold_owner_call_arguments(
         invisible_call_arguments(operand, owner_name)?,
         owner_name,
+        &outer_path,
         fold,
     )
 }
@@ -2229,14 +2265,15 @@ fn fold_nested_owner_call(operand: &str, owner_name: &str, fold: &OwnerFold) -> 
 fn fold_owner_call_arguments(
     mut arguments: Vec<String>,
     owner_name: &str,
+    outer_path: &str,
     fold: &OwnerFold,
 ) -> Option<Folded> {
     for argument in &mut arguments {
-        if let NestedArgument::Call(inner) = nested_argument(argument, owner_name)? {
+        if let NestedArgument::Call(inner) = nested_argument(argument, owner_name, outer_path)? {
             if !fold.has_fixed_width_integer_signature() {
                 return None;
             }
-            match fold_owner_call_arguments(inner, owner_name, fold)? {
+            match fold_owner_call_arguments(inner, owner_name, outer_path, fold)? {
                 Folded::Scalar(Value::Int(value)) => *argument = value.to_string(),
                 _ => return None,
             }
