@@ -121,6 +121,10 @@ pub(crate) struct CallIdentityMemos {
     /// scope parses then serve every probe and every pin of the run instead
     /// of dying with each construction.
     identities: Mutex<SharedIdentities>,
+    /// #19134: whether any indexed file rebinds a prelude derive name (or a
+    /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
+    /// outside those roots and the crate itself. One workspace pass per index.
+    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -2275,7 +2279,7 @@ pub(super) fn inherent_entry_type_identity(
     let source = &index.files().get(&owner.file)?.source;
     let owner_snapshot = index.source_syntax.get(index, &owner.file)?;
     if source_may_splice_items(source, true)
-        || !entry_attributes_preserve_items(owner_snapshot.tree()?.syntax())
+        || !entry_attributes_preserve_items(index, owner_snapshot.tree()?.syntax())
     {
         return None;
     }
@@ -2359,19 +2363,226 @@ pub(super) fn inherent_entry_type_identity(
     })
 }
 
-fn entry_attributes_preserve_items(source: &ra_ap_syntax::SyntaxNode) -> bool {
+/// Whether every attribute in `source` leaves the file's items as written.
+/// A `derive` is admitted only as std's own (#19134): `derive` and the
+/// derivable trait names are prelude macros, so an import, a
+/// `#[macro_use] extern crate` or a local `mod std` can bind them to a
+/// procedural macro that emits a trait carrying the entry method's name.
+/// [`entry_prelude_macros_are_std`] refuses those. Built-in attributes
+/// (`inline`, `repr`, `must_use`, ..) need no such check: rustc rejects a
+/// use of one beside a same-named macro in scope (E0659).
+fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    let mut derives = false;
     source
         .descendants()
         .filter_map(ast::Attr::cast)
         .all(|attr| {
             let text = attr.syntax().text().to_string();
-            text.chars()
+            if text
+                .chars()
                 .filter(|ch| !ch.is_whitespace())
                 .collect::<String>()
                 == "#[test]"
-                || crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items(&text)
+                || crate::analysis::facts::cfg_predicates::attribute_preserves_source_items(&text)
+            {
+                return true;
+            }
+            derives |= text.contains("derive");
+            crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items(&text)
         })
+        && (!derives || entry_prelude_macros_are_std(index, source))
+}
+
+/// Prelude macro names the widened entry attribute list reads as std's.
+const ENTRY_PRELUDE_MACROS: &[&str] = &[
+    "derive",
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Hash",
+];
+
+/// Path roots a builtin derive may be qualified with or imported from.
+const STD_ROOTS: &[&str] = &["std", "core", "alloc"];
+
+/// What one file does to the names in [`ENTRY_PRELUDE_MACROS`].
+#[derive(Clone, Copy, Default)]
+struct EntryMacroBindings {
+    /// A `use`, `extern crate` or `mod` binds a prelude derive name or a
+    /// std root to something this scan cannot show is std's own item, or a
+    /// `#[macro_use] extern crate` of a non-std crate may inject one.
+    rebinds: bool,
+    /// A glob import rooted outside std and the crate (`use dep::*`).
+    external_glob: bool,
+    /// A glob import rooted at `crate`, `self` or `super`.
+    internal_glob: bool,
+}
+
+/// Flatten one `use` tree into `(segments, is_glob, rename)` leaves. A path
+/// that is not plain identifiers yields no segments, which reads as foreign.
+fn collect_use_leaves(
+    tree: &ra_ap_syntax::ast::UseTree,
+    prefix: &[String],
+    out: &mut Vec<(Vec<String>, bool, Option<String>)>,
+) {
+    use ra_ap_syntax::{AstNode, ast::HasName};
+    let mut segments = prefix.to_vec();
+    if let Some(path) = tree.path() {
+        let text: String = path
+            .syntax()
+            .text()
+            .to_string()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        for segment in text.split("::").filter(|segment| !segment.is_empty()) {
+            let segment = segment.trim_start_matches("r#");
+            if !super::helper_transfer::is_identifier(segment) {
+                segments.clear();
+                segments.push(String::new());
+                break;
+            }
+            segments.push(segment.to_string());
+        }
+    }
+    if let Some(list) = tree.use_tree_list() {
+        for child in list.use_trees() {
+            collect_use_leaves(&child, &segments, out);
+        }
+        return;
+    }
+    let rename = tree.rename().map(|rename| {
+        rename
+            .name()
+            .map(|name| name.text().trim_start_matches("r#").to_string())
+            .unwrap_or_else(|| "_".to_string())
+    });
+    out.push((segments, tree.star_token().is_some(), rename));
+}
+
+fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings {
+    use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
+    let mut found = EntryMacroBindings::default();
+    for node in source.descendants() {
+        if let Some(module) = ast::Module::cast(node.clone()) {
+            if module.name().is_none_or(|name| {
+                STD_ROOTS.contains(&name.text().trim_start_matches("r#"))
+            }) {
+                found.rebinds = true;
+            }
+        } else if let Some(extern_crate) = ast::ExternCrate::cast(node.clone()) {
+            let target = extern_crate
+                .name_ref()
+                .map(|name| name.text().trim_start_matches("r#").to_string());
+            let bound = match extern_crate.rename() {
+                Some(rename) => rename
+                    .name()
+                    .map(|name| name.text().trim_start_matches("r#").to_string()),
+                None => target.clone(),
+            };
+            let Some(target) = target else {
+                found.rebinds = true;
+                continue;
+            };
+            let macro_use = extern_crate
+                .attrs()
+                .any(|attr| attr.syntax().text().to_string().contains("macro_use"));
+            if (macro_use && !STD_ROOTS.contains(&target.as_str()))
+                || bound.as_deref().is_some_and(|bound| {
+                    ENTRY_PRELUDE_MACROS.contains(&bound)
+                        || (STD_ROOTS.contains(&bound) && bound != target)
+                })
+            {
+                found.rebinds = true;
+            }
+        } else if let Some(item) = ast::Use::cast(node) {
+            let mut leaves = Vec::new();
+            match item.use_tree() {
+                Some(tree) => collect_use_leaves(&tree, &[], &mut leaves),
+                None => found.rebinds = true,
+            }
+            for (segments, glob, rename) in leaves {
+                let root = segments.first().map(String::as_str).unwrap_or("");
+                let std_rooted = STD_ROOTS.contains(&root);
+                if glob {
+                    if std_rooted {
+                    } else if matches!(root, "crate" | "self" | "super") {
+                        found.internal_glob = true;
+                    } else {
+                        found.external_glob = true;
+                    }
+                    continue;
+                }
+                let mut item_path = segments.as_slice();
+                while item_path.len() > 1 && item_path.last().is_some_and(|last| last == "self") {
+                    item_path = &item_path[..item_path.len() - 1];
+                }
+                let Some(last) = item_path.last().map(String::as_str) else {
+                    found.rebinds = true;
+                    continue;
+                };
+                let bound = rename.as_deref().unwrap_or(last);
+                if bound == "_" {
+                    continue;
+                }
+                if STD_ROOTS.contains(&bound) {
+                    // `use std;` and `use std::{self};` bind the root to itself.
+                    if rename.is_some() || item_path.len() != 1 {
+                        found.rebinds = true;
+                    }
+                } else if ENTRY_PRELUDE_MACROS.contains(&bound)
+                    && (rename.is_some() || !std_rooted || item_path.len() < 2)
+                {
+                    found.rebinds = true;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether `derive` and the builtin derive names read in `source` are std's
+/// own macros: no indexed file rebinds one of them (or a std root), `source`
+/// holds no glob import of a foreign crate, and a `crate`/`self`/`super` glob
+/// in `source` cannot relay a foreign glob from another file. A file with no
+/// syntax tree refuses.
+fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
+    let (workspace_rebinds, workspace_external_glob) = *index
+        .call_identity_memos
+        .entry_prelude_macro_shape
+        .get_or_init(|| {
+            let mut rebinds = false;
+            let mut external_glob = false;
+            for (file, _) in index.files().iter() {
+                let found = index
+                    .source_syntax
+                    .get(index, file)
+                    .and_then(|snapshot| snapshot.tree())
+                    .map(|tree| {
+                        use ra_ap_syntax::AstNode;
+                        entry_macro_bindings(tree.syntax())
+                    });
+                match found {
+                    Some(found) => {
+                        rebinds |= found.rebinds;
+                        external_glob |= found.external_glob;
+                    }
+                    None => rebinds = true,
+                }
+            }
+            (rebinds, external_glob)
+        });
+    if workspace_rebinds {
+        return false;
+    }
+    let local = entry_macro_bindings(source);
+    !local.external_glob && (!local.internal_glob || !workspace_external_glob)
 }
 
 /// A syntactic data declaration cannot establish an import's kind if a cfg,
@@ -2609,7 +2820,7 @@ impl OwnerCallIdentity {
         // #19134: an import that cannot bind the type's name and cannot bring a
         // trait carrying the entry method into scope is also fine (below);
         // `as _` stays refused because it hides which name is bound.
-        if !entry_attributes_preserve_items(tree.syntax())
+        if !entry_attributes_preserve_items(index, tree.syntax())
             || tree.syntax().descendants().any(|node| {
                 ast::Trait::can_cast(node.kind())
                     || ast::UseTree::cast(node).is_some_and(|item| {
