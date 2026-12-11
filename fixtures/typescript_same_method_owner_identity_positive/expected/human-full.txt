@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/auth.ts::validate
+  gap id (for scripts): gap:typescript:typescript_preview:1091eef0
 
 Language
   language: typescript

@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
   Why weak: test reach to this change is not established
+  Gap ID (for scripts): gap:typescript:typescript_preview:bd772dc8
   Changed behavior: if (amount >= threshold) {
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `applyDiscount`;
     verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value

@@ -19,6 +19,7 @@ Start here:
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
   Why no path: no related test was found that reaches this change
+  Gap ID (for scripts): gap:typescript:typescript_preview:d366148c
   Changed behavior: const start = payload.issues.length + 1;
   Missing check: No statically linked test builds and exercises `ZodTransform`. The changed code may
     sit inside a function passed to the call that initializes it; such code may run only when a

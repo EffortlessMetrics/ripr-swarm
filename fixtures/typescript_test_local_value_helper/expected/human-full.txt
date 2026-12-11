@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/text.ts::badgeText
+  gap id (for scripts): gap:typescript:typescript_preview:19c5a70a
 
 Language
   language: typescript

@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:2c9269a6
   Changed behavior: this.total += amount * 2;
   Missing check: Every related assertion calls `add` with literal inputs on which the old and the
     changed state update add the same amount; an exact assertion on those inputs passes on both

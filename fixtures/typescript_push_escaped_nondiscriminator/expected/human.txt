@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:e9bf70d7
   Changed behavior: buf.push(msg.toUpperCase());
   Missing check (1 of 2): The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element
   Related test: test/log.test.ts:3 escaped expected value is different (the preview adapter could not confirm that this assertion observes the changed behavior)

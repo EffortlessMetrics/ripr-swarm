@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/cart.ts::discount
+  gap id (for scripts): gap:typescript:typescript_preview:12c61f13
 
 Language
   language: typescript

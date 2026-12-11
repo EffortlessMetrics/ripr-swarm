@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_exports_header_default_filled (2)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless javascript_module_exports_header_default_filled --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

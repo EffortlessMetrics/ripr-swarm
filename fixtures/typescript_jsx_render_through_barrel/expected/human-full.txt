@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:app/src/ui/btn.tsx::Btn
+  gap id (for scripts): gap:typescript:typescript_preview:bd7254e4
 
 Language
   language: typescript

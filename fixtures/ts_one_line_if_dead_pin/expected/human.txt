@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:20b9760b
   Changed behavior: if (s >= 404) { return 1; }
   Missing check (1 of 2): Related tests reach `pick` with a strong oracle, but no strong assertion
     observes a `pick(...)` call at the changed predicate boundary `s == 404`; inputs on one side of

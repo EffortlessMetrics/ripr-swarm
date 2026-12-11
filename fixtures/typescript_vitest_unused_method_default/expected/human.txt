@@ -19,6 +19,7 @@ Start here:
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Gap ID (for scripts): gap:typescript:typescript_preview:edc7a4b5
   Changed behavior: inc(by: number = 2) { this.n += by; return this.n; }
   Missing check: The change to `inc` only moves the default value of `by`, and every related call
     passes that argument: observed `inc` calls: `(1)`. The default never applies under the tests, so

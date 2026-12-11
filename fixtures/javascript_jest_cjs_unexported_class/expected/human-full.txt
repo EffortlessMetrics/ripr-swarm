@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  javascript:shop/src/cart.js::total
+  gap id (for scripts): gap:typescript:typescript_preview:f1c538a8
 
 Language
   language: javascript

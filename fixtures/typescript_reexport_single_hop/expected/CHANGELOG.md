@@ -646,3 +646,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_reexport_single_hop (40)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_reexport_single_hop --reason "..."`
+
+Updated:
+- `expected/human.txt`

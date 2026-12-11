@@ -1,8 +1,8 @@
 use crate::app::CheckOutput;
 use crate::config::RiprConfig;
 use crate::domain::{
-    Finding, FindingCanonicalGap, FlowSinkFact, LanguageId, MissingDiscriminatorFact, ProbeFamily,
-    RelatedTest, StageEvidence, ValueFact,
+    Finding, FindingCanonicalGap, FlowSinkFact, MissingDiscriminatorFact, ProbeFamily, RelatedTest,
+    StageEvidence, ValueFact,
 };
 use crate::output::agent_seam_packets::{
     AGENT_SEAM_PACKET_SCHEMA_VERSION, allowed_edit_surface_for_gap_route,
@@ -15,9 +15,7 @@ use crate::output::preview_actionability::{
     projected_preview_actionability_evidence, projected_preview_actionability_missing,
 };
 use crate::output::python_repair_card::{PythonRepairCard, python_repair_card};
-use crate::output::typescript_packet_projection::{
-    typescript_canonical_gap_id, typescript_gap_record_for,
-};
+use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
     typescript_preview_card, typescript_preview_card_json_value,
 };
@@ -993,26 +991,15 @@ fn finding_json_with_config_and_counts(
             true,
         );
         canonical_gap_json(out, gap, indent + 1, true);
-    } else if matches!(
-        finding.language,
-        Some(LanguageId::TypeScript | LanguageId::JavaScript)
-    ) && finding.id.starts_with("probe:")
-        && finding.id.contains(":typescript_preview:")
-        && typescript_preview_card(finding).is_some()
+    } else if let Some(gap_id) =
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
     {
         // TypeScript-family preview findings (TypeScript and JavaScript,
         // #17343) carry no `FindingCanonicalGap`, but
-        // `ripr agent repair --gap-id` and the human output already name the
-        // gap; state the same content-addressed id (the shared derivation
-        // `ripr agent` consumers re-derive) so machine consumers need not
-        // scrape text (#10709).
-        field(
-            out,
-            indent + 1,
-            "canonical_gap_id",
-            &typescript_canonical_gap_id(&finding.id),
-            true,
-        );
+        // `ripr agent repair --gap-id` accepts their content-addressed id;
+        // state it so machine consumers need not scrape text (#10709). The
+        // same accessor feeds human, SARIF and GitHub (#17796).
+        field(out, indent + 1, "canonical_gap_id", &gap_id, true);
     }
     field(
         out,

@@ -27,6 +27,7 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  javascript:src/log.js::logLine
+  gap id (for scripts): gap:typescript:typescript_preview:ec961cf0
 
 Language
   language: javascript

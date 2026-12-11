@@ -389,6 +389,20 @@ No new validator is introduced: `check` reads the existing
 analysis-outcome predicate, and either one withholds the recommendation when
 its input is missing.
 
+## One canonical gap id on every check surface (#17796)
+
+A candidate-current TypeScript-family preview finding that carries a preview
+card has no producer `FindingCanonicalGap`, but its content-addressed id
+`gap:typescript:<family>:<fp8>` is the id `ripr agent repair --gap-id` and
+receipts accept. One accessor, `finding_canonical_gap_id` in
+`output/typescript_packet_projection.rs`, returns the producer gap id when
+present and this derived id otherwise. Check JSON `canonical_gap_id`, the
+human `Gap ID (for scripts)` and `gap id (for scripts)` lines, the GitHub
+annotation's `Canonical gap:` (and folded `Also canonical gap:`) text, and the
+SARIF `properties.canonical_gap_id` all read it, so the id is never named on
+one surface and silently missing on another. A base-side finding has no card
+and names no derived id on any surface.
+
 ## Implementation Mapping
 
 ```text

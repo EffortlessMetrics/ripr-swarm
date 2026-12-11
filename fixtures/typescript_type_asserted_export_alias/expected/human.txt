@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:abbd803d
   Changed behavior: const current = 1;
   Missing check: Related tests reach `persistImpl` with a strong oracle, but the TypeScript preview
     adapter does not recognise the shape of the changed line, so static evidence cannot tie an

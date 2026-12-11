@@ -1963,6 +1963,27 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     Some(record)
 }
 
+/// The canonical gap id every check surface names for a finding (#17796):
+/// the producer's `FindingCanonicalGap` when present, else the
+/// content-addressed TypeScript-family preview id that `ripr agent repair
+/// --gap-id` and receipts accept. Check JSON, human, SARIF and GitHub all read
+/// this one accessor, so a gap id is never present on one surface and silently
+/// missing on another.
+pub(crate) fn finding_canonical_gap_id(finding: &Finding) -> Option<String> {
+    if let Some(gap) = &finding.canonical_gap {
+        return Some(gap.id.clone());
+    }
+    let typescript_family = matches!(
+        finding.language,
+        Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+    );
+    (typescript_family
+        && finding.id.starts_with("probe:")
+        && finding.id.contains(":typescript_preview:")
+        && crate::output::typescript_preview_card::typescript_preview_card(finding).is_some())
+    .then(|| typescript_canonical_gap_id(&finding.id))
+}
+
 /// Derive the content-addressed `gap:typescript:<probe_family>:<fp8>` canonical
 /// gap id from the finding's existing content-addressed id (§3.2 / F13).
 ///

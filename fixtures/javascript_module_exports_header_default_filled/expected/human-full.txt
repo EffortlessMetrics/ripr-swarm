@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  javascript:src/pad.js::pad
+  gap id (for scripts): gap:typescript:typescript_preview:3c5dcc06
 
 Language
   language: javascript

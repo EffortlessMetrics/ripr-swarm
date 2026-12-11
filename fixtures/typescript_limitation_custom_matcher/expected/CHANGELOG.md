@@ -742,3 +742,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_limitation_custom_matcher (43)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_limitation_custom_matcher --reason "..."`
+
+Updated:
+- `expected/human.txt`

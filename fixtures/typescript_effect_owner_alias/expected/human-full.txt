@@ -27,6 +27,7 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  typescript:src/receipt.ts::emitReceipt
+  gap id (for scripts): gap:typescript:typescript_preview:eb6f83d9
 
 Language
   language: typescript

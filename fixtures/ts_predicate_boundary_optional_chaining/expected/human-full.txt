@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/guards.ts::userIsAdmin
+  gap id (for scripts): gap:typescript:typescript_preview:7098c2ff
 
 Language
   language: typescript
@@ -98,6 +99,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/guards.ts::pickLabel
+  gap id (for scripts): gap:typescript:typescript_preview:0d3ee5b2
 
 Language
   language: typescript
@@ -169,6 +171,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/guards.ts::thresholdsAbove
+  gap id (for scripts): gap:typescript:typescript_preview:31d04e16
 
 Language
   language: typescript

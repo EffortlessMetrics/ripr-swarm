@@ -1084,6 +1084,12 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
                 "normalized_discriminator": gap.normalized_discriminator.as_str()
             }),
         );
+    } else if let Some(gap_id) =
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
+    {
+        // #17796: a TypeScript preview gap has no `FindingCanonicalGap`, but
+        // check JSON names its id; name the same id here.
+        properties.insert("canonical_gap_id".to_string(), json!(gap_id));
     }
     properties.insert("probe_id".to_string(), json!(finding.probe.id.0.as_str()));
     properties.insert("classification".to_string(), json!(finding.class.as_str()));

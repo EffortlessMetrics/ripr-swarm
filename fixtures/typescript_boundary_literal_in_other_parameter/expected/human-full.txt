@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/format.ts::formatShort
+  gap id (for scripts): gap:typescript:typescript_preview:78a8fe04
 
 Language
   language: typescript

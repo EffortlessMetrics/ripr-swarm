@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/order.ts::canShip
+  gap id (for scripts): gap:typescript:typescript_preview:f9e05fac
 
 Language
   language: typescript

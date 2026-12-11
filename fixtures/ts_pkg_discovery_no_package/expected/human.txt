@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:a1ef3b36
   Changed behavior: if (value <= min) {
   Missing check (1 of 2): Related tests reach `clamp` with a strong oracle, but no strong assertion
     observes a `clamp(...)` call at the changed predicate boundary `value == min`; inputs on one

@@ -1102,3 +1102,86 @@ fn sample_finding(oracle_kind: OracleKind, oracle_strength: OracleStrength) -> F
 fn stage(state: StageState) -> StageEvidence {
     StageEvidence::new(state, Confidence::Low, "stage")
 }
+
+/// #17796: a TypeScript preview finding's content-addressed gap id is named on
+/// every check surface that names gap ids: check JSON, human-full, GitHub and
+/// SARIF all read `finding_canonical_gap_id`, so none drops it silently. A
+/// base-side control (no preview card) names it nowhere.
+#[test]
+fn typescript_preview_gap_id_is_named_on_json_human_github_and_sarif() -> Result<(), String> {
+    use crate::output::format::OutputFormat;
+    use crate::output::render::render_check_with_config;
+    let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+    finding.id = "probe:src_pricing.ts:typescript_preview:1a2b3c4d".to_string();
+    finding.probe.id = ProbeId(finding.id.clone());
+    assert!(
+        typescript_preview_card(&finding).is_some(),
+        "fixture subject"
+    );
+    let expected = "gap:typescript:typescript_preview:1a2b3c4d";
+    assert_eq!(
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(&finding).as_deref(),
+        Some(expected)
+    );
+    let mut base_side = finding.clone();
+    base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+    assert_eq!(
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(&base_side),
+        None
+    );
+
+    let output = crate::app::CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: crate::app::Mode::Draft,
+        root: PathBuf::from("."),
+        base: Some("origin/main".to_string()),
+        summary: crate::domain::Summary::default(),
+        findings: vec![finding],
+        preview_language_advisories: Vec::new(),
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        suppression: None,
+        analysis_outcome: None,
+        partial_scope: None,
+        file_fact_cache: None,
+        analyzed_revisions: None,
+    };
+    let config = crate::config::RiprConfig::default();
+    let json: serde_json::Value = serde_json::from_str(&render_check_with_config(
+        &output,
+        &OutputFormat::Json,
+        &config,
+    )?)
+    .map_err(|error| error.to_string())?;
+    assert_eq!(json["findings"][0]["canonical_gap_id"], expected, "{json}");
+    let human = render_check_with_config(&output, &OutputFormat::HumanFull, &config)?;
+    assert!(
+        human.contains(&format!("gap id (for scripts): {expected}")),
+        "{human}"
+    );
+    let github = render_check_with_config(&output, &OutputFormat::Github, &config)?;
+    assert!(
+        github.contains(&format!("Canonical gap: {expected}")),
+        "{github}"
+    );
+    let sarif: serde_json::Value = serde_json::from_str(&render_check_with_config(
+        &output,
+        &OutputFormat::Sarif,
+        &config,
+    )?)
+    .map_err(|error| error.to_string())?;
+    assert_eq!(
+        sarif["runs"][0]["results"][0]["properties"]["canonical_gap_id"], expected,
+        "{sarif}"
+    );
+    Ok(())
+}

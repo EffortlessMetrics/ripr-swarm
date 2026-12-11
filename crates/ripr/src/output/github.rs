@@ -119,9 +119,13 @@ pub(crate) fn render_with_config_anchored(
                 if also_covers == 1 { "probe" } else { "probes" }
             ));
         }
-        if let Some(gap) = &finding.canonical_gap {
+        // #17796: the shared accessor, so a TypeScript preview gap id is named
+        // here as it is in check JSON and human output.
+        if let Some(gap_id) =
+            crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
+        {
             message.push_str(" Canonical gap: ");
-            message.push_str(&crate::output::human::cap_rendered_identity(&gap.id));
+            message.push_str(&crate::output::human::cap_rendered_identity(&gap_id));
         }
         // A folded probe's own gap id stays on the line (RIPR-SPEC-0008).
         for gap in other_gaps {
@@ -711,12 +715,12 @@ struct Unannotated {
 }
 
 /// A finding's part in a same-line fold.
-enum SameLine<'a> {
+enum SameLine {
     /// Annotated, standing for `count` more findings on its line, whose
     /// canonical gap ids other than the kept finding's are `other_gaps`.
     Keeps {
         count: usize,
-        other_gaps: Vec<&'a str>,
+        other_gaps: Vec<String>,
     },
     /// Not annotated: another finding on its line stands for it.
     Folded,
@@ -739,7 +743,7 @@ fn same_line_folds<'a>(
     anchor: &CheckoutAnchor,
     suppressed_ids: &std::collections::BTreeSet<&str>,
     withheld_ids: &std::collections::BTreeSet<&str>,
-) -> std::collections::BTreeMap<usize, SameLine<'a>> {
+) -> std::collections::BTreeMap<usize, SameLine> {
     // Grouped by the rendered `file=` text, so two spellings of one file
     // (absolute and repository-relative) share a line, as in SARIF.
     type Key<'k> = (&'k str, String, usize);
@@ -777,19 +781,23 @@ fn same_line_folds<'a>(
         let Some((keeper_index, keeper)) = members.next() else {
             continue;
         };
-        let keeper_gap = keeper.canonical_gap.as_ref().map(|gap| gap.id.as_str());
+        // #17796: the shared accessor, so folded TypeScript preview gap ids are
+        // named like any other canonical gap.
+        let keeper_gap =
+            crate::output::typescript_packet_projection::finding_canonical_gap_id(keeper);
         let mut count = 0usize;
-        let mut other_gaps = Vec::new();
+        let mut other_gaps: Vec<String> = Vec::new();
         // Roles are keyed by each finding's place in `output.findings`, not
         // its id, so a repeated id can neither block nor cross a fold.
         for (index, member) in members {
             roles.insert(index, SameLine::Folded);
             count += 1;
-            if let Some(gap) = &member.canonical_gap
-                && Some(gap.id.as_str()) != keeper_gap
-                && !other_gaps.contains(&gap.id.as_str())
+            if let Some(gap_id) =
+                crate::output::typescript_packet_projection::finding_canonical_gap_id(member)
+                && Some(&gap_id) != keeper_gap.as_ref()
+                && !other_gaps.contains(&gap_id)
             {
-                other_gaps.push(gap.id.as_str());
+                other_gaps.push(gap_id);
             }
         }
         roles.insert(keeper_index, SameLine::Keeps { count, other_gaps });

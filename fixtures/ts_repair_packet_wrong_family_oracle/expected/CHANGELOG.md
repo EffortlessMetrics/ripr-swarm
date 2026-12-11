@@ -692,3 +692,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_repair_packet_wrong_family_oracle (58)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_wrong_family_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -711,3 +711,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_tape_equal_oracle (42)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_tape_equal_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

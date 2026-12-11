@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_discount.ts:typescript_preview:2396aec1|probe:src_discount.ts:typescript_preview:2396aec1|fixtures/ts_repair_packet_complete/input/src/discount.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:2396aec1",
             "changed_expression": "    if (amount >= threshold) {",
             "classification": "weakly_exposed",
             "confidence": 0.4,

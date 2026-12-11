@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  javascript:src/clamp.js::clamp
+  gap id (for scripts): gap:typescript:typescript_preview:8514667c
 
 Language
   language: javascript

@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.reachable_unrevealed|probe:src_guard.ts:typescript_preview:0e63c99e|probe:src_guard.ts:typescript_preview:0e63c99e|fixtures/typescript_infection_shapes/input/src/guard.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:0e63c99e",
             "changed_expression": "    return b;",
             "classification": "reachable_unrevealed",
             "confidence": 0.4,
@@ -214,6 +215,7 @@
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_guard.ts:typescript_preview:2fd6b073|probe:src_guard.ts:typescript_preview:2fd6b073|fixtures/typescript_infection_shapes/input/src/guard.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:2fd6b073",
             "changed_expression": "    return x;",
             "classification": "weakly_exposed",
             "confidence": 0.4,
@@ -374,6 +376,7 @@
             "riprFingerprintV1": "ripr.finding.infection_unknown|probe:src_pricing.ts:typescript_preview:b7b2112c|probe:src_pricing.ts:typescript_preview:b7b2112c|fixtures/typescript_infection_shapes/input/src/pricing.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:b7b2112c",
             "changed_expression": "    return 6;",
             "classification": "infection_unknown",
             "confidence": 0.4,
@@ -532,6 +535,7 @@
             "riprFingerprintV1": "ripr.finding.exposed|probe:src_pricing.ts:typescript_preview:26f2aacf|probe:src_pricing.ts:typescript_preview:26f2aacf|fixtures/typescript_infection_shapes/input/src/pricing.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:26f2aacf",
             "changed_expression": "  return a / b + 0;",
             "classification": "exposed",
             "confidence": 0.6,
@@ -681,6 +685,7 @@
             "riprFingerprintV1": "ripr.finding.infection_unknown|probe:src_pricing.ts:typescript_preview:1ba7ffcf|probe:src_pricing.ts:typescript_preview:1ba7ffcf|fixtures/typescript_infection_shapes/input/src/pricing.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:1ba7ffcf",
             "changed_expression": "  return opts?.max ?? 20;",
             "classification": "infection_unknown",
             "confidence": 0.4,
@@ -839,6 +844,7 @@
             "riprFingerprintV1": "ripr.finding.reachable_unrevealed|probe:src_pricing.ts:typescript_preview:7d52efbc|probe:src_pricing.ts:typescript_preview:7d52efbc|fixtures/typescript_infection_shapes/input/src/pricing.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:7d52efbc",
             "changed_expression": "export function say(msg: string, loud = true): string {",
             "classification": "reachable_unrevealed",
             "confidence": 0.4,
