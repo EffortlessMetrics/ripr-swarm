@@ -530,14 +530,31 @@ fn owner_from_function(
     is_async: bool,
 ) -> PythonOwner {
     let decorator_names = decorator_names(decorators);
-    // Only bare `classmethod` / `staticmethod` / `property` names are known
-    // not to wrap the call; any other decorator (unreadable, call form,
-    // attribute) may not call the function, so it yields no helper edges.
+    // Only bare `classmethod` / `staticmethod` / `property` names, imported
+    // `functools` memoization decorators and a bare same-file wrapper that
+    // forwards the call unchanged (`forwarding_decorator.rs`) are known to run
+    // the decorated function; any other decorator (unreadable, attribute,
+    // unrecognized call form) may not call it, so it yields no helper edges
+    // (#19076).
     let transparent_decorators = decorators.iter().all(|decorator| {
+        let Some(name) = expr_full_name(decorator) else {
+            return false;
+        };
+        if matches!(decorator, Expr::Name(_))
+            && matches!(name.as_str(), "classmethod" | "staticmethod" | "property")
+        {
+            return true;
+        }
+        if super::static_limits::is_imported_functools_memoization_decorator(&name, context.imports)
+        {
+            return true;
+        }
         matches!(decorator, Expr::Name(_))
-            && expr_full_name(decorator).is_some_and(|name| {
-                matches!(name.as_str(), "classmethod" | "staticmethod" | "property")
-            })
+            && super::forwarding_decorator::is_forwarding_decorator_in(
+                &name,
+                context.class_context.is_some(),
+                context.source,
+            )
     });
     // A click command's decorators build a command that runs this body when
     // invoked, so a helper it calls is reached through the command (#9226).
@@ -638,11 +655,18 @@ fn owner_from_function(
     } else {
         text_for_range(context.source, range)
     };
-    let module_callees = if transparent_decorators || click_command || routed_handler {
-        super::module_callees::bare_callees(&callee_text, &parameters)
-    } else {
-        Vec::new()
-    };
+    let (module_callees, opaque_callees) =
+        if transparent_decorators || click_command || routed_handler {
+            (
+                super::module_callees::bare_callees(&callee_text, &parameters),
+                Vec::new(),
+            )
+        } else {
+            (
+                Vec::new(),
+                super::module_callees::bare_callees(&callee_text, &parameters),
+            )
+        };
     // `module_callees` keeps its over-approximation for the relations that
     // already read it. The route-helper relation claims the handler calls the
     // helper itself, so it reads the handler's own scope only (#14150 review).
@@ -685,6 +709,7 @@ fn owner_from_function(
         ),
         same_class_callees,
         module_callees,
+        opaque_callees,
         route_scope_callees,
         route_scope_awaited_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
@@ -832,6 +857,7 @@ fn owner_from_class(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
@@ -881,6 +907,7 @@ pub(super) fn module_owner(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
