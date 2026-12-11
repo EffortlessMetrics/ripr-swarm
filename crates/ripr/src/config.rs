@@ -751,10 +751,59 @@ pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
     if detect_python_project(root) && LanguageId::Python.is_available() {
         detected.push(LanguageId::Python);
     }
-    if detect_typescript_project(root) || init_child_dir_holds_typescript_source(root) {
+    if detect_typescript_project(root)
+        || init_child_dir_holds_typescript_source(root)
+        || init_holds_manifestless_javascript_source(root)
+    {
         detected.push(LanguageId::TypeScript);
     }
     detected
+}
+
+/// JavaScript source at the root or directly in an immediate child directory
+/// of a root that is neither a Cargo nor a Python project (#17787), such as a
+/// node:test tree with no `package.json`. `ripr doctor` detects that tree as
+/// JavaScript and tells the user to enable it, so `init` writing `["rust"]`
+/// there made the two disagree. Like [`init_child_dir_holds_typescript_source`]
+/// it applies only to the file `init` writes, never to no-config detection,
+/// and tooling configs (`eslint.config.js`) and generated names never count.
+/// Beside a `Cargo.toml` or Python markers, stray scripts and static assets
+/// keep the previous reading.
+fn init_holds_manifestless_javascript_source(root: &Path) -> bool {
+    if !LanguageId::TypeScript.is_available()
+        || root.join("Cargo.toml").is_file()
+        || detect_python_project(root)
+    {
+        return false;
+    }
+    let holds_source = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|files| {
+            files.flatten().any(|file| {
+                file.file_type().is_ok_and(|kind| kind.is_file())
+                    && file
+                        .file_name()
+                        .to_str()
+                        .is_some_and(is_detectable_package_source_name)
+            })
+        })
+    };
+    if holds_source(root) {
+        return true;
+    }
+    let Ok(children) = std::fs::read_dir(root) else {
+        return false;
+    };
+    children
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                !(name.starts_with('.')
+                    || name == "docs"
+                    || is_typescript_excluded_dir_everywhere(name))
+            })
+        })
+        .any(|entry| holds_source(&entry.path()))
 }
 
 /// TypeScript source sitting directly in an immediate child directory of

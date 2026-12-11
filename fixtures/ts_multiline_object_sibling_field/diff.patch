@@ -1,0 +1,13 @@
+diff --git a/src/m.ts b/src/m.ts
+index 528b46a..d3871c9 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -2,7 +2,7 @@ export function mk(name: string) {
+   return {
+     id: 1,
+     name: name,
+-    role: "user",
++    role: "member",
+     tags: ["a", "b"],
+   };
+ }

@@ -7,7 +7,7 @@
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::SeamLimitInfo;
 use crate::analysis::seams::SeamGripClass;
-use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome};
+use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome, AnalysisOutcomeKind};
 use crate::app::CheckOutput;
 use crate::config::{ConfigSeverity, RiprConfig};
 use crate::domain::{
@@ -724,26 +724,73 @@ fn sarif_document(
     if let Some(bound) = disclosures.results_bound {
         insert_sarif_bound_properties(&mut properties, bound, "incomplete");
     }
-    let document = json!({
+    let mut run = json!({
+        "columnKind": SARIF_COLUMN_KIND,
+        "tool": {
+            "driver": {
+                "name": "ripr",
+                "semanticVersion": env!("CARGO_PKG_VERSION"),
+                "informationUri": "https://github.com/EffortlessMetrics/ripr",
+                "rules": rules
+            }
+        },
+        "results": results,
+        "properties": properties
+    });
+    if let Some(outcome) = analysis_outcome.filter(|outcome| !outcome.kind.is_complete()) {
+        insert_incomplete_analysis_notification(&mut run, outcome);
+    }
+    json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [
-            {
-                "columnKind": SARIF_COLUMN_KIND,
-                "tool": {
-                    "driver": {
-                        "name": "ripr",
-                        "semanticVersion": env!("CARGO_PKG_VERSION"),
-                        "informationUri": "https://github.com/EffortlessMetrics/ripr",
-                        "rules": rules
-                    }
-                },
-                "results": results,
-                "properties": properties
+        "runs": [run]
+    }))
+}
+
+const SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID: &str = "analysis_incomplete";
+
+/// #17337: an incomplete analysis (partial scope, unsupported input, a
+/// producer failure) said so only in ripr's own run properties, so code
+/// scanning, which reads `invocations`, showed an empty result set as a clean
+/// scan. Declare a notification and attach a warning-level
+/// `toolExecutionNotifications` entry naming the outcome. A producer failure
+/// is an unsuccessful execution; a partial or unsupported input ran to the
+/// end of what it could read.
+fn insert_incomplete_analysis_notification(run: &mut Value, outcome: &AnalysisOutcome) {
+    let kind = outcome.kind.as_str();
+    let failed = matches!(
+        outcome.kind,
+        AnalysisOutcomeKind::AnalysisFailed | AnalysisOutcomeKind::UnsupportedInput
+    );
+    run["tool"]["driver"]["notifications"] = json!([
+        {
+            "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "ripr did not analyze the whole change, so an empty or short result list is not a clean result."
             }
-        ]
-    });
-    json_pretty(document)
+        }
+    ]);
+    run["invocations"] = json!([
+        {
+            // ripr could not analyze the requested input at all: an
+            // unsuccessful execution with an error (SARIF 2.1.0 3.20.14,
+            // 3.20.21). A partial run did execute and its results are
+            // probably valid: a warning (3.58.6).
+            "executionSuccessful": !failed,
+            "toolExecutionNotifications": [
+                {
+                    "level": if failed { "error" } else { "warning" },
+                    "descriptor": { "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID },
+                    "message": {
+                        "text": format!(
+                            "ripr's analysis of this change is incomplete (`{kind}`), so missing results are not a clean result. Run `ripr check` locally to see what was left out."
+                        )
+                    },
+                    "properties": { "analysis_outcome": kind }
+                }
+            ]
+        }
+    ]);
 }
 
 fn json_pretty(value: Value) -> String {

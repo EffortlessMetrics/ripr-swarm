@@ -105,7 +105,7 @@ pub(super) fn edit_limitations<'a>(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "proof_harness_not_evaluated: a changed proof harness (`#[kani::proof]` or \
                  `#[kani::proof_for_contract]`) is verification source, so ripr produced no \
                  production probe for it and does not evaluate it. Run the verifier for the \
