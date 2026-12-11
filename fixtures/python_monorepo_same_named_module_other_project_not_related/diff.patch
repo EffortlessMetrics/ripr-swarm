@@ -1,0 +1,7 @@
+diff --git a/libs/a/common/util.py b/libs/a/common/util.py
+--- a/libs/a/common/util.py
++++ b/libs/a/common/util.py
+@@ -1,2 +1,2 @@
+ def f(x):
+-    return x + 1
++    return x + 2
