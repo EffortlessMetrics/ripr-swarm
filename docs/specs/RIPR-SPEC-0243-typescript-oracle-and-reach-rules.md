@@ -969,7 +969,8 @@ Candidates come from the first non-empty tier:
      the body or in describe or `beforeEach` scope, a getter read (on such a
      receiver, or straight off `new Class(...)`, as in `expect(new
      Cart(100).total)`, since #16353; like the inline call, a parenthesized
-     `(new Cart(100)).total` or an explicit `new Cart<T>(...)` is not read), or
+     `(new Cart(100)).total` is not read; a balanced type-only argument list as in
+     `new Cart<T>(...)` is skipped like `new Cart(...)`, since #18093), or
      a constructor call;
    - static method: `ClassMethodCall` through the class name or an import;
    - function, arrow or component, in order: an owner-module mock or a
@@ -1972,6 +1973,24 @@ literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
 
+**A conditional collapsed to one arm needs a tested input that enters the
+removed arm (#17759).** When the only difference between the old and new
+changed line is a conditional `c ? a : b` replaced by one of its arms
+(`proto ? proto + input : input` against `input`, or against `proto + input`),
+an `exposed` value-seam result reads `weakly_exposed`, and the missing evidence
+names the condition and the removed arm, unless the conditional is the whole
+returned expression (a one-line `return` or an expression-bodied arrow that
+runs on every call) and a related strong value assertion (`exact_value`,
+whole-object equality or snapshot) of an oracle relation reads the whole result
+of an owner call whose literal arguments make the condition select the removed
+arm, where the removed and the kept arm evaluate to different values. A call
+that never passes the argument, passes one that selects the kept arm, or
+selects the removed arm where both arms agree, says nothing about the change.
+The condition's truthiness is read from a literal argument (a non-empty string,
+a non-zero number or `true`); a condition, argument, return position behind a
+guard, or enclosing expression the evaluator cannot decide is no witness, so
+the rule fails closed. It only withdraws credit; it never adds any.
+
 ### Static limits
 
 `static_limit_for_change` picks at most one limit, in order:
@@ -1979,7 +1998,25 @@ missing evidence says so.
 `mocked_module`, then `missing_import_graph`. `mocked_module` reads the
 mocks of every related test the mock collector selects
 (`mock_paths_from_candidates`), including heuristic-only links. The limit
-is appended to `missing` after the class is chosen. Actionability reads
+is appended to `missing` after the class is chosen.
+
+A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
+replaces a module only for the tests of the file that declares it, and a
+runner setup file's mock reaches every test the config governs (it is
+copied into each governed test's `mocks_in_file`). So an `exposed` finding
+under `mocked_module` is read twice more: once with only the related tests
+whose file mocks nothing, and once with every related test and no mock
+paths. When both read `exposed`, the second reading is the finding, with a
+`typescript_mock_scope:` evidence line naming the deciding unmocked files
+and the mocked ones; otherwise the finding and its limit stand. The
+unmocked tests run every module for real, so a mock in another file cannot
+affect their exposure. The rule only lifts a limit from a finding that is
+already `exposed`: a weak or unknown finding keeps it, because a mocked
+file's test may discriminate in a way static evidence does not see, and
+rule 8 reclassifies to `static_unknown` before this reading. An imported
+helper that calls `vi.mock` / `jest.mock` for the importing test file, a
+`__mocks__` directory the runner applies without a call, and `automock`
+are not read as mocks of the importing file, here or elsewhere. Actionability reads
 `gap_state: static_limitation` before the `already_observed` branch
 (RIPR-SPEC-0087 F10); RIPR-SPEC-0087 orders actionability only and says
 nothing about the class.
@@ -3063,10 +3100,12 @@ keys); do not take the next number.
 33. Same `src/lib.ts` and change, two test files: `tests/a.test.ts`
     has no mock and `expect(price(150)).toBe(130)`; `tests/b.test.ts`
     has the example 31 `jest.mock` and `expect(price(150)).toBe(5)`:
-    `exposed`, `static_limit_kind: mocked_module`, no
-    `typescript_mock_only_observer`, because the unmocked file credits on
-    its own (today `exposed` with it). With only `tests/b.test.ts`: as
-    example 31.
+    `exposed`, no `typescript_mock_only_observer`, because the unmocked
+    file credits on its own (today `exposed` with it). Amended 2026-12-08
+    (#17532): the mock is scoped to `tests/b.test.ts`, so the finding no
+    longer carries `mocked_module`; the changed line's imported call keeps
+    `static_limit_kind: missing_import_graph`. With only `tests/b.test.ts`:
+    as example 31.
 34. Same base `parse`, changed to `"blank"`, under `node:test` with
     `import assert from "node:assert";`: `assert.throws(() => parse(""),
     /^Error: blank$/)`: `exact_error_variant` / strong, `exposed` (today
@@ -3902,6 +3941,19 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #17759 (collapsed conditional):
+  `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
+  pins the reader (both kept arms, argument and arrow positions, nested
+  conditionals, and the replaced-arm, equal-arm, literal-condition and
+  regrouping refusals); `crates/ripr/tests/typescript_collapsed_ternary.rs`
+  runs `ripr check` on the issue shape, an empty `proto`, a truthy `proto`
+  that keeps `exposed`, the true-arm collapse, a guarded return and a
+  conditional inside a larger expression (both withheld), a changed false
+  arm only, and arms that differ only by whitespace inside a string, a nested
+  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  `typescript_vitest_collapsed_ternary_entered_control` pin the production
+  `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+
 - #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
   runs `ripr check` on a chaining-identity test whose local is initialized
   from a call passing `false`, `true`, `null` or `undefined` (one-hop alias
@@ -4020,12 +4072,17 @@ keys); do not take the next number.
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when the changed arm is unpinned.
+- #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
+  reads the collapsed conditional; `ts_return_change_witnessed` and
+  `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal
+  owner calls (`literal_eval::collapsed_arm_differs`), and
+  `ts_apply_post_ladder_rules` withdraws credit only without a witness.
 - #15393: `crates/ripr/src/analysis/language/typescript/unused_default_guard.rs`
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
 - #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
-  reads the dropped operand; `ts_dropped_operand_witnessed` in `classifier.rs`
+  reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
