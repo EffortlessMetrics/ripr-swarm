@@ -62,7 +62,11 @@ that path with enough identity/reach/oracle proof to promote the finding.
 After direct related-test classification returns `no_static_path` with no
 related tests, and after the RIPR-SPEC-0114 bounded transitive witness check
 returns a witness, the Rust adapter chooses the limitation kind from the
-witnessing test path:
+witnessing test path. A test that relates through a same-file assertion
+helper's receiver call to an inherent method entry (RIPR-SPEC-0159, #19010)
+is a related test, so classification is not `no_static_path` and this
+limitation is not emitted for it; a helper whose receiver is not established
+as the entry's impl type still reads `no_static_path` with this limitation:
 
 1. If `TransitiveWitness.test_file` is an integration test path
    (`tests/...` or contains `/tests/` after path normalization), set

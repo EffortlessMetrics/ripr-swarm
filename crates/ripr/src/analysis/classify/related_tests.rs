@@ -1425,12 +1425,9 @@ fn find_related_tests_with_candidates<'a>(
                         crate::analysis::facts::FunctionContainer::Inherent { .. }
                     ) && caller.item.has_self_param
                         && !fmt_dispatch::is_fmt_dispatch_owner(caller)
-                        && index
-                            .functions()
-                            .iter()
-                            .filter(|function| function.name == caller.name)
-                            .count()
-                            == 1
+                        // #19010: the one function of its name, or the one
+                        // inherent method of its name for its impl type.
+                        && super::helper_transfer::inherent_entry_is_unique(caller, index)
                 })
                 .filter_map(|caller| {
                     Some(MethodEntryHop {
@@ -1909,31 +1906,37 @@ fn find_related_tests_with_candidates<'a>(
             && !property_only_owner_call
             && test_in_owner_package
             && method_entry_hops.iter().any(|entry| {
-                method_entry_uses_plain_receiver(test, entry.caller, &entry.self_type, index)
-                    && entry
-                        .identity
-                        .binds_inherent_entry_type(test, index, &entry.caller.name)
-                    && (method_call_resolves_to_impl(
-                        test,
-                        &entry.caller.name,
-                        &entry.self_type,
-                        None,
-                    )
-                        // #16976: a receiver built by another associated fn
-                        // of the impl (`Req::parse("3")`, `..unwrap()`) is
-                        // typed by the shared owner-pin receiver reader the
-                        // #9638 method-entry route already uses.
-                        || method_entry_receivers_typed(test, entry.caller, index))
-                    && !impl_identity_is_shadowed(
+                // #19010: the receiver call sits in a same-file assertion
+                // helper the test calls; the helper's own body types it.
+                helper_borne_method_entry(test, entry, index)
+                    || (method_entry_uses_plain_receiver(
                         test,
                         entry.caller,
                         &entry.self_type,
-                        index
-                            .files()
-                            .get(&test.file)
-                            .map(|facts| facts.data().source.as_ref()),
+                        &BTreeSet::new(),
                         index,
-                    )
+                    ) && entry.identity.binds_inherent_entry_type(test, index, &entry.caller.name)
+                        && (method_call_resolves_to_impl(
+                            test,
+                            &entry.caller.name,
+                            &entry.self_type,
+                            None,
+                        )
+                            // #16976: a receiver built by another associated fn
+                            // of the impl (`Req::parse("3")`, `..unwrap()`) is
+                            // typed by the shared owner-pin receiver reader the
+                            // #9638 method-entry route already uses.
+                            || method_entry_receivers_typed(test, entry.caller, index))
+                        && !impl_identity_is_shadowed(
+                            test,
+                            entry.caller,
+                            &entry.self_type,
+                            index
+                                .files()
+                                .get(&test.file)
+                                .map(|facts| facts.data().source.as_ref()),
+                            index,
+                        ))
             });
         // #9638: a receiver call of a method hop's caller (`v.grow(8)` for
         // `fn grow(&mut self, ..) { self.try_grow(..) }`). It does not ride
@@ -6853,6 +6856,7 @@ fn method_entry_uses_plain_receiver(
     test: &TestSummary,
     entry: &FunctionSummary,
     self_type: &str,
+    typed_parameters: &BTreeSet<String>,
     index: &RustIndex,
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
@@ -6878,7 +6882,8 @@ fn method_entry_uses_plain_receiver(
     // Read tokens too: assertion macro arguments can hide patterns from AST
     // descendants, but they must not lend a different receiver's type.
     let mut bindings = BTreeSet::new();
-    let mut typed_receivers = BTreeSet::new();
+    // #19010: a helper's parameters the caller established as the impl type.
+    let mut typed_receivers: BTreeSet<String> = typed_parameters.clone();
     // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
     // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
     // receiver's own construction, not a UFCS call of the entry.
@@ -7013,6 +7018,67 @@ fn method_entry_uses_plain_receiver(
     })
 }
 
+/// #19010: the helper-borne form of the #8999 method-entry route. The test
+/// holds no `.method(` site of its own; a same-file assertion helper it calls
+/// does (`fn assert_match(req: &Req, v: u32) { assert!(req.matches(v)) }`),
+/// and the facts pass lent that call to the test with the helper's own line.
+/// Each lent call of `entry` must sit in a hosting helper (see
+/// `helper_transfer::helper_borne`), and that helper's body, not the test's,
+/// must establish the receiver as a value of the entry's impl type by the
+/// same rules as a test body: every `.method(` site on a `let` the helper
+/// binds to the type's constructor or on a parameter declared exactly `T`,
+/// `&T` or `&mut T`, with the entry type bound by an unrenamed import of the
+/// data type and no shadow of it.
+fn helper_borne_method_entry(
+    test: &TestSummary,
+    entry: &MethodEntryHop<'_>,
+    index: &RustIndex,
+) -> bool {
+    let lent: Vec<_> = test
+        .calls
+        .iter()
+        .filter(|call| {
+            call.name == entry.caller.name
+                && !(test.start_line..=test.end_line).contains(&call.line)
+        })
+        .collect();
+    if lent.is_empty() {
+        return false;
+    }
+    let source = index
+        .files()
+        .get(&test.file)
+        .map(|facts| facts.data().source.as_ref());
+    lent.iter().all(|call| {
+        super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry.caller, call)
+            && super::helper_transfer::hosting_helper_for_call(index, test, call).is_some_and(
+                |helper| {
+                    let typed = super::helper_transfer::helper_typed_parameters(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        index,
+                    );
+                    method_entry_uses_plain_receiver(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        &typed,
+                        index,
+                    ) && entry.identity.binds_inherent_entry_type(&helper, index, &entry.caller.name)
+                        && !impl_identity_is_shadowed(
+                            &helper,
+                            entry.caller,
+                            &entry.self_type,
+                            source,
+                            index,
+                        )
+                },
+            )
+            && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
+    })
+}
+
 /// #16976: every call line of the test that names `entry` has its receivers
 /// typed as the entry's impl type by [`super::helper_transfer::receivers_are_entry_type`],
 /// and at least one such line exists.
@@ -7028,7 +7094,7 @@ fn method_entry_receivers_typed(
         .peekable();
     lines.peek().is_some()
         && lines.all(|call| {
-            super::helper_transfer::receivers_are_entry_type(index, test, entry, &call.text)
+            super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry, call)
         })
 }
 
