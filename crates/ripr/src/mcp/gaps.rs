@@ -948,6 +948,49 @@ fn bounded_activation(
     Ok(value)
 }
 
+/// Most related-test rows one gap document carries, in producer order; the
+/// same per-finding cap as the check JSON (`MAX_RELATED_TESTS_PER_FINDING_JSON`).
+/// `related_tests_total` keeps the full count, so the omission stays disclosed.
+pub(crate) const MAX_RELATED_TESTS: usize = 8;
+
+/// The producer's `evidence` lines without the per-test lines of related tests
+/// this document does not retain, and how many lines were dropped. A Python
+/// finding writes several lines per candidate test, each ending in
+/// ` (<test name>)`; on a heavily tested owner (113 tests in python-slugify)
+/// that alone is ~53 KB and pushed one gap past the MCP response bound, so
+/// `ripr_get_gap` could not return it at all. A line is dropped only when its
+/// trailing parenthesized name is an omitted row's name that no retained row
+/// shares; every other line, and the order, is kept as produced. Display
+/// bounding only: no class, readiness or credit reads this projection.
+fn bounded_evidence(
+    evidence: &[String],
+    related_tests: &[crate::domain::RelatedTest],
+    retained: usize,
+) -> (Vec<String>, usize) {
+    let kept_rows = || related_tests.iter().take(retained);
+    let dropped: std::collections::BTreeSet<&str> = related_tests
+        .iter()
+        .skip(retained)
+        .map(|test| test.name.as_str())
+        .filter(|name| !kept_rows().any(|kept| kept.name == *name))
+        .collect();
+    if dropped.is_empty() {
+        return (evidence.to_vec(), 0);
+    }
+    let per_omitted_test = |line: &str| {
+        line.strip_suffix(')')
+            .and_then(|body| body.rsplit_once(" ("))
+            .is_some_and(|(_, name)| dropped.contains(name))
+    };
+    let kept: Vec<String> = evidence
+        .iter()
+        .filter(|line| !per_omitted_test(line))
+        .cloned()
+        .collect();
+    let omitted = evidence.len() - kept.len();
+    (kept, omitted)
+}
+
 /// Producer-owned evidence fields, projected once per finding. Fields the
 /// producer does not populate stay typed `null`/`absent` states in the
 /// serialized finding values rather than being back-filled here.
@@ -958,9 +1001,13 @@ fn gap_evidence_core(
     readiness: &RepairReadiness,
 ) -> Result<Value, String> {
     let activation = bounded_activation(&finding.activation, &finding.related_tests)?;
+    let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
+    let (evidence, evidence_omitted) =
+        bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
     let related_tests = finding
         .related_tests
         .iter()
+        .take(retained_tests)
         .map(|test| {
             json!({
                 "name": test.name,
@@ -1043,7 +1090,8 @@ fn gap_evidence_core(
         "discriminator_availability": activation,
         "related_tests_total": finding.related_tests_total(),
         "related_tests": related_tests,
-        "evidence": finding.evidence,
+        "evidence": evidence,
+        "evidence_omitted": evidence_omitted,
         "missing": finding.missing,
         "static_limitation": static_limitation,
         "source_currentness": source_currentness,

@@ -4002,7 +4002,7 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
     let rendered = render(&output);
     assert!(
-        rendered.contains("head: working tree (uncommitted changes on HEAD 1a2b3c4)\n"),
+        rendered.contains("head: working tree (HEAD 1a2b3c4 plus any uncommitted changes)\n"),
         "{rendered}"
     );
     assert!(
