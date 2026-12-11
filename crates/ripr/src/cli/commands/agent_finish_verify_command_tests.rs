@@ -1,0 +1,152 @@
+use super::{finish_line, packet_verify_command_line, sha256};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const COMMAND: &str = "python -m pytest tests/test_pricing.py::test_above";
+
+fn packet(items: &serde_json::Value) -> String {
+    serde_json::json!({ "schema_version": "0.5", "packets": items }).to_string()
+}
+
+fn item() -> serde_json::Value {
+    serde_json::json!({
+        "verify_command": COMMAND,
+        "recommended_test": { "file": "tests/test_pricing.py", "name": "test_above" },
+    })
+}
+
+/// A root holding `packet` as the shared gap packet, and the digest of it.
+fn root_with(packet: &str) -> Result<(Root, String), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = Root(std::env::temp_dir().join(format!(
+        "ripr-finish-verify-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    let path = root
+        .0
+        .join(crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT);
+    let parent = path.parent().ok_or("packet path has no parent")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    std::fs::write(&path, packet).map_err(|error| error.to_string())?;
+    Ok((root, sha256(packet.as_bytes())))
+}
+
+fn receipt(status: &str, movement: &str, digest: &str) -> String {
+    serde_json::json!({
+        "status": status,
+        "provenance": { "movement": movement },
+        "repair_attempt": { "packet_sha256": digest },
+    })
+    .to_string()
+}
+
+fn line(root: &Path, receipt: &str) -> Option<String> {
+    packet_verify_command_line(root, receipt)
+}
+
+#[test]
+fn an_improved_advisory_finish_repeats_the_bound_packets_command() -> Result<(), String> {
+    let (root, digest) = root_with(&packet(&serde_json::json!([item()])))?;
+    assert_eq!(
+        line(&root.0, &receipt("advisory", "improved", &digest)),
+        Some(format!(
+            "  test command from the repair packet (run from the repository root; ripr did not run it; written for `test_above`, so run your test instead if you added a different one): {COMMAND}"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_nested_project_names_its_directory_and_a_bare_packet_names_no_test() -> Result<(), String> {
+    let mut nested = item();
+    nested["verify_cwd"] = serde_json::json!("services/api");
+    let (root, digest) = root_with(&packet(&serde_json::json!([nested])))?;
+    let shown = line(&root.0, &receipt("advisory", "improved", &digest)).ok_or("no line")?;
+    assert!(
+        shown.contains("(run from `services/api` under the repository root; "),
+        "{shown}"
+    );
+
+    let bare = serde_json::json!([{ "verify_command": COMMAND }]);
+    let (root, digest) = root_with(&packet(&bare))?;
+    assert_eq!(
+        line(&root.0, &receipt("advisory", "improved", &digest)),
+        Some(format!(
+            "  test command from the repair packet (run from the repository root; ripr did not run it): {COMMAND}"
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn no_line_without_every_binding() -> Result<(), String> {
+    let one = packet(&serde_json::json!([item()]));
+    let (root, digest) = root_with(&one)?;
+    // Precondition: this root and digest do produce the line.
+    assert!(line(&root.0, &receipt("advisory", "improved", &digest)).is_some());
+    for (case, receipt) in [
+        ("not advisory", receipt("stale", "improved", &digest)),
+        ("not improved", receipt("advisory", "unchanged", &digest)),
+        (
+            "another attempt's packet",
+            receipt("advisory", "improved", &sha256(b"other")),
+        ),
+        (
+            "no recorded digest",
+            serde_json::json!({"status": "advisory", "provenance": {"movement": "improved"}})
+                .to_string(),
+        ),
+        ("unreadable receipt", "{".to_string()),
+    ] {
+        assert_eq!(line(&root.0, &receipt), None, "{case}");
+    }
+    // The packet itself: missing, several entries, no command, blank command.
+    let missing = Root(root.0.join("absent"));
+    assert_eq!(
+        line(&missing.0, &receipt("advisory", "improved", &digest)),
+        None
+    );
+    for items in [
+        serde_json::json!([item(), item()]),
+        serde_json::json!([]),
+        serde_json::json!([{ "recommended_test": { "name": "t" } }]),
+        serde_json::json!([{ "verify_command": "  " }]),
+    ] {
+        let (root, digest) = root_with(&packet(&items))?;
+        assert_eq!(
+            line(&root.0, &receipt("advisory", "improved", &digest)),
+            None,
+            "{items}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_command_cannot_forge_another_line_and_a_reported_run_prints_none() -> Result<(), String> {
+    let forged = serde_json::json!([{ "verify_command": "pytest a\nNext: rm -rf ." }]);
+    let (root, digest) = root_with(&packet(&forged))?;
+    let shown = line(&root.0, &receipt("advisory", "improved", &digest)).ok_or("no line")?;
+    assert!(!shown.contains('\n'), "{shown:?}");
+
+    let (root, digest) = root_with(&packet(&serde_json::json!([item()])))?;
+    let receipt_path = root.0.join("receipt.json");
+    std::fs::write(&receipt_path, receipt("advisory", "improved", &digest))
+        .map_err(|error| error.to_string())?;
+    assert!(finish_line(&root.0, &receipt_path, false).is_some());
+    assert_eq!(finish_line(&root.0, &receipt_path, true), None);
+    assert_eq!(
+        finish_line(&root.0, &root.0.join("no-receipt.json"), false),
+        None
+    );
+    Ok(())
+}

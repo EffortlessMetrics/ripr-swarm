@@ -3,6 +3,9 @@
 //! When the direct-call classifier finds no related test, this module names a
 //! limitation if a test constructs or calls into the owner's class and a
 //! bounded `self.` / `cls.` path of depth 1..=5 may reach the changed method.
+//! A construction in the test's setup hook (`self.parser = Parser()` in a
+//! unittest `setUp`, read by [`super::setup_receivers`]) counts as one in the
+//! test body, and a call on that attribute path is an entry call.
 //!
 //! Fail-closed (RIPR-SPEC-0201 / #4765):
 //! - classification stays `no_static_path`;
@@ -13,9 +16,11 @@
 //!   (#4568, `related_tests.rs`); cross-module façade paths are out of scope.
 
 use super::related_tests::{
-    body_calls_method_on_owner_bound_receiver, contains_call_name,
-    import_source_module_matches_owner, module_name_identifies_owner_for, owner_module_paths,
+    body_calls_method_on_owner_bound_receiver, contains_attribute_call, contains_call_name,
+    import_source_module_matches_owner, module_name_identifies_owner_for, owner_class_locals,
+    owner_module_paths,
 };
+use super::setup_receivers::rebinds_path;
 use super::{PythonOwner, PythonTest};
 use crate::domain::{
     ExposureClass, Finding, LIMITATION_ANALYZER_ROUTE_PREFIX,
@@ -67,7 +72,7 @@ pub(super) fn apply_python_no_static_path_limit(
         .stop_reasons
         .push(StopReason::TransitiveReachUnresolved);
     for line in &mut finding.missing {
-        if line.starts_with("No Python test references") {
+        if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
             *line = NO_STATICALLY_REACHABLE_PYTHON_PATH.to_string();
         }
     }
@@ -93,7 +98,15 @@ fn find_python_transitive_witness(
     let graph = method_graph(&methods);
     let mut witnesses: Vec<(PathBuf, usize, String, String)> = Vec::new();
     for test in tests {
-        let locals = import_provenanced_class_locals(test, owner, class);
+        let mut locals = import_provenanced_class_locals(test, owner, class);
+        // The class names the direct-reach rule accepts too, such as a
+        // submodule receiver (`from jmespath import parser`, then
+        // `parser.Parser()`, #18160).
+        for local in owner_class_locals(test, owner, class) {
+            if !locals.contains(&local) {
+                locals.push(local);
+            }
+        }
         if locals.is_empty() {
             continue;
         }
@@ -110,6 +123,26 @@ fn find_python_transitive_witness(
                     continue;
                 }
                 if body_calls_method_on_owner_bound_receiver(&test.body_text, local, &method.name)
+                    && reaches_owner(&method.name, &owner.name, &graph)
+                {
+                    match &entry {
+                        Some(current) if current.as_str() <= method.name.as_str() => {}
+                        _ => entry = Some(method.name.clone()),
+                    }
+                }
+            }
+        }
+        // #18160: a setup hook that builds the class (`self.parser = Parser()`
+        // in `setUp`) constructs it for the test as `parser = Parser()` in the
+        // body would, and `self.parser.parse(...)` is then an entry call.
+        for receiver in setup_constructed_receivers(test, &locals) {
+            match &entry {
+                Some(current) if current.as_str() <= class => {}
+                _ => entry = Some(class.to_string()),
+            }
+            for method in &methods {
+                if method.name != owner.name
+                    && contains_attribute_call(&test.body_text, &receiver, &method.name)
                     && reaches_owner(&method.name, &owner.name, &graph)
                 {
                     match &entry {
@@ -136,6 +169,18 @@ fn find_python_transitive_witness(
         entry_symbol,
         other_test_count,
     })
+}
+
+/// Attribute paths the test's class binds once, in a setup hook the framework
+/// runs, to a construction of an import-provenanced name of the owner's class
+/// ([`super::setup_receivers`]), and that the test body does not rebind.
+fn setup_constructed_receivers(test: &PythonTest, locals: &[String]) -> Vec<String> {
+    test.setup_receivers
+        .iter()
+        .filter(|receiver| locals.contains(&receiver.callee))
+        .filter(|receiver| !rebinds_path(&test.body_text, &receiver.path))
+        .map(|receiver| receiver.path.clone())
+        .collect()
 }
 
 fn owner_class_name(owner: &PythonOwner) -> Option<&str> {
