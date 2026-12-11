@@ -9,6 +9,12 @@
 //!
 //! The suite sources are read as text. A title built by concatenation or a
 //! template literal becomes a pattern with a wildcard for each computed part.
+//!
+//! Limits. A value added to or removed from a loop that builds titles is not
+//! detected here: its titles match the same pattern, so that drift still
+//! shows only in the nightly lane, which now names the titles. The pinned
+//! counts are checked against the pinned titles, not against the suites, and
+//! the passing/pending split is not derived from the suites' skip conditions.
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/windows-advisory.yml");
 const SUITES: [(&str, &str); 2] = [
