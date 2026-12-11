@@ -2837,7 +2837,9 @@ impl RustAdapter {
             oracle_policy,
             changed_files,
             false,
-            true,
+            // #18826: this entry cannot tell whether `changed_files` is the
+            // whole diff, so it does not claim so (no rendering credit).
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),

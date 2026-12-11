@@ -680,12 +680,15 @@ impl ClosedChange {
     /// field's rendering is read with: the one line of the owner's body after
     /// its opening brace that initializes `field`, standing in for both
     /// versions. Zero or several such lines (a wrapped signature that names the
-    /// parameter, a repeated initializer) leave it unread.
+    /// parameter, a repeated initializer) leave it unread, and so does a line
+    /// that also initializes `changed`, the field the diff edits: that line is
+    /// the replaced one, so its current text is not the old initializer.
     pub(super) fn read_unchanged_field(
         definition: &str,
         name: &str,
         field: &str,
         field_ty: &str,
+        changed: &str,
     ) -> Option<Self> {
         let lines: Vec<&str> = definition.lines().collect();
         let item = lines
@@ -700,6 +703,9 @@ impl ClosedChange {
         let (Some((at, line)), None) = (initializers.next(), initializers.next()) else {
             return None;
         };
+        if line_names_field(line, changed) {
+            return None;
+        }
         Self::read_field(
             definition,
             name,
@@ -879,6 +885,18 @@ fn substitute(text: &str, bindings: &[(String, String)]) -> String {
     out
 }
 
+/// Whether `line` spells `field` as a whole word anywhere: the line may
+/// initialize it, explicitly or by shorthand. Over-reads a mention inside
+/// another initializer, which only refuses.
+fn line_names_field(line: &str, field: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(field).any(|(at, name)| {
+        let (before, after) = line.split_at(at);
+        let after = after.strip_prefix(name).unwrap_or(after);
+        !before.ends_with(word) && !after.starts_with(word)
+    })
+}
+
 /// The text of `field`'s initializer on `line`: after `field:` up to the
 /// top-level `,` or the bracket that closes the literal. A line with a string,
 /// a char, a comment or a second mention of the field is not read.
@@ -906,7 +924,12 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
     // #18826: a shorthand initializer (`minor,`) is `minor: minor`.
     let Some(rest) = found else {
         let shorthand = line.trim().trim_end_matches(',').trim();
-        return (shorthand == field && is_identifier(field)).then(|| field.to_string());
+        // A bare name with no `,` may continue on the next line (`patch` /
+        // `: major,`), so it reads as shorthand only where an unterminated
+        // end is allowed.
+        let terminated = may_end_unterminated || line.trim_end().ends_with(',');
+        return (shorthand == field && is_identifier(field) && terminated)
+            .then(|| field.to_string());
     };
     let mut depth = 0usize;
     // The initializer must end on this line. Reaching the end of the line

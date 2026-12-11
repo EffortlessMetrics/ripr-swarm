@@ -793,3 +793,78 @@ fn display_credit_refuses_a_display_impl_outside_the_owner_crate() -> Result<(),
     assert_gap_survives(&finding, "Display impl in a benches file");
     Ok(())
 }
+
+/// Bot review: one replaced line that initializes two printed fields. The
+/// sibling's current text is the new initializer, so reading it for both
+/// versions would render a "before" (`1.2.2`) neither constructor produces.
+#[test]
+fn display_credit_refuses_a_sibling_initialized_on_the_replaced_line() -> Result<(), String> {
+    let constructor = "    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Version {
+            major,
+            minor: patch, patch: minor,
+        }
+    }";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,6 +5,6 @@ impl Version {
+     pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+         Version {
+             major,
+-            minor: minor, patch: patch,
++            minor: patch, patch: minor,
+         }
+     }
+";
+    for expected in ["1.2.2", "1.2.3", "1.3.2"] {
+        let repo = TempRepo::create_diff(
+            &lib_with(constructor, READS_MINOR),
+            &test_file(&format!(
+                "assert_eq!(format!(\"{{}}\", Version::new(1, 2, 3)), \"{expected}\");"
+            )),
+            diff,
+        )?;
+        let output = check_workspace(CheckInput {
+            root: repo.root.clone(),
+            base: None,
+            diff_file: Some(repo.root.join("diff.patch")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let fields = output
+            .findings
+            .iter()
+            .filter(|finding| finding.probe.family == ProbeFamily::FieldConstruction)
+            .collect::<Vec<_>>();
+        assert!(!fields.is_empty(), "{expected}: premise: a field finding");
+        for finding in fields {
+            assert_ne!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{expected}: {finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Bot review: `write!` in the formatter's file may come from a glob import
+/// of an outside crate, or from a `#[macro_use]` in the workspace.
+#[test]
+fn display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see() -> Result<(), String> {
+    for tail in ["use dep2::*;\n", "#[macro_use]\nmod macros;\n"] {
+        let library = format!("{}{tail}", lib(READS_MINOR));
+        let finding = TempRepo::create_files(
+            &[("src/lib.rs", library.as_str()), ("src/macros.rs", "")],
+            &test_file(ISSUE_DISPLAY),
+            DIFF,
+        )?
+        .field()?;
+        assert_gap_survives(&finding, tail);
+    }
+    Ok(())
+}

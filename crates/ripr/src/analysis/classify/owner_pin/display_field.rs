@@ -36,6 +36,7 @@ use crate::analysis::classify::ChangedLineCounts;
 use crate::analysis::classify::related_tests::{
     display_dispatch_is_unambiguous, impl_self_type_name, impl_trait_name, normalize_path,
 };
+use crate::analysis::classify::reveal::{file_use_statements, use_statement_first_segment};
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use ra_ap_syntax::{
     AstNode,
@@ -173,6 +174,9 @@ pub(super) fn display_pin(
     {
         return None;
     }
+    if write_may_be_rebound_unseen(fmt, index) {
+        return None;
+    }
     let (template, printed) = body_template(&fmt.body)?;
     if !printed.iter().any(|printed| printed == field) {
         return None;
@@ -184,7 +188,7 @@ pub(super) fn display_pin(
             if printed == field {
                 Some(change.clone())
             } else {
-                ClosedChange::read_unchanged_field(owner_body, owner_name, printed, &ty)
+                ClosedChange::read_unchanged_field(owner_body, owner_name, printed, &ty, field)
             }
         })
         .collect::<Option<Vec<_>>>()?;
@@ -201,6 +205,28 @@ pub(super) fn display_pin(
         values,
         sources,
     })
+}
+
+/// Whether `write!` in the formatter's file may be a macro the rebinding scan
+/// of `display_dispatch_is_unambiguous` does not see: that scan reads
+/// `macro_rules!` items and imports that name `write`. A glob import from
+/// outside the crate and the standard library can bring one in with no such
+/// name, and so can a `#[macro_use]` anywhere in the workspace.
+fn write_may_be_rebound_unseen(fmt: &FunctionSummary, index: &RustIndex) -> bool {
+    let outside_glob = index.files().get(&fmt.file).is_none_or(|facts| {
+        file_use_statements(&facts.source).iter().any(|statement| {
+            statement.contains('*')
+                && !matches!(
+                    use_statement_first_segment(statement),
+                    Some("crate" | "self" | "super" | "std" | "core" | "alloc")
+                )
+        })
+    });
+    outside_glob
+        || index
+            .files()
+            .values()
+            .any(|facts| facts.source.contains("macro_use"))
 }
 
 /// The impl is `impl Display for T` or `impl fmt::Display for T` of the

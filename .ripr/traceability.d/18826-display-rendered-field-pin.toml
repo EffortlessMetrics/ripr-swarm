@@ -26,6 +26,8 @@ tests = [
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_the_to_string_spelling",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_file_a_cfg_may_drop",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_impl_outside_the_owner_crate",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_sibling_initialized_on_the_replaced_line",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",
