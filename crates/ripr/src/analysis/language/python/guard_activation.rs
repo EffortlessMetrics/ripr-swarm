@@ -1340,7 +1340,11 @@ pub(super) fn owner_binding_lines<'a>(
                 .iter()
                 .any(|keyword| line.starts_with(keyword));
             if condition && !line.contains(":=") {
-                return inline_suite(line).is_none_or(|suite| {
+                // A header whose `:` is not on this line (`if (` continued
+                // below) binds nothing here; its closing line is read as a
+                // statement of its own, and a rule that needs the complete
+                // answer confirms it against the syntax tree.
+                return inline_suite(line).is_some_and(|suite| {
                     line_rebinds_parameter(suite, name) || import_binds(suite, name)
                 });
             }
@@ -1398,7 +1402,7 @@ fn import_binds(text: &str, name: &str) -> bool {
 /// The text after a compound header's `:` on the same line, trimmed:
 /// `Some("")` for a header that ends the line (a comment counts as empty),
 /// None when the header's `:` cannot be found outside brackets and strings,
-/// which callers read as a possible binding.
+/// which is a header continued on a later line.
 fn inline_suite(line: &str) -> Option<&str> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;

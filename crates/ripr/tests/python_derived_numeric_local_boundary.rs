@@ -129,7 +129,7 @@ fn verdict_at(
 
 #[test]
 fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), String> {
-    let cases: [(&str, &[&str], &str); 8] = [
+    let cases: [(&str, &[&str], &str); 9] = [
         ("abs over float", &["n = abs(float(value))"], ON_BOUNDARY),
         ("the bare parameter", &["n = value"], ON_BOUNDARY),
         (
@@ -151,6 +151,11 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
             "a keyword argument",
             &["n = abs(float(value))"],
             "assert size(value=1, gnu=True) == \"1B\"",
+        ),
+        (
+            "a condition header continued over lines binds nothing",
+            &["n = abs(float(value))", "if (", "    gnu", "):", "    pass"],
+            ON_BOUNDARY,
         ),
         (
             "a one-line branch that binds another name",
@@ -175,7 +180,7 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
 
 #[test]
 fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(), String> {
-    let cases: [(&str, &str, &[&str], &str); 24] = [
+    let cases: [(&str, &str, &[&str], &str); 27] = [
         (
             "the input is off the boundary",
             HEADER,
@@ -252,6 +257,26 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             HEADER,
             &["n = abs(float(value))", "match [0]:", "    case [m]: pass"],
             ON_BOUNDARY,
+        ),
+        // Automated review on #18214: the selected line sits in a docstring
+        // and the real assignment is continued over two lines.
+        (
+            "a docstring line that reads like the binding",
+            HEADER,
+            &["\"\"\"", "n = value", "\"\"\"", "n \\", "    = value * 2"],
+            "assert size(1, gnu=True) == \"2B\"",
+        ),
+        (
+            "a builtin rebound as a destructured for target",
+            HEADER,
+            &["for (abs,) in [(lambda x: 0,)]: pass", "n = abs(value)"],
+            "assert size(1, gnu=True) == \"0B\"",
+        ),
+        (
+            "an off-boundary input under a header continued over lines",
+            HEADER,
+            &["n = abs(float(value))", "if (", "    gnu", "):", "    pass"],
+            "assert size(2, gnu=True) == \"2B\"",
         ),
         (
             "a one-line while rebinding",

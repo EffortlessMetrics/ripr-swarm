@@ -34,17 +34,21 @@ const DYNAMIC_BINDING_WORDS: [&str; 9] = [
     "__dict__",
 ];
 
-/// True when the parsed owner stores `local` exactly once and never stores
-/// `parameter`, holds no `match` statement, binds neither name through an
-/// import, a nested `def` / `class`, an `except .. as`, `global` or
-/// `nonlocal`, and the module names no dynamic binding route. False when the
-/// module does not parse or the owner is not a module-level or class-level
-/// `def`.
+/// True when the binding on one-based `binding_line` is a one-line
+/// assignment statement of the owner body whose only target is `local`, the
+/// parsed owner stores `local` exactly once and never stores `parameter`,
+/// holds no `match` statement, binds neither name through an import, a
+/// nested `def` / `class`, an `except .. as`, `global` or `nonlocal`, no
+/// statement of the module binds one of `builtins`, and the module names no
+/// dynamic binding route. False when the module does not parse or the owner
+/// is not a module-level or class-level `def`.
 pub(super) fn confirms_single_binding(
     owner_source: &str,
     owner: &PythonOwner,
     local: &str,
     parameter: &str,
+    binding_line: usize,
+    builtins: &[&str],
 ) -> bool {
     if words(owner_source).any(|word| DYNAMIC_BINDING_WORDS.contains(&word)) {
         return false;
@@ -68,17 +72,61 @@ pub(super) fn confirms_single_binding(
     let Some(function) = function else {
         return false;
     };
+    // The binding the line reader selected must be the one assignment the
+    // tree holds: a one-line statement of the owner body on that line whose
+    // only target is the local. A line inside a docstring that reads like
+    // the binding is not a statement, so it selects nothing here.
+    let selected = function.body.iter().any(|stmt| {
+        let (target, range) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, assign.range),
+                _ => return false,
+            },
+            Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                (assign.target.as_ref(), assign.range)
+            }
+            _ => return false,
+        };
+        matches!(target, Expr::Name(name) if name.id.as_str() == local)
+            && line_for_range_start(&text, range) == binding_line
+            && owner_source
+                .get(usize::from(range.start())..usize::from(range.end()))
+                .is_some_and(|statement| !statement.contains('\n'))
+    });
+    if !selected {
+        return false;
+    }
+    // A builtin the derivation calls must keep its meaning: no statement of
+    // the module stores, imports or defines its name.
+    let is_builtin = |name: &str| builtins.contains(&name);
+    if binds_by_statement(&module.body, &is_builtin) || stores(&module.body, &is_builtin) > 0 {
+        return false;
+    }
     let watched = |name: &str| name == local || name == parameter;
-    let mut refused = false;
+    let mut has_match = false;
     visit_statements(&function.body, &mut |stmt| {
-        refused |= match stmt {
-            Stmt::Match(_) => true,
+        has_match |= matches!(stmt, Stmt::Match(_));
+    });
+    !has_match
+        && !binds_by_statement(&function.body, &watched)
+        && stores(&function.body, &|name| name == local) == 1
+        && stores(&function.body, &|name| name == parameter) == 0
+}
+
+/// Whether any statement under `body` binds a watched name without an
+/// assignment target: an import, a nested `def` / `class`, an
+/// `except .. as`, or a `global` / `nonlocal` declaration. A star import
+/// may bind any name.
+fn binds_by_statement(body: &[Stmt], watched: &impl Fn(&str) -> bool) -> bool {
+    let mut bound = false;
+    visit_statements(body, &mut |stmt| {
+        bound |= match stmt {
             Stmt::Import(import) => import.names.iter().any(|alias| {
-                let bound = alias.asname.as_ref().map_or_else(
+                let name = alias.asname.as_ref().map_or_else(
                     || alias.name.split('.').next().unwrap_or(""),
                     |asname| asname.as_str(),
                 );
-                watched(bound)
+                watched(name)
             }),
             Stmt::ImportFrom(import) => import.names.iter().any(|alias| {
                 alias.name.as_str() == "*"
@@ -89,29 +137,26 @@ pub(super) fn confirms_single_binding(
             Stmt::FunctionDef(inner) => watched(inner.name.as_str()),
             Stmt::AsyncFunctionDef(inner) => watched(inner.name.as_str()),
             Stmt::ClassDef(inner) => watched(inner.name.as_str()),
-            Stmt::Try(block) => handler_binds(&block.handlers, &watched),
-            Stmt::TryStar(block) => handler_binds(&block.handlers, &watched),
+            Stmt::Try(block) => handler_binds(&block.handlers, watched),
+            Stmt::TryStar(block) => handler_binds(&block.handlers, watched),
             _ => false,
         };
     });
-    if refused {
-        return false;
-    }
-    let (mut local_stores, mut parameter_stores) = (0usize, 0usize);
-    visit_exprs_in_statements(&function.body, &mut |expr| {
-        let Expr::Name(name) = expr else {
-            return;
-        };
-        if matches!(name.ctx, ExprContext::Load) {
-            return;
-        }
-        if name.id.as_str() == local {
-            local_stores += 1;
-        } else if name.id.as_str() == parameter {
-            parameter_stores += 1;
+    bound
+}
+
+/// How many name expressions under `body` store or delete a watched name.
+fn stores(body: &[Stmt], watched: &impl Fn(&str) -> bool) -> usize {
+    let mut count = 0usize;
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Name(name) = expr
+            && !matches!(name.ctx, ExprContext::Load)
+            && watched(name.id.as_str())
+        {
+            count += 1;
         }
     });
-    local_stores == 1 && parameter_stores == 0
+    count
 }
 
 fn handler_binds(handlers: &[ast::ExceptHandler], watched: &impl Fn(&str) -> bool) -> bool {

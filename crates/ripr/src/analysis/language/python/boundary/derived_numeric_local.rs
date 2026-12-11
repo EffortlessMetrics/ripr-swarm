@@ -115,9 +115,18 @@ pub(super) fn parameter(
             .iter()
             .any(|parameter| parameter.name == argument)
         && !name_rebound_in_owner(owner_source, owner, argument);
-    if !parameter_ok
-        || !binding_shape::confirms_single_binding(owner_source, owner, local, argument)
-    {
+    if !parameter_ok {
+        return None;
+    }
+    let builtins: Vec<&str> = steps.iter().map(|step| step.name()).collect();
+    if !binding_shape::confirms_single_binding(
+        owner_source,
+        owner,
+        local,
+        argument,
+        binding_index + 1,
+        &builtins,
+    ) {
         return None;
     }
     // A parameter or any module binding of the builtin's name may shadow it.
