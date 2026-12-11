@@ -126,7 +126,10 @@ other keys are unaffected):
 - `corpus` counts the selected and scored repositories, while top-level
   `limitations` explicitly names each selected repository that produced no
   scored run and why (`leg_incomplete`, `mutants_timeout`, `runner_shutdown`,
-  `missing_stryker_report`, or `invalid_stryker_report`). The Markdown headline
+  `missing_stryker_report`, `invalid_stryker_report`, or
+  `instrument_baseline_failed`: the package's own tests did not all load and
+  pass before any mutant was applied, so its outcomes would not measure the
+  suite, #17792). The Markdown headline
   says **N of M scored**, including `limitations: []` and `N == M` when every
   selected repository completed. Rates cover only the scored set; receipts with
   different scored sets are not directly comparable without naming that delta.
@@ -327,6 +330,13 @@ failed. Before scoring, `cargo xtask mutation-spot-check --validate-stryker-repo
 validates each raw report offline. A missing or invalid report is retained where
 possible and recorded as a named limitation instead of suppressing the whole
 receipt; the final validation status still makes that hosted run fail.
+A corpus package may name one of its own npm scripts as `prepare_script`; the
+workflow runs it after install (ohash needs its `build`, because its sources
+import the built `dist` by package name). Before Stryker, the workflow runs the
+package's tests once unmutated. If any test file fails to load or any test
+fails, Stryker is not run for that package and the receipt names it with the
+`instrument_baseline_failed` limitation (#17792): outcomes from a suite that
+did not run are not evidence about ripr's verdicts.
 First hosted run (2026-11-08, Stryker 9.6.1): defu and ufo installed, ran
 under Stryker and were scored (1,107 mutants); scule was dropped because its
 vitest crashes the Stryker vitest runner. Figures bind to the recorded
