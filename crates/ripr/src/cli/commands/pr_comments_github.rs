@@ -395,7 +395,13 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let manifest_path = out_dir.join(SUMMARY_MANIFEST);
     let Some(request) = request else {
         write_manifest(&manifest_path, "", SUMMARY)?;
-        println!("No findings and no earlier RIPR summary comment: nothing to post.");
+        if crate::output::review_comments::digest::preview_files_unlisted(&guidance) {
+            println!(
+                "Nothing to post: the review report lists Rust findings only and has none, and there is no earlier RIPR summary comment. Findings for the changed Python, TypeScript or JavaScript files are in the job summary and the diff check report."
+            );
+        } else {
+            println!("No findings and no earlier RIPR summary comment: nothing to post.");
+        }
         return Ok(());
     };
     let file = options.out_dir.join("summary-request.json");
