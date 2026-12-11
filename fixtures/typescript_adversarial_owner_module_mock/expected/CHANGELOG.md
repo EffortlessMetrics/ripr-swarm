@@ -735,3 +735,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (46)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`

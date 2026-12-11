@@ -1030,3 +1030,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_strong_oracle (49)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless typescript_strong_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

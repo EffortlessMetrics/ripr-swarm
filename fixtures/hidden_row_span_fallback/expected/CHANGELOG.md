@@ -101,3 +101,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — hidden_row_span_fallback (9)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/human.txt`

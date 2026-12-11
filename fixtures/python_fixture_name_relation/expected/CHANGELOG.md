@@ -788,3 +788,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_fixture_name_relation (42)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless python_fixture_name_relation --reason "..."`
+
+Updated:
+- `expected/human.txt`

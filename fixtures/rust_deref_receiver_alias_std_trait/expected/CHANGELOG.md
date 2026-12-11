@@ -92,3 +92,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_deref_receiver_alias_std_trait (9)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_alias_std_trait --reason "..."`
+
+Updated:
+- `expected/human.txt`

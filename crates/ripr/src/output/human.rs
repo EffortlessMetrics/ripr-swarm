@@ -746,7 +746,10 @@ pub(super) fn render_header_summary(
             // left its bucket, so it must not be counted here either: the
             // note would land on a finding whose reach is established.
             let withheld = output.withheld_finding_ids();
-            let unconfirmed = |class: crate::domain::ExposureClass, bucket: usize| {
+            // #18346: the qualifier also says what the unconfirmed link means
+            // for the bucket's own word, so "partly noticed" never stands as
+            // a claim that some test notices the change.
+            let unconfirmed = |class: crate::domain::ExposureClass, bucket: usize, known: &str| {
                 let count = output
                     .findings
                     .iter()
@@ -760,7 +763,10 @@ pub(super) fn render_header_summary(
                 if count == 0 {
                     String::new()
                 } else {
-                    format!(" ({count} through a test link ripr could not confirm)")
+                    let it = if count == 1 { "it" } else { "them" };
+                    format!(
+                        " ({count} only through a test link ripr could not confirm, so no test is known to {known} {it})"
+                    )
                 }
             };
             // The same for "no test path": a finding whose producer named a
@@ -786,12 +792,14 @@ pub(super) fn render_header_summary(
                 s.weakly_exposed,
                 unconfirmed(
                     crate::domain::ExposureClass::WeaklyExposed,
-                    s.weakly_exposed
+                    s.weakly_exposed,
+                    "notice"
                 ),
                 s.reachable_unrevealed,
                 unconfirmed(
                     crate::domain::ExposureClass::ReachableUnrevealed,
-                    s.reachable_unrevealed
+                    s.reachable_unrevealed,
+                    "reach"
                 ),
                 s.no_static_path,
             );

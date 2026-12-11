@@ -130,8 +130,10 @@ settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, 
 into a single bucket named only when non-zero. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
-bucket says how many: `2 partly noticed (1 through a test link ripr could not
-confirm)`. The count uses the same rule as the per-finding reason `test reach
+bucket says how many and what that means for the bucket's word: `2 partly
+noticed (1 only through a test link ripr could not confirm, so no test is known
+to notice it)`, and `... so no test is known to reach it` for "reached but not
+noticed" (#18346). The count uses the same rule as the per-finding reason `test reach
 to this change is not established`, so the Summary and the finding under it
 cannot disagree (#15295); a bucket with no such finding is unchanged. A
 finding withheld by a suppression policy or an owner opt-out has left its
