@@ -158,6 +158,9 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
+        || finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
@@ -279,7 +282,13 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             label == "Analyzer limit" && restates_digest_fact(hint, value)
         })
     };
-    unresolved_fixture_hint(finding)
+    finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+        .then(|| {
+            crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+        })
+        .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())

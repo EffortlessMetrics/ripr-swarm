@@ -66,7 +66,7 @@ use super::sink_alignment::{
     AlignmentPrep, PythonRowSinkAlignmentState, classify_sink_alignment_prepared,
     row_sink_alignments_prepared,
 };
-use super::{PythonOracleShape, PythonOwner, PythonTest};
+use super::{PythonOwner, PythonTest};
 use crate::domain::{
     ExposureClass, MissingDiscriminatorFact, OracleStrength, ProbeFamily, RelatedTest,
     RelatedTestMiss, RelatedTestMissSupport,
@@ -156,6 +156,17 @@ fn row_miss(
         return no_assertion_miss(candidate.test, change.owner);
     }
     match row.oracle_strength {
+        // A plain truthiness check can catch a changed arm of a compound
+        // predicate. Its smoke grade alone cannot establish that it misses.
+        OracleStrength::Smoke
+            if matches!(change.focus.family(), ProbeFamily::Predicate)
+                && selected_assertion(row, candidate)
+                    .and_then(|assertion| assertion.bare_bool_call.as_ref())
+                    .is_some_and(|call| call.callee == change.owner.name)
+                && super::boundary::relational_operators(change.line_text).len() > 1 =>
+        {
+            Some(RelatedTestMiss::ObservationUnconfirmed)
+        }
         OracleStrength::Weak | OracleStrength::Smoke => Some(RelatedTestMiss::WeakAssertion),
         OracleStrength::Strong => strong_row_miss(row, candidate, candidates, change, prep),
         _ => None,
@@ -226,7 +237,8 @@ fn strong_row_miss(
         change.literal_pair,
     );
     if alignment.observes() {
-        let oracle_shape = selected_assertion_shape(row, candidate);
+        let oracle_shape =
+            selected_assertion(row, candidate).map(|assertion| assertion.oracle_shape);
         let result = evaluate_row_discriminator_coverage(
             change.focus.family(),
             change.exact_discriminator_fact,
@@ -255,16 +267,15 @@ fn strong_row_miss(
     }
 }
 
-fn selected_assertion_shape(
+fn selected_assertion<'a>(
     row: &RelatedTest,
-    candidate: &PythonRelatedCandidate<'_>,
-) -> Option<PythonOracleShape> {
+    candidate: &PythonRelatedCandidate<'a>,
+) -> Option<&'a super::PythonAssertion> {
     row.oracle.as_ref().and_then(|text| {
         candidate
             .test
             .assertions
             .iter()
             .find(|assertion| assertion.text == *text)
-            .map(|assertion| assertion.oracle_shape)
     })
 }

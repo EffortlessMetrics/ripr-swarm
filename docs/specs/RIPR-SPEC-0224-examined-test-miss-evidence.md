@@ -212,8 +212,11 @@ a capability difference, not a parity failure.
 Python (#5491) writes a miss only on a `weakly_exposed` finding without a
 static limit, one row at a time, in `python/row_miss.rs`:
 
-- `weak_assertion`: the family-selected assertion is weak or smoke. A medium
-  assertion (a mock that may pin the changed call) keeps no miss.
+- `weak_assertion`: the family-selected assertion is weak or smoke. A bare
+  assertion calling the changed owner can distinguish a compound range
+  predicate through the truthiness of its return. If the selected assertion
+  remains smoke and the predicate contains multiple order comparisons, the
+  row reports `observation_unconfirmed`. A medium assertion (a mock that may pin the changed call) keeps no miss.
 - `missing_input`: a strong family-selected assertion on a predicate change
   whose own owner calls all bind, resolve both compared operands and place
   neither on the boundary. The row-owned part is the omission computed in

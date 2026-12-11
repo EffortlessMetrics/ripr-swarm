@@ -1,0 +1,25 @@
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = [
+  "crates/ripr/tests/task_first_facade.rs::computed_python_boundary_guidance_preserves_missing_and_witnessed_controls",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::python_computed_operand_ledger_reads_the_typed_limit_and_keeps_the_refusal",
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::rebound_constant_names_no_repair_target",
+]
+code = [
+  "crates/ripr-contract/src/domain/confidence_basis.rs",
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/output/gap_decision_ledger.rs",
+  "crates/ripr/src/app/task_first.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/tests/task_first_facade.rs::computed_python_boundary_guidance_preserves_missing_and_witnessed_controls",
+  "crates/ripr/tests/task_first_facade.rs::repair_with_changed_non_rust_code_says_rust_only",
+]
+code = [
+  "crates/ripr/src/app/gap_bound_repair.rs",
+  "crates/ripr/src/app/task_first.rs",
+]

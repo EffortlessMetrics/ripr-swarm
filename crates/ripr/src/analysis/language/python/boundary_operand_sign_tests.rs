@@ -43,3 +43,18 @@ fn computed_operands_name_no_truncated_boundary() {
         Some("amount == threshold")
     );
 }
+
+#[test]
+fn several_comparisons_do_not_name_a_single_repair_boundary() {
+    for line in [
+        "if mask < 2 or mask > 32:",
+        "if 2 <= mask < 32:",
+        "if low <= value and value <= high:",
+    ] {
+        assert_eq!(python_boundary_discriminator(line), None, "{line}");
+    }
+    assert_eq!(
+        python_boundary_discriminator("if amount >= threshold: # old bound < 1").as_deref(),
+        Some("amount == threshold")
+    );
+}

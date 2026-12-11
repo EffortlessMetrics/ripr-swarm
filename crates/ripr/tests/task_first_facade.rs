@@ -636,7 +636,7 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
         stderr.contains(
             "Python and TypeScript preview gaps start with the `ripr agent repair --gap-id ...` command that `ripr check --root .` prints when one is ready."
         ) && stderr.contains(
-            "Otherwise, add the test by hand: `ripr check --root .` names the test and its verify command."
+            "Otherwise, follow the finding's safe next action in `ripr check --root .`. Run the focused test when one is named."
         ),
         "must point at the check finding's start and manual route:\n{stderr}"
     );
@@ -688,6 +688,127 @@ fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), Str
     Ok(())
 }
 
+/// A strong existing assertion can detect a boundary the Python adapter cannot
+/// evaluate. Keep the diagnostic, test placement and packet authority independent.
+#[test]
+#[cfg(feature = "lang-python")]
+fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() -> Result<(), String>
+{
+    for (name, operand, call, class) in [
+        (
+            "computed",
+            "len(value)",
+            r#"budget("abc", 3)"#,
+            "weakly_exposed",
+        ),
+        ("missing", "value", "budget(1, 3)", "weakly_exposed"),
+        ("witnessed", "value", "budget(3, 3)", "exposed"),
+    ] {
+        let fixture = Fixture::dir(name)?;
+        let root = &fixture.root;
+        init_repo(root)?;
+        std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = 'budget'\nversion = '0.1.0'\n",
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("tests/test_budget.py"),
+            format!("from pricing import budget\n\ndef test_budget():\n    assert {call} == 1\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        for operator in ["<", "<="] {
+            std::fs::write(root.join("pricing.py"), format!("def budget(value, maximum):\n    if {operand} {operator} maximum:\n        return 1\n    return 0\n"))
+                .map_err(|e| e.to_string())?;
+            run_git(root, &["add", "-A"])?;
+            git_commit(root, operator)?;
+        }
+        let output = run_ripr(
+            root,
+            &[
+                "check",
+                "--base",
+                "HEAD~1",
+                "--committed",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let finding = &report["findings"][0];
+        assert_eq!(finding["classification"], class, "{name}: {finding}");
+        let cap = "boundary_input_not_established";
+        assert_eq!(
+            finding["confidence_basis"].to_string().contains(cap),
+            name == "computed"
+        );
+        let node = "tests/test_budget.py::test_budget";
+        if name == "missing" {
+            assert_eq!(
+                finding["missing_discriminators"][0]["value"],
+                "value == maximum"
+            );
+            assert!(finding.get("python_repair_card").is_some(), "{finding}");
+            let gap = finding["canonical_gap_id"]
+                .as_str()
+                .ok_or("missing gap id")?;
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(human.contains("Missing check:"), "{human}");
+            assert!(
+                human
+                    .lines()
+                    .any(|line| line.contains("ripr agent repair --gap-id") && line.contains(gap)),
+                "{human}"
+            );
+        } else if name == "computed" {
+            assert!(finding.get("python_repair_card").is_none());
+            assert!(
+                finding["missing_discriminators"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            );
+            assert_eq!(finding["repair_placement"]["suggested_test_node_id"], node);
+            assert!(
+                finding["recommended_next_step"]
+                    .as_str()
+                    .is_some_and(|step| step.contains("run the focused test")),
+                "{finding}"
+            );
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(
+                human.contains("Analyzer limit:") && !human.contains("Missing check:"),
+                "{human}"
+            );
+            assert!(
+                human.contains("Why weak: static evidence cannot tell whether"),
+                "{human}"
+            );
+            assert!(
+                human.contains(node) && human.contains("inspect the related test inputs"),
+                "{human}"
+            );
+            assert!(
+                !human.contains("add the missing check") && !human.contains("add or strengthen"),
+                "{human}"
+            );
+            let id = finding["id"].as_str().ok_or("missing finding id")?;
+            let context = run_ripr(root, &["context", "--base", "HEAD~1", "--at", id, "--json"])?;
+            let packet: serde_json::Value =
+                serde_json::from_slice(&context.stdout).map_err(|e| e.to_string())?;
+            assert_eq!(packet["confidence_basis"], finding["confidence_basis"]);
+        }
+    }
+    Ok(())
+}
+
 /// #13790: a Python project whose committed change edits a two-comparison
 /// predicate (`rate < 0 or rate >= 1`) and a single-boundary one
 /// (`amount >= 100`) in the same function.
@@ -723,9 +844,9 @@ fn python_two_boundary_fixture(label: &str) -> Result<Fixture, String> {
     Ok(fixture)
 }
 
-/// #13790: when the shared readiness owner refuses a Python gap whose
+/// #13790/#14345: when the shared readiness owner refuses a Python gap whose
 /// predicate holds several comparisons, the refusal names that reason and the
-/// by-hand shape (one row per boundary), and `ripr check` still offers no
+/// conditional inspect-and-run step, and `ripr check` still offers no
 /// start for it (fail-closed). Control: the single-boundary gap in the same
 /// file keeps its start and its refusal-free check route.
 #[test]
@@ -761,14 +882,19 @@ fn agent_repair_refusal_names_a_multi_comparison_predicate() -> Result<(), Strin
     )?;
     assert_exit(&refused, 2, "agent repair on a multi-comparison gap");
     let stderr = stderr_text(&refused);
+    // #14345: the producer cannot tell which comparison a test call places,
+    // so the refusal names the compound predicate and the conditional
+    // inspect-and-run step, and no longer proposes a row per boundary (that
+    // shape named the unchanged arm too, e.g. `mask == 32`).
     assert!(
         stderr.contains("not_repairable")
             && stderr.contains(
-                "the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins"
+                "The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins"
             )
-            && stderr.contains("By hand: add one test row per boundary (`rate == 0`, `rate == 1`)")
+            && stderr.contains("By hand: inspect the related test inputs and run the focused test.")
+            && !stderr.contains("row per boundary")
             && stderr.contains("no repair attempt was started"),
-        "the refusal must name the reason and the by-hand shape:\n{stderr}"
+        "the refusal must name the reason and the conditional by-hand step:\n{stderr}"
     );
     Ok(())
 }

@@ -2336,6 +2336,19 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             "ripr found no Python test that reaches this code".to_string(),
             "check whether an existing test already runs it, and add one that calls it only if none does",
         )
+    } else if finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+    {
+        let reason = repo_scope_no_repair_reason(finding)
+            .or_else(|| finding.missing.first().cloned())
+            .unwrap_or_else(|| {
+                crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+            });
+        (
+            reason,
+            crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS,
+        )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")

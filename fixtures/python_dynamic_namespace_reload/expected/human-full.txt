@@ -36,7 +36,7 @@ Language
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; static evidence cannot tell whether a related test input reaches the changed boundary. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `discounted_total`
@@ -49,13 +49,16 @@ Evidence
   - source function argument value amount = 20000 at line 9
 
 Weakness
-  - A strong Python oracle reaches `discounted_total`, but static evidence does not place a related test input at the changed predicate boundary. Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `amount >= DISCOUNT_THRESHOLD`
+  - static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target
 
 Repair placement
   suggested file: tests/test_pricing.py
   suggested test: test_discount
   pytest node: tests/test_pricing.py::test_discount
   verify (Bash): (cd -P -- <cwd>/fixtures/python_dynamic_namespace_reload/input && python -m pytest tests/test_pricing.py::test_discount) (high)
+
+Next step
+  Inspect the related test inputs to `discounted_total` and run the focused test to check whether it distinguishes this boundary change
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dynamic_namespace_reload/input --diff <cwd>/fixtures/python_dynamic_namespace_reload/diff.patch --mode fast probe:shop_pricing.py:python_preview:b9038d35

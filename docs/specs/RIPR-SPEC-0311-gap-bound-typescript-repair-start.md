@@ -181,17 +181,21 @@ existed with no way to begin the attempt.
     TypeScript/Python root, `ripr repair` and `ripr continue` say in short
     lines that the `ripr repair` seam flow is Rust only, that a preview gap
     starts with the `ripr agent repair --gap-id ...` command `ripr check`
-    prints when one is ready, and otherwise how to add the test by hand. The
+    prints when one is ready. For Python, the fallback points back to the
+    finding's safe next action. A known missing check can be added by hand.
+    When a computed or unbound operand cannot be placed, inspect the existing
+    test inputs and run the named test. These explanations follow the
+    readiness decision and cannot open a route (#10985). The
     root is spelled relative to the working directory (`.` for the directory
     itself, a relative child path, the absolute path when outside). When the
     shared validator has already refused a Python gap whose record is the
     no-repair-card decline and whose Missing check names a predicate holding
-    several relational comparisons, the refusal appends that reason and one
-    by-hand row per counted boundary (`x == N`). Rows are named only when every
-    term is a plain relational `name OP literal` (or chain) and their number
-    equals the producer's count; otherwise the shape alone is printed. This is
-    wording only: no start command is built and readiness stays the shared
-    validator's.
+    several relational comparisons, the refusal appends that reason. Since
+    #14345 the producer records such a predicate as an unplaced boundary input,
+    so the by-hand step is the conditional inspect-and-run step above rather
+    than one row per counted boundary: a row per boundary also named the
+    unchanged comparison. This is wording only: no start command is built and
+    readiness stays the shared validator's.
 12. Preview Route On Seam Inspection Surfaces (#13791): when the selected
     scope's changed code is TypeScript or Python preview only (every changed
     file the shared language router routes is an enabled TypeScript or Python

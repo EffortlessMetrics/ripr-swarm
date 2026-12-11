@@ -2841,6 +2841,14 @@ fn gap_record_from_python_no_repair_card_finding(
             )
         })
         .flatten();
+    // The producer distinguishes an unreadable computed operand from an established
+    // missing boundary. Read its stable code, independent of the Missing prose.
+    let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    let unplaced_operand = finding["confidence_basis"].as_array().is_some_and(|basis| {
+        basis
+            .iter()
+            .any(|cap| cap["code"].as_str() == Some(unplaced.as_str()))
+    });
     // #11103: the boundary decline already names the equality in the Missing
     // check but cannot bind one operand to a test input, so no repair card
     // exists. Name that operand instead of the generic line; routing stays
@@ -2854,6 +2862,11 @@ fn gap_record_from_python_no_repair_card_finding(
         .filter(|_| first_missing_discriminator_value(finding).is_none());
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
+    } else if unplaced_operand {
+        missing
+            .first()
+            .cloned()
+            .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {
@@ -2865,8 +2878,13 @@ fn gap_record_from_python_no_repair_card_finding(
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
+    let manual_step = if unplaced_operand {
+        crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+    } else {
+        "add or strengthen a test by hand"
+    };
     let detail = format!(
-        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );
     let behavior_kind = string_at(finding, &["canonical_gap", "behavior_kind"])
         .or_else(|| string_at(finding, &["probe", "family"]))

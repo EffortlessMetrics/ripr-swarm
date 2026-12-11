@@ -3037,7 +3037,9 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
         "{reason}"
     );
     assert!(
-        reason.contains("add or strengthen a test by hand, then rerun `ripr check`"),
+        reason.contains(
+            "inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        ),
         "{reason}"
     );
     assert!(packet["commands"].get("agent_packet").is_none(), "{packet}");
