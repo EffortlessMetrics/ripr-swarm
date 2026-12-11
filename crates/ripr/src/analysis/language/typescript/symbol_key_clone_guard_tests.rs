@@ -252,6 +252,12 @@ fn indirect_access_to_module_exports_refuses() {
         "const m = jest.requireActual('../src');\n",
         "const f = Reflect.get(m, 'parse');\n",
         "export * as m from '../src';\n",
+        "import\tparse2 from '../src/parse';\n",
+        "import\nparse2 from '../src/parse';\n",
+        "import { expect } from 'vitest'; import parse2 from '../src/parse';\n",
+        "import type from '../src/parse';\n",
+        "const mods = import.meta.glob('../src/parse.ts', { eager: true });\n",
+        "import '../src/setup';\n",
     ] {
         assert!(indirect(refused), "{refused}");
     }

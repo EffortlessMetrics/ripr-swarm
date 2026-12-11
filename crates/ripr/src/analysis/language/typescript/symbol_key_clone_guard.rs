@@ -305,26 +305,28 @@ fn is_one_line_static_import(line: &str) -> bool {
 }
 
 /// `true` when the test file's source can reach a module's exports without
-/// naming them in a static named import: a namespace import (`* as m`), a
-/// default import or `default` member, a dynamic `import(...)`, `require`,
-/// `importActual`/`requireActual` or `Reflect`. Each can call the owner
+/// naming them in a static named import: any `import` that does not open a
+/// named clause (a namespace or default import, a dynamic `import(...)`,
+/// `import.meta`, a side-effect import), a `default` member, `* as`,
+/// `require`, `importActual`/`requireActual` or `Reflect`. Each can call the owner
 /// under a spelling the mention count cannot see (`m["parse"]`, a re-exported
 /// default), so the rule steps aside.
 pub(crate) fn ts_file_may_reach_exports_indirectly(test_file_source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(test_file_source);
-    let dynamic_import = word_positions(&masked, "import")
-        .iter()
-        .any(|at| masked[at + "import".len()..].trim_start().starts_with('('));
-    let default_import = masked.lines().any(|line| {
-        line.trim_start()
-            .strip_prefix("import ")
+    // Every `import` word must open a named clause: `import {` or
+    // `import type {`, whatever whitespace separates them. A default
+    // import, `import *`, `import(`, `import.meta` and a side-effect import
+    // all answer `true`.
+    let other_import = word_positions(&masked, "import").iter().any(|at| {
+        let rest = masked[at + "import".len()..].trim_start();
+        let rest = rest
+            .strip_prefix("type")
+            .filter(|after| after.starts_with(char::is_whitespace))
             .map(str::trim_start)
-            .is_some_and(|clause| {
-                !clause.starts_with(['{', '*', '"', '\'']) && !clause.starts_with("type ")
-            })
+            .unwrap_or(rest);
+        !rest.starts_with('{')
     });
-    dynamic_import
-        || default_import
+    other_import
         || masked.contains("* as")
         || [
             "require",

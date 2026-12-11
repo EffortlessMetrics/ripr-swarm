@@ -352,9 +352,10 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   `import(...)` or a destructured `require` refuses, since another test could
   then assert the uncloned result without naming the owner in its own body;
 - the test file reaches module exports only through static named imports:
-  a namespace import, a default import or `default` member, a dynamic
-  `import(...)`, `require`, `importActual`, `requireActual` or `Reflect`
-  refuses, since each can call the owner under a spelling the count above
+  every `import` word opens a named clause (`import {` or `import type {`),
+  so a namespace, default or side-effect import, a dynamic `import(...)` and
+  `import.meta` refuse, as do a `default` member, `require`, `importActual`,
+  `requireActual` and `Reflect`, since each can call the owner under a spelling the count above
   cannot see (`m["parse"]`, a re-exported default);
 - the test file registers no `beforeEach`, `afterEach`, `beforeAll` or
   `afterAll` hook and names no snapshot matcher: a hook can assert on the
@@ -368,23 +369,23 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   (`getOwnPropertySymbols`, `ownKeys`), so no setup hook or file-level code
   reads the property outside the test bodies.
 
-Known limits, disclosed rather than read: an assertion on the owner made by
-a helper or setup file other than the test file; a file-level value computed
-through a named import that another module re-exports under a different name
-(`export { parse as direct }`, then `const r = direct(x)` outside every test)
-and asserted by a test that never calls the owner; a test in another file
-that reaches the owner through a spelling the related-test relation does not
-resolve (`m["parse"]`), which is not a related test at all; a `Symbol` global replaced
-through a quoted name (`globalThis["Symbol"] = ...`) or by a module imported
-for its side effects; a replacement of `structuredClone`
-installed outside the test file (a setup file that stubs the global) or
-through a computed name (`globalThis["structured" + "Clone"]`); and another
-function that reads `result[key]` and is tested through its own entry (a
-`peek(x)` that returns `parse(x)[key]`, asserted in a test that never calls
-`parse`). That test is not a related test of the changed owner, so the
-finding speaks only of the related assertions on the owner. The finding's
-next step names the clone and the key instead of asking for an input that
-flips a branch.
+Known limits, disclosed rather than read: an owner call built from a string
+(`eval`); an assertion on the owner made by a helper or setup file other than
+the test file; a file-level value computed through a named import that another
+module re-exports under a different name (`export { parse as direct }`, then
+`const r = direct(x)` outside every test) and asserted by a test that never
+calls the owner; a test in another file that reaches the owner through a
+spelling the related-test relation does not resolve (`m["parse"]`), which is
+not a related test at all; a `Symbol` global replaced through a quoted name
+(`globalThis["Symbol"] = ...`) or by a module imported for its side effects; a
+replacement of `structuredClone` installed outside the test file (a setup file,
+the owner's module or a module it imports) or through a computed name
+(`globalThis["structured" + "Clone"]`); and another function that reads
+`result[key]` and is tested through its own entry (a `peek(x)` that returns
+`parse(x)[key]`, asserted in a test that never calls `parse`). That test is not
+a related test of the changed owner, so the finding speaks only of the related
+assertions on the owner. The finding's next step names the clone and the key
+instead of asking for an input that flips a branch.
 
 Any other shape keeps the credit: a string or expression key, a property that
 continues on another line, one direct assertion on the owner among the clones
