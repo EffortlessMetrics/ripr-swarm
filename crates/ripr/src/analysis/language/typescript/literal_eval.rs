@@ -16,6 +16,9 @@
 //! assertion, and the #16969 dropped boolean operand rule keeps an `exposed`
 //! verdict; an unsupported expression fails closed for both.
 //!
+//! The case and trim methods of a literal-bound plain ASCII string are folded
+//! too (#17985, `string_methods`).
+//!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a
 //! parameter of the owner named `String` or `JSON` refuses the fold, and so
@@ -250,8 +253,8 @@ pub(crate) fn expected_literal_splits_versions(
 }
 
 /// Whether some probe input makes the two expressions evaluate to different
-/// values. Only numeric arguments are varied; others keep their asserted
-/// value. Bounded so an owner with many parameters stays cheap.
+/// values. Numeric arguments are shifted; a boolean or string argument takes
+/// the few probe values of `string_methods::probe_axis`. Bounded so an owner with many parameters stays cheap.
 fn separated_on_probe_grid(
     old: &Expression<'_>,
     new: &Expression<'_>,
@@ -294,7 +297,10 @@ fn separated_on_probe_grid(
                 }
                 axis
             }
-            other => vec![other.clone()],
+            // #17985: a flag is flipped and a string re-cased, padded and
+            // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
+            // against `s` are separated.
+            other => string_methods::probe_axis(other),
         })
         .collect();
     let mut combinations: usize = 1;
@@ -456,9 +462,9 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
                 evaluate(&conditional.alternate, env, next)
             }
         }
-        Expression::CallExpression(call) => {
-            math_call(call, env, next).or_else(|| conversion_call(call, env, next))
-        }
+        Expression::CallExpression(call) => math_call(call, env, next)
+            .or_else(|| conversion_call(call, env, next))
+            .or_else(|| string_methods::string_method_call(call, env, next)),
         _ => None,
     }
 }
@@ -661,5 +667,6 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
     }
 }
 
+mod string_methods;
 #[cfg(test)]
 mod tests;
