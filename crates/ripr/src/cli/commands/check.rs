@@ -2211,12 +2211,9 @@ fn check_inner(
                 .as_ref()
                 .is_some_and(|outcome| outcome.counts.changed_file_count > 0)
         {
-            for message in disclosures {
+            for message in last_commit_fallback_notes(disclosures) {
                 eprintln!("{message}");
             }
-            eprintln!(
-                "ripr: analyzed the last commit (--base HEAD~1). Pass --base to choose another range."
-            );
             output = retried;
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
@@ -2813,6 +2810,41 @@ pub(super) fn gap_check_findings_snapshot(
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+/// #16960: stderr notes for an adopted clean-tree `--base HEAD~1` fallback.
+/// When the last commit contained only non-source or unanalyzed files, its
+/// buffered disclosure already says nothing was analyzed; printing
+/// `"analyzed the last commit"` right after it contradicts that line. State
+/// one coherent outcome instead.
+fn last_commit_fallback_notes(disclosures: Vec<String>) -> Vec<String> {
+    let nothing_analyzed = disclosures.iter().any(|message| {
+        message.contains("Nothing was analyzed")
+            || message.contains("were not analyzed")
+            || message.contains("no analyzable ")
+    });
+    if !nothing_analyzed {
+        let mut notes = disclosures;
+        notes.push(
+            "ripr: analyzed the last commit (--base HEAD~1). Pass --base to choose another range."
+                .to_string(),
+        );
+        return notes;
+    }
+    if disclosures.len() == 1
+        && let Some(body) = disclosures[0].strip_prefix("ripr: ")
+    {
+        return vec![format!(
+            "ripr: checked the last commit (--base HEAD~1) because the working tree is clean: {body} Pass --base to choose another range."
+        )];
+    }
+    let mut notes = Vec::with_capacity(disclosures.len() + 1);
+    notes.push(
+        "ripr: checked the last commit (--base HEAD~1) because the working tree is clean. Pass --base to choose another range."
+            .to_string(),
+    );
+    notes.extend(disclosures);
+    notes
+}
 
 #[cfg(test)]
 #[path = "check_argv_refusal_tests.rs"]
