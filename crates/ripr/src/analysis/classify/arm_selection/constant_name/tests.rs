@@ -117,10 +117,16 @@ fn a_bare_camel_case_constant_arm_is_not_read_as_another_variant() -> Result<(),
 #[test]
 fn a_declared_variant_import_keeps_the_earlier_arm_ruled_out() -> Result<(), String> {
     // A `use` of an enum's members brings in variants, not constants.
+    // A one-letter or all-caps enum (`E`, `IP`) is still a type, not a
+    // module glob (#18857 review: these lost main's credit).
     for import in [
         "use Kind::*;\n",
         "use Kind::Zero;\n",
         "use self::Kind::Zero;\n",
+        "enum E { Zero }\nuse E::*;\n",
+        "enum IP { Zero }\nuse IP::*;\n",
+        "use crate::IP::Zero;\n",
+        "use self::E::Zero;\n",
     ] {
         assert_eq!(
             judged("Some(_) => 2,", 4, PICK, &format!("{import}{PICK}"))?,

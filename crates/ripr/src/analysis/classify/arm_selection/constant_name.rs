@@ -9,12 +9,12 @@
 //! whenever a constant of that name may be in scope.
 
 use super::flattened_use_paths;
-use super::{declares_constant, is_variant_name, parent_glob_may_rebind};
+use super::{declares_constant, parent_glob_may_rebind};
 
 /// Whether the bare, payload-free pattern name `name` may resolve to a
 /// constant in the owner's file: a `const`/`static` item of that name, an
-/// import that binds it from a module (not from a CamelCase type, whose
-/// members a `use` brings in are variants), an alias to it, or a glob of a
+/// import that binds it from a module (not from a type, whose members a
+/// `use` brings in are variants), an alias to it, or a glob of a
 /// module, which may bring in any name. An unread file, or one whose item
 /// macros may declare a constant, counts as well.
 ///
@@ -37,7 +37,7 @@ pub(super) fn bare_name_may_be_constant(
     let rebinds = imports.iter().any(|import| {
         let mut segments = import.path.rsplit("::");
         let last = segments.next().unwrap_or("");
-        let from_type = segments.next().is_some_and(is_variant_name);
+        let from_type = segments.next().is_some_and(names_a_type);
         match &import.alias {
             Some(alias) => alias == name,
             None if last == "*" => !prelude && !from_type && import.path != "super::*",
@@ -45,6 +45,15 @@ pub(super) fn bare_name_may_be_constant(
         }
     });
     rebinds || (!prelude && parent_glob_may_rebind(source))
+}
+
+/// A `use` path segment that names a type rather than a module: it starts
+/// with an uppercase letter. Unlike `is_variant_name` it needs no
+/// lowercase letter, so `enum E` and `enum IP` count; Rust names modules in
+/// snake_case (the `non_snake_case` lint), so an uppercase segment before
+/// the last is an enum, struct or trait (#18857 review).
+fn names_a_type(segment: &str) -> bool {
+    segment.starts_with(|ch: char| ch.is_ascii_uppercase())
 }
 
 #[cfg(test)]
