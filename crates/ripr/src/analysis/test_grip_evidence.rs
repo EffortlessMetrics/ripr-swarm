@@ -6109,7 +6109,7 @@ fn effective_oracle_strength(
             evaluated,
         } => (
             OracleStrength::Weak,
-            Some(contradiction_summary(&expected, evaluated)),
+            Some(contradiction_summary(&expected, &evaluated)),
         ),
         _ if boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax)) => {
             (OracleStrength::Strong, None)

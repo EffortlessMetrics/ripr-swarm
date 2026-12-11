@@ -874,6 +874,38 @@ provably: unequal `bool`, `char`, byte or string values, integers both in
 element. Equal folds (`false` → `!true`) refuse. The sink carries the raw
 tail text. Whether a related test pins the returned value stays the owner
 pin's decision, so a bare call reads `reachable_unrevealed`.
+Unit variant tail (#15274). A whole tail spelled `Enum::Variant` (two plain
+segments, no `Self`, `self`, `super` or `crate` qualifier, no generic
+argument or attribute) folds only as a whole tail, never inside another
+constant. It is admitted as a replaced constant only when both sides are
+such tails of the same `Enum` with different variants, and the owner's file
+declares exactly one `enum Enum` with both as unit variants and nothing else
+that could give the name another meaning (another item of the name, a
+rename, a non-local import or glob, or an item-position macro naming it,
+the shared `test_stub::match_inputs::unit_variants` reading). No `const`,
+`static` or `fn` in the file may be spelled like either variant, so an
+associated item cannot stand behind the path. The enum must also carry a
+plain `#[derive(..)]` naming both `PartialEq` and `Debug` (bare or as a
+`std`/`core` path), with no `use` in the file importing either name: a
+derived `PartialEq` compares variants and excludes any hand-written
+`impl PartialEq for Enum`, whose `eq` could answer `true` for every pair
+(the RIPR-SPEC-0228 hazard). A variant replaced by a literal or by another
+enum's variant, a tuple variant, an enum declared in another file, a
+hand-written or `cfg_attr`-gated equality, and `Self::Variant` refuse.
+An `assert_eq!(owner(..), Enum::Z)` against such an owner whose whole body
+is `Enum::Y`, with `Z` another unit variant passing the same reading, is a
+contradicted exact-value assertion (the test fails on the current owner), as
+an integer literal the owner does not fold to is: a pin on a third variant
+withholds credit (`infection_unknown`) instead of reading `exposed`.
+In every other assertion shape (a let-bound result, reversed operands, a
+qualified call or path), a return-value probe whose old and new text are two
+variants `Enum::Old` and `Enum::New` is confirmed only by an assertion whose
+compared operands name one of them (a message or its format arguments pin
+nothing); sharing the enum name alone (`Level::Off`) leaves observation
+unverified, so the finding stays `weakly_exposed`. That textual rule also
+leaves a correct pin unconfirmed when the operand reaches the variant
+through a binding (`let want = Level::Debug`), a glob import (`Debug`), a
+type alias or a `{:?}` string: a known under-credit, not a false promotion.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`

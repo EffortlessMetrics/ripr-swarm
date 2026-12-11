@@ -153,6 +153,7 @@ pub(in crate::analysis) fn constant_tail_change(
     if old_tail.value.holds_float()
         || new_tail.value.holds_float()
         || !distinct(&old_tail.value, &new_tail.value)
+        || !unit_variant_change_verified(new_source, &old_tail.value, &new_tail.value)
     {
         return None;
     }
@@ -452,6 +453,13 @@ enum Const {
         digits: String,
         exponent: i64,
     },
+    /// #15274: a whole tail spelled `Enum::Variant` (two plain segments).
+    /// Read only as a whole tail, never inside a folded constant, and
+    /// admitted as a change only after [`unit_variant_change_verified`].
+    UnitVariant {
+        owner: String,
+        variant: String,
+    },
     /// Elements of an array (`vec == false`) or `vec!` (`vec == true`).
     List {
         vec: bool,
@@ -510,7 +518,10 @@ fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
     }
     let tail = list.tail_expr()?;
     let mut uses_vec = false;
-    let value = fold(&tail, 0, &mut uses_vec)?;
+    let value = match fold(&tail, 0, &mut uses_vec) {
+        Some(value) => value,
+        None => unit_variant_path(&tail)?,
+    };
     let range = tail.syntax().text_range();
     Some(ConstantTail {
         start: usize::from(range.start()),
@@ -519,6 +530,171 @@ fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
         value,
         uses_vec,
     })
+}
+
+/// #15274: `(Enum, Variant)` when `function_text` (one `fn` item, as a
+/// [`FunctionSummary`] body holds it) has no statement and its whole tail is
+/// a plain `Enum::Variant` path ([`unit_variant_path`]). Whether that names
+/// a unit variant of a local enum is [`distinct_local_unit_variants`]'s
+/// question.
+pub(in crate::analysis) fn whole_body_unit_variant_tail(
+    function_text: &str,
+) -> Option<(String, String)> {
+    let parse = crate::analysis::syntax::parse_clean_source_file(function_text)?;
+    let mut functions = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast);
+    let function = functions.next()?;
+    if functions.next().is_some() {
+        return None;
+    }
+    match constant_tail_of(&function)?.value {
+        Const::UnitVariant { owner, variant } => Some((owner, variant)),
+        _ => None,
+    }
+}
+
+/// #15274: `Enum::Variant` as a whole tail: a path of exactly two plain
+/// identifier segments with no generic arguments, qualifier keyword or
+/// attribute. Whether `Enum` is a file-local enum and `Variant` one of its
+/// unit variants is [`unit_variant_change_verified`]'s question.
+fn unit_variant_path(expr: &ast::Expr) -> Option<Const> {
+    let ast::Expr::PathExpr(path) = expr else {
+        return None;
+    };
+    if path
+        .syntax()
+        .descendants_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::POUND)
+    {
+        return None;
+    }
+    let text = path.syntax().text().to_string();
+    let (owner, variant) = super::text::plain_enum_variant_path(&text)?;
+    Some(Const::UnitVariant {
+        owner: owner.to_string(),
+        variant: variant.to_string(),
+    })
+}
+
+/// #15274: whether a variant tail change (`Lv::Trace` -> `Lv::Debug`) names
+/// two different unit variants of the one enum the owner's file declares
+/// under that name, with nothing in the file that could give either name
+/// another meaning ([`crate::analysis::test_stub::match_inputs::unit_variants`]),
+/// and no `const`, `static` or `fn` item spelled like either variant (an
+/// associated item cannot then shadow the variant path). Non-variant
+/// constants pass unchanged.
+fn unit_variant_change_verified(new_source: &str, old: &Const, new: &Const) -> bool {
+    let (
+        Const::UnitVariant {
+            owner,
+            variant: old_variant,
+        },
+        Const::UnitVariant {
+            variant: new_variant,
+            ..
+        },
+    ) = (old, new)
+    else {
+        return !matches!(old, Const::UnitVariant { .. })
+            && !matches!(new, Const::UnitVariant { .. });
+    };
+    distinct_local_unit_variants(new_source, owner, old_variant, new_variant)
+}
+
+/// #15274: whether `first` and `second` are two different unit variants of
+/// the one enum named `owner` that `source` declares, with nothing in the
+/// file that could give either name another meaning
+/// ([`crate::analysis::test_stub::match_inputs::unit_variants`]), no
+/// `const`, `static` or `fn` item spelled like either variant (an associated
+/// item cannot then shadow the variant path), and equality derived
+/// ([`derives_equality`]). Shared by the changed-tail reading and the
+/// exact-assertion contradiction fold, so both read one enum the same way.
+pub(in crate::analysis) fn distinct_local_unit_variants(
+    source: &str,
+    owner: &str,
+    first: &str,
+    second: &str,
+) -> bool {
+    if first == second {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let Some(variants) = crate::analysis::test_stub::match_inputs::unit_variants(&file, owner)
+    else {
+        return false;
+    };
+    let declared = |name: &str| variants.iter().any(|variant| variant == name);
+    let shadowed = |name: &str| {
+        file.syntax().descendants().any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::CONST | SyntaxKind::STATIC | SyntaxKind::FN
+            ) && node
+                .children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|item| item.text() == name)
+        })
+    };
+    declared(first)
+        && declared(second)
+        && !shadowed(first)
+        && !shadowed(second)
+        && derives_equality(&file, owner)
+}
+
+/// #15274: whether the file's one enum named `owner` carries a plain
+/// `#[derive(..)]` listing both `PartialEq` and `Debug`, with no `use` in
+/// the file importing either name. A derived `PartialEq` compares variants,
+/// and it rules out any hand-written `impl PartialEq for owner` (in any
+/// file: the two would conflict), so an exact `assert_eq!` or `{:?}` read
+/// of the result tells the two variants apart. A hand-written `eq` that
+/// answers `true` for every pair (RIPR-SPEC-0228's hazard) or a
+/// `cfg_attr`-gated derive keeps the tail unread.
+fn derives_equality(file: &ast::SourceFile, owner: &str) -> bool {
+    use ast::{HasAttrs, HasName};
+    let imports_derive_name = file.syntax().descendants().any(|node| {
+        ast::UseTree::cast(node)
+            .and_then(|tree| tree.path())
+            .and_then(|path| path.segment())
+            .is_some_and(|segment| {
+                let text = segment.syntax().text().to_string();
+                text == "PartialEq" || text == "Debug"
+            })
+    });
+    if imports_derive_name {
+        return false;
+    }
+    let Some(item) = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Enum::cast)
+        .find(|item| item.name().is_some_and(|name| name.text() == owner))
+    else {
+        return false;
+    };
+    let derived: Vec<String> = item
+        .attrs()
+        .filter_map(|attr| {
+            let text: String = attr
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            let list = text.strip_prefix("#[derive(")?.strip_suffix(")]")?;
+            Some(list.split(',').map(str::to_string).collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect();
+    let has = |names: &[&str]| derived.iter().any(|entry| names.contains(&entry.as_str()));
+    has(&["PartialEq", "std::cmp::PartialEq", "core::cmp::PartialEq"])
+        && has(&["Debug", "std::fmt::Debug", "core::fmt::Debug"])
 }
 
 fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
@@ -767,6 +943,16 @@ fn distinct(old: &Const, new: &Const) -> bool {
         (Const::Byte(a), Const::Byte(b)) => a != b,
         (Const::Char(a), Const::Char(b)) => a != b,
         (Const::Str(a), Const::Str(b)) => a != b,
+        (
+            Const::UnitVariant {
+                owner: old_owner,
+                variant: old_variant,
+            },
+            Const::UnitVariant {
+                owner: new_owner,
+                variant: new_variant,
+            },
+        ) => old_owner == new_owner && old_variant != new_variant,
         (
             Const::List {
                 vec: old_vec,

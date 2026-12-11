@@ -13,6 +13,8 @@ pub(in crate::analysis) use error_variant::{
     changed_error_variant, exact_error_variant, question_mark_error_variant, spells_result_err,
     unboxed_error_expression, variant_carries_payload,
 };
-pub(in crate::analysis) use variants::{enum_variant_values, path_value_is_constant};
+pub(in crate::analysis) use variants::{
+    enum_variant_values, path_value_is_constant, plain_enum_variant_path,
+};
 pub(super) use wildcard::is_rust_whitespace;
 pub(in crate::analysis) use wildcard::is_wildcard_discard_binding;

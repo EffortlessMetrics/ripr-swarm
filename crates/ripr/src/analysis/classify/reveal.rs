@@ -3373,6 +3373,25 @@ fn analyze_related_assertions(
             {
                 has_token_match = false;
             }
+            // #15274: a return value swapped from one `Enum::Variant` to a
+            // sibling (`Level::Trace` -> `Level::Debug`) shares only its
+            // enum name with an assertion on a third variant
+            // (`assert_eq!(x, Level::Off)`), which fails on both versions.
+            // Only an assertion naming the old or new variant confirms.
+            if has_token_match
+                && probe.family == ProbeFamily::ReturnValue
+                && let Some(swapped) = unit_variant_swap_paths(probe)
+            {
+                // Only the compared operands count: a message or its format
+                // arguments (`"{:?}", Level::Debug`) pin nothing.
+                let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
+                    .map(|text| mask_comments_and_strings(&text))
+                    .unwrap_or_default();
+                let suffixes = swapped.clone().map(|variant| format!("::{variant}"));
+                has_token_match = super::enum_variant_values(&operands).iter().any(|path| {
+                    swapped.contains(path) || suffixes.iter().any(|suffix| path.ends_with(suffix))
+                });
+            }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
             // neither pins the value nor confirms observation.
@@ -6580,6 +6599,23 @@ pub(in crate::analysis) fn oracle_crediting_relations(
         reason != RelationReason::WeakTokenSubstring
             && !(reach_bearing_related && is_name_only_relation(reason))
     }
+}
+
+/// #15274: `[Enum::New, Enum::Old]` when the probe's changed expression and
+/// its old text are each one whole `Enum::Variant` path (two plain
+/// identifier segments, no `Self`, `self`, `super` or `crate` qualifier) of
+/// the same `Enum` with different variants.
+fn unit_variant_swap_paths(probe: &Probe) -> Option<[String; 2]> {
+    use super::text::plain_enum_variant_path;
+    let (new_enum, new_variant) =
+        plain_enum_variant_path(probe.after.as_deref().unwrap_or(&probe.expression))?;
+    let (old_enum, old_variant) = plain_enum_variant_path(probe.before.as_deref()?)?;
+    (new_enum == old_enum && new_variant != old_variant).then(|| {
+        [
+            format!("{new_enum}::{new_variant}"),
+            format!("{old_enum}::{old_variant}"),
+        ]
+    })
 }
 
 /// A relation made only by the test's name or path (a changed token, the

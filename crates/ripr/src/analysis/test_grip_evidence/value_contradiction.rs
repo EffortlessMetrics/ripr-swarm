@@ -58,7 +58,7 @@ pub(super) enum ExactValueVerdict {
     /// to `evaluated` at the asserted literal arguments while the assertion
     /// pins `expected` (equality) or excludes `expected` (inequality). The
     /// test fails at baseline and is not evidence for the seam's behavior.
-    Contradicted { expected: String, evaluated: i128 },
+    Contradicted { expected: String, evaluated: String },
     /// The fold completed and agrees with the asserted relation.
     Consistent,
     /// Static evaluation is not possible for this pair. No claim either way;
@@ -103,6 +103,12 @@ pub(super) fn exact_value_assertion_verdict_for_test(
     }
     let shadowed =
         owner.is_some_and(|owner| bare_owner_call_is_shadowed(test, owner, oracle_text, index));
+    if !shadowed
+        && let Some(verdict) =
+            owner.and_then(|owner| unit_variant_verdict(owner, oracle_text, index))
+    {
+        return verdict;
+    }
     let Some(rows) = case_row_bindings(test) else {
         return exact_value_assertion_verdict(owner, oracle_text, shadowed);
     };
@@ -118,6 +124,45 @@ pub(super) fn exact_value_assertion_verdict_for_test(
         }
     }
     verdict
+}
+
+/// #15274: an `assert_eq!(owner(..), Enum::X)` against an owner whose whole
+/// body is `Enum::Y`, where `X` and `Y` are two different unit variants of
+/// the one enum the owner's file declares with derived equality
+/// ([`crate::analysis::classify::distinct_local_unit_variants`]): the
+/// assertion fails on the current owner, so it is contradicted, as an
+/// integer literal the owner does not fold to is. `None` (today's reading)
+/// for any other shape, a matching variant or an `assert_ne!`.
+fn unit_variant_verdict(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    index: &RustIndex,
+) -> Option<ExactValueVerdict> {
+    let (asserts_inequality, arguments) = equality_assertion_shape(oracle_text)?;
+    if asserts_inequality {
+        return None;
+    }
+    let [actual, expected, ..] = arguments.as_slice() else {
+        return None;
+    };
+    owner_call_arguments(actual, &owner.name)?;
+    let (tail_enum, tail_variant) =
+        crate::analysis::classify::whole_body_unit_variant_tail(&owner.body)?;
+    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
+    if expected_enum != tail_enum {
+        return None;
+    }
+    let source = &index.files().get(&owner.file)?.source;
+    crate::analysis::classify::distinct_local_unit_variants(
+        source,
+        &tail_enum,
+        &tail_variant,
+        expected_variant,
+    )
+    .then(|| ExactValueVerdict::Contradicted {
+        expected: expected.trim().to_string(),
+        evaluated: format!("{tail_enum}::{tail_variant}"),
+    })
 }
 
 /// Consistency for #8610's already owner-admitted `assert!(owner(literal))`
@@ -153,7 +198,7 @@ pub(super) fn boolean_assertion_verdict_for_test(
     } else {
         ExactValueVerdict::Contradicted {
             expected: expected.to_string(),
-            evaluated: i128::from(actual),
+            evaluated: i128::from(actual).to_string(),
         }
     }
 }
@@ -366,7 +411,7 @@ fn verdict_in(
             } else {
                 expected_value.to_string()
             },
-            evaluated: actual_value,
+            evaluated: actual_value.to_string(),
         }
     } else {
         ExactValueVerdict::Consistent
@@ -1707,7 +1752,7 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
 }
 
 /// The one-line disclosure a receipt carries when the oracle is downgraded.
-pub(super) fn contradiction_summary(expected: &str, evaluated: i128) -> String {
+pub(super) fn contradiction_summary(expected: &str, evaluated: &str) -> String {
     format!("{CONTRADICTION_DISCLOSURE} (asserts {expected}, owner folds to {evaluated})")
 }
 

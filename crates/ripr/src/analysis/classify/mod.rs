@@ -13,7 +13,8 @@ mod const_flow;
 mod constant_tail_change;
 pub(in crate::analysis) use constant_tail_change::{
     ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
-    constant_tail_change, deleted_guard_agreement, is_equal_constant_respelling,
+    constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
+    is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
 mod tier_flow;
