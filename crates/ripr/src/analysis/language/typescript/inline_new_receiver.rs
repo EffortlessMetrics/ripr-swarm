@@ -99,7 +99,8 @@ fn inline_new_receiver_end(observed: &str, at: usize, constructors: &[String]) -
                     .is_none_or(|ch| !is_javascript_identifier_char(ch))
             })
     })?;
-    let after_name = name_text[constructor.len()..].trim_start();
+    let after_name =
+        super::related_tests::skip_type_arguments(&name_text[constructor.len()..])?.trim_start();
     let arguments = after_name.strip_prefix('(')?;
     let close = balanced_close_offset(arguments)?;
     let rest = &arguments[close + 1..];

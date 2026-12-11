@@ -315,13 +315,13 @@ pub(super) fn write_stdout_chunked(text: &str) -> Result<(), String> {
         let stdout = std::io::stdout();
         let mut handle = stdout.lock();
         for chunk in text.as_bytes().chunks(CHUNK) {
-            handle
-                .write_all(chunk)
-                .map_err(|err| format!("write to stdout failed: {err}; check the reader of ripr's output is still open, then rerun"))?;
+            handle.write_all(chunk).map_err(|err| {
+                format!("write to stdout failed: {err}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete")
+            })?;
         }
         handle
             .flush()
-            .map_err(|err| format!("flush stdout failed: {err}; check the reader of ripr's output is still open, then rerun"))
+            .map_err(|err| format!("flush stdout failed: {err}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete"))
     }
 }
 

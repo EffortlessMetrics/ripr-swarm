@@ -260,10 +260,10 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
     let mut lines = vec!["## Other removed code at this position".to_string()];
     for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: {} (`{}`, finding {})",
+            "- old line {line}: {} ({}, finding {})",
             code_span(&finding.probe.expression),
-            finding.class.as_str(),
-            code_span(&finding.id.to_string())
+            code_span(finding.class.as_str()),
+            code_span(&finding.id)
         ));
     }
     if removed.len() > MAX_LINE_HOVER_FINDINGS {
