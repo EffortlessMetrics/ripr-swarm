@@ -1528,6 +1528,17 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+A rebinding that no read call can run does not count (#18203): when every
+store of the operand in the parsed owner sits in the body of a top-level `if`
+with no `else` or `elif` whose test is one comparison of another parameter
+with a literal (`if unit == "K": n = n // 1024`), that parameter is never
+stored, and every strong call binds it to a literal for which the comparison
+is false, the operand keeps the call's value on every call and is placed like
+an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
+`def` or `class`, `global` or `nonlocal` statement, a call that takes the
+guard, or a parameter value that is not a readable literal keeps the
+limitation.
+
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
 different witness: a strong related call counts only when the old and the new
