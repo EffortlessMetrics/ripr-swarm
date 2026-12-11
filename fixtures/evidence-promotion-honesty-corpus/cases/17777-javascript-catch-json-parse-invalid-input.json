@@ -1,0 +1,21 @@
+{
+  "id": "javascript_catch_json_parse_invalid_input_exposed",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_catch_json_parse_invalid_input_exposed",
+  "vector": "catch_arm_guarding_json_parse_reached_by_invalid_text",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

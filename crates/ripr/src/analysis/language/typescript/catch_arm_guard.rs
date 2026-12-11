@@ -64,25 +64,106 @@ pub(crate) fn changed_line_in_catch_arm(
     line_text: &str,
     params: &[String],
 ) -> bool {
+    catch_guarded_code(owner_source, start_line, changed_line, line_text).is_some_and(|guarded| {
+        guarded
+            .iter()
+            .all(|text| is_plain_guarded_code(text, params))
+    })
+}
+
+/// #17777: the owner parameter whose text is the only input of the code the
+/// changed line's `catch` guards, when that code is exactly one
+/// `[return] [const|let|var] [name =] JSON.parse(param)` statement and the
+/// changed line sits in exactly one catch arm. `JSON.parse` of a string
+/// throws only on text that is not JSON, so a test that passes valid JSON
+/// literals never runs the arm. Anything else is `None`.
+pub(crate) fn catch_arm_guarding_json_parse(
+    owner_source: &str,
+    start_line: usize,
+    changed_line: usize,
+    line_text: &str,
+    params: &[String],
+) -> Option<String> {
+    let guarded = catch_guarded_code(owner_source, start_line, changed_line, line_text)?;
+    let [text] = guarded.as_slice() else {
+        return None;
+    };
+    let mut statements = text
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty());
+    let statement = statements.next()?;
+    if statements.next().is_some() {
+        return None;
+    }
+    let mut rest = strip_word(statement, "return");
+    for keyword in ["const", "let", "var"] {
+        rest = strip_word(rest, keyword);
+    }
+    // An optional plain `name =` target.
+    if let Some((target, value)) = rest.split_once('=')
+        && !value.starts_with('=')
+        && !target.trim().is_empty()
+        && target
+            .trim()
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    {
+        rest = value.trim_start();
+    }
+    let argument = rest.strip_prefix("JSON.parse(")?.strip_suffix(')')?.trim();
+    params
+        .iter()
+        .any(|param| param == argument)
+        .then(|| argument.to_string())
+}
+
+/// `true` when a related test's owner-call argument is a quoted string literal
+/// with no escape that `JSON.parse` accepts. Anything else (a variable, a
+/// template, an escape this reader does not decode, invalid JSON) is `false`.
+pub(crate) fn argument_is_valid_json_literal(argument: &str) -> bool {
+    let argument = argument.trim();
+    let Some(quote) = argument.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+        return false;
+    };
+    let Some(inner) = argument
+        .strip_prefix(quote)
+        .and_then(|rest| rest.strip_suffix(quote))
+    else {
+        return false;
+    };
+    !inner.contains(quote)
+        && !inner.contains('\\')
+        && !inner.contains(['\n', '\r'])
+        && serde_json::from_str::<serde_json::Value>(inner).is_ok()
+}
+
+/// The code each enclosing `catch` arm of the changed line guards, innermost
+/// last, when the changed line is located exactly in the owner's source and
+/// sits inside at least one `catch (...) { }` clause or `.catch(` handler
+/// body. Masked: literals and comments are blanked.
+fn catch_guarded_code(
+    owner_source: &str,
+    start_line: usize,
+    changed_line: usize,
+    line_text: &str,
+) -> Option<Vec<String>> {
     let wanted = line_text.trim();
     if wanted.is_empty()
         || wanted.starts_with('}')
         || owner_source.contains('\r')
         || !owner_source.is_ascii()
     {
-        return false;
+        return None;
     }
     let lines: Vec<&str> = owner_source.lines().collect();
-    let Some(index) = changed_line
+    let index = changed_line
         .checked_sub(start_line)
-        .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))
-    else {
-        return false;
-    };
+        .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))?;
     let target: usize = lines.iter().take(index).map(|line| line.len() + 1).sum();
     let masked = ts_mask_literals_and_comments(owner_source);
     if masked.len() != owner_source.len() {
-        return false;
+        return None;
     }
     let mut stack: Vec<Open> = Vec::new();
     let mut header_start = 0usize;
@@ -100,7 +181,10 @@ pub(crate) fn changed_line_in_catch_arm(
                 stack.push(Open {
                     at,
                     catch_guarding,
-                    is_try: header == "try",
+                    // Without semicolons (`let result\n  try {`) the header
+                    // also holds the previous statement: its last line is
+                    // the `try` (#17777).
+                    is_try: header.lines().next_back().map(str::trim) == Some("try"),
                 });
                 header_start = at + 1;
             }
@@ -115,15 +199,11 @@ pub(crate) fn changed_line_in_catch_arm(
             _ => {}
         }
     }
-    let mut guarded = stack
-        .iter()
-        .filter_map(|open| open.catch_guarding.as_deref());
-    let Some(first) = guarded.next() else {
-        return false;
-    };
-    std::iter::once(first)
-        .chain(guarded)
-        .all(|text| is_plain_guarded_code(text, params))
+    let guarded: Vec<String> = stack
+        .into_iter()
+        .filter_map(|open| open.catch_guarding)
+        .collect();
+    (!guarded.is_empty()).then_some(guarded)
 }
 
 /// A `catch` clause header that directly follows a closed `try` block: the
