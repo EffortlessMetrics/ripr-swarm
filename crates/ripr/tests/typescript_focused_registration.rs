@@ -150,10 +150,8 @@ fn a_focused_test_and_a_test_in_a_focused_suite_keep_their_credit() -> Result<()
 
 #[test]
 fn node_test_only_needs_a_flag_so_the_file_keeps_its_reading() -> Result<(), String> {
-    let tests = format!(
-        "it(\"pins\", () => {{ assert.strictEqual(price(2), 6); }});\nit.only(\"other\", () => {{ assert.ok(true); }});"
-    );
-    let reading = read(NODE_TEST, &tests)?;
+    let tests = "it(\"pins\", () => { assert.strictEqual(price(2), 6); });\nit.only(\"other\", () => { assert.ok(true); });";
+    let reading = read(NODE_TEST, tests)?;
     assert_eq!(reading.class, "exposed", "{tests}");
     assert!(!reading.names_focus, "{tests}");
     Ok(())
