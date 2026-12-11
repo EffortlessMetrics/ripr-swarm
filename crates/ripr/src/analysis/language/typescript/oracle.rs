@@ -1916,6 +1916,9 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// Explicit Jest/Vitest `expect` imports eligible for literal rejection
     /// equality credit. Ordinary matcher admission remains unchanged.
     runner_expects: Vec<String>,
+    /// Identifiers bound to Vitest's `expect`, which is built on chai and
+    /// also answers chai's BDD chains (`expect(x).to.equal(y)`).
+    vitest_expects: Vec<String>,
     /// What the bare name `expect` reaches (RIPR-SPEC-0243 rule 3).
     expect_binding: ExpectBinding,
     /// Identifiers bound to `node:test`'s default export, `test` or `it`,
@@ -1967,6 +1970,27 @@ pub(crate) enum ExpectBinding {
     /// Bound to anything else: a local declaration, another parameter, or an
     /// import from another module (chai's `expect` is read by its own step).
     Other,
+}
+
+/// Finds `<local>.extend(...)` on a Vitest `expect` binding.
+struct ExtendCalls<'b> {
+    locals: &'b [String],
+    found: bool,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for ExtendCalls<'_> {
+    fn visit_static_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::StaticMemberExpression<'a>,
+    ) {
+        if member.property.name == "extend"
+            && matches!(member.object.get_inner_expression(), Expression::Identifier(object)
+                if self.locals.iter().any(|local| local == object.name.as_str()))
+        {
+            self.found = true;
+        }
+        oxc_ast_visit::walk::walk_static_member_expression(self, member);
+    }
 }
 
 /// Modules whose `expect` export is the Jest/Vitest-style matcher API.
@@ -2022,6 +2046,11 @@ impl TypeScriptAssertionBindings {
                             bindings
                                 .runner_expects
                                 .push(specifier.local.name.to_string());
+                            if import.source.value.as_str() == "vitest" {
+                                bindings
+                                    .vitest_expects
+                                    .push(specifier.local.name.to_string());
+                            }
                         }
                     }
                 }
@@ -2052,6 +2081,21 @@ impl TypeScriptAssertionBindings {
         bindings
             .node_test_locals
             .retain(|local| !reexported.iter().any(|name| name == local));
+        // `expect.extend({ equal() { ... } })` can replace a chai terminal
+        // on the shared assertion object, so a file that extends its Vitest
+        // `expect` keeps only the Jest-matcher reading.
+        if !bindings.vitest_expects.is_empty() {
+            let mut extends = ExtendCalls {
+                locals: &bindings.vitest_expects,
+                found: false,
+            };
+            for stmt in statements {
+                oxc_ast_visit::Visit::visit_statement(&mut extends, stmt);
+            }
+            if extends.found {
+                bindings.vitest_expects.clear();
+            }
+        }
         bindings
     }
 
@@ -2175,6 +2219,12 @@ impl TypeScriptAssertionBindings {
                 .collect(),
             runner_expects: self
                 .runner_expects
+                .iter()
+                .filter(|local| !is_shadowed(local))
+                .cloned()
+                .collect(),
+            vitest_expects: self
+                .vitest_expects
                 .iter()
                 .filter(|local| !is_shadowed(local))
                 .cloned()
@@ -2350,6 +2400,7 @@ impl TypeScriptAssertionBindings {
             Expression::Identifier(ident) => self
                 .chai_expects
                 .iter()
+                .chain(&self.vitest_expects)
                 .any(|local| local == ident.name.as_str())
                 .then(|| ident.name.to_string()),
             Expression::StaticMemberExpression(member)
@@ -2920,15 +2971,19 @@ fn oracle_for_chai_terminal(
 
 /// Match chai's BDD `expect(actual).to.equal(expected)` shape (#4547),
 /// including `.to.deep.equal(...)` / `.to.eql(...)` method assertions and
-/// `.to.be.true` property assertions. The `expect` callee must be chai's,
-/// bound through an import, so a Jest/Vitest `expect` is never read as chai.
+/// `.to.be.true` property assertions. The `expect` callee must be chai's or
+/// Vitest's (built on chai, #19166), bound through an import, so a Jest
+/// `expect` is never read as chai.
 /// Any chain word or terminal outside the recognised table fails closed.
 pub(crate) fn chai_expect_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
     bindings: &TypeScriptAssertionBindings,
 ) -> Option<TypeScriptAssertion> {
-    if bindings.chai_expects.is_empty() && bindings.chai_modules.is_empty() {
+    if bindings.chai_expects.is_empty()
+        && bindings.chai_modules.is_empty()
+        && bindings.vitest_expects.is_empty()
+    {
         return None;
     }
     let expr = match expr {
@@ -2993,6 +3048,27 @@ pub(crate) fn chai_expect_assertion_from_expression(
         .filter(|_| takes_expected);
     let (expected_value_or_variant, has_dynamic_matcher_arg) =
         expected_argument_metadata(expected_arg, source);
+    // The Jest builder's exact-value caps hold for a chai equality as well
+    // (RIPR-SPEC-0243 rule 9 and the two partial-check caps beside it): a
+    // self-comparing dynamic expected, a top-level asymmetric matcher, and an
+    // equality on a derived property (`typeof f(x)`, `[f(x)].length`) are
+    // partial checks, not `exact_value`.
+    if let Some(call) = terminal_call
+        && matches!(oracle_kind, OracleKind::ExactValue)
+        && ((has_dynamic_matcher_arg
+            && self_comparing_matcher_argument(call, source, observed_expression.as_deref()))
+            || call
+                .arguments
+                .first()
+                .is_some_and(is_top_level_asymmetric_matcher_argument)
+            || expect_call
+                .arguments
+                .first()
+                .is_some_and(is_derived_property_observation))
+    {
+        oracle_kind = OracleKind::RelationalCheck;
+        oracle_strength = OracleStrength::Weak;
+    }
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, terminal);
     let mut rendered = format!("{expect_text}(...)");
