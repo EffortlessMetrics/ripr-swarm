@@ -28,6 +28,14 @@
 //!   ten idle seconds, so a long run can start a few more.
 //! * `python_module_parses`: full-module parses through the shared Python
 //!   module parser. Snippet and body parses outside it are not counted.
+//! * `evidence_seams_evaluated`: seams handed to a test-grip evidence pass,
+//!   summed over passes. A repo-wide reclassification (the per-edit rerun
+//!   `ripr_refresh` once did, #17051) shows as this count reaching the
+//!   repository's seam total instead of the changed seams.
+//! * `repo_seam_cuts_lifted` and `repo_seam_total_max`: repository seam-limit
+//!   facts whose built-in default cut was lifted because the total is within
+//!   the repair ceiling, and the largest unique seam total such a fact
+//!   counted. They let a guard prove its subject sits in that band.
 //!
 //! The counters are process-wide and never reset, so a long-lived server
 //! (LSP, MCP) reports cumulative counts at exit.
@@ -47,6 +55,11 @@ static RUST_SYNTAX_PARSES: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_JOBS: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_WORKERS_STARTED: AtomicU64 = AtomicU64::new(0);
 static PYTHON_MODULE_PARSES: AtomicU64 = AtomicU64::new(0);
+static EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
+static COMPACT_EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
+static REPO_SEAM_CUTS_LIFTED: AtomicU64 = AtomicU64::new(0);
+static REPO_SEAM_TOTAL_MAX: AtomicU64 = AtomicU64::new(0);
+static EMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn bump(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::Relaxed);
@@ -80,6 +93,29 @@ pub(crate) fn record_python_module_parse() {
     bump(&PYTHON_MODULE_PARSES);
 }
 
+/// `n` seams were handed to one test-grip evidence pass.
+pub(crate) fn record_evidence_seams_evaluated(n: usize) {
+    EVIDENCE_SEAMS_EVALUATED.fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+/// One seam was classified by the compact (badge/count) evidence path,
+/// which runs without an `EvidencePass` and so is not in
+/// `evidence_seams_evaluated`.
+pub(crate) fn record_compact_evidence_seam_evaluated() {
+    bump(&COMPACT_EVIDENCE_SEAMS_EVALUATED);
+}
+
+/// A repository seam-limit fact counted `total` unique seams; `lifted` when
+/// the built-in default cut was lifted because the total sits within the
+/// repair ceiling (#17051). Lets a test prove its subject is in that band
+/// from the producer instead of from its own arithmetic.
+pub(crate) fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
+    REPO_SEAM_TOTAL_MAX.fetch_max(u64::try_from(total).unwrap_or(u64::MAX), Ordering::Relaxed);
+    if lifted {
+        bump(&REPO_SEAM_CUTS_LIFTED);
+    }
+}
+
 /// The counts so far in this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct WorkCounts {
@@ -89,6 +125,10 @@ pub(crate) struct WorkCounts {
     pub(crate) typescript_parse_jobs: u64,
     pub(crate) typescript_parse_workers_started: u64,
     pub(crate) python_module_parses: u64,
+    pub(crate) evidence_seams_evaluated: u64,
+    pub(crate) compact_evidence_seams_evaluated: u64,
+    pub(crate) repo_seam_cuts_lifted: u64,
+    pub(crate) repo_seam_total_max: u64,
 }
 
 impl WorkCounts {
@@ -101,6 +141,10 @@ impl WorkCounts {
             typescript_parse_jobs: read(&TYPESCRIPT_PARSE_JOBS),
             typescript_parse_workers_started: read(&TYPESCRIPT_PARSE_WORKERS_STARTED),
             python_module_parses: read(&PYTHON_MODULE_PARSES),
+            evidence_seams_evaluated: read(&EVIDENCE_SEAMS_EVALUATED),
+            compact_evidence_seams_evaluated: read(&COMPACT_EVIDENCE_SEAMS_EVALUATED),
+            repo_seam_cuts_lifted: read(&REPO_SEAM_CUTS_LIFTED),
+            repo_seam_total_max: read(&REPO_SEAM_TOTAL_MAX),
         }
     }
 
@@ -118,8 +162,10 @@ impl WorkCounts {
 
 /// Emit this run's work counts on stderr when the trace family is enabled.
 /// With the trace unset this prints nothing, so default output is unchanged.
+/// At most one line per process: `ripr mcp` reached through the CLI shell
+/// passes both the MCP and the CLI emit points.
 pub(crate) fn emit_run_work_counts() {
-    if !super::resource_cost::latency_trace_enabled() {
+    if !super::resource_cost::latency_trace_enabled() || EMITTED.swap(true, Ordering::Relaxed) {
         return;
     }
     eprintln!(
