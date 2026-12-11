@@ -104,3 +104,31 @@ fn the_reading_gives_no_opinion_where_a_raise_can_follow() {
         3
     ));
 }
+
+#[test]
+fn an_unpacking_target_can_raise() -> Result<(), String> {
+    // `a, b = value` raises when the value does not fit the targets, so a
+    // `raises` test can tell `a, b = (1,)` from `a, b = 1, 2`.
+    for source in [
+        "def f():\n    a, b = 1, 2\n    return a\n",
+        "def f(pair):\n    first, *rest = pair\n    return first\n",
+        "def f(pair):\n    (a, b) = pair\n    return a\n",
+        "def f(pair):\n    total = 0\n    a, b = pair\n    return total\n",
+    ] {
+        assert!(!no_raise_can_follow(source, 2), "{source}");
+    }
+    // One target: a tuple value, an augmented product and a comparison.
+    for source in [
+        "def f(a):\n    pair = a, 2\n    return pair\n",
+        "def f(a):\n    a *= 2\n    return a\n",
+        "def f(a, b):\n    same = a == b\n    return same\n",
+        "def f(a, b):\n    low = a <= b\n    return low\n",
+    ] {
+        assert!(no_raise_can_follow(source, 2), "{source}");
+    }
+    let source = "def f():\n    a, b = 1, 2\n    return a\n";
+    let tests = "import pytest\nfrom lib import f\n\n\ndef test_f():\n    with pytest.raises(ValueError, match=\"not enough values to unpack\"):\n        f()\n";
+    let finding = classify(source, 2, "    a, b = (1,)", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
