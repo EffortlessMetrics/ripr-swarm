@@ -139,7 +139,10 @@ impl ProofPathLabels {
 
 mod freshness;
 mod options;
+mod pilot_snapshot;
 mod preflight;
+#[cfg(test)]
+pub(crate) use preflight::preflight_project_check_text;
 mod rendering;
 mod run_chain;
 mod validation;
@@ -1456,7 +1459,12 @@ impl Selection {
 
     fn is_unbound_no_action_limit(&self) -> bool {
         matches!(self, Self::Blocked { reason_code: Some(code), .. }
-            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
+        if matches!(
+            code.as_str(),
+            "check_output_wrong_root"
+                | "check_output_relative_root"
+                | "source_currentness_unavailable"
+        ))
     }
 
     fn agent_packet_command(&self) -> Option<String> {
@@ -1957,6 +1965,44 @@ fn unbound_no_action_limit(
     };
     let source_root = string_path(ledger, &["input_root"]);
     let root_identity = check_output_root(ledger, root);
+    // #17618: a check run without `--root` records its root as `.`. That
+    // names no directory first-pr can verify, so the refusal stands, but the
+    // shared human-full inspection cannot be passed back as `--check-output`.
+    // Name the cause and print the JSON route first-pr will bind: a fresh
+    // check with the absolute root, written to the root's own report slot,
+    // then the same first-pr over it.
+    if matches!(root_identity, CheckOutputRoot::Unknown)
+        && let Some(relative) = source_root
+            .as_deref()
+            .filter(|source| !Path::new(source).is_absolute())
+    {
+        let recovery = inspect
+            .is_some()
+            .then(|| relative_root_recovery(root, options));
+        let boundary = match &recovery {
+            Some((_, slot)) => format!(
+                "The next command writes a fresh check JSON with the absolute root to `{slot}` and runs first-pr on it."
+            ),
+            None => inspection_boundary.to_string(),
+        };
+        let recovery = recovery.map(|(command, _)| command);
+        let mut message = format!(
+            "The check output records its root as `{relative}`, a relative path, so first-pr cannot tell which directory that check analyzed. Run `ripr check` with an absolute `--root` and pass its JSON back. {boundary} The supplied input is not overwritten."
+        );
+        if let Some(note) = gap_records(ledger)
+            .iter()
+            .find_map(|record| static_limitation_note(record))
+        {
+            message.push(' ');
+            message.push_str(&note);
+        }
+        return Some(Selection::blocked_with_reason(
+            "blocked_artifact",
+            "check_output_relative_root",
+            message,
+            recovery,
+        ));
+    }
     if let CheckOutputRoot::Foreign(source) = &root_identity {
         return Some(Selection::blocked_with_reason(
             "wrong_root",
@@ -1997,6 +2043,130 @@ fn unbound_no_action_limit(
         message,
         inspect,
     ))
+}
+
+/// The recovery for a check output whose producer root is relative
+/// (#17618): `ripr check` with the canonical absolute root writes a JSON
+/// whose root first-pr can bind, and the same first-pr reads it. The JSON
+/// goes in first-pr's output directory, which this run has just written its
+/// packet to (so a shell redirect into it cannot fail on a missing
+/// directory), as `check.json`, or `check-rooted.json` when the supplied
+/// input already is that file, so the recovery never overwrites the input it
+/// refuses. Returns the command and the slot it writes, as first-pr spells
+/// its output paths.
+fn relative_root_recovery(root: &Path, options: &FirstPrOptions) -> (String, String) {
+    let out_dir = options.out_dir.trim_end_matches(['/', '\\']);
+    let slot_named = |name: &str| {
+        if out_dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{out_dir}/{name}")
+        }
+    };
+    // The printed `--json > <slot>` truncates the slot before the check runs,
+    // so the slot must never be the supplied input under another spelling
+    // (`..`, a symlink, or a case variant on a case-insensitive filesystem).
+    let names_supplied = |slot: &str| {
+        options
+            .check_output
+            .as_deref()
+            .is_some_and(|supplied| slot_may_name_supplied(root, supplied, slot))
+    };
+    let slot = ["check.json", "check-rooted.json"]
+        .into_iter()
+        .map(slot_named)
+        .find(|slot| !names_supplied(slot))
+        .unwrap_or_else(|| slot_named("check-rerun.json"));
+    let command_root = shell_arg(&options.command_root());
+    let base = shell_arg(&options.base);
+    let check_output = options.anchored_arg(&slot);
+    // Replay the caller's own head and output locations so the rerun lands
+    // where this run did; defaults stay implicit.
+    let mut replay = String::new();
+    if options.head != DEFAULT_HEAD {
+        replay.push_str(&format!(" --head {}", shell_arg(&options.head)));
+    }
+    if options.gap_ledger_explicit {
+        replay.push_str(&format!(
+            " --gap-ledger {}",
+            options.anchored_arg(&options.gap_ledger)
+        ));
+    }
+    for (flag, value, default) in [
+        (
+            "--first-action",
+            &options.first_action,
+            DEFAULT_FIRST_ACTION,
+        ),
+        (
+            "--review-comments",
+            &options.review_comments,
+            DEFAULT_REVIEW_COMMENTS,
+        ),
+        (
+            "--agent-packet",
+            &options.agent_packet,
+            DEFAULT_AGENT_PACKET,
+        ),
+        (
+            "--gate-decision",
+            &options.gate_decision,
+            DEFAULT_GATE_DECISION,
+        ),
+        (
+            "--receipts-dir",
+            &options.receipts_dir,
+            DEFAULT_RECEIPTS_DIR,
+        ),
+    ] {
+        if value != default {
+            replay.push_str(&format!(" {flag} {}", options.anchored_arg(value)));
+        }
+    }
+    if options.out_dir != DEFAULT_OUT_DIR {
+        replay.push_str(&format!(
+            " --output-dir {}",
+            options.anchored_arg(&options.out_dir)
+        ));
+    }
+    (
+        format!(
+            "ripr check --root {command_root} --base {base} --json > {check_output} && ripr {} --root {command_root} --base {base}{replay} --check-output {check_output}",
+            options.command
+        ),
+        slot,
+    )
+}
+
+/// Whether the printed redirect target `slot` could be the supplied
+/// `--check-output` file under another spelling. The supplied file exists
+/// (first-pr read it), so its canonical form resolves `..` and symlinks. The
+/// slot may not exist yet: then its parent directory is canonicalized and
+/// the file name is compared. Names compare without regard to ASCII case, so
+/// a case variant on a case-insensitive filesystem counts as the same file.
+/// Erring toward "same" only moves the printed slot to another name; a slot
+/// whose directory does not exist cannot be the supplied file. A supplied
+/// path that does not resolve here falls back to comparing spellings.
+fn slot_may_name_supplied(root: &Path, supplied: &str, slot: &str) -> bool {
+    let slot = resolve_path(root, slot);
+    let supplied = resolve_path(root, supplied);
+    let Ok(supplied) = supplied.canonicalize() else {
+        // Not readable here: keep the plain spelling comparison.
+        return supplied
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&slot.to_string_lossy());
+    };
+    let slot = match slot.canonicalize() {
+        Ok(slot) => slot,
+        Err(_) => match (slot.parent().map(Path::canonicalize), slot.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => return false,
+        },
+    };
+    supplied == slot
+        || supplied
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&slot.to_string_lossy())
 }
 
 /// A `--check-output` supplied as a plain root-relative path names the
@@ -3536,8 +3706,9 @@ fn regenerate_gap_ledger_command(root: &Path, options: &FirstPrOptions) -> Strin
 
 /// The repo-exposure report the gap ledger is built from: the default report
 /// when present, else (only while the ledger itself is still missing) the
-/// report `ripr pilot` wrote (#3905) when it parses and carries the producer
-/// `artifact` identity, else `None`. Pilot writes an identity-less snapshot
+/// report `ripr pilot` wrote (#3905) when it parses, carries the producer
+/// `artifact` identity and was written for the current `HEAD` (#17727), else
+/// `None`. Pilot writes an identity-less snapshot
 /// when its seam budget truncated the population, which is not comparable
 /// with the default report, so that one stays missing. A ledger that already
 /// exists is stale, timed out, wrong-rooted or malformed, and regenerating it
@@ -3548,13 +3719,11 @@ fn available_repo_exposure(root: &Path, options: &FirstPrOptions) -> Option<&'st
         return Some(DEFAULT_REPO_EXPOSURE);
     }
     (!resolve_path(root, &options.gap_ledger).exists()
-        && pilot_repo_exposure_is_identified(&resolve_path(root, PILOT_REPO_EXPOSURE)))
+        && pilot_snapshot::pilot_repo_exposure_is_current(
+            root,
+            &resolve_path(root, PILOT_REPO_EXPOSURE),
+        ))
     .then_some(PILOT_REPO_EXPOSURE)
-}
-
-fn pilot_repo_exposure_is_identified(path: &Path) -> bool {
-    path.is_file()
-        && read_json(path).is_ok_and(|report| report.get("artifact").is_some_and(Value::is_object))
 }
 
 /// A blocked ledger could not use its input, so regenerating the ledger

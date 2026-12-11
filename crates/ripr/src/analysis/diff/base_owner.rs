@@ -1143,19 +1143,34 @@ impl ModuleDeclarations {
         // inner on its body) the diff touched: removing `#[cfg(..)]` from a
         // `mod api { pub use .. }` changes its unchanged re-export's gate
         // (#15035 round-7 review). Under a touched file attribute, every one.
+        //
+        // The items whose own attribute the diff touched are read once:
+        // asking each node's ancestors for a touched attribute child walked
+        // the file's top-level items for every node, quadratic in a file of
+        // many items (#11738).
+        let attr_touched_owners: std::collections::HashSet<SyntaxNode> = root
+            .descendants()
+            .filter(|node| {
+                #[cfg(test)]
+                ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                node.kind() == SyntaxKind::ATTR
+            })
+            .filter(|attr| {
+                let range = attr.text_range();
+                touches(usize::from(range.start()), usize::from(range.end()))
+            })
+            .filter_map(|attr| attr.parent())
+            .collect();
         let gates = OutsideGates::read(&root, file, |node| {
             let range = node.text_range();
             file_attrs_touched
                 || touches(usize::from(range.start()), usize::from(range.end()))
-                || node.ancestors().skip(1).any(|ancestor| {
-                    ancestor
-                        .children()
-                        .filter(|child| child.kind() == SyntaxKind::ATTR)
-                        .any(|attr| {
-                            let range = attr.text_range();
-                            touches(usize::from(range.start()), usize::from(range.end()))
-                        })
-                })
+                || (!attr_touched_owners.is_empty()
+                    && node.ancestors().skip(1).any(|ancestor| {
+                        #[cfg(test)]
+                        ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                        attr_touched_owners.contains(&ancestor)
+                    }))
         });
         self.changed.extend(gates.modules);
         self.changed_names.extend(gates.names);
@@ -2366,6 +2381,16 @@ fn has_cfg(node: &SyntaxNode) -> bool {
 
 fn is_cfg_attr(attr: &ast::Attr) -> bool {
     matches!(attr_name(attr).as_deref(), Some("cfg" | "cfg_attr"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only count of the nodes the touched-attribute gate in
+    /// [`ModuleDeclarations::note_touched`] inspects: each node read for a
+    /// touched attribute, and each ancestor asked about one. A test pins
+    /// that it grows linearly with the file (#11738); asking each ancestor's
+    /// children instead counts every top-level item once per node.
+    static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
