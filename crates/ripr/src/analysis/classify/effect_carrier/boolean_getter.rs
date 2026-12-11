@@ -23,7 +23,7 @@ pub(in crate::analysis) struct BooleanRefresh {
     threshold: u32,
 }
 
-impl EffectStateCarrier {
+impl EffectStateCarrier<'_> {
     pub(in crate::analysis) fn boolean_refresh(
         &self,
         probe: &Probe,
