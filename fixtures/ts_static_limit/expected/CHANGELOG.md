@@ -671,6 +671,17 @@ Updated:
 ## Pending — ts_static_limit (39)
 
 Reason:
+RIPR-SPEC-0122: TypeScript production-side static-limit wording (#17693)
+
+Command:
+`cargo xtask goldens bless ts_static_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_static_limit (40)
+
+Reason:
 RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
 
 Command:

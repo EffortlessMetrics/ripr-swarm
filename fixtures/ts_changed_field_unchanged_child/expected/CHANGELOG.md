@@ -27,6 +27,19 @@ Updated:
 ## Pending — ts_changed_field_unchanged_child (3)
 
 Reason:
+RIPR-SPEC-0243: quote the changed nested field value whole (#17566)
+
+Command:
+`cargo xtask goldens bless ts_changed_field_unchanged_child --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — ts_changed_field_unchanged_child (4)
+
+Reason:
 RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
 
 Command:
