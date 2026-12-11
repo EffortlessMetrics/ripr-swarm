@@ -12398,7 +12398,17 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
-<<<<<<< HEAD
+    // #17777: a changed line in a `catch` arm that guards only
+    // `JSON.parse(param)`, where every related owner call passes valid JSON.
+    if let Some(param) = ts_catch_arm_json_parse_unreached(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
+            context.owner.name
+        )];
+        return;
+    }
     // #18457: a changed line inside a closure the owner only hands to a call
     // that need not invoke it runs only if that callee calls it, which ripr
     // does not establish.
@@ -12413,16 +12423,6 @@ fn ts_apply_post_ladder_rules(
             passed.callee,
             passed.callee,
             passed.callee
-=======
-    // #17777: a changed line in a `catch` arm that guards only
-    // `JSON.parse(param)`, where every related owner call passes valid JSON.
-    if let Some(param) = ts_catch_arm_json_parse_unreached(context) {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
-            context.owner.name
->>>>>>> origin/main
         )];
         return;
     }

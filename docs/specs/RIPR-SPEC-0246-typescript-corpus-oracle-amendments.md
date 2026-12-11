@@ -562,8 +562,8 @@ the position it runs (first argument of `map`, `forEach`, `filter`,
 either argument of `then`; second argument of `from`, `replace` and
 `replaceAll`) or to `new Promise`, and any file the reader cannot parse or whose analyzed line
 text differs from disk, keep the ladder result. Rule 12 runs after rule 6
-and before the value-seam and dropped-term demotions, and removes credit
-only.
+(and its #17777 `JSON.parse` catch-arm reading) and before the value-seam
+and dropped-term demotions, and removes credit only.
 
 Known limits: the reader does not follow the callee, so a same-file helper
 that always calls its argument or a bare imported iterator (`map(xs, f)`)
