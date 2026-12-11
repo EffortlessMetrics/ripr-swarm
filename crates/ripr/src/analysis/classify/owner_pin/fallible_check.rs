@@ -271,15 +271,15 @@ pub(in crate::analysis) fn fallible_check_receipt(
         return None;
     }
     // Source re-reads bind the immutable parser index to the dependency probe.
-    if std::fs::read_to_string(&owner_path).ok()?.as_str() != parent.source.as_ref()
-        || std::fs::read_to_string(&test_path).ok()?.as_str() != child.source.as_ref()
+    if !reads_as_indexed(&owner_path, parent.source.as_ref())
+        || !reads_as_indexed(&test_path, child.source.as_ref())
     {
         return None;
     }
     let dependency = syntax.fallible_dependency(root, index)?;
     if owner_path.canonicalize().ok()? != dependency.library_root
-        || std::fs::read_to_string(&owner_path).ok()?.as_str() != parent.source.as_ref()
-        || std::fs::read_to_string(&test_path).ok()?.as_str() != child.source.as_ref()
+        || !reads_as_indexed(&owner_path, parent.source.as_ref())
+        || !reads_as_indexed(&test_path, child.source.as_ref())
     {
         return None;
     }
@@ -317,3 +317,15 @@ pub(in crate::analysis) fn fallible_check_receipt(
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `path` still holds the source the index parsed, read the way the
+/// index reads it (#17135: BOM dropped, CRLF as LF). A raw comparison never
+/// matched a CRLF checkout, so the receipt was refused there and the same
+/// change read `weakly_exposed` on CRLF and `exposed` on LF (#14230). A file
+/// that is not UTF-8 was indexed from a lossy decode and never matches.
+fn reads_as_indexed(path: &Path, indexed: &str) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        let read = crate::analysis::facts::rust_source_text(&bytes);
+        !read.not_utf8 && read.text == indexed
+    })
+}

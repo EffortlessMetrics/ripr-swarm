@@ -82,7 +82,7 @@ fn validate_config(root: &Path) -> Result<String, String> {
                 Some(path) => format!("✓ ripr.toml valid ({})", human_path(path)),
                 None => "✓ no ripr.toml found; built-in defaults apply".to_string(),
             };
-            for warning in &config.deprecation_warnings {
+            for warning in &config.load_warnings {
                 config_line.push_str("\nwarning: ");
                 config_line.push_str(warning);
             }

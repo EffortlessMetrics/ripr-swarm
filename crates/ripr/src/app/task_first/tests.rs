@@ -63,6 +63,7 @@ fn a_gripped_seam_read_as_unreferenced_says_no_test_reaches_it() -> Result<(), S
     }
     if !reason.contains("finds no test that reaches this changed code")
         || reason.contains("tests reach it")
+        || reason.contains("could not confirm")
         || reason.contains("offers no repair start")
     {
         return Err(format!(
@@ -86,6 +87,56 @@ fn a_reached_gap_leads_an_unreferenced_reading_in_either_order() -> Result<(), S
         if class != reached.class || !reason.contains("tests reach it but do not clearly notice it")
         {
             return Err(format!("the reached gap must lead: {class:?}: {reason}"));
+        }
+    }
+    Ok(())
+}
+
+/// #18028: the open reason claims a reaching test only for a weak or
+/// reachable class whose reach stage is established; the class label prefix
+/// (the machine-facing `error.message` lead) is unchanged either way.
+#[test]
+fn open_reason_claims_reach_only_where_reach_is_established() -> Result<(), String> {
+    use crate::domain::{ExposureClass, StageState};
+    const REACHED: &str = "(tests reach it but do not clearly notice it)";
+    const UNCONFIRMED: &str = "(ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it)";
+    for (class, label) in [
+        (ExposureClass::WeaklyExposed, "weak"),
+        (ExposureClass::ReachableUnrevealed, "unrevealed"),
+    ] {
+        let mut finding = located_finding("finding:reach", true);
+        finding.class = class.clone();
+        finding.ripr.reach.state = StageState::Yes;
+        let (_, reason) = open_reading(std::slice::from_ref(&finding))?;
+        if !reason.starts_with(&format!(
+            "`ripr check` reads this changed code as {label} ("
+        )) || !reason.contains(REACHED)
+            || reason.contains("could not confirm")
+        {
+            return Err(format!("{class:?} with confirmed reach: {reason}"));
+        }
+        // Negative control: the same class with an unconfirmed reach stage.
+        for state in [StageState::Weak, StageState::Unknown, StageState::Opaque] {
+            let mut unconfirmed = finding.clone();
+            unconfirmed.ripr.reach.state = state.clone();
+            let (_, reason) = open_reading(std::slice::from_ref(&unconfirmed))?;
+            if !reason.starts_with(&format!(
+                "`ripr check` reads this changed code as {label} ("
+            )) || !reason.contains(UNCONFIRMED)
+                || reason.contains("tests reach it")
+            {
+                return Err(format!("{class:?} with reach {state:?}: {reason}"));
+            }
+        }
+        // A callee-only "yes" disclaims owner invocation, so it is unconfirmed too.
+        let mut callee_only = finding.clone();
+        callee_only.ripr.reach.summary = format!(
+            "{} a helper the owner calls",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        let (_, reason) = open_reading(std::slice::from_ref(&callee_only))?;
+        if !reason.contains(UNCONFIRMED) || reason.contains("tests reach it") {
+            return Err(format!("{class:?} callee-only reach: {reason}"));
         }
     }
     Ok(())
@@ -3074,16 +3125,43 @@ fn reuse_skips_an_attempt_that_spent_its_retry_budget() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0310: only TypeScript has a gap-bound verify route; Python
-/// keeps the plain manual route of #9102.
+/// RIPR-SPEC-0026: routing is adapter identity, while user-facing repair
+/// ownership keeps JavaScript's output label for the TypeScript family's JS
+/// suffixes. This is the owner the terminal no-seam route and gap-bound
+/// record dispatch both read.
 #[test]
-fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
+fn non_rust_language_preserves_javascript_output_label() {
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.js")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.mjs")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.ts")),
+        Some("TypeScript")
+    );
+    assert_eq!(non_rust_language(std::path::Path::new("src/lib.rs")), None);
+}
+
+/// RIPR-SPEC-0310: TypeScript-family languages have a gap-bound verify
+/// route; Python keeps the plain manual route of #9102.
+#[test]
+fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages() {
     let typescript = no_seam_inventory_reason("TypeScript", "src/pricing.ts");
     assert!(
         typescript.contains("--format check-findings-json"),
         "{typescript}"
     );
     assert!(typescript.contains("--gap-id"), "{typescript}");
+    let javascript = no_seam_inventory_reason("JavaScript", "src/pricing.js");
+    assert!(
+        javascript.contains("--format check-findings-json"),
+        "{javascript}"
+    );
+    assert!(javascript.contains("--gap-id"), "{javascript}");
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
     assert!(
@@ -3099,6 +3177,7 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
 fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
+        ("JavaScript", "src/pricing.js"),
         ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
@@ -3250,6 +3329,19 @@ fn disabled_python_scope_languages_requires_all_routed_python_and_disabled() {
             "{scope:?} under {enabled:?} must not read as disabled-Python"
         );
     }
+}
+
+/// TypeScript-family and Python items carry the conditional gap-bound start;
+/// unsupported non-Rust languages do not.
+#[test]
+fn gap_bound_start_pointer_includes_javascript_and_excludes_perl() {
+    for language in ["TypeScript", "JavaScript", "Python"] {
+        assert!(
+            gap_bound_start_pointer(language).contains("--gap-id"),
+            "{language}"
+        );
+    }
+    assert!(gap_bound_start_pointer("Perl").is_empty());
 }
 
 /// #13791: the route names `check --format agent` first (the remedy a
