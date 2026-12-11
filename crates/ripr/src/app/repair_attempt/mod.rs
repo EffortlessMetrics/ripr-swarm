@@ -5148,9 +5148,13 @@ pub(crate) fn replace_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), S
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(&temporary, path) {
+    if let Err(error) = crate::atomic_file::replace_retry::rename_replacing(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("replace {} failed: {error}", path.display()));
+        let error = crate::atomic_file::replace_retry::with_holder_hint(path, error);
+        return Err(format!(
+            "replace {} failed: {error}",
+            crate::output::path::human_path_text(&path.to_string_lossy(), cfg!(windows))
+        ));
     }
     Ok(())
 }
