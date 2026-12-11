@@ -2073,6 +2073,7 @@ fn std_return_rule_fails_closed_on_a_shadowed_std_name() -> Result<(), String> {
         ("String", "use std::string::String as String;\n"),
         ("u32", "use std::primitive::u32;\n"),
         ("String", "extern crate alloc;\n"),
+        ("String", "extern crate alloc as alloc2;\n"),
     ] {
         if !std_return(return_type, extras)? {
             return Err(format!("expected std for {return_type} | {extras}"));
@@ -2110,6 +2111,9 @@ fn std_return_rule_fails_closed_on_a_shadowed_std_name() -> Result<(), String> {
             "String",
             "use std::string::String as Other;\nuse ext::String;\n",
         ),
+        // `extern crate x as String;` binds the bare name file-wide.
+        ("String", "extern crate x as String;\n"),
+        ("u32", "extern crate x as u32;\n"),
         // A local glob when the workspace defines or imports the name.
         ("String", "use super::*;\nuse ext::Mode as String;\n"),
         ("String", "use crate::m::*;\ntype String = Mode;\n"),
@@ -2126,6 +2130,77 @@ fn std_return_rule_fails_closed_on_a_shadowed_std_name() -> Result<(), String> {
     ] {
         if std_return(return_type, extras)? {
             return Err(format!("expected shadow for {return_type} | {extras}"));
+        }
+    }
+    Ok(())
+}
+
+/// #7666: a trait's generic parameter named like the std type shadows it in a
+/// default method; a differently named parameter does not.
+#[test]
+fn std_return_rule_fails_closed_on_a_trait_generic_named_like_std() -> Result<(), String> {
+    let std_return = |source: &str| -> Result<bool, String> {
+        let index = index_of(&[("src/lib.rs", source)])?;
+        let function = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    let trait_source = |param: &str| {
+        format!(
+            "pub struct Mode(u8);\ntrait W<{param}> {{\n    fn mode() -> String {{\n        todo!()\n    }}\n}}\n"
+        )
+    };
+    if !std_return(&trait_source("T"))? {
+        return Err("expected std for a trait generic named T".to_string());
+    }
+    if std_return(&trait_source("String"))? {
+        return Err("expected shadow for a trait generic named String".to_string());
+    }
+    Ok(())
+}
+
+/// #7666: an explicit `std::` path in a file with a local glob fails closed
+/// when another workspace file declares `mod std` or imports a name as `std`,
+/// since the glob may carry that binding in.
+#[test]
+fn std_path_with_a_local_glob_fails_closed_on_a_workspace_std_rebind() -> Result<(), String> {
+    let std_return = |glob: &str, other: &str| -> Result<bool, String> {
+        let lib = format!(
+            "pub struct Mode(u8);\nfn mode() -> std::string::String {{\n    todo!()\n}}\n{glob}"
+        );
+        let index = index_of(&[("src/lib.rs", lib.as_str()), ("src/other.rs", other)])?;
+        let function = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    let glob = "mod tests { use super::*; }\n";
+    // Controls: no local glob, or no workspace std rebind, keeps std.
+    for (glob, other) in [
+        (glob, "fn f() {}\n"),
+        ("", "mod std {}\n"),
+        ("", "use crate::m as std;\n"),
+        ("use std::collections::*;\n", "mod std {}\n"),
+    ] {
+        if !std_return(glob, other)? {
+            return Err(format!("expected std for {glob} | {other}"));
+        }
+    }
+    for other in [
+        "mod std { pub type String = u8; }\n",
+        "use crate::m as std;\n",
+        "use ext::std;\n",
+        "extern crate x as std;\n",
+    ] {
+        if std_return(glob, other)? {
+            return Err(format!("expected shadow for {other}"));
         }
     }
     Ok(())

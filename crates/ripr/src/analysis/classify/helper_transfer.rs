@@ -2638,9 +2638,11 @@ fn returns_unshadowed_std_scalar_or_string(function: &FunctionSummary, index: &R
             .iter()
             .any(|param| param == name)
             || scopes.iter().flatten().any(|scope| match scope {
-                BlockScope::Impl(header) => generic_param_names(&format!("{header} {{}}"))
-                    .iter()
-                    .any(|param| param == name),
+                BlockScope::Impl(header) | BlockScope::Trait(_, header) => {
+                    generic_param_names(&format!("{header} {{}}"))
+                        .iter()
+                        .any(|param| param == name)
+                }
                 _ => false,
             })
     };
@@ -2652,6 +2654,7 @@ fn returns_unshadowed_std_scalar_or_string(function: &FunctionSummary, index: &R
     let root_rebound = |root: &str| {
         super::owner_pin::workspace_type_name_count(root, index) != 0
             || std_root_rebound(&file.source, &masked)
+            || (file_has_local_glob(&file.source) && workspace_rebinds_std_root(index))
             || file_declares_module(&masked, root)
     };
     if let Some(path) = returned.strip_prefix("::") {
@@ -2682,7 +2685,7 @@ const MACRO_ITEM_NAME: &str = "$";
 /// The roots of std paths.
 const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
 
-/// The names of the type parameters declared on the first `fn` / `impl` item
+/// The names of the type parameters declared on the first `fn` / `impl` / `trait` item
 /// of `text` (`fn mode<String: From<Mode>>()` -> `String`).
 fn generic_param_names(text: &str) -> Vec<String> {
     use ra_ap_syntax::AstNode;
@@ -2694,7 +2697,8 @@ fn generic_param_names(text: &str) -> Vec<String> {
     let list = tree.syntax().children().find_map(|node| {
         ast::Fn::cast(node.clone())
             .and_then(|function| function.generic_param_list())
-            .or_else(|| ast::Impl::cast(node).and_then(|item| item.generic_param_list()))
+            .or_else(|| ast::Impl::cast(node.clone()).and_then(|item| item.generic_param_list()))
+            .or_else(|| ast::Trait::cast(node).and_then(|item| item.generic_param_list()))
     });
     list.into_iter()
         .flat_map(|list| list.generic_params().collect::<Vec<_>>())
@@ -3019,9 +3023,12 @@ fn free_call_chain_is_identity_bound(
 /// opaque block (which may hold a shadowing `use` or item).
 fn scopes_allow_a_bare_call(callee: &[BlockScope], caller: &[BlockScope]) -> bool {
     callee == caller
-        && !callee
-            .iter()
-            .any(|scope| matches!(scope, BlockScope::Impl(_) | BlockScope::Opaque(_)))
+        && !callee.iter().any(|scope| {
+            matches!(
+                scope,
+                BlockScope::Impl(_) | BlockScope::Trait(..) | BlockScope::Opaque(_)
+            )
+        })
 }
 
 /// Whether every whole-word occurrence of `callee` in the caller's masked
@@ -3337,7 +3344,14 @@ fn use_effect(import: &super::reveal::UsePath, name: &str, std_rebound: bool) ->
 /// target module, it asks the whole workspace, so it stays fail-closed.
 fn file_use_binds_name(source: &str, name: &str, index: &RustIndex) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
-    let std_rebound = std_root_rebound(source, &masked);
+    if extern_crate_binds_name(&masked, name) {
+        return true;
+    }
+    let local_glob_present = file_has_local_glob(source);
+    // A local glob may bring a workspace `std` (or `use x as std`) into scope
+    // that this file's own text does not show.
+    let std_rebound = std_root_rebound(source, &masked)
+        || (local_glob_present && workspace_rebinds_std_root(index));
     let mut local_glob = false;
     for import in super::reveal::flattened_use_paths(source) {
         match use_effect(&import, name, std_rebound) {
@@ -3349,10 +3363,60 @@ fn file_use_binds_name(source: &str, name: &str, index: &RustIndex) -> bool {
     local_glob && workspace_may_bind_name(name, index)
 }
 
+/// Whether some `use` item of `source` is a `crate::`, `super::` or `self::`
+/// glob (or a bare `*`), the only globs whose target the file text hides.
+fn file_has_local_glob(source: &str) -> bool {
+    super::reveal::flattened_use_paths(source)
+        .iter()
+        .any(|import| {
+            // `std_rebound` is irrelevant to the glob's class for a non-std root.
+            matches!(use_effect(import, "", false), UseEffect::LocalGlob)
+        })
+}
+
+/// Whether an `extern crate x as <name>;` in `masked` binds `name` (`extern
+/// crate x as String;` shadows the std `String` for the whole file).
+fn extern_crate_binds_name(masked: &str, name: &str) -> bool {
+    super::owner_pin::whole_word_offsets(masked, "extern")
+        .into_iter()
+        .any(|offset| {
+            let statement = masked[offset + "extern".len()..]
+                .split(';')
+                .next()
+                .unwrap_or("");
+            let words: Vec<&str> = statement.split_whitespace().collect();
+            matches!(words.as_slice(), ["crate", krate, "as", alias, ..]
+                if *alias == name && krate != alias)
+        })
+}
+
+/// Whether any indexed file rebinds `std`, `core` or `alloc` (memoized per
+/// index). A local glob may bring that binding into another file.
+fn workspace_rebinds_std_root(index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .workspace_import_fact("std-root", || {
+            index.files().values().any(|file| {
+                let masked =
+                    crate::analysis::language::mask_rust_comments_and_strings(&file.source);
+                std_root_rebound(&file.source, &masked)
+            })
+        })
+}
+
 /// Whether anywhere in the workspace defines `name` as a type (or generates an
 /// item name through a macro), or a file imports it by path or rename, or
-/// glob-imports from an external crate that may export it.
+/// glob-imports from an external crate that may export it. Memoized per
+/// (index, name): the import scan masks and flattens every indexed file.
 fn workspace_may_bind_name(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .workspace_import_fact(&format!("bind:{name}"), || {
+            workspace_may_bind_name_uncached(name, index)
+        })
+}
+
+fn workspace_may_bind_name_uncached(name: &str, index: &RustIndex) -> bool {
     super::owner_pin::workspace_type_name_count(name, index) != 0
         || super::owner_pin::workspace_type_name_count(MACRO_ITEM_NAME, index) != 0
         || index.files().values().any(|file| {
@@ -4214,6 +4278,9 @@ fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
 enum BlockScope {
     Module(String),
     Impl(String),
+    /// A `trait` item head, kept for its generic parameter list (the brace
+    /// offset keeps two traits with one header from comparing equal).
+    Trait(usize, String),
     Opaque(usize),
 }
 
@@ -4322,6 +4389,7 @@ fn classify_block_head(head: &str, brace_at: usize) -> BlockScope {
         Some(first) if first == "impl" || first.starts_with("impl<") => {
             BlockScope::Impl(rest.to_string())
         }
+        Some("trait") => BlockScope::Trait(brace_at, rest.to_string()),
         _ => BlockScope::Opaque(brace_at),
     }
 }

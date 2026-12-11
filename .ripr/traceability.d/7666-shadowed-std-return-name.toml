@@ -8,6 +8,8 @@ tests = [
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::std_return_rule_fails_closed_on_a_shadowed_std_name",
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::std_return_rule_fails_closed_on_a_generic_parameter_named_like_std",
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::a_use_binding_a_builtin_integer_name_or_a_glob_is_found",
+  "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::std_return_rule_fails_closed_on_a_trait_generic_named_like_std",
+  "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::std_path_with_a_local_glob_fails_closed_on_a_workspace_std_rebind",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer.rs::returns_unshadowed_std_scalar_or_string",
