@@ -12,6 +12,9 @@
 //! table shapes) are collected. Semantic checks that run after typed
 //! deserialization (unknown severity or mode values, path rules, override
 //! shape) report one error, and only once the structural ones are fixed.
+//!
+//! Every `Raw*` field is optional or defaulted, so removing an entry cannot
+//! add a "missing field" error of its own; a required field would break that.
 
 use super::{ConfigDiagnostic, RawConfig, raw_config_error};
 use serde::Deserialize;
@@ -31,6 +34,7 @@ pub(super) fn deserialize_all(
     text: &str,
 ) -> Result<RawConfig, Box<ConfigDiagnostic>> {
     let mut found: Vec<(usize, Box<ConfigDiagnostic>)> = Vec::new();
+    let mut complete = true;
     loop {
         let result = RawConfig::deserialize(toml::de::Deserializer::from(root.clone()));
         let mut error = match result {
@@ -44,6 +48,9 @@ pub(super) fn deserialize_all(
         found.push((start, raw_config_error(error)));
         let pruned = span.is_some_and(|span| prune(root.get_mut(), &span));
         if !pruned || found.len() >= MAX_ERRORS {
+            // More errors may follow the one that could not be removed, or
+            // the round bound: the count is then a lower bound.
+            complete = false;
             break;
         }
     }
@@ -60,8 +67,13 @@ pub(super) fn deserialize_all(
             first.message.push_str("\n\n");
             first.message.push_str(&diagnostic.message);
         }
+        let count = if complete {
+            format!("{total} errors")
+        } else {
+            format!("at least {total} errors")
+        };
         first.message.push_str(&format!(
-            "\n\nripr.toml has {total} errors, listed above in file order"
+            "\n\nripr.toml has {count}, listed above in file order"
         ));
     }
     Err(first)

@@ -682,7 +682,9 @@ rest, so one mistake prints exactly as it always did. Only structural errors
 Checks that run after parsing, such as an unknown severity value, a path rule
 or an override's shape, report one error at a time once the structural ones are
 fixed, and an entry removed after an error is not checked further, so a key
-that is both misplaced and mistyped shows its first problem.
+that is both misplaced and mistyped shows its first problem. An unknown table
+(for example `[output]`) is one error, and the keys inside it are not listed.
+When the list may be incomplete, the count line says "at least".
 
 `config validate` also checks the suppressions manifest that the config
 selects, resolved against `--root` as `ripr check` resolves it. A configured

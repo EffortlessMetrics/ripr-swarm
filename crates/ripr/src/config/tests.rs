@@ -2111,9 +2111,15 @@ fn a_valid_key_in_the_wrong_table_names_its_table() -> Result<(), String> {
 fn a_config_error_summary_keeps_the_table_hint_but_no_source_text() -> Result<(), String> {
     // #4532/#4534: doctor JSON and editor notices carry the summary, which
     // must keep the allowlisted hint and drop the parser's source excerpt.
-    let Err(message) = parse_config("secret_marker_mode = 1\nmode = \"draft\"\n") else {
+    // The file lists both errors (#17935); the summary is the first one in
+    // file order, so the second error's key never reaches it.
+    let Err(message) = parse_config("mode = \"draft\"\nsecret_marker_mode = 1\n") else {
         return Err("a top-level `mode` must be refused".to_string());
     };
+    assert!(
+        message.contains("secret_marker_mode"),
+        "the full message lists the second error too, got {message}"
+    );
     let summary = config_error_summary(&message);
     assert!(
         !summary.contains('\n') && !summary.contains("secret_marker"),
