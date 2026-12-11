@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 9d1a3ea..ae0d35e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,5 +4,5 @@ pub fn cfg_limit() -> i32 {
+ }
+ #[cfg(not(feature = "extra"))]
+ pub fn cfg_limit() -> i32 {
+-    100
++    101
+ }

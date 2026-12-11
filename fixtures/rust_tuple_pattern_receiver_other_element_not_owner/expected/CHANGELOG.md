@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — rust_tuple_pattern_receiver_other_element_not_owner (1)
+
+Reason:
+RIPR-SPEC-0108: honesty pair for the merged fix (#17397)
+
+Command:
+`cargo xtask goldens bless rust_tuple_pattern_receiver_other_element_not_owner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
