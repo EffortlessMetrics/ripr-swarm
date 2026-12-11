@@ -2890,3 +2890,28 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #17853: the related call already places `now == deadline`; the finding is
+/// weak only because the `self.cache(...)` receiver is not tied to the owner
+/// class, so the next step must not ask for that boundary case again.
+#[test]
+fn a_placed_boundary_is_not_prescribed_again() -> Result<(), String> {
+    let owner = "class Cache:\n    def __init__(self, maxsize):\n        self.maxsize = maxsize\n\n    def expire(self, now, deadline):\n        if now <= deadline:\n            return []\n        return [\"expired\"]\n";
+    let test = "class CacheTest(unittest.TestCase):\n    Cache = Cache\n\n    def cache(self, maxsize):\n        return self.Cache(maxsize)\n\n    def test_expire_at_deadline(self):\n        cache = self.cache(maxsize=1)\n        self.assertEqual([\"expired\"], cache.expire(3, 3))\n";
+    let finding = classify_finding(
+        owner,
+        6,
+        "        if now < deadline:",
+        &test_module("import unittest\n\nfrom src.shop import Cache", test),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let next = finding
+        .recommended_next_step
+        .ok_or_else(|| "a next step is named".to_string())?;
+    assert!(!next.contains("focused boundary assertion"), "{next}");
+    assert!(
+        next.contains("already calls `expire` with `now == deadline`"),
+        "{next}"
+    );
+    Ok(())
+}

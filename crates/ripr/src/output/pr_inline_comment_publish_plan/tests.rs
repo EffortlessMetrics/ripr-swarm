@@ -1318,3 +1318,37 @@ fn review_verify_is_atomic_at_the_published_body_budget() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[test]
+fn the_default_off_line_is_printed_only_outside_inline_mode() {
+    // #17809: `Mode: inline` followed by "default: inline comments are
+    // off" read as a contradiction on an all-skipped inline plan.
+    let guidance = r#"{"comments":[
+            {"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:a","reason":"RIPR has no test to suggest here.","placement":{"path":"src/parse.rs","line":2}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let inline = plan_for_guidance(guidance, None);
+    assert_eq!(inline.summary.publishable, 0);
+    assert_eq!(inline.summary.skipped, 1);
+    assert_eq!(inline.summary.blocked, 0);
+    let markdown = render_comment_publish_plan_markdown(&inline);
+    assert!(markdown.contains("Mode: inline\n"), "{markdown}");
+    assert!(
+        markdown.contains("- blocked: 0\n\nSkipped:\n"),
+        "{markdown}"
+    );
+    assert!(
+        !markdown.contains("default: inline comments are off"),
+        "{markdown}"
+    );
+
+    let plan = CommentPublishPlanReport {
+        mode: CommentMode::Plan,
+        ..inline
+    };
+    let markdown = render_comment_publish_plan_markdown(&plan);
+    assert!(markdown.contains("Mode: plan\n"), "{markdown}");
+    assert!(
+        markdown.contains("- blocked: 0\n- default: inline comments are off\n\nSkipped:\n"),
+        "{markdown}"
+    );
+}
