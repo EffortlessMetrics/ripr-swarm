@@ -14393,6 +14393,40 @@
       ]
     },
     {
+      "id": "rust_repo_exposure_ufcs_bound_receiver_selects_arm",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-bound-receiver-arm.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/ufcs-bound-receiver-arm",
+      "vector": "repo_exposure_a_ufcs_call_on_a_bound_value_of_the_owner_type_selects_the_arm_it_names",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Window::rate",
+          "expression": "\"silver\" =>",
+          "grip_class": "strongly_gripped",
+          "reach": "yes"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_exposure_ufcs_cloned_receiver_not_selecting_arm",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-cloned-receiver-arm.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/ufcs-cloned-receiver-arm",
+      "vector": "repo_exposure_a_ufcs_call_on_a_cloned_receiver_is_not_a_value_of_the_owner_type_and_cannot_activate_the_arm",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Window::rate",
+          "expression": "\"silver\" =>",
+          "grip_class": "activation_unknown",
+          "reach": "weak"
+        }
+      ]
+    },
+    {
       "id": "rust_repo_exposure_wrapper_fed_error_not_promoted",
       "language": "rust",
       "tier": "pure",
@@ -26163,40 +26197,6 @@
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
-      ]
-    },
-    {
-      "id": "rust_repo_exposure_ufcs_bound_receiver_selects_arm",
-      "language": "rust",
-      "tier": "pure",
-      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-bound-receiver-arm.json",
-      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/ufcs-bound-receiver-arm",
-      "vector": "repo_exposure_a_ufcs_call_on_a_bound_value_of_the_owner_type_selects_the_arm_it_names",
-      "assertions": [
-        {
-          "type": "expected_repo_seam_grip",
-          "owner": "src/lib.rs::impl Window::rate",
-          "expression": "\"silver\" =>",
-          "grip_class": "strongly_gripped",
-          "reach": "yes"
-        }
-      ]
-    },
-    {
-      "id": "rust_repo_exposure_ufcs_cloned_receiver_not_selecting_arm",
-      "language": "rust",
-      "tier": "pure",
-      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-cloned-receiver-arm.json",
-      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/ufcs-cloned-receiver-arm",
-      "vector": "repo_exposure_a_ufcs_call_on_a_cloned_receiver_is_not_a_value_of_the_owner_type_and_cannot_activate_the_arm",
-      "assertions": [
-        {
-          "type": "expected_repo_seam_grip",
-          "owner": "src/lib.rs::impl Window::rate",
-          "expression": "\"silver\" =>",
-          "grip_class": "activation_unknown",
-          "reach": "weak"
-        }
       ]
     }
   ]
