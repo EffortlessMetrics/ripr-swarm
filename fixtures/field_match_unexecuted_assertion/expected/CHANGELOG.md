@@ -410,3 +410,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — field_match_unexecuted_assertion (33)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless field_match_unexecuted_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

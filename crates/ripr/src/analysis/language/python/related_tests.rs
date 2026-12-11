@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[cfg(test)]
+mod bound_receiver_tests;
+#[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
 mod verify_command_tests;
@@ -29,6 +31,7 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+use project_names::project_name_binds_rival_definition;
 pub(super) use project_names::{
     ProjectNameIndex, apply_project_module_names, apply_project_module_names_with,
     owner_import_modules_for,
@@ -204,6 +207,9 @@ pub(super) struct RelatedCandidateMemo<'a> {
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
+    /// [`test_mention_text`] of every test, built on the first owner scan
+    /// and shared by the rest (#12515).
+    mention_texts: Option<Vec<String>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -223,9 +229,17 @@ impl<'a> RelatedCandidateMemo<'a> {
         owner: &PythonOwner,
         all_tests: &'a [PythonTest],
     ) -> Vec<PythonRelatedCandidate<'a>> {
-        self.by_owner
+        let Self {
+            by_owner,
+            mention_texts,
+            ..
+        } = self;
+        by_owner
             .entry(owner_key(owner))
-            .or_insert_with(|| related_test_candidates(owner, all_tests))
+            .or_insert_with(|| {
+                let texts = mention_texts.get_or_insert_with(|| mention_texts_of(all_tests));
+                related_test_candidates_with(owner, all_tests, Some(texts))
+            })
             .clone()
     }
 
@@ -305,16 +319,33 @@ pub(super) fn related_test_candidates<'a>(
     owner: &PythonOwner,
     all_tests: &'a [PythonTest],
 ) -> Vec<PythonRelatedCandidate<'a>> {
+    related_test_candidates_with(owner, all_tests, None)
+}
+
+/// [`related_test_candidates`] with each test's [`test_mention_text`] at the
+/// test's index in `mention_texts`, when the caller built them once for many
+/// owners (#12515).
+fn related_test_candidates_with<'a>(
+    owner: &PythonOwner,
+    all_tests: &'a [PythonTest],
+    mention_texts: Option<&[String]>,
+) -> Vec<PythonRelatedCandidate<'a>> {
     #[cfg(test)]
     RELATED_SCANS.with(|scans| scans.set(scans.get() + 1));
-    let relate = |test: &'a PythonTest| {
-        related_test_relation(test, owner).map(|relation| PythonRelatedCandidate {
-            test,
-            relation: if super::test_activation::activation_control(test).is_some() {
-                PythonRelationKind::ActivationLimited
-            } else {
-                relation
-            },
+    let mention_texts = mention_texts.filter(|texts| texts.len() == all_tests.len());
+    let relate = |(index, test): (usize, &'a PythonTest)| {
+        let mention_text = mention_texts
+            .and_then(|texts| texts.get(index))
+            .map(String::as_str);
+        related_test_relation_with(test, owner, mention_text).map(|relation| {
+            PythonRelatedCandidate {
+                test,
+                relation: if super::test_activation::activation_control(test).is_some() {
+                    PythonRelationKind::ActivationLimited
+                } else {
+                    relation
+                },
+            }
         })
     };
     // Every changed line of a large workspace scans every test (#10750:
@@ -326,12 +357,13 @@ pub(super) fn related_test_candidates<'a>(
         let token = crate::analysis::cancellation::current_token();
         all_tests
             .par_iter()
-            .filter_map(|test| {
-                crate::analysis::cancellation::with_optional_token(token.as_ref(), || relate(test))
+            .enumerate()
+            .filter_map(|entry| {
+                crate::analysis::cancellation::with_optional_token(token.as_ref(), || relate(entry))
             })
             .collect()
     } else {
-        all_tests.iter().filter_map(relate).collect()
+        all_tests.iter().enumerate().filter_map(relate).collect()
     };
     sort_related_candidates(&mut candidates);
     candidates
@@ -1283,6 +1315,20 @@ pub(super) fn related_test_relation(
     test: &PythonTest,
     owner: &PythonOwner,
 ) -> Option<PythonRelationKind> {
+    related_test_relation_with(test, owner, None)
+}
+
+/// [`related_test_relation`], reading the name pre-check from the test's
+/// prebuilt [`test_mention_text`] when there is one.
+fn related_test_relation_with(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    mention_text: Option<&str>,
+) -> Option<PythonRelationKind> {
+    let mentions = |name: &str| match mention_text {
+        Some(text) => text.contains(name),
+        None => test_text_mentions(test, name),
+    };
     // Most of a large workspace's tests never spell the owner's name; for
     // them the full scan below (route parsing, fixture views, import
     // matching) is pure cost (#10914: pandas scans ~23k tests per changed
@@ -1290,7 +1336,7 @@ pub(super) fn related_test_relation(
     // A click subcommand is reached through its group, so the test spells the
     // group instead (`cli_subcommand.rs`).
     if let Some(name) = name_anchor(owner)
-        && !test_text_mentions(test, name)
+        && !mentions(name)
         && !(owner.owner_kind == Some(OwnerKind::Function)
             && owner.nested_called_by_parent
             && owner
@@ -1298,12 +1344,12 @@ pub(super) fn related_test_relation(
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
                     let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    test_text_mentions(test, parent_name) || test_text_mentions(test, parent)
+                    mentions(parent_name) || mentions(parent)
                 }))
         && !owner
             .cli_subcommand
             .as_ref()
-            .is_some_and(|subcommand| test_text_mentions(test, &subcommand.group))
+            .is_some_and(|subcommand| mentions(&subcommand.group))
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),
@@ -1331,28 +1377,96 @@ fn name_anchor(owner: &PythonOwner) -> Option<&str> {
 /// Whether `name` occurs anywhere a relation reads source text: the body, the
 /// assertions, the imports, and the bodies and imports of resolved fixtures.
 fn test_text_mentions(test: &PythonTest, name: &str) -> bool {
+    let mentions = |text: &str| text_contains(text, name);
     let import_mentions = |import: &super::PythonImport| {
-        import.imported.contains(name)
-            || import.alias.contains(name)
-            || import.source_module.contains(name)
+        mentions(&import.imported) || mentions(&import.alias) || mentions(&import.source_module)
     };
-    test.body_text.contains(name)
+    mentions(&test.body_text)
         || test.assertions.iter().any(|assertion| {
-            assertion.text.contains(name)
-                || assertion.gate_text.contains(name)
-                || assertion
-                    .callable_call
-                    .as_deref()
-                    .is_some_and(|call| call.contains(name))
+            mentions(&assertion.text)
+                || mentions(&assertion.gate_text)
+                || assertion.callable_call.as_deref().is_some_and(mentions)
         })
         || test.imports.iter().any(import_mentions)
         || test
             .fixture_defs
             .iter()
-            .any(|def| def.body_text.contains(name) || def.imports.iter().any(import_mentions))
-        || test.value_helpers.iter().any(|helper| {
-            helper.body_text.contains(name) || helper.imports.iter().any(import_mentions)
-        })
+            .any(|def| mentions(&def.body_text) || def.imports.iter().any(import_mentions))
+        || test
+            .value_helpers
+            .iter()
+            .any(|helper| mentions(&helper.body_text) || helper.imports.iter().any(import_mentions))
+}
+
+/// `text.contains(needle)` with the same answer, cheaper for the many short
+/// texts (import names, aliases, gate text) the relation pre-check reads per
+/// test. `str::contains` builds a two-way searcher for any text shorter than
+/// its SIMD window, which dominated the pre-check on pandas (#12515); a
+/// first-byte scan over a short text answers the same question directly.
+fn text_contains(text: &str, needle: &str) -> bool {
+    const SHORT_TEXT: usize = 64;
+    if text.len() >= SHORT_TEXT {
+        return text.contains(needle);
+    }
+    let (text, needle) = (text.as_bytes(), needle.as_bytes());
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    if needle.len() > text.len() {
+        return false;
+    }
+    text.windows(needle.len())
+        .any(|window| window[0] == first && window == needle)
+}
+
+/// Every text [`test_text_mentions`] reads, joined by newlines, so one
+/// search per owner replaces dozens over short import and assertion texts.
+/// A name that occurs in any one text occurs here; a match across a join
+/// would need a newline in the name, and only sends the test on to the full
+/// scan, which decides alone.
+pub(super) fn test_mention_text(test: &PythonTest) -> String {
+    let mut text = String::with_capacity(test.body_text.len() + 128);
+    let mut push = |part: &str| {
+        text.push_str(part);
+        text.push('\n');
+    };
+    let push_import = |push: &mut dyn FnMut(&str), import: &super::PythonImport| {
+        push(&import.imported);
+        push(&import.alias);
+        push(&import.source_module);
+    };
+    push(&test.body_text);
+    for assertion in &test.assertions {
+        push(&assertion.text);
+        push(&assertion.gate_text);
+        if let Some(call) = assertion.callable_call.as_deref() {
+            push(call);
+        }
+    }
+    for import in &test.imports {
+        push_import(&mut push, import);
+    }
+    for def in &test.fixture_defs {
+        push(&def.body_text);
+        for import in &def.imports {
+            push_import(&mut push, import);
+        }
+    }
+    for helper in &test.value_helpers {
+        push(&helper.body_text);
+        for import in &helper.imports {
+            push_import(&mut push, import);
+        }
+    }
+    text
+}
+
+fn mention_texts_of(all_tests: &[PythonTest]) -> Vec<String> {
+    if all_tests.len() >= PARALLEL_RELATION_MIN_TESTS {
+        all_tests.par_iter().map(test_mention_text).collect()
+    } else {
+        all_tests.iter().map(test_mention_text).collect()
+    }
 }
 
 fn related_test_relation_scan(
@@ -1527,10 +1641,11 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && owner
+            && ((owner
                 .rival_definition_modules
                 .contains(&import.source_module)
-            && !may_be_owners_module(&import.source_module)
+                && !may_be_owners_module(&import.source_module))
+                || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
     });
     // An import only counts as reaching the owner when it binds the owner's
     // name (or everything) from its module, or the test calls the owner
@@ -3212,6 +3327,11 @@ pub(super) struct AmbiguousSrcModule {
     /// name identifies neither and no test location resolves it.
     #[serde(default)]
     shadowed: bool,
+    /// A project-relative name of an installable project that no other
+    /// workspace file produces (#17534): an installed package name such as
+    /// `liba.mathx`, which a test of another project imports the same way.
+    #[serde(default)]
+    installed_package: bool,
 }
 
 /// The src-layout short names of `file`, each with its project root (the
@@ -3309,6 +3429,7 @@ impl SrcModuleIndex {
                         owner_root: owner_root.clone(),
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3334,6 +3455,7 @@ impl SrcModuleIndex {
                         owner_root: PathBuf::new(),
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3375,6 +3497,7 @@ impl SrcModuleIndex {
                         owner_root,
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3449,6 +3572,9 @@ pub(super) fn module_name_identifies_owner_for(
     };
     if ambiguous.shadowed {
         return false;
+    }
+    if ambiguous.installed_package {
+        return true;
     }
     let owner_depth = ambiguous.owner_root.components().count();
     path_is_under(test_file, &ambiguous.owner_root)
@@ -3956,7 +4082,7 @@ pub(super) fn is_definition_name(body_text: &str, idx: usize) -> bool {
     )
 }
 
-fn contains_attribute_call(body_text: &str, receiver: &str, attr: &str) -> bool {
+pub(super) fn contains_attribute_call(body_text: &str, receiver: &str, attr: &str) -> bool {
     let needle = format!("{receiver}.{attr}(");
     body_text.match_indices(&needle).any(|(idx, _)| {
         python_callee_start_has_boundary(body_text, idx)
@@ -4118,17 +4244,16 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     {
         return true;
     }
-    // Pattern 3: `v = Local(...); v.method(` — a single unambiguous local binding
-    // (reuses the LocalBinding guards: one construction, direct assignment, one
-    // assignment of the bound local) then a method call on that local.
-    if constructions.len() == 1
-        && let Some(var) = binding_target_for_construction(body, constructions[0])
-        && assignment_count(body, &var) == 1
-        && contains_attribute_call(body, &var, method)
-    {
-        return true;
-    }
-    false
+    // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
+    // (direct assignment, one assignment of the bound local) then a method
+    // call on that local. Other constructions of the class do not make the
+    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
+    // operand, #17495): the bound local's single assignment fixes its class.
+    constructions.iter().any(|&idx| {
+        binding_target_for_construction(body, idx).is_some_and(|var| {
+            assignment_count(body, &var) == 1 && contains_attribute_call(body, &var, method)
+        })
+    })
 }
 
 /// Locals `v` the test binds once to a construction of the owner's class
@@ -4153,14 +4278,18 @@ pub(super) fn owner_method_bound_locals(
             })
             .map(|(idx, _)| idx)
             .collect();
-        if constructions.len() == 1
-            && let Some(var) = binding_target_for_construction(body, constructions[0])
-            && assignment_count(body, &var) == 1
-            && !binds_other_than_assignment(test, &var)
-            && contains_attribute_call(body, &var, method)
-            && !locals.contains(&var)
-        {
-            locals.push(var);
+        // Every construction is read, not only a lone one: a second
+        // construction elsewhere (`expected = Cls(...)`, #17495) leaves this
+        // local's single assignment to the class unambiguous.
+        for &construction in &constructions {
+            if let Some(var) = binding_target_for_construction(body, construction)
+                && assignment_count(body, &var) == 1
+                && !binds_other_than_assignment(test, &var)
+                && contains_attribute_call(body, &var, method)
+                && !locals.contains(&var)
+            {
+                locals.push(var);
+            }
         }
     }
     for path in instance_bound_receivers(test, owner, class, method) {
@@ -4501,6 +4630,12 @@ pub(super) fn text_binds_beyond_assignment(text: &str, name: &str) -> bool {
 }
 
 fn keyword_or_operator_binds_text(body: &str, name: &str, import_as_binds: bool) -> bool {
+    // Every form below needs `name` spelled in `body`; most statements a
+    // module scan asks about (`rebound_outside_definition`) never spell it,
+    // and one search answers them before nine keyword scans (#12515).
+    if !text_contains(body, name) {
+        return false;
+    }
     augmented_assignment(body, name)
         || walrus_binds(body, name)
         || [
@@ -5250,3 +5385,6 @@ mod oracle_operand_tests;
 
 #[cfg(test)]
 mod route_template_tests;
+
+#[cfg(test)]
+mod mention_text_tests;

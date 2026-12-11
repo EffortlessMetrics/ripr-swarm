@@ -3,6 +3,8 @@
 //! Advisory preflight only: the hosted action in `.github/actions/pr-candidate-admission/`
 //! remains the authority. This refuses early, with remediation, on the failures that
 //! otherwise burn a `Routed Rust Small` / `merge_group` run.
+mod preview;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -392,13 +394,14 @@ pub(crate) fn unresolved_threads(response: &Value) -> Option<u64> {
 
 /// Run the preflight for a PR. `Err` carries the remediation list.
 pub(crate) fn run(number: u64) -> Result<(), String> {
+    let first_preview = preview::read(number);
     let number_text = number.to_string();
     let view = gh(&[
         "pr",
         "view",
         &number_text,
         "--json",
-        "number,body,headRefOid,changedFiles,additions,deletions,reviews",
+        "number,body,baseRefName,headRefOid,changedFiles,additions,deletions,reviews",
     ])?;
     let pr: Value =
         serde_json::from_str(&view).map_err(|err| format!("invalid gh pr view JSON: {err}"))?;
@@ -420,7 +423,13 @@ pub(crate) fn run(number: u64) -> Result<(), String> {
     .ok()
     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
     .and_then(|value| unresolved_threads(&value));
-    let findings = evaluate(&pr, threads);
+    let mut findings = evaluate(&pr, threads);
+    findings.extend(preview::finding(
+        number,
+        first_preview,
+        preview::read(number),
+        &pr,
+    ));
     if findings.is_empty() {
         Ok(())
     } else {

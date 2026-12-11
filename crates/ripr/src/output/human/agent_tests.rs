@@ -134,6 +134,19 @@ fn rendered(output: &CheckOutput) -> String {
     )
 }
 
+/// An `infection_unknown` whose unresolved edge is the named Rust helper
+/// path, shaped after the mutated public-entry/private-helper fixtures.
+fn trace_limited_infection_unknown(id: &str, line: usize) -> Finding {
+    let mut limited = finding(id, ExposureClass::InfectionUnknown, line);
+    limited.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    limited.recommended_next_step = Some("inspect the unresolved owner path".to_string());
+    limited.evidence = vec![
+        "limitation_first_unresolved_edge: entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path".to_string(),
+        "limitation_helper_boundary: private helper `is_bulk` behind public entry point `order_discount`; candidate path only".to_string(),
+    ];
+    limited
+}
+
 fn agent_dispatch(output: &CheckOutput, config: &RiprConfig) -> Result<String, String> {
     crate::output::render::render_check_with_config(
         output,
@@ -622,6 +635,61 @@ fn exposed_only_run_with_unanalyzed_files_stops_instead_of_done() {
         text.contains("\ndone=no weak or unobserved gap left"),
         "{text}"
     );
+}
+
+/// The audit repro: for an `infection_unknown` whose missing link is a
+/// named Rust helper path, every surface carries the human surface's
+/// limitation-specific action instead of generic co-located-test advice.
+#[test]
+fn trace_limited_infection_unknown_surfaces_share_the_limitation_action() {
+    let limited = trace_limited_infection_unknown("probe:trace", 2);
+    let action = crate::output::next_step::reconcile_next_step(&limited);
+    assert!(
+        action.starts_with("Tests cannot close this static-analysis limitation:"),
+        "{action}"
+    );
+    let check_output = output(vec![limited.clone()]);
+    let flowed = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Human prose omits the field-final period; the action itself is the
+    // same sentence either way.
+    let action_key = action.trim_end_matches('.');
+
+    let human = super::render_with_config(&check_output, &RiprConfig::default());
+    assert!(flowed(&human).contains(action_key), "{human}");
+    let human_full = super::render_full_with_config(&check_output, &RiprConfig::default());
+    assert!(flowed(&human_full).contains(action_key), "{human_full}");
+    let human_explain = super::render_finding_with_context_command(
+        &limited,
+        &RiprConfig::default(),
+        "ripr context probe:trace",
+        std::path::Path::new("repo"),
+    );
+    assert!(
+        flowed(&human_explain).contains(action_key),
+        "{human_explain}"
+    );
+
+    let agent_check = rendered(&check_output);
+    assert!(agent_check.contains(action_key), "{agent_check}");
+    assert!(
+        !agent_check.contains("the documented route is a co-located test"),
+        "{agent_check}"
+    );
+    let agent_explain = explained(&limited);
+    assert!(agent_explain.contains(action_key), "{agent_explain}");
+    assert!(
+        !agent_explain.contains("the documented route is a co-located test"),
+        "{agent_explain}"
+    );
+
+    // Negative control: the generic no-static-path fallback keeps the
+    // co-located route when no named unresolved edge exists.
+    let generic = rendered(&output(vec![finding(
+        "probe:generic",
+        ExposureClass::NoStaticPath,
+        7,
+    )]));
+    assert!(generic.contains("co-located test"), "{generic}");
 }
 
 #[test]
@@ -3095,4 +3163,33 @@ fn unreferenced_owner_rows_fold_on_the_printed_owner_hint() {
         unreferenced_owner_finding("probe:b", 5),
     ]));
     assert!(text.contains(" gaps=1 folded_gaps=1 "), "{text}");
+}
+
+/// An incomplete run still names the explain drill-in for the finding the
+/// human `Next:` and the JSON `canonical_next_action` select, so `--format
+/// agent` is not the one surface without a route on a partial run.
+/// Control: the complete-outcome run names the same finding.
+#[test]
+fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind::{
+        CompleteWithFindings, PartialWithLimitations,
+    };
+    for kind in [PartialWithLimitations, CompleteWithFindings] {
+        let output = outcome_output(
+            kind,
+            vec![finding("probe:limited", ExposureClass::StaticUnknown, 4)],
+        )?;
+        let text = render(
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        assert!(
+            text.contains("\nnext=ripr explain --format agent probe:limited\n"),
+            "{kind:?}: {text}"
+        );
+        assert!(!text.contains("\ndone="), "{kind:?}: {text}");
+    }
+    Ok(())
 }

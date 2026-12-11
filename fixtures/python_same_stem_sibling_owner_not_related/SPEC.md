@@ -50,7 +50,7 @@ ripr check \
   relations.
 - Every `loyalty_price` line reads `no_static_path` with reach `no`,
   `0 related Python test(s) found for owner \`loyalty_price\``, and
-  `No Python test references \`loyalty_price(\``. The shared file stem
+  `ripr found no Python test that references \`loyalty_price(\``. The shared file stem
   (`test_pricing` / `pricing`) does not relate a test that never references the
   owner.
 

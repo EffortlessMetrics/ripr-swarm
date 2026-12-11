@@ -1,0 +1,12 @@
+# A parenthesized cast operand is read at its parameters' width (#17347).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_parenthesized_cast_operand_folds_at_its_parameters_width",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_change_inside_a_cast_operand_no_asserted_input_separates_is_invisible",
+]
+fixtures = [
+  "fixtures/invisible_change_cast_operand_modulo",
+  "fixtures/cast_operand_modulo_separating_input_exposed",
+]
+code = ["crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs"]
