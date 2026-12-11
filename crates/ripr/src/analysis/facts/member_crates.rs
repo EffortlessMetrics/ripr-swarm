@@ -1004,9 +1004,43 @@ fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
                 Some(path) => path.as_str()?,
             },
         };
-        roots.insert(lexical(&directory.join(path)));
+        let declared = directory.join(path);
+        if parent_step_crosses_symlink(&root, &declared) {
+            return None;
+        }
+        roots.insert(lexical(&declared));
     }
     Some(roots)
+}
+
+/// Whether a `..` in `path` steps back out of a symbolic link. The inventory
+/// admits in-root links that hold no manifest or Rust file (#17451), but
+/// the OS resolves `link/..` to the link target's parent, which the lexical
+/// spelling used for target identity does not name.
+/// Only components below `root` are inspected: a symlinked ancestor of the
+/// checkout (macOS `/var`) is resolved alike for every spelling.
+fn parent_step_crosses_symlink(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else {
+        return path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir);
+    };
+    let mut prefix = root.to_path_buf();
+    let mut inside_link = false;
+    for component in below.components() {
+        if component == std::path::Component::ParentDir {
+            if inside_link {
+                return true;
+            }
+        } else if matches!(component, std::path::Component::Normal(_)) {
+            prefix.push(component);
+            inside_link |=
+                std::fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.file_type().is_symlink());
+            continue;
+        }
+        prefix.push(component);
+    }
+    false
 }
 
 /// Whether every `.rs` file under `directory` is in `indexed`, the package's

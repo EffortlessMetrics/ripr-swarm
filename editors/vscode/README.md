@@ -16,7 +16,8 @@ advisory, not runtime mutation results.
 
 ## Install and First Run
 
-Install `EffortlessMetrics.ripr` and open a Rust/Cargo workspace. The released
+Install `EffortlessMetrics.ripr` and open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released
 extension uses a compatible `ripr` already on your `PATH` and otherwise
 downloads and caches its matching native server, so you do not need to build
 that server with `cargo install ripr`. A `PATH` binary older than the

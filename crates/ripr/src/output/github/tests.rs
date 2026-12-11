@@ -137,7 +137,7 @@ fn render_leads_with_analyzed_base_and_head_notice() {
     let rendered = render(&output);
     assert!(
         rendered.starts_with(
-            "::notice title=ripr analyzed::base origin/main 1a2b3c4 (diff from merge base 9f8e7d6); head working tree (uncommitted changes on HEAD 5d6e7f8)\n"
+            "::notice title=ripr analyzed::base origin/main 1a2b3c4 (diff from merge base 9f8e7d6); head working tree (HEAD 5d6e7f8 plus any uncommitted changes)\n"
         ),
         "{rendered}"
     );

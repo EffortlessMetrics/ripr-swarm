@@ -349,6 +349,18 @@ impl WorkerError {
     }
 }
 
+impl fmt::Display for WorkerError {
+    /// The same wording [`WorkerError::into_message`] returns.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Aborted(cancellation) => cancellation.fmt(formatter),
+            Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for WorkerError {}
+
 impl From<AnalysisCancellation> for WorkerError {
     fn from(cancellation: AnalysisCancellation) -> Self {
         Self::Aborted(cancellation)

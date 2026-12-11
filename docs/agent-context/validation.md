@@ -73,6 +73,75 @@ must `create_dir_all` that root before an exclusive `create_dir` of the child;
 a bare `create_dir` fails with ENOENT and names no path (`agent_stub_compiles`,
 #6712).
 
+## Parallel local Cargo proofs
+
+Two worktrees that compile into one effective Cargo output directory can reuse
+each other's fresh rlibs. Cargo freshness is mtime-based, so an artifact built
+from another worktree's revision can look current and produce phantom
+`E0432`/`E0063`/`E0560` errors or stale passes (#16372, #18026). A shared
+directory on Windows also queues commands behind one file lock that is not
+FIFO, so a deep queue can starve a single waiter for hours.
+
+Allocate one private directory per worktree before the first compile:
+
+```bash
+export CARGO_TARGET_DIR="$HOME/tgt/<worktree-name>"
+cargo xtask check-parallel-build-dir
+```
+
+Verified with `cargo metadata` on Cargo 1.100.0: `CARGO_TARGET_DIR` moves the
+final artifacts, and with no separate `build.build-dir` the reported
+`build_directory` follows it. A separate build directory can exist only when
+one is configured elsewhere (`CARGO_BUILD_BUILD_DIR`, `build.build-dir` in a
+config file such as the global `~/.cargo/config.toml`); in that case also set
+`CARGO_BUILD_BUILD_DIR` to a private directory, and the guard checks both
+reported directories. The `{workspace-path-hash}` template is accepted by that
+setting in 1.100.0 (it expands to a per-workspace-path directory), but this
+guard resolves only the directory Cargo reports. Create the workspace-local
+`target/` directory too when the linker temp redirect applies (see above).
+
+`cargo xtask` compiles the xtask binary into the effective target directory
+before the guard runs, so that first compile already uses whatever directory is
+set. Run the guard from a prebuilt xtask binary, or with the private directory
+already exported, as above.
+
+`cargo xtask check-parallel-build-dir` is the guard. It reads
+`cargo metadata --format-version 1 --no-deps --offline` (`workspace_root`,
+`target_directory`, `build_directory`) and `git worktree list --porcelain`,
+canonicalizes every path so a symlink or junction is judged by its destination,
+and refuses when the effective target or build directory
+
+- lies inside another registered worktree, including its default `target/`;
+- contains a registered worktree, such as a shared `~/wt`; or
+- lies outside every worktree and its `.ripr-build-dir-owner` marker names a
+  different live checkout: an existing directory inside a registered worktree
+  or inside any Git checkout, such as a separate clone (the message names the
+  marker file to delete if the claim is wrong). A marker naming a directory
+  that is gone or is not inside a Git checkout is stale: the directory is re-claimed and the
+  command says so. A passing external directory is claimed by hard-linking a
+  complete marker into place, so only one of two racing worktrees wins and a
+  later worktree pointed at it is refused. On a filesystem without hard links
+  the claim falls back to an exclusive create.
+
+Run it in the same environment as the proof, before compiling. It is an
+operator helper and is not part of `cargo xtask precommit`: it spawns
+`cargo metadata` and `git`, and a single checkout has nothing to guard. Its
+tests run with
+`cargo test -p xtask --bin xtask parallel_build_dir`. Two negative controls
+bind the refusals to their checks: the shared-directory fixture is accepted
+when the path identity check is replaced by one that never matches, and the
+marker fixture passes until the marker names a live foreign owner.
+
+Limits: outside registered worktrees the guard knows only the markers it wrote
+itself, so a clone that never ran the guard is not detected when it shares an
+external directory. Reclaiming a stale marker while three worktrees claim the
+same directory at once can leave two of them believing they own it; the losing
+reclaimer reports the collision. It does not stop a build that
+overrides the directory after the check. Native Windows (junction aliases,
+runner environment) has not had a leaf run of this procedure; that gap stays
+open on #18026 until one is recorded. Linux symlink aliasing is covered by the
+unit tests.
+
 ## Owned background work
 
 Bind a background command to its task/session handle, candidate identity and
@@ -123,7 +192,7 @@ PR-native continuation record's `Validation:` line (see
 
 | Hosted step | Local command | Notes |
 | --- | --- | --- |
-| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. Hosted `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Hosted `ci-policy` and `cargo xtask check-file-policy` always build and list. |
 | Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Before push, `cargo xtask proof preflight` checks committed evidence against the selected target. Run the full gate when evidence promotion changes. Before requesting `merge-ready` for a corpus or analyzer schema change, run the [composed-PR currentness check](../MERGE_FLOW.md#installed-label-request-procedure). |
 | Strict all-features RIPR Clippy | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | Lints optional-feature code as well as type-checking it. The default workspace pass below retains disabled-feature branches. The hosted run has no separate `cargo check --workspace --all-targets` step; Strict Clippy builds the same units (#10341). |
 | Strict workspace Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Hosted always runs the full workspace. |
