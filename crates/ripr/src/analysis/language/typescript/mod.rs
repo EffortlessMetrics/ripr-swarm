@@ -173,6 +173,9 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+mod prototype_methods;
+#[cfg(test)]
+mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
