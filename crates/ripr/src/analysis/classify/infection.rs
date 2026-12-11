@@ -711,6 +711,10 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// module integer consts its body names, with the new-side lines the
     /// diff adds or removes in it. `None` when either is not at hand.
     pub(in crate::analysis) owner_file_source: Option<(&'a str, &'a [usize])>,
+    /// #17347: the declared discriminants of the owner's fieldless self
+    /// enum, when the owner casts its receiver and they are established.
+    pub(in crate::analysis) receiver_discriminants:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -975,6 +979,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         unary_tail,
         literal_condition,
         owner_file_source,
+        receiver_discriminants,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1338,11 +1343,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_macros_rebound
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_to_every_assertion(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver_discriminants(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
+                        receiver_discriminants,
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer

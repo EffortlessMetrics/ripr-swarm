@@ -696,6 +696,18 @@ impl ClassifiedProbeEvidence {
         let owner_file = context
             .owner_fn
             .and_then(|owner| context.index.files().get(&owner.file));
+        // #17347: an owner that casts its enum receiver is folded at each
+        // asserted variant's declared discriminant.
+        let receiver_discriminants = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .and_then(|owner| {
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverDiscriminants::beside_owner(
+                    &file.source,
+                    owner,
+                )
+            });
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -718,6 +730,7 @@ impl ClassifiedProbeEvidence {
                     .as_ref()
                     .zip(context.owner_file_changed_lines.as_deref())
                     .map(|(file, lines)| (&*file.source, lines)),
+                receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
             assertion_macros_rebound,
@@ -3111,8 +3124,16 @@ impl ClassifiedProbeEvidence {
         self.reach = stage(
             StageState::Yes,
             format!(
-                "`{}` calls `{}`, which returns the changed binding `{}`: {}",
-                detail.test, detail.owner, detail.binding, call
+                "`{}` calls `{}`, which returns the changed binding `{}`{}: {}",
+                detail.test,
+                detail.owner,
+                detail.binding,
+                if detail.tuple_element {
+                    " as a tuple element"
+                } else {
+                    ""
+                },
+                call
             ),
         );
         self.infect = stage(

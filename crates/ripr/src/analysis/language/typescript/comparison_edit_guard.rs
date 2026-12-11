@@ -55,6 +55,8 @@ pub(crate) struct ComparisonEdit {
     pub(crate) new_text: String,
     old: (Comparison, f64),
     new: (Comparison, f64),
+    /// Read as a whole operand (#17885) rather than a ternary condition.
+    operand: bool,
 }
 
 /// What the observed owner calls show about a [`ComparisonEdit`].
@@ -189,9 +191,20 @@ fn number_at(chars: &[char], at: usize) -> Option<(f64, usize)> {
     Some((text.parse::<f64>().ok()?, end))
 }
 
-/// Every `param <op> number ?` condition of `line` that is code, with the
-/// character range it covers, in order.
-fn conditions(line: &str) -> Vec<(usize, usize, Condition<'_>)> {
+/// Where on a line a `param <op> number` comparison is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    /// The whole condition of a ternary: `param <op> number ?` (rule 11).
+    TernaryCondition,
+    /// A whole operand anywhere a value is written (#17885): a returned
+    /// expression, an operand of `&&` or `||`, a call argument, an array
+    /// element, a field value, or a ternary condition or arm.
+    Operand,
+}
+
+/// Every `param <op> number` comparison of `line` that is code and sits in
+/// `position`, with the character range it covers, in order.
+fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_>)> {
     let chars: Vec<char> = line.chars().collect();
     let mask = code_mask(&chars);
     let byte_of: Vec<usize> = line
@@ -224,7 +237,10 @@ fn conditions(line: &str) -> Vec<(usize, usize, Condition<'_>)> {
             before -= 1;
         }
         let starts_operand = match before.checked_sub(1).map(|i| chars[i]) {
-            None => true,
+            // A ternary condition may open the line. A bare operand may not:
+            // the line can continue `base +` from the line above, where the
+            // comparison is not the whole operand.
+            None => position == Position::TernaryCondition,
             Some('(' | '{' | ',' | ':') => true,
             Some('?') => before >= 2 && !matches!(chars[before - 2], '?' | '.'),
             Some('=') => before < 2 || !matches!(chars[before - 2], '=' | '!' | '<' | '>'),
@@ -235,6 +251,11 @@ fn conditions(line: &str) -> Vec<(usize, usize, Condition<'_>)> {
                 }
                 chars[word_start..before].iter().collect::<String>() == "return"
             }
+            // `x && param >= 1`, `x || param >= 1`, `[param >= 1]`: the
+            // comparison binds tighter than the operator before it.
+            Some('&') => position == Position::Operand && before >= 2 && chars[before - 2] == '&',
+            Some('|') => position == Position::Operand && before >= 2 && chars[before - 2] == '|',
+            Some('[') => position == Position::Operand,
             Some(_) => false,
         };
         if !starts_operand {
@@ -252,7 +273,18 @@ fn conditions(line: &str) -> Vec<(usize, usize, Condition<'_>)> {
         while chars.get(after) == Some(&' ') {
             after += 1;
         }
-        if chars.get(after) != Some(&'?') || matches!(chars.get(after + 1), Some('?' | '.')) {
+        let ends_condition =
+            chars.get(after) == Some(&'?') && !matches!(chars.get(after + 1), Some('?' | '.'));
+        // As an operand the comparison must also end there: nothing that
+        // binds tighter than it (`+`, `*`, a member read) may follow the
+        // number.
+        let ends_operand = match chars.get(after) {
+            None | Some(')' | '}' | ']' | ',' | ';' | ':') => true,
+            Some('&') => chars.get(after + 1) == Some(&'&'),
+            Some('|') => chars.get(after + 1) == Some(&'|'),
+            Some(_) => false,
+        };
+        if !(ends_condition || position == Position::Operand && ends_operand) {
             continue;
         }
         if !mask[ident_start..number_end].iter().all(|code| *code) {
@@ -274,9 +306,26 @@ fn conditions(line: &str) -> Vec<(usize, usize, Condition<'_>)> {
 /// `Some` when the two lines differ only in the operator or literal of one
 /// ternary-condition comparison on the same identifier.
 pub(crate) fn ts_comparison_edit(old_line: &str, new_line: &str) -> Option<ComparisonEdit> {
+    comparison_edit_in(old_line, new_line, Position::TernaryCondition)
+}
+
+/// #17885: `Some` when the two lines differ only in the operator or literal
+/// of one `param <op> number` comparison written as a whole operand: `return
+/// ok && a >= 1`, `Boolean(a >= 1)`, `[a >= 1]`, `ok: a >= 18,`. Whatever the
+/// comparison feeds, a call whose argument both comparisons treat alike gives
+/// the same result before and after the edit.
+pub(crate) fn ts_operand_comparison_edit(old_line: &str, new_line: &str) -> Option<ComparisonEdit> {
+    comparison_edit_in(old_line, new_line, Position::Operand)
+}
+
+fn comparison_edit_in(
+    old_line: &str,
+    new_line: &str,
+    position: Position,
+) -> Option<ComparisonEdit> {
     let (old_line, new_line) = (old_line.trim(), new_line.trim());
-    let old = conditions(old_line);
-    let new = conditions(new_line);
+    let old = conditions(old_line, position);
+    let new = conditions(new_line, position);
     if old.len() != new.len() || old.is_empty() {
         return None;
     }
@@ -307,6 +356,7 @@ pub(crate) fn ts_comparison_edit(old_line: &str, new_line: &str) -> Option<Compa
         new_text: text(new_line, *new_start, *new_end),
         old: (before.comparison, before.literal),
         new: (after.comparison, after.literal),
+        operand: position == Position::Operand,
     })
 }
 
@@ -337,8 +387,13 @@ impl ComparisonEdit {
             Some(value) => format!("Add a case where `{}` is `{value}`.", self.parameter),
             None => format!("Add a case where `{}` separates the two.", self.parameter),
         };
+        let noun = if self.operand {
+            "comparison"
+        } else {
+            "condition"
+        };
         format!(
-            "The change to `{owner_name}` only turns the condition `{}` into `{}`, and every tested call passes a `{}` the two comparisons treat alike, so the edit is not discriminated. {add}",
+            "The change to `{owner_name}` only turns the {noun} `{}` into `{}`, and every tested call passes a `{}` the two comparisons treat alike, so the edit is not discriminated. {add}",
             self.old_text, self.new_text, self.parameter
         )
     }

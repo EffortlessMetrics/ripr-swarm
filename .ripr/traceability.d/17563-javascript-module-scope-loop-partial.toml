@@ -1,0 +1,16 @@
+# Registers the module-scope loop disclosure tests and fixture (#17563) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::owner_extraction_gap_discloses_module_scope_loop",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::module_scope_branch_holding_a_function_is_not_a_gap_shape",
+]
+fixtures = [
+  "fixtures/javascript_module_scope_loop_partial",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_module_scope_loop_partial",
+]
