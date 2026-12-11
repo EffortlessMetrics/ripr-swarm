@@ -13,6 +13,8 @@
 //!   pytest lives in.
 //! - When that venv statically lacks pytest, or its layout cannot be read
 //!   statically, the route confidence drops below `high`.
+//! - A Windows-layout project venv caps a PATH pytest command at medium.
+//!   The selected PATH interpreter may differ from the project interpreter.
 //! - With no project venv nothing changes: the command keeps PATH `python` at
 //!   its existing confidence. A static producer cannot know whether system
 //!   Python has pytest, and a probe would make reports host-dependent;
@@ -315,15 +317,10 @@ fn src_import_need(
             Err(_) => return SrcImportNeed::Unreadable,
         }
     }
-    let local = |head: &str| {
-        if head == "src" {
-            return false;
-        }
-        let module = format!("{head}.py");
-        dirs.iter()
-            .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+    let needs = |head: &str| {
+        packages.iter().any(|package| package == head)
+            || (head != "src" && local_module(&dirs, head))
     };
-    let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     let mut need = SrcImportNeed::None;
     for text in &texts {
         let Some(facts) = import_scan::scan(text) else {
@@ -435,6 +432,12 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
     dirs
 }
 
+fn local_module(dirs: &[std::path::PathBuf], head: &str) -> bool {
+    let module = format!("{head}.py");
+    dirs.iter()
+        .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+}
+
 /// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
 /// code adds the project's own `src` directory to `sys.path`
 /// (`sys.path.insert(0, "src")`, or `os.path.join(os.path.dirname(__file__),
@@ -451,10 +454,13 @@ fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     let Ok(target) = std::fs::canonicalize(project.join("src")) else {
         return false;
     };
-    conftest_dirs(&project, test_dir).iter().any(|dir| {
+    let dirs = conftest_dirs(&project, test_dir);
+    dirs.iter().any(|dir| {
         std::fs::read_to_string(dir.join("conftest.py"))
             .ok()
-            .and_then(|text| import_scan::scan(&text))
+            .and_then(|text| {
+                import_scan::scan_with_local_imports(&text, |head| local_module(&dirs, head))
+            })
             .is_some_and(|facts| {
                 facts.path_edits.iter().any(|edit| {
                     path_edit_target(&project, dir, edit)
@@ -557,7 +563,24 @@ pub(super) struct PytestVerifyInterpreter {
 
 impl PytestVerifyInterpreter {
     fn at(root: &Path) -> Self {
+        if cfg!(windows) {
+            return Self::windows_at(root);
+        }
         Self::from_facts(project_venv_python(root), project_venv_pytest(root))
+    }
+
+    fn windows_at(root: &Path) -> Self {
+        let has_venv = [".venv/Scripts/python.exe", "venv/Scripts/python.exe"]
+            .iter()
+            .any(|path| root.join(path).is_file());
+        Self {
+            venv_python: None,
+            pytest: if has_venv {
+                VenvPytest::Unknown
+            } else {
+                VenvPytest::NoVenv
+            },
+        }
     }
 
     fn from_facts(venv_python: Option<&'static str>, pytest: VenvPytest) -> Self {
@@ -597,6 +620,14 @@ impl PytestVerifyInterpreter {
     /// an already-rewritten command no longer starts with PATH `python`.
     fn rewrite_evidence(&self, evidence: &mut Vec<String>, foreign: &[usize]) {
         let Some(venv_python) = self.venv_python else {
+            if self.pytest == VenvPytest::Unknown
+                && evidence
+                    .iter()
+                    .filter_map(|line| line.strip_prefix(SUGGESTED))
+                    .any(|command| command.starts_with(PATH_PYTEST))
+            {
+                cap_confidence(evidence, "medium");
+            }
             return;
         };
         let mut suggested = false;
