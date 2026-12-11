@@ -1,0 +1,17 @@
+# RIPR-SPEC-0260: `or`, `len(NAME) <op> N` and wider `isinstance` guard forms (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::an_or_guard_no_operand_of_which_holds_does_not_credit",
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::an_or_guard_with_an_operand_the_reader_cannot_read_keeps_credit",
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::an_or_condition_that_holds_takes_the_early_exit_and_the_chain_arm",
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::a_length_comparison_is_read_for_strings_and_displays",
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::a_length_the_reader_cannot_count_keeps_credit",
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::an_isinstance_guard_is_read_for_classes_no_scalar_literal_belongs_to",
+]
+fixtures = [
+  "fixtures/python_or_guard_unentered_weakly_exposed",
+  "fixtures/python_or_guard_entered_control",
+  "fixtures/python_len_guard_unentered_weakly_exposed",
+  "fixtures/python_len_guard_entered_control",
+]
