@@ -1,0 +1,6 @@
+[package]
+name = "owner_pin_collapsing_step_masks_change_control"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]

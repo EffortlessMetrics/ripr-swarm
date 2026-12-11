@@ -1,0 +1,13 @@
+# A value-collapsing step around the changed part of a tail refuses the exact pin (#17872).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse/tests.rs::a_collapsing_step_around_the_changed_part_is_found",
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse/tests.rs::a_change_beside_or_outside_a_collapsing_step_is_not",
+]
+fixtures = [
+  "fixtures/owner_pin_collapsing_step_masks_change_control",
+  "fixtures/owner_pin_unwrap_tail_change_credited",
+  "fixtures/owner_pin_collapsing_step_before_fallback_control",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/value_collapse.rs"]

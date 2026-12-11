@@ -1769,6 +1769,57 @@ collapse the changed value (`max`, `clamp`, `saturating_sub`, an `as u8`
 cast), as it can in a tail with no closure; this rule adds no new class of
 such calls.
 
+### Value-collapsing steps around a changed tail part (#17872)
+
+An exact pin reads a changed tail as observed because the tail's value comes
+through the changed part. A step that maps many inputs to one output breaks
+that reading:
+
+```rust
+pub fn increment(current: usize) -> usize {
+    from_usize(current + 1).max(Some(9)).unwrap()     // edit: current + 2
+}
+assert_eq!(increment(100), 9);
+```
+
+Both versions hand `max` a `None`, so the test passes on the code before and
+after the change.
+
+1. A collapsing step is a call to `max`, `min`, `clamp`, a `saturating_*`
+   method, `abs`, `unsigned_abs`, `signum`, `rem_euclid`, `len`, `count`,
+   `contains`, `starts_with`, `ends_with`, a comparison method (`eq`, `ne`,
+   `lt`, `le`, `gt`, `ge`, `cmp`, `partial_cmp`), any `is_*` predicate, the
+   function forms of the same names (`cmp::max(a, b)`), and the `%` operator.
+2. When the part of the tail that differs from its old text sits inside such
+   a step (as its receiver or an argument, at any depth), or the change adds
+   or removes the step itself, and the both-versions fold (#8659) does not
+   evaluate the owner, an `Any` return-path pin or an `unwrap_or` receiver
+   pin (#17345) is refused and the finding
+   keeps its observation gap. A tail that does not read as one expression is
+   searched whole for a collapsing call.
+3. Where the fold does evaluate both versions (`(current + 1).max(9)` on an
+   integer owner), it already separates a call at which the versions differ
+   from one at which they agree, and that reading stands unchanged. The same
+   holds when the fold reads both payloads of a shared constructor or
+   one-argument call peeled off both versions (`level(n)` to
+   `level(n.min(4))`, #17347).
+4. A rewrite of the whole tail (`name.len() >= 2` to `2 <= name.len()`, an
+   `if`/`else` to `(hi - lo).abs()`) has no changed part inside a step and
+   keeps its reading. An added or removed step (`lookup(key)` to
+   `lookup(key).min(4)`) is not a whole-tail rewrite.
+5. The rule applies to a changed return value. A changed `let` initializer
+   or condition is a different probe and keeps its reading.
+6. A change beside a collapsing step (`current.max(9) + 2`) is not inside it
+   and keeps its reading. A changed line with no paired old text is not
+   localized and keeps its reading.
+
+The rule can only withhold credit. Known limits: a pinned call that does
+separate the versions through a collapsing step the fold cannot evaluate
+(`from_usize(current.saturating_sub(1)).unwrap()` at `increment(5)`) is also
+left unconfirmed; a workspace function between the change and the tail is
+still read as passing its argument on (the limit stated above); `/`, shifts
+and `*` are not treated as collapsing.
+
 ### Same-named module-level functions (#6544)
 
 A bare call used to refuse the pin whenever any other module-level `fn` of
