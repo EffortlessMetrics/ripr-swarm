@@ -342,6 +342,54 @@ the table to an unknown function withholds the relation. The report groups the
 dynamic registrations at the helper call line and leaves their oracle strength
 unknown.
 
+A call of such a helper is read through the helper's registrations when the
+call itself shows they run (#19086). Each registration is then read as written
+for the imported function the call passes, at its own line and with its own
+assertions, and no longer counts as an unindexed test. All of the following
+must hold; otherwise the call keeps the #18542 relation above:
+
+- the table argument is a literal with an entry written out: an array with at
+  least one element that is not a spread or a hole, or an object with at least
+  one plain, non-computed property other than `__proto__`. A spread or a
+  computed key beside it can add entries, never remove that one. The table
+  names only globals and other imports: not the function passed, nothing of
+  Vitest's (`expect.anything()`), no local of the file;
+- every other argument of the call is a string, number or boolean literal or a
+  template without substitutions;
+- the helper holds nothing ahead of `describe` except, at most,
+  `if (!Array.isArray(T)) { T = Object.entries(T).map((e) => ...); }` whose
+  arrow has an expression body that names nothing but its one parameter, and
+  the file leaves `Object` alone (Rule 21b's screen). An object table needs
+  that statement;
+- the `describe` callback holds only declarations without an initializer ahead
+  of the loop, the loop is `for (const row of T)` or `for (let row of T)`, and
+  its body holds only `const` / `let` declarations and registrations, none of
+  which can leave the loop early;
+- the function parameter is named nowhere in the file except as the callee of
+  the calls inside the registration callbacks, and the helper does not name
+  the import, so no expected value is computed from the function under test
+  outside the registration;
+- the file binds the imported function's name exactly once, and likewise each
+  import the registration reads (`expect`), so no local of the helper can be
+  read as the import;
+- the registration's title assigns nothing;
+- every call of the parameter inside the registration callback sits on one
+  line and is at least as long as the import's name. The reading replaces the
+  callee in place (`(function_ as unknown as F)(...args)` reads as
+  `normalize(...args)`), so lines and offsets stay those of the file.
+
+A registration stops counting as an unindexed test only when every call of the
+helper is credited; one call with a table that may be empty keeps the
+`typescript_test_extraction_partial` limitation for the file. Row values are
+not followed: an expected value taken from the row stays a dynamic argument
+(`typescript_dynamic_assertion_unresolved`), and a row the helper cannot use
+(a row that is not an array) is not detected; that suite stops at collection
+for every version of the function. What the registration's own assertion
+observes is judged as for a test written directly, with the same limits. Code
+outside the file that changes a built-in the helper uses (a side-effect import
+or setup file replacing `Array.prototype.pop`) is outside the static model, as
+for Rule 21b.
+
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
 fully expanded factory's declaration left out and each expansion in, so two

@@ -1,0 +1,9 @@
+# Registers the local suite helper credit tests (#19086) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_literal_table_call_reads_the_helper_registrations_for_its_function",
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_call_that_may_register_nothing_gets_no_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::an_uncredited_call_keeps_the_file_limitation",
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_call_site_shorter_than_the_import_name_keeps_the_relation_only",
+]
