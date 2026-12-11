@@ -439,11 +439,14 @@ catalog. A refresh that omits `source` is already in flight while Git checks
 for saved tracked edits. A `ripr_refresh` written while another runs is refused with
 `analysis_in_flight` and starts no second analysis, even when the first
 attempt ends before the repeat is dispatched. Every other request (a snapshot
-or repair read) is held, with nothing read behind it, until the refresh reply
-is flushed, so a request written straight after `ripr_refresh` reads the
-state that refresh leaves: its snapshot on success. Nothing written behind a
-held request is answered early, a status call included, so poll status before
-sending evidence reads. A client-side timeout stops nothing: the attempt
+or repair read) is held until the refresh reply is flushed, so a request
+written straight after `ripr_refresh` reads the state that refresh leaves: its
+snapshot on success. Input is still read behind one held request: a status
+call, `ping` or a `notifications/cancelled` written after it is answered (or
+applied) beside the refresh, a repeated refresh is refused in flight while the
+attempt runs (and held in order once it has ended), and a cancelled held read
+gets no reply (#17790). A second held request stops reading until the refresh
+ends, so poll status rather than queueing evidence reads. A client-side timeout stops nothing: the attempt
 still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
 `ripr_workspace_status` until `attempt_state` leaves `in_flight`. It then
 reports that attempt's outcome: the committed snapshot, or the typed failure
@@ -463,9 +466,10 @@ the reply of a request the client cancelled. A cancellation or end of input
 that the transport reads after it admitted the refresh but before the
 handler started is kept under that request's id and applies as soon as its
 attempt begins; it never carries over to a later refresh. A cancellation that names another request,
-or that arrives after the attempt finished, stops nothing. A request held behind the refresh is not
-read past, so end of input behind a held request is observed only once the
-refresh reply is flushed.
+or that arrives after the attempt finished, stops nothing. Input is still
+read past one held request, so end of input written behind it aborts the
+refresh the same way; behind a second held request, end of input is observed
+only once the refresh reply is flushed.
 For large repositories raise the client's
 per-tool timeout (for example `tool_timeout_sec` for the server entry in
 Codex's `config.toml`, or `MCP_TOOL_TIMEOUT` for Claude Code).

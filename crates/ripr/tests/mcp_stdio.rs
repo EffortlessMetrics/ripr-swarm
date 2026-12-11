@@ -3549,7 +3549,9 @@ fn empty_gap_pages_keep_structured_outcomes_at_the_response_bound() -> Result<()
 /// (tool and resource) and the catalog answer at once, a repeated refresh is
 /// refused `analysis_in_flight` without starting a second analysis, and a
 /// snapshot read written during the refresh is answered after it, bound to the
-/// snapshot it committed, ahead of the status call written behind it.
+/// snapshot it committed. Input is read past one held read (#17790): status
+/// and the catalog behind it answer during the refresh, a cancelled held read is
+/// never answered, and a second held read stops input until the release.
 ///
 /// The refresh is held inside its own `git diff` by a PATH shim until every
 /// during-refresh reply has been read, so each reply below was produced while
@@ -3719,16 +3721,40 @@ exec '{git}' "$@"
             "tools/list was not answered during a refresh: {catalog}"
         ));
     }
-    // A snapshot read waits for the refresh, and nothing behind it is read.
+    // #17790: a cancelled held read is dropped unanswered, and one held read
+    // does not stop input: status and the catalog written behind it answer
+    // while the refresh runs. Before the fix the status below never arrived
+    // until the release (the cancelled read also kept the held slot).
+    session.send_raw(&tool_line("list-cancelled", "ripr_list_gaps", json!({}))?)?;
+    session.send_raw(&line(json!({
+        "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": "list-cancelled", "reason": "client timeout" }
+    }))?)?;
     session.send_raw(&tool_line("list-behind", "ripr_list_gaps", json!({}))?)?;
+    let beside = session.call_tool("status-behind", "ripr_workspace_status", json!({}), timeout)?;
+    let beside = structured_tool_success(&beside, "status behind a held read")?;
+    if beside.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
+        return Err(format!(
+            "status behind a held read was not answered in flight: {beside}"
+        ));
+    }
+    let catalog = session.call("catalog-behind", "tools/list", json!({}), timeout)?;
+    if catalog.pointer("/result/tools/0/name").is_none() {
+        return Err(format!(
+            "tools/list behind a held read was not answered: {catalog}"
+        ));
+    }
+    // The bound: a second held read stops input, so nothing behind it is
+    // answered before the refresh ends.
+    session.send_raw(&tool_line("list-behind-2", "ripr_list_gaps", json!({}))?)?;
     session.send_raw(&tool_line(
-        "status-behind",
+        "status-blocked",
         "ripr_workspace_status",
         json!({}),
     )?)?;
     if let Ok(early) = session.next_reply(Duration::from_millis(500)) {
         return Err(format!(
-            "a reply arrived while the refresh was still held: {early}"
+            "a reply arrived behind two held reads while the refresh was still held: {early}"
         ));
     }
     std::fs::write(control.join("release"), b"").map_err(|error| error.to_string())?;
@@ -3753,18 +3779,24 @@ exec '{git}' "$@"
         .and_then(Value::as_str)
         .ok_or_else(|| format!("the held refresh committed no snapshot: {refresh}"))?
         .to_owned();
-    let list = session.next_reply(timeout)?;
-    if list.get("id") != Some(&json!("list-behind")) {
-        return Err(format!("the held read was not answered next: {list}"));
-    }
-    let list = structured_tool_success(&list, "list behind refresh")?;
-    if list.pointer("/snapshot_id") != Some(&json!(snapshot)) {
-        return Err(format!("the held read did not bind {snapshot}: {list}"));
+    for held in ["list-behind", "list-behind-2"] {
+        let list = session.next_reply(timeout)?;
+        if list.get("id") != Some(&json!(held)) {
+            return Err(format!(
+                "the held read {held} was not answered in order: {list}"
+            ));
+        }
+        let list = structured_tool_success(&list, "list behind refresh")?;
+        if list.pointer("/snapshot_id") != Some(&json!(snapshot)) {
+            return Err(format!(
+                "the held read {held} did not bind {snapshot}: {list}"
+            ));
+        }
     }
     let after = session.next_reply(timeout)?;
-    if after.get("id") != Some(&json!("status-behind")) {
+    if after.get("id") != Some(&json!("status-blocked")) {
         return Err(format!(
-            "the status behind the held read was not last: {after}"
+            "the status behind the held reads was not last: {after}"
         ));
     }
     let after = structured_tool_success(&after, "status behind refresh")?;
@@ -3774,6 +3806,10 @@ exec '{git}' "$@"
         return Err(format!(
             "status after the refresh is not completed on {snapshot}: {after}"
         ));
+    }
+    // The cancelled held read is never answered.
+    if let Ok(late) = session.next_reply(Duration::from_millis(500)) {
+        return Err(format!("a cancelled held read was answered: {late}"));
     }
     Ok(())
 }
