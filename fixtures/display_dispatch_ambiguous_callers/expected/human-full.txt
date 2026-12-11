@@ -1,0 +1,169 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/display_dispatch_ambiguous_callers/input
+
+Summary: 4 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 2 no_static_path, 2 infection_unknown, 0 propagation_unknown, 0 static_unknown; 4 of 4 finding(s) unsuppressed (2 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
+
+NOTE ./src/lib.rs:4
+  id: probe:src_lib.rs:call_deletion:3c1f4033
+
+Changed
+  before: s.to_uppercase()
+  expr:   s.to_uppercase()
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
+
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::transform
+  gap id (for scripts): gap:rust:src/lib.rs:transform:call_deletion:call_deletion:s.to_uppercase
+
+Static exposure
+  infection_unknown (note, confidence 0.43)
+
+Evidence
+  - reach weak: No test is seen calling fmt, which calls transform; a trait method can run through formatting, operators or generic code
+  - infection unknown: No reachable tests were found, so infection cannot be established
+  - propagation yes: Changed behavior appears to influence call effect: s.to_uppercase()
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
+  - local flow reaches call effect: s.to_uppercase() (line 4)
+
+Weakness
+  - No reachable tests were found, so infection cannot be established
+  - No relevant oracle was detected
+  - No strong discriminator was detected
+
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast probe:src_lib.rs:call_deletion:3c1f4033
+  ripr context --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:3c1f4033
+
+WARNING ./src/lib.rs:4
+  id: probe:src_lib.rs:return_value:14e206da
+
+Changed
+  before: s.to_uppercase()
+  after:  s.to_lowercase()
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::transform
+  gap id (for scripts): gap:rust:src/lib.rs:transform:return_value:return_value:s.to_lowercase
+
+Static exposure
+  infection_unknown (warning, confidence 0.43)
+
+Evidence
+  - reach weak: No test is seen calling fmt, which calls transform; a trait method can run through formatting, operators or generic code
+  - infection unknown: No reachable tests were found, so infection cannot be established
+  - propagation yes: Complete propagation witness reaches returned value: s.to_lowercase()
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
+  - local flow reaches returned value: s.to_lowercase() (line 4)
+
+Weakness
+  - No reachable tests were found, so infection cannot be established
+  - No relevant oracle was detected
+  - No strong discriminator was detected
+
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+
+Next step
+  Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast probe:src_lib.rs:return_value:14e206da
+  ripr context --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast --at probe:src_lib.rs:return_value:14e206da
+
+NOTE ./src/lib.rs:8
+  id: probe:src_lib.rs:call_deletion:e24e8dec
+
+Changed
+  before: s.to_uppercase()
+  expr:   s.to_uppercase()
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 8)
+
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::unread
+  gap id (for scripts): gap:rust:src/lib.rs:unread:call_deletion:call_deletion:s.to_uppercase
+
+Static exposure
+  no_static_path (note, confidence 0.48)
+
+Evidence
+  - reach no: No static test path found for the changed owner
+  - infection unknown: No reachable tests were found, so infection cannot be established
+  - propagation yes: Changed behavior appears to influence call effect: s.to_uppercase()
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
+  - local flow reaches call effect: s.to_uppercase() (line 8)
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast probe:src_lib.rs:call_deletion:e24e8dec
+  ripr context --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:e24e8dec
+
+WARNING ./src/lib.rs:8
+  id: probe:src_lib.rs:return_value:8dd611a4
+
+Changed
+  before: s.to_uppercase()
+  after:  s.to_lowercase()
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::unread
+  gap id (for scripts): gap:rust:src/lib.rs:unread:return_value:return_value:s.to_lowercase
+
+Static exposure
+  no_static_path (warning, confidence 0.48)
+
+Evidence
+  - reach no: No static test path found for the changed owner
+  - infection unknown: No reachable tests were found, so infection cannot be established
+  - propagation yes: Complete propagation witness reaches returned value: s.to_lowercase()
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
+  - local flow reaches returned value: s.to_lowercase() (line 8)
+
+Next step
+  ripr found no static test path to this change — this is not a coverage assessment. A test may already exercise it through macros, helper-call chains, or integration tests that ripr's static model does not yet trace. If none does, add a co-located test that reaches and observes the changed behavior so an assertion can notice if it is wrong
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast probe:src_lib.rs:return_value:8dd611a4
+  ripr context --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast --at probe:src_lib.rs:return_value:8dd611a4
+
+Note: ripr established no static test path for any of the 4 changed expression(s) in this diff (2
+  found no path, 2 could not be classified). Scope analyzed: 1 changed Rust file(s), 4 changed
+  expression(s), and 0 statically linked related test(s). This is not a coverage assessment. A test
+  may already exercise these changes through macros, helper-call chains, or integration tests that
+  ripr's static model does not yet trace; if none does, add co-located tests that observe the
+  changed behavior.
