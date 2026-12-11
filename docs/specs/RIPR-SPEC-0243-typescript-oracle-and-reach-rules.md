@@ -47,6 +47,7 @@ Linked issues:
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
+- #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -1039,7 +1040,7 @@ Candidates come from the first non-empty tier:
    A parameter, local, destructured or callback binding of the name, an
    alias, a spread, a shorthand property, a returned or passed-along value,
    an assignment, update or mutating method call (`X.lastIndex = 0`,
-   `X.push(`) in the reader, `let`/`var`, or any assignment, update, `delete`,
+   `X.push(`) in the reader, or any assignment, update, `delete`,
    destructuring-assignment target, `Reflect.set`/`Reflect.deleteProperty`/
    `Reflect.defineProperty`/`Object.defineProperty`/`Object.assign` first
    argument, or a navigated call result (`X.get(k).p = 1`) of the name
@@ -1047,7 +1048,9 @@ Candidates come from the first non-empty tier:
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
    also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. Limits: an exported value, a value mutated
+   another module may mutate it. A `let` or `var` value is followed under the
+   same module-wide scan, so any later write of it, including a second `var`
+   declaration, leaves no edge (#17783). Limits: an exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1409,7 +1412,17 @@ is also named by `"default"`. The finding carries
 third argument is an options object literal (`{ times: 1 }`), a
 `defineProperty` whose descriptor literal supplies no `value`, `get` or `set`,
 a two-argument `replace` (`String.prototype.replace`), a replacement naming
-another member and a replacement on a line that is a comment still relate. Not read: `Object.assign(x, { owner: fake })`, a
+another member and a replacement on a line that is a comment still relate.
+`Object.assign(x, { owner: fake })` is read as the same member writes
+(#17990): each key of an object-literal source is written on `x`, and a
+source that is not an object literal, or that holds a spread or a computed
+key, may write every member of `x`. The target must be rooted at an
+identifier, so `Object.assign({}, defaults, options)` records nothing. A
+write to the CommonJS module table (`require.cache[key] = ...`) or to the
+loader (`Module.prototype.require = ...`) anywhere in the file can hand a
+later `require` a substitute module, so it replaces every member of every
+object; `delete require.cache[key]` only forces a fresh load and still
+relates. Not read: a
 replacement made by a helper in another file, and a restore before a sibling
 test's call (that sibling loses its relation). The fact is text-level and can
 only withhold.
@@ -1499,6 +1512,12 @@ components, re-export chains, member tags, explicit type arguments on the tag
 (`<Local<T> />`) and a tag directly after JSX text (`Count<Local />`) are not
 credited. A component owner with only heuristic links is advised to render
 `<Local .../>`, not to add a direct owner call.
+Amended 2026-12-09 (#18082): a re-export chain is no longer a known limit.
+A render of an import local that reaches the owner through a bounded barrel
+(`export * from`, `export { Local } from`, a directory `index`) counts as a
+call of that local for `ReExportChainFollowed`, under the same chain, mock and
+shadow guards as `local(`. A barrel that exports the component only under
+another name, or exports its own same-named component, relates nothing.
 
 **Rule 26. A class method that a later same-key member overwrites relates
 to no test (#16261).** A class body defines its members in order, so a later
@@ -2183,6 +2202,12 @@ file rebinds are no entry. A CommonJS export's own calls of imported bindings
 are never outbound edges of the cross-module graph, while a barrel that
 re-exports the module continues its entries as it does an ES module's. A
 method of a whole-export class is not an entry, as for an exported ES class.
+Amended 2026-12-09 (#17783): an inline `exports.NAME = function () {}` or
+arrow (also `module.exports.NAME =`) is a named entry under `NAME` too,
+under the same whole-write rule, so the private helpers and module values it
+reads relate to the tests that call it (`static_unknown` at most). A slot
+written more than once, a name already taken by a declared function or a
+binding the file rebinds is no entry.
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
@@ -3491,6 +3516,15 @@ keys); do not take the next number.
   `Object.assign` onto `exports`, a local rebound before its export and a
   named binding of a whole function stay `no_static_path`. A parse test pins
   which export shapes are read.
+- #17783 (rule 19, inline CommonJS function exports):
+  `crates/ripr/src/analysis/language/typescript/tests/commonjs_inline_export_tests.rs`
+  pins `exports.parse = function` as an entry reading a private value, a slot
+  the file writes twice as no entry, and a private `var` read by the inline
+  export at `static_unknown` with its test while a rebound `var` stays
+  `no_static_path`. `module_value_read_tests.rs` pins `let`/`var` readers and
+  the rebinds that withdraw them. Fixtures
+  `javascript_commonjs_inline_export_private_value_reached` and
+  `_reassigned` hold the same pair end to end.
 - #16370 (runner bound by `import x = require()`):
   `crates/ripr/src/analysis/language/typescript/tests/import_equals_runner_tests.rs`
   runs `analyze_diff` on a TypeScript test file whose runner is
