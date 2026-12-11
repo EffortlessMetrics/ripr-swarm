@@ -92,6 +92,10 @@ pub(crate) fn owners_from_program(
         );
     }
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
+    // `Ctor.prototype.name = function ...` instance methods (#17565).
+    owners.extend(super::prototype_methods::prototype_method_owners(
+        program, file, source, &imports,
+    ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
     mark_default_object_members(&program.body, &mut owners);
@@ -1049,6 +1053,13 @@ fn mark_commonjs_default_binding(
             && owner.name == name
         {
             owner.exported_as_default = true;
+            owner.commonjs_default_export = true;
+        } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
+        {
+            // A prototype method of the whole-export constructor (#17565):
+            // `require()` hands back the constructor, exactly like a
+            // whole-export class.
+            owner.class_default_export = true;
             owner.commonjs_default_export = true;
         }
     }
@@ -2862,6 +2873,21 @@ pub(crate) fn phase_two_facts_from_program(
     let text = SourceText::new(source);
     let mut facts = PhaseTwoFacts::default();
     collect_gap_shapes(&program.body, &text, &mut facts.gap_shapes);
+    // A prototype method the extractor owns (#17565) is no gap.
+    let owned: Vec<(usize, usize)> = super::prototype_methods::prototype_methods(program)
+        .iter()
+        .map(|method| {
+            (
+                method.function.span.start as usize,
+                method.function.span.end as usize,
+            )
+        })
+        .collect();
+    if !owned.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "member-assigned function" || !owned.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }
@@ -3237,6 +3263,36 @@ fn collect_probe_shapes(
                         | oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(_)
                 )
             {
+                oxc_ast_visit::walk::walk_assignment_expression(self, it);
+                return;
+            }
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.f = (a) => {` define a function; the header writes no
+            // field a test observes, so its lines read as the function's own
+            // declaration lines would (#17788). The field shape still covers
+            // the lines after the body opens, as before.
+            let body_start = match it.right.get_inner_expression() {
+                Expression::FunctionExpression(function) => {
+                    function.body.as_ref().map(|body| body.span.start)
+                }
+                Expression::ArrowFunctionExpression(arrow) if !arrow.expression => {
+                    Some(arrow.body.span.start)
+                }
+                _ => None,
+            };
+            if let Some(body_start) = body_start {
+                let next_line = self
+                    .source
+                    .text()
+                    .get(body_start as usize..)
+                    .and_then(|rest| rest.find('\n'))
+                    .and_then(|newline| u32::try_from(body_start as usize + newline + 1).ok());
+                if let Some(next_line) = next_line.filter(|start| *start < it.span.end) {
+                    self.push(
+                        oxc_span::Span::new(next_line, it.span.end),
+                        TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value),
+                    );
+                }
                 oxc_ast_visit::walk::walk_assignment_expression(self, it);
                 return;
             }
