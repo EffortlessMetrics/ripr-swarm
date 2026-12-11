@@ -1038,6 +1038,24 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     }
 }
 
+/// ` (defined at a.rs:1, b.rs:2)` for the workspace functions named `name`,
+/// so a clash names both definitions (#18829). Empty when none is indexed.
+fn definition_sites(index: &RustIndex, name: &str) -> String {
+    let mut sites: Vec<String> = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name)
+        .map(|function| format!("{}:{}", function.file.display(), function.start_line))
+        .collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if sites.is_empty() {
+        String::new()
+    } else {
+        format!(" (defined at {})", sites.join(", "))
+    }
+}
+
 /// #7080: a helper chain refused only because an entry name is not unique
 /// is not "no test reaches the owner". Relation stays refused (fail closed);
 /// when a test actually calls that ambiguous name, the finding abstains as
@@ -1089,12 +1107,13 @@ fn withhold_helper_uniqueness_as_unknown(
             .stop_reasons
             .push(StopReason::HelperIdentityUnresolved);
     }
+    let definitions = definition_sites(index, entry);
     finding.missing = vec![format!(
-        "helper chain abstains: `{entry}` is not a unique function in the workspace"
+        "helper chain abstains: `{entry}` is not a unique function in the workspace{definitions}"
     )];
     finding.activation.missing_discriminators.clear();
     finding.recommended_next_step = Some(format!(
-        "ripr cannot tell which `{entry}` a test calls because that name is not unique in the workspace, so it does not claim that no test reaches this change. Disambiguate the function, or add a test that calls a unique owner, only if none already does."
+        "ripr cannot tell which `{entry}` a test calls because that name is not unique in the workspace{definitions}, so it does not claim that no test reaches this change. Call the changed function by its full path in a test, or give one of the same-named functions another name if the shared name is not intended."
     ));
     finding.evidence.retain(|line| {
         !line.contains("No static test path") && !line.contains(evidence::UNREFERENCED_IN_WORKSPACE)

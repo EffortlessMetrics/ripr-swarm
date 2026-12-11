@@ -1,0 +1,14 @@
+# A test-target helper sharing a private production function's name (#18829).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/helper_name_clash_test_target.rs::test_target_helper_with_the_production_name_does_not_make_it_ambiguous",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::two_production_functions_with_one_name_still_abstain_and_name_both",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::same_file_unit_test_keeps_its_reach_to_the_private_function",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::unrelated_test_helper_creates_no_reach",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::public_production_function_keeps_the_shared_name_ambiguous",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::callee_is_unique_in_production_chain",
+  "crates/ripr/src/analysis/classifier.rs::definition_sites",
+]

@@ -260,6 +260,18 @@ can only hint that a caller "may lead here" without changing anything.
   enter that hop; bind the hop like extras already bind wrappers
   (`tests_call_function`). Bare unresolved `parse(...)` still enters
   (#7268 / #7080).
+  A same-named definition in a plain integration-test target (a file under
+  `tests/` of a package that compiles every file in place) is another
+  entity, not a second candidate: that target is its own crate, so its
+  helper `comparator` cannot be the private `fn comparator` of `src/`, and
+  a production caller cannot name it. When exactly one definition remains
+  outside such targets and it is private to its crate, chain resolution
+  treats the name as unique (#18829). A `pub` definition, two production
+  definitions, or an unreadable placement keep the refusal. The refusal
+  names every definition as `path:line` and its next step asks for a full
+  path call or a rename of one same-named function, not a disambiguation the
+  user cannot perform. The relation and row transfer rules above are
+  unchanged; the finding lands on the class the remaining evidence supports.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
