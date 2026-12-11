@@ -11,3 +11,19 @@ fn remaining() {
     let actual = finish();
     assert_eq!(actual, Receipt { remaining: 0 });
 }
+
+#[test]
+fn remaining_trailing_comma() {
+    let mut inv = Inventory::default();
+    inv.receive(5);
+    let actual = finish();
+    assert_eq!(actual, Receipt { remaining: 0 },);
+}
+
+#[test]
+fn remaining_with_message() {
+    let mut inv = Inventory::default();
+    inv.receive(5);
+    let actual = finish();
+    assert_eq!(actual, Receipt { remaining: 0 }, "receipt after receive");
+}

@@ -99,7 +99,9 @@ fn compared_receipt(
     }
     let tokens = call.token_tree()?.syntax().text().to_string();
     let args = split_top_level_arguments(tokens.get(1..tokens.len().checked_sub(1)?)?)?;
-    let [left, right] = args.as_slice() else {
+    // A trailing comma or a failure message adds entries after the two
+    // compared operands; only `left` and `right` are compared.
+    let [left, right, ..] = args.as_slice() else {
         return None;
     };
     let mut preceding = statement.prev_sibling()?;

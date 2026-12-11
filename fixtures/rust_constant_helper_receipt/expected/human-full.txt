@@ -30,21 +30,27 @@ Static exposure
   weakly_exposed (warning, confidence 0.92)
 
 Evidence
-  - reach yes: Related tests appear to reach receive: remaining
+  - reach yes: Related tests appear to reach receive: remaining, remaining_trailing_comma, remaining_with_message
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence call effect: self.refresh_low_stock()
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches call effect: self.refresh_low_stock() (line 15)
   - related test tests/api.rs:8 remaining uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 }); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/api.rs:16 remaining_trailing_comma uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 },); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/api.rs:24 remaining_with_message uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 }, "receipt after receive"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - source function argument value qty = 5 at line 10
   - source assertion argument value 0 at line 12
+  - source function argument value qty = 5 at line 18
+  - source assertion argument value 0 at line 20
+  - source function argument value qty = 5 at line 26
+  - source assertion argument value 0 at line 28
 
 Weakness
   - No strong discriminator was detected
 
 Next step
-  The related test `remaining` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces
+  The related test `remaining_with_message` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_constant_helper_receipt/input --diff <cwd>/fixtures/rust_constant_helper_receipt/diff.patch --mode fast probe:src_lib.rs:call_deletion:a3bf6290

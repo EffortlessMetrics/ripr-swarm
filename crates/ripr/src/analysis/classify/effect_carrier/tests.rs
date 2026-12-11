@@ -1382,6 +1382,22 @@ fn constant_helper_equality_requires_two_fixed_receipts_at_the_assertion()
         one,
         &external
     )?);
+    // A trailing comma or a failure message after the two operands does not
+    // change what is compared (#18520 review).
+    for suffix in [",", ", \"receipt after receive\""] {
+        assert!(check(
+            helper,
+            binding,
+            &format!("{fixed}{suffix}"),
+            &production
+        )?);
+        assert!(!check(
+            "fn finish() -> Receipt { Receipt { remaining: 1 } }",
+            binding,
+            &format!("{observed}{suffix}"),
+            &production
+        )?);
+    }
     let custom = production.replace("#[derive(Debug, PartialEq)]", "#[derive(Debug)]")
         + "\nimpl PartialEq for Receipt { fn eq(&self, _: &Self) -> bool { true } }";
     assert!(!check(helper, binding, fixed, &custom)?);

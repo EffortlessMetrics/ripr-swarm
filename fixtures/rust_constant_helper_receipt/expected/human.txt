@@ -16,16 +16,16 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Inventory::receive:call_deletion:call_deletion:self.refresh_low_stock
   Changed behavior: self.refresh_low_stock()
   Missing check: No assertion was tied to the changed value
-  Related test: tests/api.rs:8 remaining (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: The related test `remaining` already asserts an exact value; the gap is not the
-    assertion shape. Check whether the value that test asserts depends on the changed call. If it
-    does, the assertion may already notice this change, which ripr could not confirm from the
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
+  Next step: The related test `remaining_with_message` already asserts an exact value; the gap is
+    not the assertion shape. Check whether the value that test asserts depends on the changed call.
+    If it does, the assertion may already notice this change, which ripr could not confirm from the
     source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach receive: remaining
+    - reach yes: Related tests appear to reach receive: remaining, remaining_trailing_comma, remaining_with_message
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
+    - 13 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
