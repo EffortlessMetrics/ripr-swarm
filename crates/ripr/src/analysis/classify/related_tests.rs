@@ -1472,12 +1472,34 @@ fn find_related_tests_with_candidates<'a>(
             chain
                 .hops
                 .iter()
-                .map(|hop| &hop.caller)
+                .enumerate()
+                // Every hop up to the entry is a direct call or the #18342
+                // formatting dispatch hop (empty call text, right above a
+                // `Display`/`Debug` `fmt`). An unexpanded macro-argument hop
+                // may never call its callee, and a module-qualified hop keeps
+                // the stricter inherent route, as `test_calls_method_entry`.
+                .filter(|(at, _)| {
+                    chain.hops[..=*at].iter().enumerate().all(|(below, hop)| {
+                        !hop.module_qualified
+                            && (!hop.through_macro
+                                || (below > 0
+                                    && hop.call_text.is_empty()
+                                    && fmt_dispatch::is_fmt_dispatch_owner(
+                                        &chain.hops[below - 1].caller,
+                                    )))
+                    })
+                })
+                .map(|(_, hop)| &hop.caller)
                 .filter(|caller| {
                     matches!(caller.item.container, FunctionContainer::TraitImpl { .. })
                         && caller.item.has_self_param
                         && !caller.source_role.is_evidence_role()
                         && !fmt_dispatch::is_fmt_dispatch_owner(caller)
+                        && !caller
+                            .attrs
+                            .iter()
+                            .chain(&caller.impl_attrs)
+                            .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
                 })
                 .filter_map(|caller| {
                     Some(TraitEntryHop {
