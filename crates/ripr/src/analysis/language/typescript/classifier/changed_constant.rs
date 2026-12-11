@@ -292,4 +292,6 @@ fn ordered_number(operand: &str) -> Option<f64> {
 }
 
 #[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
 mod tests;

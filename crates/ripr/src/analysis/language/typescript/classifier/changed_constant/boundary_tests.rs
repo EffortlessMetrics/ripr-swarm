@@ -5,6 +5,9 @@
 //! a discriminating input.
 
 use super::*;
+use crate::analysis::language::typescript::tests::{
+    ts_analysis_options, ts_unique_tempdir, ts_write_file,
+};
 
 const HEAD: &str =
     "import { expect, it } from \"vitest\";\nimport { pick } from \"../src/pick\";\n";

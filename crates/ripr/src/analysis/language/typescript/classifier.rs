@@ -1,9 +1,12 @@
 //! Change classifier for the TypeScript preview adapter.
 
+mod changed_constant;
+
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
+use changed_constant::{TsChangedConstant, typescript_changed_constant};
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
