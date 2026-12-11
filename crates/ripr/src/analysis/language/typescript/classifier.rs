@@ -13733,7 +13733,8 @@ fn ts_related_default_calls<'a>(
                 continue;
             }
             let aliases = owner_aliases.get_or_insert_with(|| {
-                let text = super::read_normalized_source(&context.workspace_root?.join(&owner.file))?;
+                let text =
+                    super::read_normalized_source(&context.workspace_root?.join(&owner.file))?;
                 ts_owner_module_aliases(&text, &owner.name)
             });
             // An unreadable owner module or one this scan cannot read
