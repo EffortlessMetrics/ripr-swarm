@@ -1,0 +1,24 @@
+{
+  "id": "rust_cast_operand_modulo_equal_at_every_asserted_input",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/invisible_change_cast_operand_modulo",
+  "vector": "change_inside_a_parenthesized_cast_operand_agrees_at_every_asserted_input",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

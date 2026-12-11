@@ -1864,21 +1864,30 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     } else {
         "whole repository"
     };
-    Some(if change.is_changed() {
-        match change.base() {
-            Some(base) if code => {
-                format!("change-first ({ranked} on lines changed since `{base}` rank first)")
+    // #17401: a repository with no Rust source has nothing in the Rust
+    // ranking, so "gaps in Rust code ... rank first" names code that is not
+    // there; say pilot has nothing to rank and point at the routes below.
+    let rust_label = matches!(ranked, "Rust seams" | "gaps in Rust code");
+    Some(
+        if change.is_changed() && rust_label && no_rust_source(context) {
+            "change-first (no Rust code here for pilot to rank; the languages below are checked with `ripr check`)"
+            .to_string()
+        } else if change.is_changed() {
+            match change.base() {
+                Some(base) if code => {
+                    format!("change-first ({ranked} on lines changed since `{base}` rank first)")
+                }
+                Some(base) => {
+                    format!("change-first ({ranked} on lines changed since {base} rank first)")
+                }
+                None => format!("change-first ({ranked} on changed lines rank first)"),
             }
-            Some(base) => {
-                format!("change-first ({ranked} on lines changed since {base} rank first)")
-            }
-            None => format!("change-first ({ranked} on changed lines rank first)"),
-        }
-    } else if let Some(reason) = change.unavailable_reason() {
-        format!("{repository_scope} (current change unavailable: {reason})")
-    } else {
-        repository_scope.to_string()
-    })
+        } else if let Some(reason) = change.unavailable_reason() {
+            format!("{repository_scope} (current change unavailable: {reason})")
+        } else {
+            repository_scope.to_string()
+        },
+    )
 }
 
 /// The seam owners the scope line names. Pilot's Rust seam ranking owns the
