@@ -1421,6 +1421,34 @@ impl OwnerReach<'_, '_> {
         other_indexed
     }
 
+    /// #17875: whether every call of the owner's name in `assertion_text` is
+    /// a method call on a value of another workspace type that declares its
+    /// own method of that name, none of which can run the owner
+    /// (`other_receiver_method`). Fail closed when the owner may be reached
+    /// implicitly or through a path the name walk does not trace.
+    pub(in crate::analysis) fn assertion_reads_other_receiver_method(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+        assertion: &OracleFact,
+        assertion_text: &str,
+    ) -> bool {
+        if self.implicit_dispatch || self.path_untraced {
+            return false;
+        }
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        super::other_receiver_method::assertion_reads_other_receiver_method(
+            self.index,
+            test,
+            owner,
+            assertion,
+            assertion_text,
+            &|name| self.reaching.contains(name) || closure.contains(name),
+        )
+    }
+
     /// Shape only selects a candidate. The existing binding authority must
     /// establish the actual call in this assertion before it can refuse credit.
     fn assertion_names_candidate(

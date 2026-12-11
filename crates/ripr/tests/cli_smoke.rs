@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/advisory_write_safety.rs"]
 mod advisory_write_safety;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/agent_brief_scoped_inventory.rs"]
+mod agent_brief_scoped_inventory;
+
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
 #[cfg(feature = "lang-rust")]
@@ -76,6 +79,13 @@ mod discarded_matches;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/doctest_selected_package.rs"]
 mod doctest_selected_package;
+#[cfg(any(
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-python"
+))]
+#[path = "cli_smoke/parse_work_budget.rs"]
+mod parse_work_budget;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
@@ -16970,6 +16980,128 @@ fn doctor_polyglot_git_root_with_typescript_passes_nested_cargo_toml() -> Result
     json_result.and(human_result)
 }
 
+/// #17341: a mixed repository whose crate sits one directory down beside a
+/// cargo-fuzz harness (`core/fuzz/Cargo.toml` with its own `[workspace]`, as
+/// `cargo fuzz init` writes it) must credit the crate, not the harness, and
+/// list Rust next to the Python the shallow scan finds. The harness is judged
+/// by the source role `ripr check` gives its crate roots (`fuzz/fuzz_targets`
+/// is test-like surface), not by its name: the control is a `fuzz/` workspace
+/// whose `src/lib.rs` is production code, and it keeps the credit.
+#[test]
+fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(), String> {
+    let cases = [
+        (
+            "cargo-fuzz-harness",
+            "[package]\nname = \"core-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [package.metadata]\ncargo-fuzz = true\n\n[dependencies]\nlibfuzzer-sys = \"0.4\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[bin]]\nname = \"fuzz_target_1\"\npath = \"fuzz_targets/fuzz_target_1.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
+        (
+            "production-workspace-named-fuzz",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, nested, expected) in cases {
+        let workspace = unique_temp_workspace(&format!("doctor-mixed-fuzz-{label}"));
+        let outcome = (|| -> Result<(), String> {
+            for dir in [
+                "core/src",
+                "core/fuzz/fuzz_targets",
+                "core/fuzz/src",
+                "scripts",
+            ] {
+                std::fs::create_dir_all(workspace.join(dir))
+                    .map_err(|error| format!("create {dir}: {error}"))?;
+            }
+            let mut files = vec![
+                (
+                    "core/Cargo.toml",
+                    "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+                ),
+                ("core/src/lib.rs", "pub fn f() -> u8 { 1 }\n"),
+                ("core/fuzz/Cargo.toml", nested),
+                ("scripts/tool.py", "def f():\n    return 1\n"),
+            ];
+            if label == "cargo-fuzz-harness" {
+                files.push((
+                    "core/fuzz/fuzz_targets/fuzz_target_1.rs",
+                    "#![no_main]\nfn main() {}\n",
+                ));
+            } else {
+                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+            }
+            for (path, body) in files {
+                std::fs::write(workspace.join(path), body)
+                    .map_err(|error| format!("write {path}: {error}"))?;
+            }
+            run_git(&workspace, &["init", "-b", "main"])?;
+
+            let json = run_command_with_env(
+                env!("CARGO_BIN_EXE_ripr"),
+                &workspace,
+                &["doctor", "--json"],
+                &[],
+            )
+            .map_err(|error| format!("run doctor --json: {error}"))?;
+            let report: serde_json::Value = serde_json::from_slice(&json.stdout)
+                .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
+            let cargo_toml = report["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|check| check["name"] == "cargo_toml")
+                .cloned()
+                .ok_or_else(|| format!("missing cargo_toml: {report}"))?;
+            let evidence = cargo_toml["evidence"].as_str().unwrap_or("");
+            if cargo_toml["status"] != "pass" || !evidence.contains(expected) {
+                return Err(format!("cargo_toml must say `{expected}`: {cargo_toml}"));
+            }
+            let languages: Vec<&str> = report["detected_languages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["language"].as_str())
+                .collect();
+            if languages != ["rust", "python"] {
+                return Err(format!(
+                    "JSON must list the nested crate's rust beside python: {languages:?}"
+                ));
+            }
+
+            let human =
+                run_command_with_env(env!("CARGO_BIN_EXE_ripr"), &workspace, &["doctor"], &[])
+                    .map_err(|error| format!("run doctor: {error}"))?;
+            let stdout = String::from_utf8_lossy(&human.stdout);
+            let detected = stdout
+                .lines()
+                .find(|line| line.starts_with("- Detected languages:"))
+                .unwrap_or("");
+            if !stdout.contains(expected)
+                || !detected.starts_with("- Detected languages: rust (stable), python (preview)")
+            {
+                return Err(format!(
+                    "human doctor must say `{expected}` and list rust:\n{stdout}"
+                ));
+            }
+            Ok(())
+        })();
+        ignore_remove_dir_all(&workspace);
+        if let Err(error) = outcome {
+            failures.push(format!("{label}: {error}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
 #[test]
 fn doctor_reports_loaded_config_path() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
@@ -18582,7 +18714,7 @@ fn doctor_without_git_names_the_fix_and_recommends_the_diff_route() -> Result<()
         "a gitless doctor must not recommend --worktree:\n{stdout}"
     );
     assert!(
-        stdout.contains("each `!` line above names the check and its fix"),
+        stdout.contains("each problem above is on a `!` line with its fix"),
         "failed-doctor footer must remain:\n{stdout}"
     );
 
@@ -28265,6 +28397,75 @@ fn receipt_default_long_gap_path_round_trips_smoke() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// `receipt write` prints the JSON document only under `--json`; without it
+/// stdout is one `Wrote <path>` line and the file still carries the receipt
+/// (#17769).
+#[test]
+fn receipt_write_prints_json_only_under_json_flag() -> Result<(), Box<dyn std::error::Error>> {
+    let out_dir = unique_temp_workspace("receipt-write-stdout");
+    std::fs::create_dir_all(&out_dir)?;
+    let args = |out: &str, json: bool| -> Vec<String> {
+        let mut args: Vec<String> = [
+            "receipt",
+            "write",
+            "--gap",
+            "demo:gap:1",
+            "--verify-command",
+            "cargo test",
+            "--status",
+            "passed",
+            "--out",
+            out,
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        if json {
+            args.push("--json".to_string());
+        }
+        args
+    };
+    let run = |out: &str, json: bool| {
+        let args = args(out, json);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_ripr(&refs)
+    };
+
+    let plain_path = out_dir.join("plain.json");
+    let plain_str = plain_path.to_str().ok_or("plain path is not valid UTF-8")?;
+    let plain = run(plain_str, false);
+    assert_success(&plain);
+    let plain_stdout = String::from_utf8_lossy(&plain.stdout);
+    assert_eq!(
+        plain_stdout.lines().count(),
+        1,
+        "stdout must be one line: {plain_stdout}"
+    );
+    assert!(
+        plain_stdout.starts_with("Wrote ") && plain_stdout.contains("plain.json"),
+        "stdout must name the written file: {plain_stdout}"
+    );
+    assert!(
+        !plain_stdout.contains("schema_version") && !plain_stdout.contains('{'),
+        "stdout must not carry the JSON document without --json: {plain_stdout}"
+    );
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plain_path)?)?;
+    assert_eq!(written["canonical_gap_id"], "demo:gap:1");
+
+    let json_path = out_dir.join("json.json");
+    let json_str = json_path.to_str().ok_or("json path is not valid UTF-8")?;
+    let json = run(json_str, true);
+    assert_success(&json);
+    let printed: serde_json::Value = serde_json::from_slice(&json.stdout)?;
+    assert_eq!(printed["canonical_gap_id"], "demo:gap:1");
+    assert!(!String::from_utf8_lossy(&json.stdout).starts_with("Wrote "));
+    let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&json_path)?)?;
+    assert_eq!(on_disk["canonical_gap_id"], printed["canonical_gap_id"]);
+
+    ignore_remove_dir_all(&out_dir);
+    Ok(())
+}
+
 /// Smoke: `ripr receipt write` with `--packet` records packet_id correctly.
 #[test]
 fn receipt_write_with_packet_id_smoke() -> Result<(), Box<dyn std::error::Error>> {
@@ -28286,6 +28487,7 @@ fn receipt_write_with_packet_id_smoke() -> Result<(), Box<dyn std::error::Error>
         "not_run",
         "--out",
         out_path_str,
+        "--json",
     ]);
     assert_success(&write_output);
     let stdout = String::from_utf8_lossy(&write_output.stdout);
@@ -29256,7 +29458,10 @@ fn check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_
         // The bounded human render names the base in the triage line instead
         // of restating the range (#9922).
         let names_base = stdout.contains("main...HEAD")
-            || (label == "human" && stdout.contains("compared against `main`"));
+            || (label == "human"
+                && (stdout.contains("compared against `main`")
+                    || stdout.contains("against `main`, the diff deleted")))
+            || (label == "json" && stdout.contains("against main, the diff deleted"));
         if !names_base {
             return Err(format!(
                 "{label}: fixture must resolve the default base `main`:\n{stdout}"
@@ -29270,7 +29475,9 @@ fn check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_
                 "{label}: an empty range must still say nothing was analyzed:\n{stdout}"
             ));
         }
+        // #17931: a deleted file is named instead of reading as an empty range.
         if !(stdout.contains("no analyzable changed files")
+            || stdout.contains("the diff deleted 1 file(s), first `src/old.rs`")
             || label == "human" && stdout.contains("no changed files were compared against"))
         {
             return Err(format!(
@@ -29652,8 +29859,9 @@ fn check_default_base_with_uncommitted_edit_analyzes_the_working_tree() -> Resul
     assert_success(&human);
     let human_stdout = String::from_utf8_lossy(&human.stdout);
     let short = &head[..7];
-    let header =
-        format!("base: main {short}\nhead: working tree (uncommitted changes on HEAD {short})\n");
+    let header = format!(
+        "base: main {short}\nhead: working tree (HEAD {short} plus any uncommitted changes)\n"
+    );
     if !human_stdout.contains(&header) {
         return Err(format!(
             "human header must name base and working-tree head ({header:?}); got:\n{human_stdout}"
@@ -36651,6 +36859,42 @@ fn swarm_queue_assigns_current_source_and_blocks_changed_head()
         stale["summary"]["blocked_review_total"], 1,
         "the blocked denominator must stay visible"
     );
+
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+/// Without `--language` the queue applies no language filter, so a Rust-only
+/// ledger is queued; `--language` still narrows it (#17769).
+#[test]
+fn swarm_queue_without_language_considers_every_ledger_language()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (root, _) = producer_verify_packet("swarm-queue-all-languages")?;
+    let queue = |extra: &[&str]| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut args = vec![
+            "swarm",
+            "queue",
+            "--root",
+            ".",
+            "--gap-ledger",
+            "gap-ledger.json",
+            "--top",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+        let output = run_command(env!("CARGO_BIN_EXE_ripr"), Some(&root), &args)?;
+        assert_success(&output);
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+
+    let unfiltered = queue(&[])?;
+    assert_eq!(unfiltered["summary"]["assignable_total"], 1, "{unfiltered}");
+    assert_eq!(unfiltered["packets"].as_array().map(Vec::len), Some(1));
+    let rust = queue(&["--language", "rust"])?;
+    assert_eq!(rust["summary"]["assignable_total"], 1, "{rust}");
+    let python = queue(&["--language", "python"])?;
+    assert_eq!(python["summary"]["assignable_total"], 0, "{python}");
+    assert_eq!(python["packets"].as_array().map(Vec::len), Some(0));
 
     std::fs::remove_dir_all(&root)?;
     Ok(())

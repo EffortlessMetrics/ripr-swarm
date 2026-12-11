@@ -17,7 +17,7 @@ use crate::app::test_stub::{
 };
 use crate::cli::CommandError;
 use crate::cli::agent::AgentStubOptions;
-use crate::cli::commands_context::{ensure_command_root, write_stdout_refusal_json};
+use crate::cli::commands_context::{ensure_command_root_noted, write_stdout_refusal_json};
 use crate::config::{RiprConfig, load_for_root};
 use crate::output::gap_vocabulary::exposure_counterpart;
 
@@ -35,7 +35,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     if let crate::app::test_stub::TestStubSelector::At { file, .. } = &mut options.selector {
         *file = super::check::bind_member_selector_file(prefix.as_deref(), &options.root, file)?;
     }
-    ensure_command_root(&options.root, "agent stub")?;
+    ensure_command_root_noted(&options.root, "agent stub")?;
     let config = load_for_root(&options.root).map_err(CommandError::Failure)?;
     let mut resolution = match resolve_test_stub(&options.root, &config, &options.selector) {
         Ok(resolution) => resolution,
