@@ -1300,8 +1300,9 @@ pub(super) fn related_test_relation(
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    test_text_mentions(test, parent_name) || test_text_mentions(test, parent)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| test_text_mentions(test, parent_name))
+                        || test_text_mentions(test, parent)
                 }))
         && !owner
             .cli_subcommand
@@ -1316,6 +1317,19 @@ pub(super) fn related_test_relation(
         return None;
     }
     related_test_relation_scan(test, owner)
+}
+
+/// The bare name a test calls or imports to run the enclosing function of a
+/// nested owner (`outer` for `outer.inner`). `None` when the nested function
+/// sits inside a class: its parent is then a method (`Box.render`) or a def
+/// local to one, and a bare `render(...)` or `from m import render` names a
+/// module function of the same name, not that parent (#19074). The qualified
+/// parent (`Box.render(...)`) is still matched by the callers.
+fn nested_parent_bare_name<'a>(owner: &PythonOwner, parent: &'a str) -> Option<&'a str> {
+    owner
+        .class_path
+        .is_empty()
+        .then(|| parent.rsplit('.').next().unwrap_or(parent))
 }
 
 /// The name every relation of `owner` needs the test to spell, or `None` when
@@ -2381,8 +2395,8 @@ pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    contains_call_name(body_text, parent_name)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| contains_call_name(body_text, parent_name))
                         || contains_call_name(body_text, parent)
                 }))
         || (matches!(
@@ -3575,7 +3589,8 @@ fn import_binds_owner_name(import: &PythonImport, owner: &PythonOwner, test: &Py
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    import.imported == parent.rsplit('.').next().unwrap_or(parent)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| import.imported == parent_name)
                 }))
         || (import.imported == "*"
             && !owner.name.starts_with('_')

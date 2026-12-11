@@ -1,0 +1,24 @@
+# Golden Output Changes
+
+## Pending — python_nested_in_method_not_module_function_test (1)
+
+Reason:
+RIPR-SPEC-0028: #19074 a nested function in a method is not reached by a same-named module function's test
+
+Command:
+`cargo xtask goldens bless python_nested_in_method_not_module_function_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_nested_in_method_not_module_function_test (2)
+
+Reason:
+RIPR-SPEC-0028: #19074 a nested function in a method is not reached by a same-named module function's test
+
+Command:
+`cargo xtask goldens bless python_nested_in_method_not_module_function_test --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
