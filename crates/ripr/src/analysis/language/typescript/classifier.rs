@@ -11428,6 +11428,27 @@ fn classify_resolved_owner_once(
             witness.after
         )];
     }
+    // #19024: a changed `??` default that a related test applies (the option
+    // omitted) and whose whole result an exact literal oracle pins.
+    if static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && strongest_strength >= OracleStrength::Strong.rank()
+        && let Some(change) =
+            old_line_text.and_then(|old| NullishChainChange::read(old, line_text, &owner.params))
+        && let Some(witness) = ts_omitted_default_witness(
+            &change,
+            line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness];
+    }
     // RIPR-SPEC-0246 rule 8: a counted-loop header change that a related test
     // reads only through a mock call count. The ladder's predicate-boundary
     // gap does not apply to a loop header, so the iteration count is unknown.
@@ -14087,6 +14108,116 @@ pub(crate) fn ts_unexercised_default_discriminator(
     })
 }
 
+/// The position of the `??` subject parameter and whether it defaults to
+/// exactly `{}`, when an omitted or `undefined` argument reaches the body as
+/// nullish and the body never rebinds or mutates the parameter. `None`
+/// refuses: unreadable list, a non-empty default, or an unstable parameter.
+fn ts_nullish_subject_readable(
+    change: &NullishChainChange,
+    owner: &TypeScriptOwner,
+) -> Option<(usize, bool)> {
+    let index = owner.params.iter().position(|p| p == &change.subject)?;
+    let source = owner.source_text.as_deref()?;
+    if parameter_may_have_default(source, &change.subject)
+        || !ts_parameter_is_stable(source, &change.subject)
+        || !masked_owner_body(source)
+            .is_some_and(|body| !ts_members_written(&body, &change.subject, true))
+    {
+        return None;
+    }
+    Some((
+        index,
+        parameter_has_empty_object_default(source, &change.subject),
+    ))
+}
+
+/// #19024: a changed `??` default (`const x = o.p ?? <literal>;` edited to
+/// another literal) that a related test applies and pins. The witness is an
+/// owner call with `p` provably omitted (no options argument, or an inline
+/// object literal with no such key and no spread) whose whole result a strong
+/// exact-value assertion compares with a literal. Fail-closed: an explicit
+/// option, options passed as a variable, a spread, a projection or truthiness
+/// check of the result, a discarded result, and an owner whose changed
+/// statement is not a top-level `return`/`const` that reaches the first
+/// top-level `return` (`omitted_default_flow`) refuse. Static evidence only: the old and new results are
+/// not evaluated, so the literal is a presence pin, not an evaluated one.
+fn ts_omitted_default_witness(
+    change: &NullishChainChange,
+    line_text: &str,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    let (prop, default) = change.changed_default()?;
+    let (index, empty_object_default) = ts_nullish_subject_readable(change, owner)?;
+    // Owner side: the changed statement runs on every completed call and its
+    // value reaches the returned result (top-level `return` or `const` read in
+    // the first top-level `return`; see `omitted_default_flow`).
+    if !super::omitted_default_flow::default_reaches_result(
+        owner.source_text.as_deref()?,
+        line_text,
+        &owner.params,
+    ) {
+        return None;
+    }
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        if local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name) {
+            continue;
+        }
+        let receivers =
+            unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        for assertion in &candidate.test.assertions {
+            if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+                || !matches!(
+                    assertion.oracle_kind,
+                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                )
+                || assertion.expected_value_or_variant.is_none()
+                || assertion.has_dynamic_matcher_arg
+            {
+                continue;
+            }
+            let Some(arguments) = ts_observed_owner_call_arguments(
+                candidate.test,
+                assertion,
+                &names,
+                owner,
+                &receivers,
+            ) else {
+                continue;
+            };
+            // Only provable omission counts: no argument at the position, or
+            // an inline literal. A variable, `undefined`, call or spread
+            // stays unread here.
+            let omitted = match arguments.get(index).map(|argument| argument.trim()) {
+                None => empty_object_default.then(|| "{}".to_string()),
+                Some(argument) if argument.starts_with('{') => Some(argument.to_string()),
+                Some(_) => None,
+            };
+            if arguments.len() > index + 1
+                || arguments.iter().any(|argument| argument.contains("..."))
+                || omitted.is_none_or(|object| change.input(&object) != ChainInput::Differs)
+            {
+                continue;
+            }
+            return Some(format!(
+                "The related test `{}` ({}:{}) calls `{}` without `{prop}` and compares the whole result with `{}`, so the changed `{default}` default applies there and an exact assertion observes the result (old and new results are not evaluated).",
+                candidate.test.name,
+                candidate.test.file.display(),
+                assertion.line,
+                owner.name,
+                assertion.expected_value_or_variant.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    None
+}
+
 /// RIPR-SPEC-0246 rule 5: `true` when at least one owner call has its whole
 /// result observed by a strong assertion, every such call's argument is
 /// readable, and none reaches the changed `??` operand with a differing value.
@@ -14097,27 +14228,9 @@ pub(crate) fn ts_nullish_operand_unreached(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    let Some(index) = owner.params.iter().position(|p| p == &change.subject) else {
+    let Some((index, empty_object_default)) = ts_nullish_subject_readable(change, owner) else {
         return false;
     };
-    if owner
-        .source_text
-        .as_deref()
-        .is_none_or(|source| parameter_may_have_default(source, &change.subject))
-    {
-        return false;
-    }
-    if !owner.source_text.as_deref().is_some_and(|source| {
-        ts_parameter_is_stable(source, &change.subject)
-            && masked_owner_body(source)
-                .is_some_and(|body| !ts_members_written(&body, &change.subject, true))
-    }) {
-        return false;
-    }
-    let empty_object_default = owner
-        .source_text
-        .as_deref()
-        .is_some_and(|source| parameter_has_empty_object_default(source, &change.subject));
     let mut observed = false;
     for candidate in candidates
         .iter()

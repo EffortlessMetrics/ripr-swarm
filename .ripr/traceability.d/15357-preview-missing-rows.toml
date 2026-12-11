@@ -18,7 +18,21 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::changed_default_names_nothing_when_a_call_may_reach_it",
   "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::changed_default_reader_is_closed",
   "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::empty_object_default_keeps_inherited_reads_for_undefined",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_with_exact_whole_result_closes_the_changed_default",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_without_a_whole_exact_oracle_stays_weak",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_owner_shapes_that_may_skip_the_default_stay_weak",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_computed_or_quoted_key_stays_weak",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_direct_return_default_closes_the_finding",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_return_that_does_not_carry_the_default_stays_weak",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::omitted_option_admitted_return_forms_close_the_finding",
+  "crates/ripr/src/analysis/language/typescript/tests/omitted_default_flow_tests.rs::admits_the_three_closed_expression_forms",
+  "crates/ripr/src/analysis/language/typescript/tests/omitted_default_flow_tests.rs::refuses_expressions_outside_the_closed_forms",
+  "crates/ripr/src/analysis/language/typescript/tests/omitted_default_flow_tests.rs::refuses_a_return_that_is_not_a_statement_of_its_own",
+  "crates/ripr/src/analysis/language/typescript/tests/omitted_default_flow_tests.rs::refuses_async_and_generator_owners",
+  "crates/ripr/src/analysis/language/typescript/tests/omitted_default_flow_tests.rs::direct_return_must_be_the_whole_first_statement_level_return",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/nullish_chain_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/omitted_default_flow.rs",
 ]

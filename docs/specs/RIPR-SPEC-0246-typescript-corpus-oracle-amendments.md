@@ -288,6 +288,43 @@ When a `weakly_exposed` finding has no other missing check and the change
 is a single literal default operand (`a ?? <literal>`) that every observed
 call leaves unreached, the missing check names a call of the owner without
 that property, asserting the result of the new default (#15357).
+Closing that check (#19024): a `weakly_exposed` finding for the same single literal
+default reads `exposed` when a related test calls the owner with the property
+provably omitted (no argument at the options position, or an inline object
+literal with no such key and no spread; options passed by variable, spread or
+call do not count) and a strong exact-value assertion compares the call's whole
+result with a literal. The owner's parameter must be stable with no default
+other than `{}`. The grammar is closed; anything not listed stays
+`weakly_exposed`:
+
+- The owner is neither `async` nor a generator: no `async` word or `*` marker
+  in its header and no `async`, `await` or `yield` in its body.
+- The changed statement is a top-level statement of the owner body (not inside
+  an `if`, loop, `try`, closure or nested function) and is either the owner's
+  first `return` or a `const NAME = ...` declaration (not `let` or `var`).
+- The owner's first owner-level `return` is a statement of its own: the
+  previous significant character is `;`, `}` or the start of the body (never
+  `)`, `else`, `do` or a label `:`, so `if (..) return`, `for (..) return` and
+  `else return` do not count), and its expression starts on the same line as
+  `return`. Any `return` ahead of it, at any depth outside a nested function,
+  refuses.
+- For the direct form the changed line is that whole `return` statement (no
+  trailing operator or comma operator).
+- For the `const` form, `NAME` is declared once in the owner (no other
+  `const`/`let`/`var`/`function`/`class` of that name, no parameter, no binding
+  or assignment pattern, no assignment or update), and the first `return` comes
+  after the declaration and returns exactly `NAME`, `NAME ? <a> : <b>` or
+  `!NAME ? <a> : <b>`: the local itself, or a conditional whose condition is
+  the local or its negation. The name is followed only by the end of the
+  expression or by a single `?` that is not `?.` or `??`. Call arguments, `+`
+  concatenation, object, array and template literals, `as`, `typeof`, `void`,
+  `&&`, `||`, a comma operator and a closure in the expression are not
+  admitted.
+
+A shape the adapter cannot read stays `weakly_exposed`. A
+projection (`.length`), truthiness check, discarded result or non-literal
+expected value stays `weakly_exposed`. The old and new results are not
+evaluated, so this is static exposure evidence, not a runtime outcome.
 
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the

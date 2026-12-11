@@ -1652,7 +1652,7 @@
         "gaps_header": 0,
         "missed_gaps": 0,
         "reference_key_valid": true,
-        "reference_test_closes_loop": false,
+        "reference_test_closes_loop": true,
         "reported_gap_lines": ["src/slugify.ts:8"],
         "silent_on_control": null,
         "weak_key_valid": true,
