@@ -92,7 +92,7 @@ fn entry_names(owner_source: &str, owner: &str) -> Vec<String> {
             candidate
                 .module_entries
                 .into_iter()
-                .filter(|entry| !entry.closure)
+                .filter(|entry| !entry.closure && !entry.beyond_call_bound())
                 .map(|entry| entry.name)
                 .collect()
         })
@@ -351,6 +351,94 @@ fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     assert!(entry_names(&four_hops, "_merge").is_empty());
     let foreign = "function _merge(a: any): any {\n  return a;\n}\nexport type { Merge } from './types';\nexport { merge } from './other';\n";
     assert!(entry_names(foreign, "_merge").is_empty());
+}
+
+/// #17562: a plain call chain longer than `MODULE_ENTRY_MAX_HOPS` still names
+/// its export, marked past the bound so the reach reads unknown, up to
+/// `MODULE_CLOSURE_MAX_HOPS` edges.
+#[test]
+fn a_call_chain_past_the_hop_bound_is_a_marked_entry_up_to_the_outer_bound() {
+    fn chain(depth: usize) -> String {
+        let mut source = "function _merge(a: any): any {\n  return a;\n}\n".to_string();
+        let mut previous = "_merge".to_string();
+        for step in 1..=depth {
+            let name = format!("step{step}");
+            let export = if step == depth { "export " } else { "" };
+            source.push_str(&format!(
+                "{export}function {name}(a: any) {{\n  return {previous}(a);\n}}\n"
+            ));
+            previous = name;
+        }
+        source
+    }
+    // `None` when the owner itself is missing, so an empty entry list below
+    // is a present owner with no entries.
+    let deep = |depth: usize| -> Option<Vec<(String, u8, bool)>> {
+        extract_owners(Path::new("src/merge.ts"), &chain(depth))
+            .into_iter()
+            .find(|candidate| candidate.name == "_merge")
+            .map(|candidate| {
+                candidate
+                    .module_entries
+                    .into_iter()
+                    .map(|entry| (entry.name.clone(), entry.hops, entry.beyond_call_bound()))
+                    .collect()
+            })
+    };
+    assert_eq!(deep(3), Some(vec![("step3".to_string(), 3, false)]));
+    assert_eq!(deep(4), Some(vec![("step4".to_string(), 4, true)]));
+    assert_eq!(deep(8), Some(vec![("step8".to_string(), 8, true)]));
+    assert_eq!(deep(9), Some(Vec::new()), "past the outer bound");
+}
+
+/// #17562 review: entries past the call bound share the closure-entry budget
+/// but are dropped first, so an owner keeps the closure entries it had
+/// before them.
+#[test]
+fn past_bound_entries_never_cost_an_owner_its_closure_entries() {
+    let source = |closures: usize, chain: bool| {
+        let mut source =
+            "function _merge(key: string, value: any): any {\n  return value;\n}\n".to_string();
+        for index in 0..closures {
+            source.push_str(&format!(
+                "export function parse{index}(text: string): any {{\n  return JSON.parse(text, _merge);\n}}\n"
+            ));
+        }
+        if chain {
+            source.push_str(
+                "function step1(a: any) {\n  return _merge(\"k\", a);\n}\nfunction step2(a: any) {\n  return step1(a);\n}\nfunction step3(a: any) {\n  return step2(a);\n}\nexport function step4(a: any) {\n  return step3(a);\n}\n",
+            );
+        }
+        source
+    };
+    let counts = |source: &str| -> Option<(usize, usize)> {
+        extract_owners(Path::new("src/merge.ts"), source)
+            .into_iter()
+            .find(|candidate| candidate.name == "_merge")
+            .map(|candidate| {
+                let entries = candidate.module_entries;
+                (
+                    entries.iter().filter(|entry| entry.closure).count(),
+                    entries
+                        .iter()
+                        .filter(|entry| entry.beyond_call_bound())
+                        .count(),
+                )
+            })
+    };
+    // Under the budget both kinds stay.
+    assert_eq!(counts(&source(2, true)), Some((2, 1)));
+    // At the closure cap, the past-bound entry is dropped and every closure
+    // entry stays.
+    assert_eq!(
+        counts(&source(MAX_CLOSURE_ENTRIES_PER_OWNER, true)),
+        Some((MAX_CLOSURE_ENTRIES_PER_OWNER, 0))
+    );
+    // Past the closure cap the owner keeps neither, as before #17562.
+    assert_eq!(
+        counts(&source(MAX_CLOSURE_ENTRIES_PER_OWNER + 1, true)),
+        Some((0, 0))
+    );
 }
 
 #[test]

@@ -15987,14 +15987,30 @@ fn module_entry_reach_summary(
     } else {
         "same-module"
     };
+    // #17562: a call chain longer than the plain-call bound is disclosed.
+    let deep_called = called_entries
+        .iter()
+        .filter(|entry| entry.beyond_call_bound())
+        .count();
+    let max_hops = super::module_entries::MODULE_ENTRY_MAX_HOPS;
+    let (callers, entries) = if deep_called > 0 && deep_called == called_entries.len() {
+        (format!("callers more than {max_hops} calls away"), entries)
+    } else if deep_called > 0 {
+        (
+            "callers".to_string(),
+            format!("{entries}; some more than {max_hops} calls away"),
+        )
+    } else {
+        ("callers".to_string(), entries)
+    };
     if discriminator_unknown {
         return format!(
-            "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.",
+            "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.",
             owner.name, entries
         );
     }
     format!(
-        "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
+        "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
         owner.name, entries, owner.name
     )
 }
