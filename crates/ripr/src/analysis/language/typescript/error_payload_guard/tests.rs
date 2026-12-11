@@ -809,3 +809,29 @@ fn removed_line_may_throw_flags_throws_rejections_and_calls() {
         assert!(!removed_line_may_throw(line), "{line}");
     }
 }
+
+#[test]
+fn object_message_payload_withholds_when_another_owner_line_throws_it() {
+    use TypeScriptErrorPayloadKind as Kind;
+    let old = "throw new TypeError('invalid media type')";
+    let new = "throw new TypeError('invalid media-type')";
+    let owner = |first: &str| {
+        format!(
+            "function parse (header) {{\n  if (header.length === 0) {{\n    {first}\n  }}\n  if (!header.includes('/')) {{\n    {new}\n  }}\n  return header\n}}"
+        )
+    };
+    let credits = |source: Option<&str>, kind: Kind| {
+        let facts = ErrorChangeFacts::read(Some(old), new).with_owner_source(source, &[], new);
+        error_payload_credits(&payload(kind, "{ message: 'invalid media type' }"), &facts)
+    };
+    let duplicate = owner(old);
+    let distinct = owner("throw new TypeError('empty media type')");
+    for kind in [Kind::AssertThrowsObject, Kind::AvaThrowsObject] {
+        // An unchanged line throws the pinned message: withheld.
+        assert!(!credits(Some(&duplicate), kind));
+        // Only the changed line ever threw it: credited.
+        assert!(credits(Some(&distinct), kind));
+        // Unread owner source keeps the rule 4 reading.
+        assert!(credits(None, kind));
+    }
+}

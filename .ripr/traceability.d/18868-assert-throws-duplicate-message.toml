@@ -1,0 +1,24 @@
+# An object `message` payload also thrown by another line of the owner does not credit (#18868).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::another_throw_of_the_pinned_message_is_read_outside_the_changed_line",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::joined_templated_and_unread_messages_count_as_other_sites",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::an_identical_second_copy_of_the_changed_line_is_still_another_site",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::object_message_payload_withholds_when_another_owner_line_throws_it",
+]
+fixtures = [
+  "fixtures/javascript_assert_throws_duplicate_message",
+  "fixtures/javascript_assert_throws_message_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_assert_throws_duplicate_message",
+  "fixtures/javascript_assert_throws_message_exposed",
+]

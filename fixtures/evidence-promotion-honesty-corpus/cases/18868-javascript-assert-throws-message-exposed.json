@@ -1,0 +1,27 @@
+{
+  "id": "javascript_assert_throws_message_exposed",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_assert_throws_message_exposed",
+  "vector": "object_message_payload_pinned_by_the_changed_line_only",
+  "control": "must_stay_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_error_variant",
+      "strength": "strong"
+    }
+  ]
+}
