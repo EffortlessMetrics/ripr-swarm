@@ -8,5 +8,6 @@ tests = [
 fixtures = [
   "fixtures/owner_pin_collapsing_step_masks_change_control",
   "fixtures/owner_pin_unwrap_tail_change_credited",
+  "fixtures/owner_pin_collapsing_step_before_fallback_control",
 ]
 code = ["crates/ripr/src/analysis/classify/owner_pin/value_collapse.rs"]

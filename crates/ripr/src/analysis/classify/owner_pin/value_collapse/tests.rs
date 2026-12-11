@@ -51,6 +51,14 @@ fn a_change_beside_or_outside_a_collapsing_step_is_not() {
         ("lookup(key + 2).unwrap()", "lookup(key + 1).unwrap()"),
         ("current + 2", "current + 1"),
         ("Some(current * 3)", "Some(current * 2)"),
+        // #18209: the whole tail is rewritten, so no changed part sits
+        // inside a step (rust-verdict-corpus `tokens-long-flag-strip-prefix`
+        // and `idiom-out-of-line-test-module`).
+        ("2 <= name.len()", "name.len() >= 2"),
+        (
+            "(hi - lo).abs()",
+            "if hi >= lo { hi - lo } else { lo - hi }",
+        ),
         // The collapsing call is a sibling operand, not around the change.
         ("current.max(9) + 2", "current.max(9) + 1"),
         (

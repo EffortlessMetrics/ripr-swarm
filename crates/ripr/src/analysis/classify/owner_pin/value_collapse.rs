@@ -80,7 +80,8 @@ pub(super) fn change_may_collapse_unproven(
 
 /// Whether a collapsing step encloses the part of `expression` that differs
 /// from `before`. A tail that cannot be read as one expression is searched
-/// whole, so a collapsing call anywhere in it counts.
+/// whole, so a collapsing call anywhere in it counts. A rewrite of the whole
+/// tail is not localized and returns `false`.
 pub(in crate::analysis::classify) fn changed_part_may_collapse(
     expression: &str,
     before: &str,
@@ -89,12 +90,27 @@ pub(in crate::analysis::classify) fn changed_part_may_collapse(
         return names_collapsing_call(&mask_comments_and_strings(expression))
             || names_collapsing_call(&mask_comments_and_strings(before));
     };
+    // #18209: a rewrite of the whole tail (`name.len() >= 2` to
+    // `2 <= name.len()`, an `if`/`else` to `(hi - lo).abs()`) has no changed
+    // part inside a step: nothing is localized, so the tail keeps its
+    // reading.
+    if span.covering == span.tail && squeeze(&span.removed) == squeeze(before) {
+        return false;
+    }
     // The removed text may itself have been the collapsing step
     // (`x.min(4)` to `x`), which the new tail no longer shows.
     names_collapsing_call(&mask_comments_and_strings(&span.removed))
         || std::iter::once(span.covering.clone())
             .chain(span.enclosing().into_iter().map(|(ancestor, _)| ancestor))
             .any(|node| is_collapsing_step(&node))
+}
+
+/// `text` without whitespace, a trailing `;` or a leading `return`, so a
+/// removed span can be compared with the whole old tail.
+fn squeeze(text: &str) -> String {
+    let text = text.trim().trim_end_matches(';').trim();
+    let text = text.strip_prefix("return ").unwrap_or(text);
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 /// A call to a collapsing method or function, a `%`, or a predicate method

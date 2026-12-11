@@ -1773,7 +1773,8 @@ after the change.
 2. When the part of the tail that differs from its old text sits inside such
    a step (as its receiver or an argument, at any depth), or the change adds
    or removes the step itself, and the both-versions fold (#8659) does not
-   evaluate the owner, an `Any` return-path pin is refused and the finding
+   evaluate the owner, an `Any` return-path pin or an `unwrap_or` receiver
+   pin (#17345) is refused and the finding
    keeps its observation gap. A tail that does not read as one expression is
    searched whole for a collapsing call.
 3. Where the fold does evaluate both versions (`(current + 1).max(9)` on an
@@ -1782,9 +1783,13 @@ after the change.
    holds when the fold reads both payloads of a shared constructor or
    one-argument call peeled off both versions (`level(n)` to
    `level(n.min(4))`, #17347).
-4. The rule applies to a changed return value. A changed `let` initializer
+4. A rewrite of the whole tail (`name.len() >= 2` to `2 <= name.len()`, an
+   `if`/`else` to `(hi - lo).abs()`) has no changed part inside a step and
+   keeps its reading. An added or removed step (`lookup(key)` to
+   `lookup(key).min(4)`) is not a whole-tail rewrite.
+5. The rule applies to a changed return value. A changed `let` initializer
    or condition is a different probe and keeps its reading.
-5. A change beside a collapsing step (`current.max(9) + 2`) is not inside it
+6. A change beside a collapsing step (`current.max(9) + 2`) is not inside it
    and keeps its reading. A changed line with no paired old text is not
    localized and keeps its reading.
 

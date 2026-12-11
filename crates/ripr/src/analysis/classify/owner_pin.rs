@@ -6025,8 +6025,10 @@ impl OwnerReturnPin {
         }
         // #17872: a value-collapsing call around the changed part of the
         // tail can return one value for both versions at the pinned input.
-        if matches!(path, ReturnPathGate::Any)
-            && probe.family == ProbeFamily::ReturnValue
+        if matches!(
+            path,
+            ReturnPathGate::Any | ReturnPathGate::FallbackReceiver(_)
+        ) && probe.family == ProbeFamily::ReturnValue
             && value_collapse::change_may_collapse_unproven(
                 owner,
                 &probe.expression,
