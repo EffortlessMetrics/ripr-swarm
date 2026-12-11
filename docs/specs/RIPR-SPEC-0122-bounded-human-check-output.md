@@ -1550,9 +1550,9 @@ gets no route on any format.
   `run_unverified=COMMAND` replaces it when only the producer's unconfirmed
   command is available, and neither prints when no command is available or
   the command holds a `|`. `check --format agent` prints it after each limited
-  record's `stages=` row; limited records still need a concrete discriminator
-  (#13594), so a card-less finding prints no record there and reaches the
-  route through the `next=ripr explain ... --format agent` drill-in.
+  record's `stages=` row (and its `owner=` line, when printed); a card-less
+  finding prints a record without `missing=` (#18397), so its route prints
+  there as well as in the `next=ripr explain ... --format agent` drill-in.
   `explain --format agent` prints it after the `tK=` row of an `open=`
   record, followed by `advice=TEXT` (the producer's missing-check guidance)
   when no discriminator is named. Python findings never take the confirmed
@@ -1578,13 +1578,21 @@ receipt or gap count, and changes no class, severity or `verify=` record.
 ### Zero-gap limited records in `check --format agent` (#13594)
 
 When `check --format agent` stops with no test-side gap and no open-limited
-finding, it prints a record only for a limited finding that carries a concrete
-next step: preview-limited evidence with a producer-established discriminator
-that is not also static-limited. Records are capped at five, with the rest
-counted. A static-limited finding would print `missing=-`, so it gets no record;
-it stays counted in `limits=`. The `next=ripr explain` drill-in targets the
-first printed record, or the first limited finding when none is printed, so a
-report with zero records still carries its route.
+finding, it prints one record per limited finding, capped at five with the rest
+counted, so an agent learns every limited finding exists rather than only a
+`limits=` count. `missing=` stays limited to a concrete producer discriminator
+on preview-limited evidence that is not also static-limited (#13594). Every
+other limited record replaces `missing=` with `limit=KIND` (the producer's
+static-limit kind in its serde spelling; the field is omitted when the
+producer named none) and is followed by its `stages=` row and, when it
+differs from the previous printed row's, an `owner=NAME` line, the function the
+changed line belongs to (the explain grammar's `owner=`), so the row is
+identified without the JSON document. `stop=` rows without `missing=` are
+analyzer limits, not gaps. Records that carry a discriminator print
+first, so the cap drops the least actionable rows. The `next=ripr explain`
+drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
+names what ripr could not establish, never a runtime outcome or a value to
+assert.
 
 ## Test Mapping
 
@@ -1593,9 +1601,9 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
-- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594 negative: no `missing=-` record, `limits=` and drill-in kept.
+- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.
-- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_drills_into_the_printed_record` — #13594: `next=` follows the printed record.
+- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_orders_discriminator_rows_first` — #13594: `next=` follows the printed record.
 - `crates/ripr/tests/weak_reach_hint.rs::producer_evidence_and_public_renderers_agree_about_reach` — real shadow and direct-owner findings: digest hint agrees with JSON and full human reach (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unestablished_reach_never_takes_the_weak_discriminator_shortcut` — every non-`yes` reach state withholds the reaching-test hint (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::guard_refusal_does_not_override_unestablished_reach` — guard refusal positive and unestablished-reach controls (#7330).

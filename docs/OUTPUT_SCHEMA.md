@@ -1218,10 +1218,10 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
-- `place=` follows a limited record's `stages=` row when the finding has a
-  Python repair route (#17795). Limited records need a concrete discriminator,
-  so a card-less routed finding prints no record here; the `next=` explain
-  drill-in prints its `place=`. The line carries the producer's suggested
+- `place=` follows a limited record's `stages=` row (and its `owner=` line,
+  when printed) when the finding has a Python repair route (#17795). A
+  card-less routed finding prints a record without `missing=` (#18397), so its
+  `place=` prints here too. The line carries the producer's suggested
   test (pytest node, or `FILE NAME`) and `run=` the root-bound pytest action human output prints,
   with its confidence. `run_unverified=COMMAND` replaces `run=` when only the
   producer's unconfirmed command is available (inspect it and run it from the
@@ -1393,13 +1393,17 @@ verify=complete|outcome=O|findings=N|exposed=N
   finding is listed in the gap line shape (with `missing=-`), the weak test in
   its `tK` row, `limits=` still counts it, and `next=` is the `ripr explain` drill-in. A limit with no such
   row, or any other limit kind, keeps `stop=`.
-- When `stop=` ends a run with no test-side gap, records are printed only for
-  limited findings that carry a concrete next step (a producer-established
-  discriminator on preview-limited evidence that is not also static-limited),
-  capped at five with the rest counted. A static-limited finding would print
-  `missing=-`, which names nothing to fix, so it gets no record and stays
-  counted in `limits=`. `next=` drills into the first printed record, or the
-  first limited finding when none is printed (#13594).
+- When `stop=` ends a run with no test-side gap, one record is printed per
+  limited finding, capped at five with the rest counted. `missing=` stays
+  limited to a producer-established discriminator on preview-limited evidence
+  that is not also static-limited. A limited finding without one prints
+  `CLASS|FILE:LINE|EXPR|limit=KIND|test=tK|id=ID` (`KIND` is the producer's
+  static-limit kind; the `limit=` field is omitted when it named none, so the
+  row carries neither `missing=` nor `limit=`; never `missing=-`), then its
+  `stages=` row and an `owner=NAME` line, printed only when the owner differs
+  from the previous printed row's. Rows here carry `limit=` inline, while
+  `explain --format agent` prints it as its own line. Discriminator-bearing
+  records print first. `next=` drills into the first printed record (#13594).
 - Terminal states are one explicit line: `done=` (no weak or unobserved gap is
   left to fix from the test side, no changed behavior was found in scope, or
   the selected preview finding already reads `exposed`),
