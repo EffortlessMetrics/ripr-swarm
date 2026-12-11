@@ -265,3 +265,35 @@ fn the_reader_places_the_closure_and_its_callee() {
     });
     assert_eq!(stale, None);
 }
+
+#[test]
+fn only_the_callback_position_of_an_invoking_member_keeps_exposed() -> Result<(), String> {
+    // `xs.map(cb)` runs `cb`; `xs.map(transform, cb)` passes `cb` as the
+    // `thisArg`, which `map` never calls.
+    for (label, body, expected) in [
+        (
+            "map callback",
+            "  xs.map((x: number) => {\n    sum = sum + x;\n    return x;\n  });\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "map thisArg",
+            "  xs.map((x: number) => x, (x: number) => {\n    sum = sum + x;\n  });\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "named map thisArg",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  xs.map((x: number) => x, add);\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "replace callback",
+            "  String(xs).replace(/,/g, (x: string) => {\n    sum = sum + x;\n    return x;\n  });\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = finding(&format!("position-{label}"), &source(body))?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}

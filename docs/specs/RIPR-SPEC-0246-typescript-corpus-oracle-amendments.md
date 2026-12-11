@@ -555,11 +555,12 @@ is an argument of a call), an `exposed` ladder result reads `weakly_exposed`.
 The missing line names the closure and the callee (a chained or long member
 callee by its last member, `.tap`) and says ripr did not establish that the
 callee calls it. A closure the owner calls directly, returns, stores, aliases
-or immediately invokes, one handed to an always-invoking member callee
-(`map`, `forEach`, `filter`, `reduce`, `reduceRight`, `some`, `every`,
-`find`, `findIndex`, `findLast`, `findLastIndex`, `flatMap`, `from`, `sort`,
-`toSorted`, `then`, `catch`, `finally`, `replace`, `replaceAll`) or to
-`new Promise`, and any file the reader cannot parse or whose analyzed line
+or immediately invokes, one handed to an always-invoking member callee in
+the position it runs (first argument of `map`, `forEach`, `filter`,
+`reduce`, `reduceRight`, `some`, `every`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `flatMap`, `sort`, `toSorted`, `catch` and `finally`;
+either argument of `then`; second argument of `from`, `replace` and
+`replaceAll`) or to `new Promise`, and any file the reader cannot parse or whose analyzed line
 text differs from disk, keep the ladder result. Rule 12 runs after rule 6
 and before the value-seam and dropped-term demotions, and removes credit
 only.
@@ -774,8 +775,9 @@ and the rejected alternative.
     `weakly_exposed`, naming `each`. The same closure inline in `each(...)`
     or as a `function` expression: `weakly_exposed`. Called as `add(x)`,
     also called once before `each(xs, add)`, handed to `xs.forEach`,
-    `Array.from`, or `new Promise`, or with the change on the line that opens
-    the closure: `exposed`.
+    `xs.map`, `Array.from`, or `new Promise`, or with the change on the line
+    that opens the closure: `exposed`. Passed as `map`'s `thisArg`
+    (`xs.map((x) => x, add)`): `weakly_exposed`.
 
 ## Test Mapping
 

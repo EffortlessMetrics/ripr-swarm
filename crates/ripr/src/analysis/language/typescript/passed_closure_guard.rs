@@ -39,29 +39,32 @@ use super::source_type_for;
 
 /// Member callees that run a function argument they receive when the call
 /// itself runs (array iteration on a non-empty receiver, `Array.from`'s map
-/// function, promise reactions once the promise settles). An edit in such a callback is no more dormant
-/// than any other line of the owner, so it keeps the earlier reading.
-const INVOKING_MEMBER_CALLEES: &[&str] = &[
-    "map",
-    "forEach",
-    "filter",
-    "reduce",
-    "reduceRight",
-    "some",
-    "every",
-    "find",
-    "findIndex",
-    "findLast",
-    "findLastIndex",
-    "flatMap",
-    "from",
-    "sort",
-    "toSorted",
-    "then",
-    "catch",
-    "finally",
-    "replace",
-    "replaceAll",
+/// function, promise reactions once the promise settles), with the argument
+/// positions they run. An edit in such a callback is no more dormant than
+/// any other line of the owner, so it keeps the earlier reading. Any other
+/// position (`thisArg` in `xs.map(f, cb)`, `reduce`'s initial value) is an
+/// ordinary argument the callee need not call.
+const INVOKING_MEMBER_CALLEES: &[(&str, &[usize])] = &[
+    ("map", &[0]),
+    ("forEach", &[0]),
+    ("filter", &[0]),
+    ("reduce", &[0]),
+    ("reduceRight", &[0]),
+    ("some", &[0]),
+    ("every", &[0]),
+    ("find", &[0]),
+    ("findIndex", &[0]),
+    ("findLast", &[0]),
+    ("findLastIndex", &[0]),
+    ("flatMap", &[0]),
+    ("from", &[1]),
+    ("sort", &[0]),
+    ("toSorted", &[0]),
+    ("then", &[0, 1]),
+    ("catch", &[0]),
+    ("finally", &[0]),
+    ("replace", &[1]),
+    ("replaceAll", &[1]),
 ];
 
 /// The closure the changed line sits in and the call it is handed to.
@@ -245,10 +248,13 @@ fn function_span(expression: &Expression<'_>) -> Option<oxc_span::Span> {
     }
 }
 
-fn invokes_arguments(callee: &Expression<'_>) -> bool {
+/// Whether `callee` always runs the argument at `index` (0-based).
+fn invokes_argument(callee: &Expression<'_>, index: usize) -> bool {
     match callee.without_parentheses() {
         Expression::StaticMemberExpression(member) => {
-            INVOKING_MEMBER_CALLEES.contains(&member.property.name.as_str())
+            INVOKING_MEMBER_CALLEES.iter().any(|(name, positions)| {
+                *name == member.property.name.as_str() && positions.contains(&index)
+            })
         }
         _ => false,
     }
@@ -256,11 +262,11 @@ fn invokes_arguments(callee: &Expression<'_>) -> bool {
 
 impl<'a> Visit<'a> for Finder<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let invoking = invokes_arguments(&call.callee);
-        for argument in &call.arguments {
+        for (index, argument) in call.arguments.iter().enumerate() {
             if let Some(span) = argument.as_expression().and_then(function_span)
                 && self.contains(span)
             {
+                let invoking = invokes_argument(&call.callee, index);
                 let position = match (invoking, self.callee_text(&call.callee)) {
                     (false, Some(callee)) => Position::Argument(callee),
                     _ => Position::Other,
@@ -415,13 +421,12 @@ impl<'a> Visit<'a> for UseCollector<'_, '_> {
             self.uses.called = Some(());
             self.handled.push(callee.span);
         }
-        let invoking = invokes_arguments(&call.callee);
-        for argument in &call.arguments {
+        for (index, argument) in call.arguments.iter().enumerate() {
             if let Argument::Identifier(reference) = argument
                 && reference.name == self.name
             {
                 self.handled.push(reference.span);
-                if invoking {
+                if invokes_argument(&call.callee, index) {
                     self.uses.other = true;
                 } else if self.uses.passed_to.is_none() {
                     self.uses.passed_to = callee_display(self.source, &call.callee);
