@@ -1,0 +1,19 @@
+# Registers the same-file value-helper tests and fixtures (#17569) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_value_helper_call_reads_as_its_returned_expression",
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_value_helpers_that_cannot_be_read_through_are_kept",
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_value_helper_with_an_operator_result_is_parenthesised",
+]
+fixtures = [
+  "fixtures/typescript_test_local_value_helper",
+  "fixtures/typescript_test_local_value_helper_off_boundary",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_test_local_value_helper",
+  "fixtures/typescript_test_local_value_helper_off_boundary",
+]
