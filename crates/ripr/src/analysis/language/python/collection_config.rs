@@ -1,7 +1,7 @@
 //! Collection rules pytest reads from outside the test file.
 //!
 //! A test pytest never collects does not run, so its assertion is no evidence
-//! about the changed behavior. Two project-level sources decide that, and both
+//! about the changed behavior. Project-level collection rules
 //! are evaluated here so a skipped-at-collection test gets the
 //! `test_activation_unestablished` limit. Unlike an unconditional
 //! `@pytest.mark.skip`, which provably never runs and so leaves a gap, a
@@ -10,6 +10,7 @@
 //!
 //! - `conftest.py` `collect_ignore` / `collect_ignore_glob`, relative to the
 //!   conftest's directory;
+//! - a source-discovered conftest's supported session-wide item filter;
 //! - the pytest configuration of a directory (`pytest.ini`, `.pytest.ini`,
 //!   `tox.ini` `[pytest]`, `setup.cfg` `[tool:pytest]`, `pyproject.toml`
 //!   `[tool.pytest.ini_options]` / `[tool.pytest]`, `pytest.toml`): the
@@ -36,10 +37,11 @@
 //! when any of them excludes it.
 //!
 //! Not modelled (credit is unchanged): the default `norecursedirs`, `-k` /
-//! `-m` / `--deselect` selection, `pytest_collection_modifyitems`, positional
+//! `-m` / `--deselect` selection, other `pytest_collection_modifyitems` bodies, positional
 //! arguments given on the command line, and plugins. Those are named limits of
 //! this pass, not claims that the tests run.
 
+use super::collection_item_filter::{self, ItemFilter};
 use super::test_activation::{DeclarationSite, collection_control};
 use super::{PythonFramework, PythonTest};
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
@@ -64,8 +66,24 @@ const IGNORE: &str = "pytest.collection(--ignore)";
 /// Withhold credit from every test pytest's collection rules do not select,
 /// or whose collection rules this pass cannot evaluate. `root` is the
 /// workspace root `tests` paths are relative to.
-pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
+pub(super) fn apply_collection_config<'a>(
+    tests: &mut [PythonTest],
+    root: &Path,
+    workspace_files: impl Iterator<Item = &'a Path>,
+) {
     let mut dirs: BTreeMap<PathBuf, Arc<DirRules>> = BTreeMap::new();
+    // pytest_collection_modifyitems receives the session list once all conftests
+    // are registered. A nested conftest can filter a sibling directory's file.
+    let item_filters: Vec<_> = workspace_files
+        .filter(|file| file.file_name().is_some_and(|name| name == "conftest.py"))
+        .filter_map(Path::parent)
+        .filter_map(|dir| {
+            let rules = dirs
+                .entry(dir.to_owned())
+                .or_insert_with(|| Arc::new(DirRules::read(root, dir)));
+            rules.conftest.as_ref()?.item_filter.clone()
+        })
+        .collect();
     let mut chains: BTreeMap<PathBuf, Vec<(PathBuf, Arc<DirRules>)>> = BTreeMap::new();
     let mut file_reasons: BTreeMap<PathBuf, Option<&'static str>> = BTreeMap::new();
     for test in tests.iter_mut() {
@@ -85,7 +103,7 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
-        if chain.is_empty() {
+        if chain.is_empty() && item_filters.is_empty() {
             continue;
         }
         let file_reason = *file_reasons.entry(test.file.clone()).or_insert_with(|| {
@@ -93,11 +111,18 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
                 .iter()
                 .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&test.file, dir)))
         });
-        let reason = file_reason.or_else(|| {
-            chain
-                .iter()
-                .find_map(|(_, rules)| rules.test_exclusion(test))
-        });
+        let reason = file_reason
+            .or_else(|| {
+                chain
+                    .iter()
+                    .find_map(|(_, rules)| rules.test_exclusion(test))
+            })
+            .or_else(|| {
+                item_filters
+                    .iter()
+                    .any(|filter| filter.may_remove(&test.file))
+                    .then_some(collection_item_filter::CONTROL)
+            });
         if let Some(reason) = reason
             && !test
                 .activation_controls
@@ -188,9 +213,10 @@ impl DirRules {
     }
 }
 
-/// `collect_ignore` / `collect_ignore_glob` of one `conftest.py`.
+/// Directory-relative ignores and the optional session item filter of one conftest.
 #[derive(Default)]
 struct ConftestRules {
+    item_filter: Option<ItemFilter>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -219,7 +245,9 @@ impl ConftestRules {
 
     fn parse(source: &str) -> Self {
         let mut rules = Self::default();
-        if !COLLECTION_NAMES.iter().any(|name| source.contains(name)) {
+        if !source.contains(collection_item_filter::HOOK)
+            && !COLLECTION_NAMES.iter().any(|name| source.contains(name))
+        {
             return rules;
         }
         // Through the shared nesting budget, so a deeply nested conftest
@@ -229,6 +257,7 @@ impl ConftestRules {
         else {
             return Self::unevaluated();
         };
+        rules.item_filter = ItemFilter::from_module(source, &module.body);
         for stmt in &module.body {
             rules.visit(stmt, source, false);
         }

@@ -457,6 +457,7 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod collection_item_filter;
 mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
@@ -1764,7 +1765,11 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
-        collection_config::apply_collection_config(&mut all_tests, &options.root);
+        collection_config::apply_collection_config(
+            &mut all_tests,
+            &options.root,
+            workspace_read.sources.keys().map(PathBuf::as_path),
+        );
         reexports::apply_package_reexports(
             &mut all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
