@@ -6201,6 +6201,8 @@ fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
 /// the owner's result. Another shared token, other than the owner's own
 /// parameters and digit literals (confirming only in an assertion bound to
 /// the owner, which a proximity-only test is not), keeps the credit.
+/// Known limit: unlike `ripr check`, a shared owner-local name or type name
+/// also keeps the credit here, which leaves the earlier repo reading.
 pub(in crate::analysis) fn assertion_shares_only_constant_names(
     expression: &str,
     assertion_text: &str,

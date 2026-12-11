@@ -353,9 +353,11 @@ fn a_proximity_test_naming_a_constant_does_not_grip_the_repo_seam() -> Result<()
     let smoke = "let _ = Size::mib(2).is_at_least_mib();";
     for owner in ["Size::is_at_least_mib", "Size::mib"] {
         let grip = repo_seam_grip(owner, smoke)?;
-        if grip == "strongly_gripped" {
+        // Nothing else asserts on either seam, so with `mib_constant`'s
+        // oracle withheld the seam has no oracle at all.
+        if grip != "reachable_unrevealed" {
             return Err(format!(
-                "{owner} stayed strongly_gripped through mib_constant"
+                "{owner} read {grip} through mib_constant, want reachable_unrevealed"
             ));
         }
     }
