@@ -243,6 +243,72 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
 }
 
+/// Names the Python `builtins` module binds that a changed line spells as an
+/// annotation or a call (#19068). They identify no changed sink, so the
+/// changed-sink-token credit never matches on them.
+const PYTHON_BUILTIN_NAMES: &[&str] = &[
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "complex",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "hasattr",
+    "hash",
+    "hex",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "vars",
+    "zip",
+];
+
+fn is_python_builtin_name(token: &str) -> bool {
+    PYTHON_BUILTIN_NAMES.contains(&token)
+}
+
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -1282,6 +1348,11 @@ pub(super) fn sink_alignment_and_rows(
     let method_name_token = method_name_token.filter(|token| token.len() >= 2);
     alias_tokens.retain(|token| token.len() >= 2);
     change_only.retain(|token| token.len() >= 2);
+    // A Python builtin name (`str`, `int`, `len`, `isinstance`, ...) on the
+    // changed line is an annotation or a call of the language, not the
+    // changed sink: an assertion that also spells `str` observes nothing the
+    // edit changed (#19068, schema `self._flags_names: str = ...`).
+    change_only.retain(|token| !is_python_builtin_name(token));
     // Delta tokens: the changed-sink-token credit must reflect what actually
     // CHANGED on the line, not every operand on it. A token that is unchanged
     // between the old and new line (e.g. `valid_tokens` in `token in valid_tokens`
@@ -2252,6 +2323,9 @@ fn dedent_python(source: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[cfg(test)]
+mod builtin_token_tests;
 
 #[cfg(test)]
 mod helper_origin_tests;
