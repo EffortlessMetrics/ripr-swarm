@@ -9028,3 +9028,25 @@ fn a_field_rewritten_after_the_owner_is_judged_from_the_rewrite() {
         "    let mut d = Bag::new();\n    d.add(20);\n    d.items.sort();"
     ));
 }
+
+/// #18003 review: the live definition of a twin is not simply the textually
+/// last `let` or reassignment. One inside an `if`, an inner block or a loop
+/// body may not run or may not reach the read, so the owner-built outer
+/// definition can still be the compared value.
+#[test]
+fn a_nested_rebinding_does_not_replace_an_owner_built_twin() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad("    let d = make_bag(20);"));
+    assert!(bad(
+        "    let mut d = make_bag(20);\n    if flag() { d = Bag::new(); }"
+    ));
+    assert!(bad(
+        "    let d = make_bag(20);\n    { let d = Bag::new(); let _ = d.items.len(); }"
+    ));
+    assert!(bad(
+        "    let mut d = make_bag(20);\n    for _ in 0..0 { d = Bag::new(); }"
+    ));
+    // A same-depth reassignment still replaces the earlier definition.
+    assert!(ok("    let mut d = make_bag(20);\n    d = Bag::new();"));
+}

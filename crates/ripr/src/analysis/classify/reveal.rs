@@ -1529,6 +1529,24 @@ impl TwinIndependence<'_> {
                 ));
             }
         }
+        // A definition inside a nested block (`if flag() { d = Bag::new(); }`,
+        // an inner-block shadow, a loop body) may not run or may not reach
+        // the read, so the textually last one is not necessarily live. Mixed
+        // depths leave the live definition unresolved: fail closed, as
+        // `field_rewrite` ignores a nested rewrite.
+        let block_depth = |at: usize| {
+            window[..at].chars().fold(0i64, |depth, ch| match ch {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            })
+        };
+        let mut depths = events.iter().map(|(at, _)| block_depth(*at));
+        if let Some(first) = depths.next()
+            && depths.any(|other| other != first)
+        {
+            return false;
+        }
         let Some((live_at, rhs)) = events.into_iter().max_by_key(|(at, _)| *at) else {
             // No declaration in the test (a parameter, a loop variable).
             return true;
