@@ -208,6 +208,16 @@ pub(crate) struct CachedSeamLimitInfo {
 /// Cache schema version. Bump when the on-disk file shape changes; old
 /// directories can be deleted on `cargo clean` or manually.
 ///
+/// A change to extraction or classification alone takes no bump (#6852).
+/// Every persisted entry is keyed on `build_identity::cache_identity()`
+/// (#4564): the build commit, or the `build.rs` source digest for a dirty or
+/// commit-less build, plus the compiled language features. A build whose
+/// classification differs never reads entries another build wrote, whatever
+/// this constant says. A bump for a semantic change only serializes
+/// concurrent PRs on these lines and rewrites
+/// `source_subject.corpus.cache_schema_version` in every honesty report.
+/// The generations below that record semantic changes predate this rule.
+///
 /// `0.1` → `0.2`: `RelatedTestGrip` gained `relation_reason` and
 /// `relation_confidence` fields in `analysis/related-test-precision-v1`.
 /// Old envelopes lack those fields and would fail serde deserialization
