@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod deprecation;
 mod diagnostic;
+mod inert_sections;
 pub(crate) mod language_detection;
 mod model;
 #[cfg(test)]
@@ -1044,9 +1045,20 @@ fn parse_config_diagnostic_with(
             crate::bounded_input::MAX_METADATA_TOML_BYTES / (1024 * 1024)
         ))));
     }
-    let (raw, warnings) = keys.deserialize(text)?;
+    let (raw, mut warnings) = keys.deserialize(text)?;
+    let sections = inert_sections::LanguageSections::of(&raw);
     let mut config = RiprConfig::from_raw(raw, text, uncompiled)?;
-    config.deprecation_warnings = warnings;
+    if config.languages_enabled_explicit {
+        let languages = &config.languages;
+        let listed: Vec<LanguageId> = languages
+            .enabled
+            .iter()
+            .chain(&languages.uncompiled_configured)
+            .copied()
+            .collect();
+        warnings.extend(sections.warnings(&listed));
+    }
+    config.load_warnings = warnings;
     Ok(config)
 }
 
@@ -1627,10 +1639,12 @@ fn parse_languages_enabled(
             other => {
                 return Err(format!(
                     "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
-                    near_value_hint(
-                        other,
-                        &["rust", "typescript", "javascript", "python", "perl"]
-                    )
+                    suggest::language_abbreviation(other)
+                        .map(|name| format!(" ({})", suggest::suggestion_line(name)))
+                        .unwrap_or_else(|| near_value_hint(
+                            other,
+                            &["rust", "typescript", "javascript", "python", "perl"]
+                        ))
                 ));
             }
         };
@@ -2358,13 +2372,7 @@ fn assign_severity(
 /// `perl_lsp` is one edit from both `perllsp` and `perl-lsp`, and the distance
 /// tie would otherwise go to whichever is listed first.
 fn near_value_hint(value: &str, accepted: &[&'static str]) -> String {
-    let normalized = value.trim().to_ascii_lowercase();
-    let hyphenated = normalized.replace(['_', ' '], "-");
-    accepted
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == hyphenated)
-        .or_else(|| suggest::did_you_mean(&normalized, accepted))
+    suggest::near_value(value, accepted)
         .map(|nearest| format!(" ({})", suggest::suggestion_line(nearest)))
         .unwrap_or_default()
 }

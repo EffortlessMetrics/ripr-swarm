@@ -157,6 +157,14 @@ populate a positive infection stage: the generic TypeScript preview infection
 stage remains unknown. Repair readiness remains subject to the shared packet
 validator and the available package and runner evidence.
 
+For #18074, the owner's module need not be exactly the owner. It must hold the
+owner as its one exported function, and every other top-level statement must be
+an inert declaration: an import, or a function, class, variable, type alias or
+interface declaration, optionally exported. Comments are allowed. A sibling
+whose text names the owner or `eval`, a statement that runs at load, a
+re-export list, a default export or an overload signature keeps the
+conservative verdict, because only this module can rebind the owner.
+
 `classifier.rs` decides the class in this order; the first match wins:
 
 1. no related test: `no_static_path`; reach, observe and discriminate are
@@ -2781,9 +2789,11 @@ the masker.
     Adopted: for a changed side-effect call (a probe whose
     change is to what the owner's call sends), an assertion whose observed
     expression ends in `.mock.callCount()` or `.mock.calls.length`, or in the
-    bounded Sinon spy forms `.callCount`, `.callCount()` and
-    `.getCalls().length` (any receiver; no `.mock` segment exists to bind, so
-    the rule fails closed),
+    bounded Sinon/Jasmine spy forms `.callCount`, `.callCount()`,
+    `.getCalls().length`, `.args.length` and `.calls.count()` (#13766; any receiver; no `.mock` segment exists to bind, so
+    the rule fails closed; `.args.length` needs a receiver that is not a
+    one-call record such as `firstCall`, `lastCall` or `getCall(n)`, whose
+    `args.length` is that call's arity),
     including optional chains, literal computed keys, and unambiguously bound
     callback-local `const` aliases of those paths, counts calls and reads
     `mock_expectation` / weak (#10174),
@@ -2805,7 +2815,7 @@ the masker.
     pins do not trigger repeated whole-test parsing. Mutable, destructured,
     outer-scope and ambiguous aliases, dynamic keys within the count
     suffix, arithmetic on a count, and other count APIs (for example Sinon
-    `spy.args.length` or `calledOnce`) retain their existing reading; they are
+    `calledOnce`) retain their existing reading; they are
     not covered by this bounded recognizer. A Sinon-named receiver that is
     merely a plain counter with a `callCount` member also loses argument credit,
     a deliberate miss rather than wrong credit. Ambiguous alias spellings and a
