@@ -1550,6 +1550,85 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
 }
 
 #[test]
+fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
+    // #17884: a manual run on a feature branch and a merge queue group have
+    // no pull request base and no push; with the default shallow checkout
+    // ripr found no base branch and the step failed with exit 2.
+    for (label, event, git_ref) in [
+        ("manual-branch", "workflow_dispatch", "refs/heads/feature"),
+        (
+            "merge-group",
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-7-0123abc",
+        ),
+        ("review", "pull_request_review", "refs/pull/7/merge"),
+    ] {
+        let root = scratch(label)?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_clone(&root)?;
+        assert!(
+            !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+            "{label}: fixture must start without origin/main"
+        );
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", git_ref),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", ""),
+            ],
+        )?;
+        assert!(run.ok(), "{label}: {}", run.text());
+        assert!(
+            git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+            "{label}: {}",
+            run.text()
+        );
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human --base origin/main",
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
+    // A manual or scheduled run on the default branch has no earlier commit
+    // to compare with; a stray `before` value must not become the base.
+    for event in ["workflow_dispatch", "schedule"] {
+        let root = scratch(&format!("default-{event}"))?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_default_clone(&root)?;
+        let before = origin_rev(&root, "main~2")?;
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", "refs/heads/main"),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", &before),
+            ],
+        )?;
+        assert!(run.ok(), "{event}: {}", run.text());
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human",
+            "{event}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_failure_reason_keeps_the_fix_hint_and_drops_progress_lines() -> TestResult {
     let root = scratch("reason")?;
     let bin = tool_dir(&root)?;

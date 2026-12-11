@@ -16,20 +16,42 @@ findings; it is not a suppression and not runtime mutation evidence.
 
 ## Quickest start: the Action
 
-For an advisory check before adopting the generated workflow, two steps are enough:
+For an advisory check before adopting the generated workflow, two steps are
+enough. A complete workflow file, for example `.github/workflows/ripr.yml`:
 
 ```yaml
-- uses: actions/checkout@v6
-- uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
+name: ripr
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  ripr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
 ```
 
+Replace the placeholder with the tag of ripr 0.11.0 or later (`v0.11.0`), or
+a commit SHA; earlier release tags do not contain the Action.
 It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
 
-Use a commit SHA of `EffortlessMetrics/ripr` for now: no published release tag
-contains the Action yet (the v0.10.0 tag predates it), so a tag does not
-resolve (#18041).
+What to expect on the first pull request:
+
+- **Where the result is.** Open the `ripr` check on the pull request and read
+  its job summary: the same report `ripr check` prints locally. The Action
+  posts nothing on the pull request itself.
+- **Permissions.** `contents: read` is all it needs, so it behaves the same
+  on a pull request from a fork.
+- **Time.** Seconds: the Action downloads a prebuilt ripr and reads the
+  changed files and their tests. It does not build or run the project, so the
+  job needs no language toolchain and no dependency install.
+- **Languages.** Rust, Python and TypeScript projects use the same two steps.
+- **Cache.** Later pushes to the same pull request reuse the analysis cache.
+  GitHub scopes a cache saved by a pull request to that pull request, so a
+  new pull request starts without one.
 
 ## 1. Generate the workflow
 
@@ -64,6 +86,26 @@ RIPR_GATE_BASELINE=
 ```
 
 Details: [CI strategy](CI.md), generated workflow section.
+
+What to expect on the first pull request:
+
+- **Where the result is.** The `RIPR advisory reports` check. Read its job
+  summary first, then the `ripr-reports` artifact it links. On a
+  same-repository pull request with Rust findings the workflow also posts
+  one summary comment and updates it on every push.
+- **Permissions.** The workflow asks for three, and two are optional:
+
+  | Permission | Used for | To do without it |
+  | --- | --- | --- |
+  | `contents: read` | checkout | required |
+  | `pull-requests: write` | the summary comment, and inline comments when `RIPR_COMMENT_MODE=inline` | set the repository variable `RIPR_SUMMARY_COMMENT=false` and leave `RIPR_COMMENT_MODE` at `off`, then delete the line (`plan` still reads existing comments: lower it to `read`) |
+  | `security-events: write` | SARIF upload to code scanning | set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow, then delete the line |
+
+- **Time.** About a minute on a small repository. The workflow checks out
+  the full history (`fetch-depth: 0`) to compare with the base branch, so on a
+  large repository the checkout is most of that.
+- **Cache.** As for the Action: reused on later pushes to the same pull
+  request.
 
 ## 2. Turn on visible-only
 

@@ -4,5 +4,4 @@
   ripr that keeps no cache (the Action's default 0.10.0) or stops before
   writing one no longer adds an `actions/cache` "Path Validation Error"
   warning to every run, and an unchanged prefix-restored cache is not
-  uploaded again under the new commit's key. The adoption guide now says to
-  pin the Action by commit SHA until a release tag carries it (#18041).
+  uploaded again under the new commit's key (#18041).
