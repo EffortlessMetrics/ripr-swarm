@@ -46,6 +46,9 @@ pub(crate) struct CompactGripContext<'a> {
     function_name_counts: BTreeMap<String, usize>,
     name_module_candidates: NameModuleCandidateIndex,
     inherent_helper_reach: Mutex<BTreeMap<(usize, String), bool>>,
+    /// Source answers the helper walk shares across tests and owners for the
+    /// whole run; see [`HelperWalkMemo`].
+    helper_walk: HelperWalkMemo,
     owner_named_cache: Mutex<BTreeMap<String, Vec<usize>>>,
     same_module_cache: Mutex<BTreeMap<String, Vec<usize>>>,
     pub(in crate::analysis::test_grip_evidence) source_digest_cache:
@@ -321,6 +324,7 @@ impl<'a> CompactGripContext<'a> {
         memo(&self.same_module_cache).clear();
         memo(&self.parsed_sources).clear();
         memo(&self.inherent_helper_reach).clear();
+        self.helper_walk.clear_owner_answers();
         self.transitive_reach.clear_reaching_memo();
         memo(&self.shared_grips).release_unheld();
     }
@@ -790,6 +794,7 @@ impl<'a> CompactGripContext<'a> {
             function_name_counts,
             name_module_candidates,
             inherent_helper_reach: Mutex::new(BTreeMap::new()),
+            helper_walk: HelperWalkMemo::default(),
             owner_named_cache: Mutex::new(BTreeMap::new()),
             same_module_cache: Mutex::new(BTreeMap::new()),
             source_digest_cache: Mutex::new(BTreeMap::new()),
@@ -825,12 +830,14 @@ impl<'a> CompactGripContext<'a> {
             return *answer;
         }
         let answer = self.tests.get(test_index).is_some_and(|test| {
-            inherent_helper_path_reaches_owner(
+            inherent_helper_path_reaches_owner_with_memo(
+                HelperWalkCaller::test(test.test),
                 test.test,
                 owner,
                 self.index,
                 HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
                 &mut BTreeSet::new(),
+                &self.helper_walk,
             )
         });
         memo(&self.inherent_helper_reach).insert(key, answer);
@@ -3781,12 +3788,158 @@ pub(in crate::analysis::test_grip_evidence) fn crate_root_file_key(path: &Path) 
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// Run-scoped answers to the bounded helper walk's three source questions
+/// (#9575). Each answer depends only on index-resident facts: whether a
+/// helper is declared `async`, whether a caller's executable syntax resolves
+/// a call to a helper, and whether a helper's body resolves a call to an
+/// owner. The walk asks them again for every test that shares a helper and
+/// for every owner that shares a test, so each is read from source once per
+/// key: per helper, per (caller, helper), and per (helper, owner).
+///
+/// Keys are addresses of index-resident tests and functions, valid for the
+/// index borrow the owning context holds; the owner is keyed by its symbol id.
+/// The first two tables are bounded by the calls the index holds and stay for
+/// the run. The owner table grows with the owners asked, so it is dropped at
+/// each window boundary with the per-(test, owner) answers it serves.
+#[derive(Default)]
+pub(in crate::analysis::test_grip_evidence) struct HelperWalkMemo {
+    declared_async: Mutex<std::collections::HashMap<usize, Option<bool>>>,
+    entry_resolves: Mutex<std::collections::HashMap<(HelperWalkCaller, usize), bool>>,
+    body_calls_owner: Mutex<std::collections::HashMap<usize, BTreeMap<String, bool>>>,
+}
+
+/// Who is calling at one hop of the helper walk: the indexed test itself, or
+/// the call view of an indexed helper reached from it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::analysis::test_grip_evidence) enum HelperWalkCaller {
+    Test(usize),
+    Helper(usize),
+}
+
+impl HelperWalkCaller {
+    pub(in crate::analysis::test_grip_evidence) fn test(test: &TestSummary) -> Self {
+        Self::Test(std::ptr::from_ref(test) as usize)
+    }
+}
+
+impl HelperWalkMemo {
+    fn clear_owner_answers(&self) {
+        memo(&self.body_calls_owner).clear();
+    }
+
+    fn declared_async(&self, helper: &FunctionSummary, index: &RustIndex) -> Option<bool> {
+        let key = std::ptr::from_ref(helper) as usize;
+        if let Some(answer) = memo(&self.declared_async).get(&key) {
+            return *answer;
+        }
+        #[cfg(test)]
+        HELPER_WALK_SOURCE_READS.with(|count| count.set(count.get() + 1));
+        let answer = crate::analysis::classify::function_declaration_is_async(helper, index);
+        memo(&self.declared_async).insert(key, answer);
+        answer
+    }
+
+    fn entry_resolves(
+        &self,
+        caller_key: HelperWalkCaller,
+        caller: &TestSummary,
+        helper: &FunctionSummary,
+        index: &RustIndex,
+    ) -> bool {
+        let key = (caller_key, std::ptr::from_ref(helper) as usize);
+        if let Some(answer) = memo(&self.entry_resolves).get(&key) {
+            return *answer;
+        }
+        #[cfg(test)]
+        HELPER_WALK_SOURCE_READS.with(|count| count.set(count.get() + 1));
+        let answer = if requires_inherent_receiver_identity(helper) {
+            inherent_owner_call_resolves(caller, helper, index)
+        } else {
+            free_helper_call_resolves(caller, helper, index)
+        };
+        memo(&self.entry_resolves).insert(key, answer);
+        answer
+    }
+
+    fn body_calls_owner(
+        &self,
+        helper: &FunctionSummary,
+        body: &TestSummary,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> bool {
+        let key = std::ptr::from_ref(helper) as usize;
+        if let Some(answer) = memo(&self.body_calls_owner)
+            .get(&key)
+            .and_then(|owners| owners.get(owner.id.0.as_str()))
+        {
+            return *answer;
+        }
+        #[cfg(test)]
+        HELPER_WALK_SOURCE_READS.with(|count| count.set(count.get() + 1));
+        let answer = inherent_owner_call_resolves(body, owner, index);
+        memo(&self.body_calls_owner)
+            .entry(key)
+            .or_default()
+            .insert(owner.id.0.clone(), answer);
+        answer
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Source questions the helper walk answered by reading syntax on this
+    /// thread, rather than from its run memo.
+    pub(in crate::analysis::test_grip_evidence) static HELPER_WALK_SOURCE_READS:
+        std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Helper bodies the walk descended into on this thread, at any hop.
+    pub(in crate::analysis::test_grip_evidence) static HELPER_WALK_BODY_VISITS:
+        std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The caller-independent part of the walk's entry check. A helper that needs
+/// no inherent receiver identity is resolved as a free call, and
+/// `free_helper_call_resolves` refuses every helper that is not a free
+/// function, whoever calls it. Such a helper (an associated function without
+/// `self`, a trait method) can be refused before its body is walked.
+fn helper_entry_can_resolve(helper: &FunctionSummary) -> bool {
+    requires_inherent_receiver_identity(helper)
+        || helper.item.container == crate::analysis::facts::FunctionContainer::Free
+}
+
+/// The walk with no answers carried between calls; see
+/// [`inherent_helper_path_reaches_owner_with_memo`].
+#[cfg(test)]
 pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owner(
     caller: &TestSummary,
     owner: &FunctionSummary,
     index: &RustIndex,
     remaining: usize,
     visited: &mut BTreeSet<(PathBuf, usize, String)>,
+) -> bool {
+    inherent_helper_path_reaches_owner_with_memo(
+        HelperWalkCaller::test(caller),
+        caller,
+        owner,
+        index,
+        remaining,
+        visited,
+        &HelperWalkMemo::default(),
+    )
+}
+
+pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owner_with_memo(
+    caller_key: HelperWalkCaller,
+    caller: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    remaining: usize,
+    visited: &mut BTreeSet<(PathBuf, usize, String)>,
+    walk_memo: &HelperWalkMemo,
 ) -> bool {
     if remaining == 0 {
         return false;
@@ -3805,20 +3958,21 @@ pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owne
         if visited.contains(&(helper.file.clone(), helper.start_line, helper.name.clone())) {
             continue;
         }
+        // No caller's call to this helper can resolve (see
+        // `helper_entry_can_resolve`), so its body is never walked: a file of
+        // associated constructors that name one another would otherwise be
+        // explored at every hop only to be refused at the entry check below.
+        if !helper_entry_can_resolve(helper) {
+            continue;
+        }
         // A resolved async call constructs a future; this bounded traversal
         // does not establish polling. Refuse its body at every helper hop,
         // while keeping synchronous helpers with dormant async blocks eligible.
-        if crate::analysis::classify::function_declaration_is_async(helper, index) != Some(false) {
+        if walk_memo.declared_async(helper, index) != Some(false) {
             continue;
         }
-        let entry_resolves = if requires_inherent_receiver_identity(helper) {
-            inherent_owner_call_resolves(caller, helper, index)
-        } else {
-            free_helper_call_resolves(caller, helper, index)
-        };
-        if !entry_resolves {
-            continue;
-        }
+        #[cfg(test)]
+        HELPER_WALK_BODY_VISITS.with(|count| count.set(count.get() + 1));
         visited.insert((helper.file.clone(), helper.start_line, helper.name.clone()));
         // A call view of the helper, not an assertion or test-evidence claim.
         let body = TestSummary {
@@ -3835,12 +3989,26 @@ pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owne
             let_bindings: helper.let_bindings.clone(),
             generated: None,
         };
-        if inherent_owner_call_resolves(&body, owner, index)
-            || inherent_helper_path_reaches_owner(&body, owner, index, remaining - 1, visited)
-        {
+        // Whether this helper leads to the owner is asked before whether the
+        // caller's own syntax resolves the call to it. Both must hold and
+        // neither changes the other, so the order cannot change the answer;
+        // the first is shared by every test that names the helper, while the
+        // second is a fresh syntax read per caller, now made only for a
+        // helper that can reach the owner.
+        let leads_to_owner = walk_memo.body_calls_owner(helper, &body, owner, index)
+            || inherent_helper_path_reaches_owner_with_memo(
+                HelperWalkCaller::Helper(std::ptr::from_ref(helper) as usize),
+                &body,
+                owner,
+                index,
+                remaining - 1,
+                visited,
+                walk_memo,
+            );
+        visited.remove(&(helper.file.clone(), helper.start_line, helper.name.clone()));
+        if leads_to_owner && walk_memo.entry_resolves(caller_key, caller, helper, index) {
             return true;
         }
-        visited.remove(&(helper.file.clone(), helper.start_line, helper.name.clone()));
     }
     false
 }
