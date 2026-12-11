@@ -54,11 +54,15 @@ mod admission_tests;
 mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
+mod assert_strict_equality;
+#[cfg(test)]
+mod assert_strict_equality_tests;
 #[cfg(test)]
 mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
 mod boundary_input_tests;
@@ -78,6 +82,7 @@ mod changed_return;
 mod class_entries;
 mod class_heritage;
 mod classifier;
+mod collapsed_ternary_guard;
 mod committed_snapshot;
 mod commonjs_default_class;
 mod commonjs_entries;
@@ -148,6 +153,7 @@ mod match_object_guard;
 mod method_receiver_witness_tests;
 mod method_replacement_guard;
 mod mock_payload_guard;
+mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
@@ -258,10 +264,12 @@ pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };
 pub(crate) use annotation_only::*;
+pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
     typescript_changed_boundary_is_equality_negation, typescript_changed_boundary_text,
@@ -273,6 +281,7 @@ pub(crate) use call_lexer::inside_block_comment;
 pub(crate) use class_entries::*;
 pub(crate) use classifier::*;
 pub(crate) use close_to_guard::*;
+pub(crate) use collapsed_ternary_guard::*;
 pub(crate) use committed_snapshot::*;
 pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
@@ -779,7 +788,12 @@ impl TypeScriptAdapter {
         // config is resolved for its own importers, so its content joins the
         // cache digest, and a map must exist even with no root config.
         let nested_configs = if options.resolve_tsconfig_paths {
-            tsconfig::nested_configs_fingerprint(&options.root, &workspace_files)
+            // The fingerprint only feeds the persisted-facts digest, so it
+            // reads the configs through the root's identity: `.` and the
+            // absolute spelling of one root must fingerprint alike (#17533).
+            let root_identity =
+                std::fs::canonicalize(&options.root).unwrap_or_else(|_| options.root.clone());
+            tsconfig::nested_configs_fingerprint(&root_identity, &workspace_files)
         } else {
             None
         };
