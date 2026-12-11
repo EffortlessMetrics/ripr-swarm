@@ -580,19 +580,24 @@ rejected alternative. Any can be reversed later without touching the rest.
     rebound. The `.to_string()` spelling must also be the standard
     `ToString`: a trait in scope with a by-value `to_string(self)` and a
     blanket impl wins method resolution and no impl names `T`, so that
-    spelling (not `format!("{}", ..)`) is refused by a workspace-wide,
-    token-based read that does not resolve which traits a test has in scope:
-    when any analyzed file names `to_string` other than as a method call
-    `.to_string(` (a declaration, a path, a macro argument); has a `use` or
-    `extern crate`, at any depth or visibility, whose first segment is not
-    `crate`/`self`/`super`, a workspace package, or `std`/`core`/`alloc`
-    with no dependency key of the file's package taking that name; invokes a
-    macro through a path starting anywhere else; carries an attribute that
-    spells a `::` path or a `path = ..`; or uses `include!` (2026-12-11
-    publication review). This over-refuses: a workspace that imports any
-    outside crate keeps the gap for the `.to_string()` spelling. Known
-    limits: an identifier a macro assembles from pieces, and a workspace
-    macro forwarding to an outside one. The text is then rendered exactly: every printed field is read
+    spelling (not `format!("{}", ..)`) is credited only when the file
+    holding the test cannot bring such a trait into scope. A trait is in
+    scope only through the prelude and that file's own imports, items,
+    macros and attributes (an inline `mod tests` reaches its own file
+    through `use super::*`), so the file is read with the parser and only
+    these are admitted: imports rooted at `std`/`core`/`alloc` (while no
+    dependency key of the file's package takes that name); one import of
+    exactly `T`'s name, unrenamed, with no `<path>::T` spelled outside an
+    import; `use super::*` inside an inline module; macros invoked by bare
+    name from a fixed list of standard ones (also inside macro arguments,
+    which may spell no item keyword); built-in attributes by bare name and
+    the standard derives. A `trait`, `extern crate` or macro definition in
+    the file, any other import, macro or attribute, every `cfg_attr`, a
+    file read by the lexical fallback or one that does not parse refuses
+    (2026-12-11 publication review, which replaced two hazard scans of the
+    workspace that kept missing shapes). Known limit, shared with every
+    assertion reader: a crate-wide `#[macro_use] extern crate` in another
+    file that shadows an admitted macro or attribute name. The text is then rendered exactly: every printed field is read
     by the closed owner subset for the call's literal arguments on the old
     and the new constructor (the changed field from the diff, the others
     from their unchanged initializers, a shorthand `minor,` reading as
@@ -743,8 +748,8 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   in the constructor, formatters that skip, condition, delegate, flag or
   compute the field, weak assertion shapes, a `{:?}` rendering, agreeing
   arguments, a literal-built value, another type, a second `Display`, a
-  `Display` file a cfg may drop and a `to_string` another trait may take
-  over keep the gap).
+  `Display` file a cfg may drop and a `.to_string()` in a test file that
+  may bring another `to_string` into scope keep the gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
