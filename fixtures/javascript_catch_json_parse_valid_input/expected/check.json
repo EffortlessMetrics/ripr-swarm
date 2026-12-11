@@ -49,7 +49,7 @@
       "flow_sinks": [
         {"kind":"struct_field","text":"result = null","line":6}
       ],
-      "evidence": ["owner: safeParse", "missing_discriminator: result == null", "typescript_oracle_observed: safeParse('{\"a\":1}')", "typescript_oracle_expected: { a: 1 }", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/safe.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{\"a\":1}')).toBe(expected)`", "raw_evidence_ref: file=src/safe.js;line=6;kind=typescript_preview_probe;source_id=probe:src_safe.js:typescript_preview:5e30c851;owner=safeParse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/safe.test.js"],
+      "evidence": ["owner: safeParse", "missing_discriminator: result == null", "typescript_oracle_observed: safeParse('{\"a\":1}')", "typescript_oracle_expected: { a: 1 }", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/safe.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`", "raw_evidence_ref: file=src/safe.js;line=6;kind=typescript_preview_probe;source_id=probe:src_safe.js:typescript_preview:5e30c851;owner=safeParse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/safe.test.js"],
       "missing": ["The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON."],
       "assertion_texts": {
       },
@@ -110,7 +110,7 @@
           "name": "parses valid json"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{\"a\":1}')).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -123,7 +123,7 @@
         "allowed_edit_surface": [
           "tests/safe.test.js"
         ],
-        "assertion_shape": "expect(safeParse('{\"a\":1}')).toBe(expected)",
+        "assertion_shape": "assert.strictEqual(safeParse('{\"a\":1}'), expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:5e30c851",
         "file": "src/safe.js",
@@ -170,7 +170,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{\"a\":1}')).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },

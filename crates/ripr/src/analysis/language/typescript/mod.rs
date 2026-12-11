@@ -1740,17 +1740,23 @@ impl TypeScriptAdapter {
                     // lockfile, …) omit the limitation rather than contradict
                     // the detected name. Do not invent a second limitation
                     // code for the no-related-test case (#7646).
-                    let inferred_cmd = crate::domain::typescript_script_preview_related_test(
-                        &finding,
-                    )
-                    .and_then(|best_test| {
-                        verify_command_for_test_file(
-                            &pkg_discovery,
-                            &best_test.file,
-                            best_test.line,
-                            &options.root,
-                        )
+                    let best_test = crate::domain::typescript_script_preview_related_test(&finding)
+                        .map(|test| (test.file.clone(), test.line));
+                    let inferred_cmd = best_test.as_ref().and_then(|(file, line)| {
+                        verify_command_for_test_file(&pkg_discovery, file, *line, &options.root)
                     });
+                    // #17346: ripr cannot confirm that a bare `node --test`
+                    // loads a `.tsx`/`.jsx` file, so no command is printed;
+                    // say why instead of leaving the gap unexplained.
+                    let extension_blocked = inferred_cmd.is_none()
+                        && best_test.as_ref().is_some_and(|(file, line)| {
+                            package::node_test_extension_blocks_verify(
+                                &pkg_discovery,
+                                file,
+                                *line,
+                                &options.root,
+                            )
+                        });
                     if let Some(cmd) = inferred_cmd {
                         finding
                             .evidence
@@ -1770,6 +1776,26 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
+                    } else if extension_blocked {
+                        finding.evidence.push(format!(
+                            "typescript_package_limitation: {}",
+                            package::NODE_TEST_EXTENSION_UNLOADABLE
+                        ));
+                        // Name the one missing field the user can act on in
+                        // place of the generic packet-contract reason.
+                        const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+                        let reason = format!(
+                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
+                            best_test
+                                .as_ref()
+                                .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default()
+                        );
+                        for ev in &mut finding.evidence {
+                            if ev == GENERIC {
+                                ev.clone_from(&reason);
+                            }
+                        }
                     } else if pkg_discovery.framework_hint.is_none()
                         && pkg_discovery.runner_hint.is_none()
                     {

@@ -23321,6 +23321,8 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             || path.ends_with(".tsx")
             || path.ends_with(".js")
             || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
             || path.ends_with(".py"))
     {
         return Some(
