@@ -1098,7 +1098,9 @@ fn repo_exposure_typed_receipt_route_is_the_canonical_writer() -> Result<(), Str
             "{:?}",
             receipt.expected_writes
         );
-        assert!(receipt.validate().is_ok());
+        receipt
+            .validate()
+            .map_err(|error| format!("typed receipt route must validate: {error:?}"))?;
     }
     Ok(())
 }
