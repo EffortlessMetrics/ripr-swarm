@@ -1621,7 +1621,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     never run; only `pass` and binding a literal to plain names count as unable
     to raise, and when the first statement that can raise is compound
     (`if`, `for`, `while`, `try`, `with`, `match`, a definition) none of its
-    nested assertions are read (#17971). Other context managers (`open`, `patch`) are read
+    nested assertions are read (#17971). A `suppress` item is recognised by its
+    import binding, not its spelling: `from contextlib import suppress as quiet`
+    and `import contextlib as cl` count, while a `suppress` name bound to
+    anything else, or bound more than once in the file, keeps the body's
+    assertions as unresolved oracles. Other context managers (`open`, `patch`) are read
     in full. The `else` and `finally` blocks
     are still read. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,

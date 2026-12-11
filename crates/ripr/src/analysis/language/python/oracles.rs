@@ -1,4 +1,5 @@
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
+use super::suppress_binding::SuppressSpelling;
 use super::{
     KnownEqualityLibrary, PythonAssertion, PythonKnownEqualityHelper, PythonOracleShape,
     expr_full_name,
@@ -331,7 +332,13 @@ fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCr
     let Some(name) = expr_full_name(call.func.as_ref()) else {
         return WithBodyCredit::Full;
     };
-    let is_suppress = name == "suppress" || name == "contextlib.suppress";
+    // The binding decides, not the spelling: `nullcontext as suppress` lets a
+    // failure out, and `suppress as quiet` swallows it (#17971 review).
+    let is_suppress = match source.suppress_bindings().resolve(&name) {
+        SuppressSpelling::Suppress => true,
+        SuppressSpelling::Unresolved => return WithBodyCredit::Unknown,
+        SuppressSpelling::NotSuppress => false,
+    };
     let is_raises = name == "pytest.raises"
         || name == "raises"
         || is_unittest_receiver(&name, "assertRaises")

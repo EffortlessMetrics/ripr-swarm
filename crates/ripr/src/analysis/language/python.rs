@@ -451,6 +451,7 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+mod suppress_binding;
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;

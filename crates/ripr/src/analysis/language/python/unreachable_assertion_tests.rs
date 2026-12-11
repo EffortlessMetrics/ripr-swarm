@@ -770,3 +770,37 @@ fn given_a_suppress_block_when_an_assert_follows_a_raising_statement_then_it_is_
         );
     }
 }
+
+#[test]
+fn given_a_suppress_spelling_then_its_import_binding_decides_the_credit() {
+    // #17971 review: the binding, not the spelling, says what swallows.
+    let wrapped = |header: &str| format!("{header}        assert f(3) == 21\n");
+    // `suppress as quiet` swallows under another name.
+    let quiet = wrapped("    with quiet(AssertionError):\n");
+    assert_eq!(
+        strong_exact_count("from contextlib import suppress as quiet\n", &quiet),
+        0
+    );
+    // An aliased module still names `contextlib.suppress`; a KeyError catch
+    // cannot swallow the assert.
+    let aliased = wrapped("    with cl.suppress(KeyError):\n");
+    assert_eq!(strong_exact_count("import contextlib as cl\n", &aliased), 1);
+    // `nullcontext as suppress` lets the failure out: the assert is kept, not
+    // dropped as swallowed, but no binding proves which object it is.
+    for imports in [
+        "from contextlib import nullcontext as suppress\n",
+        "from mylib import suppress\n",
+        "from contextlib import suppress\nsuppress = make_manager()\n",
+    ] {
+        let test = first(&format!(
+            "{imports}from m import f\n\ndef test_x():\n{}",
+            wrapped("    with suppress(AssertionError):\n")
+        ));
+        assert_eq!(test.assertions.len(), 1, "{imports}");
+        assert_eq!(
+            test.assertions[0].oracle_strength,
+            OracleStrength::Unknown,
+            "{imports}"
+        );
+    }
+}

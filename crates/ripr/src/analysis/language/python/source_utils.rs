@@ -19,6 +19,8 @@ pub(super) struct SourceText<'a> {
     /// `unittest.TestCase` ones, scanned once on first use.
     standard_unittest_receivers: std::cell::OnceCell<bool>,
     trusted_exception_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    /// The file's `contextlib.suppress` bindings, scanned once on first use.
+    suppress_bindings: std::cell::OnceCell<super::suppress_binding::SuppressBindings>,
 }
 
 impl<'a> SourceText<'a> {
@@ -34,6 +36,7 @@ impl<'a> SourceText<'a> {
             cli_receiver_names: std::cell::OnceCell::new(),
             standard_unittest_receivers: std::cell::OnceCell::new(),
             trusted_exception_names: std::cell::OnceCell::new(),
+            suppress_bindings: std::cell::OnceCell::new(),
         }
     }
 
@@ -66,6 +69,12 @@ impl SourceText<'_> {
         scan: impl FnOnce(&str) -> std::collections::BTreeSet<String>,
     ) -> &std::collections::BTreeSet<String> {
         self.trusted_exception_names.get_or_init(|| scan(self.text))
+    }
+
+    /// Which spellings call `contextlib.suppress` in this file (#17971).
+    pub(super) fn suppress_bindings(&self) -> &super::suppress_binding::SuppressBindings {
+        self.suppress_bindings
+            .get_or_init(|| super::suppress_binding::SuppressBindings::scan(self.text))
     }
 
     /// Computed by `scan` on the first call and reused after.
