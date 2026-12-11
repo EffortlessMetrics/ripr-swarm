@@ -1240,7 +1240,7 @@ fn get_top_limitation_tool_descriptor() -> Value {
 }
 
 fn limitation_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -1283,7 +1283,7 @@ fn limitation_output_schema() -> Value {
             },
             typed_failure_document_schema(LIMITATION_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn prepare_repair_tool_descriptor() -> Value {
@@ -1384,8 +1384,37 @@ fn get_repair_card_tool_descriptor() -> Value {
     })
 }
 
+/// The optional stale marker (#17007, #18296) every document served from a
+/// retained last-good snapshot carries after a failed refresh, inserted into
+/// each closed output schema from this one definition.
+fn with_stale_marker(mut schema: Value) -> Value {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        // `const` alone types each value; no `type` beside it (byte budget).
+        properties.insert("stale".to_string(), json!({ "const": true }));
+        properties.insert(
+            "freshness_state".to_string(),
+            json!({ "const": "stale_after_failed_attempt" }),
+        );
+        properties.insert("retained_from".to_string(), json!({ "const": "last_good" }));
+        properties.insert(
+            "failed_request_base".to_string(),
+            json!({ "type": "string" }),
+        );
+    }
+    schema
+}
+
+/// [`with_stale_marker`] on a tool schema's success branch (`oneOf[0]`); the
+/// typed failure branch serves no snapshot and stays unmarked.
+fn success_with_stale_marker(mut schema: Value) -> Value {
+    if let Some(success) = schema.pointer_mut("/oneOf/0") {
+        *success = with_stale_marker(success.take());
+    }
+    schema
+}
+
 fn repair_card_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -1421,7 +1450,7 @@ fn repair_card_output_schema() -> Value {
             },
             typed_failure_document_schema(REPAIR_CARD_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn status_resource_descriptor() -> Value {
@@ -1496,7 +1525,7 @@ fn status_output_schema() -> Value {
 /// Scope facts emitted by `workspace::scope_disclosure` for a committed snapshot.
 /// No snapshot or a clean tree emits null; untracked details are optional.
 fn scope_disclosure_schema() -> Value {
-    json!({
+    with_stale_marker(json!({
         "type": ["object", "null"],
         "properties": {
             "analyzed": {
@@ -1538,7 +1567,7 @@ fn scope_disclosure_schema() -> Value {
         },
         "required": ["analyzed", "uncommitted_edits", "note"],
         "additionalProperties": false
-    })
+    }))
 }
 
 pub(super) fn status_success_schema() -> Value {
@@ -1921,7 +1950,7 @@ fn refresh_output_schema() -> Value {
 }
 
 fn gap_list_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -2089,11 +2118,11 @@ fn gap_list_output_schema() -> Value {
             },
             typed_failure_document_schema(super::gaps::GAP_LIST_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn gap_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -2119,11 +2148,11 @@ fn gap_output_schema() -> Value {
             },
             typed_failure_document_schema(GAP_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn repair_packet_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -2176,7 +2205,7 @@ fn repair_packet_output_schema() -> Value {
             },
             typed_failure_document_schema(REPAIR_PACKET_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn repair_attempt_output_schema() -> Value {

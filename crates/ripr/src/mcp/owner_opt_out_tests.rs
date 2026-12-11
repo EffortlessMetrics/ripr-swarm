@@ -19,7 +19,7 @@ const REASON: &str = "owner_mutants_skip";
 const SKIP: &str = "#[mutants::skip]";
 /// Same byte length as [`SKIP`]: seam ids hash source offsets, so the control
 /// must differ from the opt-out fixture only in the attribute itself.
-const NO_SKIP: &str = "// not opted out";
+pub(super) const NO_SKIP: &str = "// not opted out";
 
 /// `limit` carries the attribute slot; `sibling` never does. Each comparison
 /// flips `>=` to `>` on its own line, so the two changes are independent.
@@ -39,8 +39,8 @@ pub fn sibling(x: u32) -> u32 {{
     )
 }
 
-struct Fixture {
-    root: PathBuf,
+pub(super) struct Fixture {
+    pub(super) root: PathBuf,
 }
 
 impl Drop for Fixture {
@@ -76,7 +76,11 @@ fn commit(root: &Path, message: &str) -> Result<(), String> {
 /// `main` holds the open comparisons; the checked-out `change` branch closes
 /// `limit` and, when `change_sibling`, `sibling`. The attribute is present on
 /// both commits, so only the comparison lines change. The tree is clean.
-fn install(tag: &str, limit_attr: &str, change_sibling: bool) -> Result<Fixture, String> {
+pub(super) fn install(
+    tag: &str,
+    limit_attr: &str,
+    change_sibling: bool,
+) -> Result<Fixture, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
@@ -103,7 +107,7 @@ fn install(tag: &str, limit_attr: &str, change_sibling: bool) -> Result<Fixture,
     Ok(fixture)
 }
 
-fn refresh(root: &Path) -> Result<Snapshot, String> {
+pub(super) fn refresh(root: &Path) -> Result<Snapshot, String> {
     run_check(root, Some(ROOT_IDENTITY), None, RefreshSource::Committed)
         .map_err(|failure| format!("{}: {}", failure.code, failure.detail))
 }
@@ -133,7 +137,7 @@ fn check_withheld_ids(root: &Path) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-fn session_over(snapshot: Snapshot) -> WorkspaceSession {
+pub(super) fn session_over(snapshot: Snapshot) -> WorkspaceSession {
     WorkspaceSession {
         last_good: Some(Arc::new(snapshot)),
         desired_source: RefreshSource::Committed,
@@ -625,7 +629,7 @@ fn advertised_output_schema(tool: &str) -> Result<Value, String> {
 
 /// The structured copy a real tool envelope carries, validated against the
 /// complete advertised output schema of that tool.
-fn validate_tool_result(tool: &str, envelope: &Value) -> Result<(), String> {
+pub(super) fn validate_tool_result(tool: &str, envelope: &Value) -> Result<(), String> {
     let schema = advertised_output_schema(tool)?;
     let structured = envelope
         .get("structuredContent")

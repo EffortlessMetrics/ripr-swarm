@@ -183,7 +183,13 @@ official SDK transport:
   `completed`, `failed`), last completed snapshot identity,
   last-known-good, freshness relative to the last completed refresh
   (`current_at_last_refresh`, or `stale_after_failed_attempt` once a later
-  attempt fails, leaving the retained snapshot unverified for that attempt),
+  attempt fails, leaving the retained snapshot unverified for that attempt;
+  the retained `snapshot`, `last_completed_snapshot` and `scope` then
+  additively carry `stale: true`, `freshness_state:
+  "stale_after_failed_attempt"`, `retained_from: "last_good"` and
+  `failed_request_base` (the base the failed request named, or `"default"`),
+  recorded on the failure so a newer request cannot relabel it; the next
+  successful refresh clears all four, #17007),
   the committed
   snapshot's typed `AnalysisOutcome`, and profile/support facts. No
   evidence detail is returned.
@@ -683,6 +689,13 @@ official SDK transport:
   `#[mutants::skip]` is not a canonical item. Snapshot binding filters on the
   shared `CheckOutput::withheld_finding_ids()` owner; no attribute is read
   under `mcp/`, and the adapter stays read-only (ADR 0022).
+- After a failed refresh the retained summaries and scope disclosure carry
+  the additive stale marker (`stale`, `freshness_state`, `retained_from`,
+  `failed_request_base`) described under freshness; a successful refresh
+  clears it (#17007). Every other document served from that retained
+  snapshot (gap list, gap, top limitation, snapshot resource, repair card and
+  prepare repair) carries the same marker at its document root, from the same
+  helper, so no read of the snapshot looks fresher than status (#18296).
 - The gap list and the snapshot resource carry the additive
   `owner_opt_outs: {"withheld": N, "reason": "owner_mutants_skip"}`; the
   refresh `snapshot` summary and the status `last_completed_snapshot` carry
