@@ -1908,7 +1908,9 @@ fn seam_rules() -> Vec<Value> {
 
 /// Author-facing alert titles (#11219): what the Security tab lists. They say
 /// what the static evidence suggests and avoid runtime verdicts.
-fn finding_class_title(class: &ExposureClass) -> &'static str {
+/// The author-facing title of a finding class, shared with the GitHub
+/// annotation titles (#11219, #17913).
+pub(crate) fn finding_class_title(class: &ExposureClass) -> &'static str {
     match class {
         ExposureClass::Exposed => "Changed behavior appears covered by a strong test oracle",
         ExposureClass::WeaklyExposed => "Changed behavior may not be caught by the current tests",

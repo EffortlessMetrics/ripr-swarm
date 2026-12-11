@@ -313,3 +313,14 @@ Command:
 Updated:
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — python_assertion_helper_wrong_field (26)
+
+Reason:
+RIPR-SPEC-0017: annotation titles name the class (#17913)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
+
+Updated:
+- `expected/github.txt`

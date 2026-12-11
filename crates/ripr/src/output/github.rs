@@ -96,7 +96,7 @@ pub(crate) fn render_with_config_anchored(
             Some(SameLine::Keeps { count, other_gaps }) => (*count, other_gaps.as_slice()),
             None => (0, &[][..]),
         };
-        let title = format!("ripr {}", finding.class.as_str());
+        let title = finding_annotation_title(&finding.class);
         let reconciled = reconcile_next_step(finding);
         let mut message = if reconciled.is_empty() {
             "Static RIPR exposure finding".to_string()
@@ -513,6 +513,18 @@ fn advisory_packet_suffix(repair_packet_ready: bool) -> &'static str {
     } else {
         " (advisory preview; no repair packet)."
     }
+}
+
+/// The annotation title for a finding: the author-facing class title SARIF
+/// shows, with the class token after it for scripts (#17913). A first-time
+/// reader of the Files tab sees "Static analysis could not judge this
+/// change", not `static_unknown`.
+pub(crate) fn finding_annotation_title(class: &ExposureClass) -> String {
+    format!(
+        "{} (ripr {})",
+        crate::output::sarif::finding_class_title(class),
+        class.as_str()
+    )
 }
 
 /// One unanalyzed-state disclosure: the GitHub annotation title suffix and
