@@ -1221,6 +1221,31 @@ fn classify_change_for_owner_inner<'a>(
             })
     })
     .or_else(&fallback_limits);
+    // #15490: a plain `@property` getter that membership-tests `self.<attr>`
+    // is an indirection only until the membership rule names an altered
+    // member no constructed instance carries; that gap is the finding.
+    let property_member_gap = static_limit
+        .as_ref()
+        .filter(|limit| limit.evidence == "static_limit decorator_indirection: `property`")
+        .and_then(|_| {
+            owner_source.zip(old_line_text).and_then(|(source, old)| {
+                super::membership_activation::python_property_member_gap(
+                    owner,
+                    source,
+                    line,
+                    line_text,
+                    old,
+                    all_tests,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        });
+    let static_limit = if property_member_gap.is_some() {
+        None
+    } else {
+        static_limit
+    };
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
@@ -1411,6 +1436,7 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old,
+                        Some(all_tests),
                         &related_candidates,
                         &focus,
                     )
@@ -1435,7 +1461,8 @@ fn classify_change_for_owner_inner<'a>(
     let connective_swap_only = old_line_text
         .and_then(|old| super::connective_swap::swapped_connective(old, line_text))
         .is_some();
-    let boundary = membership_gap.or_else(|| {
+    let property_gap_note = property_member_gap.clone();
+    let boundary = membership_gap.or(property_member_gap).or_else(|| {
         (static_limit.is_none()
             && !connective_swap_only
             && matches!(family, ProbeFamily::Predicate))
@@ -2693,6 +2720,20 @@ fn classify_change_for_owner_inner<'a>(
                             shape: DiscriminatorShape::Boundary,
                             drafted_boundary: None,
                         })
+                })
+                .into_iter()
+                .collect()
+        } else if let Some(gap) = property_gap_note.as_ref() {
+            // #15490: a weak oracle reads the property of instances no test
+            // constructs with the altered member; the finding still names it.
+            gap.discriminator
+                .as_ref()
+                .map(|value| MissingDiscriminatorFact {
+                    value: value.clone(),
+                    reason: gap.reason.clone(),
+                    flow_sink: flow_sink.clone(),
+                    shape: DiscriminatorShape::Boundary,
+                    drafted_boundary: None,
                 })
                 .into_iter()
                 .collect()

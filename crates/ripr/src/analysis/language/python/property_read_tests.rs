@@ -435,3 +435,292 @@ fn the_property_read_relation_names_its_own_kind() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #15490: a plain `@property` getter that membership-tests `self.<attr>`.
+
+const RESPONSE: &str = "class Response:\n    def __init__(self, status_code):\n        self.status_code = status_code\n\n    @property\n    def is_redirect(self):\n        return self.status_code in (301, 302, 303, 307, 308)\n";
+const RESPONSE_NEW: &str = "        return self.status_code in (301, 302, 303, 307, 308)";
+const RESPONSE_OLD: &str = "        return self.status_code in (301, 302, 303, 307)";
+const RESPONSE_IMPORT: &str = "from fx.core import Response\n\n\n";
+
+fn response_test(body: &str) -> String {
+    format!("{RESPONSE_IMPORT}def test_redirect():\n{body}")
+}
+
+fn response_finding(source: &str, new: &str, old: &str, test_src: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new(OWNER_FILE), source);
+    let tests = extract_tests(Path::new("tests/test_response.py"), test_src);
+    if !tests.iter().any(|test| test.name == "test_redirect") {
+        return Err(format!("fixture must parse `test_redirect`: {test_src}"));
+    }
+    let line = source
+        .lines()
+        .position(|candidate| candidate == new)
+        .ok_or_else(|| format!("the changed line must occur in {source}"))?
+        + 1;
+    classify_change_with_source(
+        Path::new(OWNER_FILE),
+        line,
+        new,
+        Some(old),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the change must yield a finding".to_string())
+}
+
+fn missing_names(finding: &Finding) -> Vec<String> {
+    finding
+        .activation
+        .missing_discriminators
+        .iter()
+        .map(|fact| fact.value.clone())
+        .collect()
+}
+
+#[test]
+fn an_added_member_no_constructed_instance_carries_is_a_weak_gap_naming_it() -> Result<(), String> {
+    for (case, body) in [
+        // The scenario shape: bare truthiness reads.
+        (
+            "bare truthiness",
+            "    assert Response(302).is_redirect\n    assert not Response(200).is_redirect\n",
+        ),
+        // Strong exact reads that never construct the added member.
+        (
+            "exact reads",
+            "    assert Response(302).is_redirect == True\n    assert Response(200).is_redirect == False\n",
+        ),
+        (
+            "bound local",
+            "    r = Response(307)\n    assert r.is_redirect == True\n",
+        ),
+        (
+            "keyword argument",
+            "    assert Response(status_code=302).is_redirect == True\n",
+        ),
+    ] {
+        let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &response_test(body))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{case}");
+        assert_eq!(
+            missing_names(&finding),
+            vec!["self.status_code == 308".to_string()],
+            "{case}"
+        );
+        assert!(!has(&finding, PROPERTY_LIMIT), "{case}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_construction_that_carries_the_added_member_keeps_the_existing_verdict() -> Result<(), String> {
+    // The exact read of an instance built with 308 is the credited read.
+    for (case, source, body) in [
+        (
+            "positional",
+            RESPONSE.to_string(),
+            "    assert Response(308).is_redirect == True\n",
+        ),
+        (
+            "keyword",
+            RESPONSE.to_string(),
+            "    assert Response(status_code=308).is_redirect == True\n",
+        ),
+        (
+            "bound local",
+            RESPONSE.to_string(),
+            "    r = Response(308)\n    assert r.is_redirect == True\n",
+        ),
+        (
+            "default argument",
+            RESPONSE.replace("(self, status_code)", "(self, status_code=308)"),
+            "    assert Response().is_redirect == True\n",
+        ),
+    ] {
+        let finding = response_finding(&source, RESPONSE_NEW, RESPONSE_OLD, &response_test(body))?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{case}");
+        assert_eq!(finding.alignment_reason.as_deref(), Some(CREDIT), "{case}");
+        assert!(missing_names(&finding).is_empty(), "{case}");
+    }
+    // A bare truthiness read of a 308 instance keeps the indirection limit:
+    // no gap is named, and it is never promoted.
+    let bare = response_finding(
+        RESPONSE,
+        RESPONSE_NEW,
+        RESPONSE_OLD,
+        &response_test("    assert Response(308).is_redirect\n"),
+    )?;
+    assert_eq!(bare.class, ExposureClass::StaticUnknown);
+    assert!(has(&bare, PROPERTY_LIMIT));
+    assert!(missing_names(&bare).is_empty());
+    Ok(())
+}
+
+/// The getter keeps its limit and no `self.<attr>` gap is named.
+fn assert_limit_kept(case: &str, finding: &Finding) -> Result<(), String> {
+    if finding.class != ExposureClass::StaticUnknown
+        || !has(finding, PROPERTY_LIMIT)
+        || missing_names(finding)
+            .iter()
+            .any(|name| name.starts_with("self."))
+    {
+        return Err(format!(
+            "{case}: expected static_unknown with the property limit and no gap: {:?} {:?} {:?}",
+            finding.class,
+            finding.evidence,
+            missing_names(finding)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_argument_static_evidence_cannot_read_keeps_the_limit() -> Result<(), String> {
+    // A constant or `**` argument may carry the added member: no gap.
+    for (case, test_src) in [
+        (
+            "constant",
+            format!(
+                "{RESPONSE_IMPORT}CODE = 308\n\n\ndef test_redirect():\n    assert Response(CODE).is_redirect is True\n"
+            ),
+        ),
+        (
+            "keyword expansion",
+            response_test("    assert Response(**{'status_code': 308}).is_redirect is True\n"),
+        ),
+        (
+            "one literal and one constant",
+            format!(
+                "{RESPONSE_IMPORT}CODE = 308\n\n\ndef test_redirect():\n    assert Response(302).is_redirect is True\n    assert Response(CODE).is_redirect is True\n"
+            ),
+        ),
+    ] {
+        let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+        assert_limit_kept(case, &finding)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_property_read_on_a_receiver_the_rule_did_not_read_keeps_the_limit() -> Result<(), String> {
+    let literal = "def test_redirect():\n    assert Response(302).is_redirect is True\n";
+    for (case, extra) in [
+        (
+            "fixture receiver",
+            "import pytest\n\n\n@pytest.fixture\ndef r():\n    return Response(308)\n\n\ndef test_fixture(r):\n    assert r.is_redirect is True\n\n\n",
+        ),
+        (
+            "helper receiver",
+            "def build():\n    return Response(308)\n\n\ndef test_helper():\n    assert build().is_redirect is True\n\n\n",
+        ),
+    ] {
+        let test_src = format!("{RESPONSE_IMPORT}{extra}{literal}");
+        let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+        assert_limit_kept(case, &finding)?;
+    }
+    // Control: a second test that reads a literally constructed instance
+    // keeps the gap.
+    let test_src = format!(
+        "{RESPONSE_IMPORT}def test_other():\n    assert Response(200).is_redirect is False\n\n\n{literal}"
+    );
+    let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        missing_names(&finding),
+        vec!["self.status_code == 308".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn another_construction_of_the_class_outside_tests_keeps_the_limit() -> Result<(), String> {
+    let test_src = response_test("    assert Response(302).is_redirect is True\n");
+    for (case, source) in [
+        (
+            "classmethod factory",
+            format!(
+                "{RESPONSE}\n    @classmethod\n    def redirect(cls):\n        return cls(308)\n"
+            ),
+        ),
+        (
+            "type(self) copy",
+            format!("{RESPONSE}\n    def clone(self):\n        return type(self)(308)\n"),
+        ),
+        (
+            "named construction in a method",
+            format!("{RESPONSE}\n    def clone(self):\n        return Response(308)\n"),
+        ),
+        (
+            "module-level factory",
+            format!("{RESPONSE}\n\ndef make():\n    return Response(308)\n"),
+        ),
+    ] {
+        let finding = response_finding(&source, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+        assert_limit_kept(case, &finding)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_the_constructor_does_not_store_once_keeps_the_limit() -> Result<(), String> {
+    let body = "    assert Response(302).is_redirect == True\n";
+    for (case, source) in [
+        (
+            "computed store",
+            RESPONSE.replace("= status_code", "= int(status_code)"),
+        ),
+        (
+            "second store",
+            RESPONSE.replace(
+                "    @property",
+                "    def reset(self):\n        self.status_code = 0\n\n    @property",
+            ),
+        ),
+        (
+            "no constructor",
+            RESPONSE.replace(
+                "    def __init__(self, status_code):\n        self.status_code = status_code\n\n",
+                "    status_code = 302\n\n",
+            ),
+        ),
+    ] {
+        let finding = response_finding(&source, RESPONSE_NEW, RESPONSE_OLD, &response_test(body))?;
+        assert!(
+            missing_names(&finding)
+                .iter()
+                .all(|name| !name.starts_with("self.")),
+            "{case}: {:?}",
+            missing_names(&finding)
+        );
+        // Only the existing exact-read credit may promote, and it needs no
+        // 308 input here: the membership rule stays disengaged.
+        assert!(
+            finding.class != ExposureClass::WeaklyExposed
+                || finding.alignment_reason.as_deref() != Some(CREDIT),
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plain_method_membership_over_self_is_not_engaged() -> Result<(), String> {
+    let source = RESPONSE.replace("    @property\n", "");
+    let finding = response_finding(
+        &source,
+        RESPONSE_NEW,
+        RESPONSE_OLD,
+        &format!(
+            "{RESPONSE_IMPORT}def test_redirect():\n    assert Response(302).is_redirect() == True\n"
+        ),
+    )?;
+    assert!(
+        missing_names(&finding)
+            .iter()
+            .all(|name| !name.starts_with("self.")),
+        "{:?}",
+        missing_names(&finding)
+    );
+    Ok(())
+}

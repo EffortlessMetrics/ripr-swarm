@@ -2398,6 +2398,16 @@ rejected alternative. Any can be reversed later without touching the rest.
     `functools.cached_property` is unchanged. Rejected: make `@property`
     transparent, because the earlier lift alone (#8551) read a direct
     property assertion as a false actionable `weakly_exposed`.
+    Amended (#15490, membership getter): when the changed line is a literal
+    membership test of `self.<attr>` (rule 34), the class stores one
+    `__init__` parameter in `<attr>` and no other store of `<attr>` exists in
+    the class, a `property_read` test places the literal it passes for that
+    parameter (positional, keyword or a literal default) on the attribute. An
+    altered member that no such construction passes, with the old and new
+    membership results differing, lifts the limit and reads `weakly_exposed`
+    naming `self.<attr> == <member>`, whatever the assertion shape; an
+    argument that is not a literal is unread and does not hit. With every
+    altered member passed, or any gate failing, the verdict is the one above.
 11. **`and` chains.** Adopted (2026-10-05, #6599): rule 15, the strongest
     conjunct. The first draft kept example 5's `smoke_only` reading, but
     the corpus case `py-spec0233-ex05-and-chain` fails on its mutant, so

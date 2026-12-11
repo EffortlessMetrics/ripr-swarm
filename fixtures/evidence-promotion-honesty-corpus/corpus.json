@@ -1063,6 +1063,20 @@
       ]
     },
     {
+      "id": "python_property_membership_getter",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_property_membership_getter",
+      "vector": "property_getter_membership_member_added_without_a_constructed_instance_does_not_promote",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"},
+        {"type": "expected_finding_owner", "owner": "python:src/resp.py::Response.is_redirect"}
+      ]
+    },
+    {
       "id": "typescript_jest_only_literal_timeout_push_argument_length",
       "language": "typescript",
       "tier": "pure",
