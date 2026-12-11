@@ -477,8 +477,11 @@ an unbounded call wrote. Two readings remain. When the callee resolves and
 its writes are known, the gates that only mean "the state is not confined to
 the object" (user-typed field, the owner reading a written field, a user
 `Drop`) are skipped and the projection confirms only when it reads a written
-field. When the callee cannot be resolved or its writes cannot be bounded, an
-equality whose operands are all projections of bindings (through `let`
+field. A call whose every receiver lend is `&mut self.field`
+(`std::mem::replace(&mut self.log, ..)`, `set_low(&mut self.low, ..)`) can
+write only those fields, so they are its written fields whatever the callee
+is. A `self::callee(self)` path is a path, not a method call. When the callee
+cannot be resolved or its writes cannot be bounded, an equality whose operands are all projections of bindings (through `let`
 aliases, `h` in `let h = s.history();`) does not confirm; a whole receiver
 (`assert_eq!(s, expected)` with `s` built by the self type), a free-call
 result, an unknown binding or an inline format capture keeps the Part C
