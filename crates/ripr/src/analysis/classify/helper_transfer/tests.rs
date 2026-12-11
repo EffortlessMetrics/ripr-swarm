@@ -2205,10 +2205,13 @@ fn std_path_with_a_local_glob_fails_closed_on_a_workspace_std_rebind() -> Result
             .ok_or("fixture lost `mode`")?;
         Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
     };
-    let glob = "mod tests { use super::*; }\n";
-    // Controls: no local glob, or no workspace std rebind, keeps std.
+    let glob = "use crate::other::*;\n";
+    // Controls: no local glob, no workspace std rebind, or a glob that names
+    // only a module of this file (the test module's `use super::*`) keeps std.
     for (glob, other) in [
         (glob, "fn f() {}\n"),
+        ("mod tests { use super::*; }\n", "mod std {}\n"),
+        ("mod tests { use super::*; }\n", "extern crate x as std;\n"),
         ("", "mod std {}\n"),
         ("", "use crate::m as std;\n"),
         ("use std::collections::*;\n", "mod std {}\n"),
