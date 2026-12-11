@@ -1294,6 +1294,9 @@ owner = "ci"
 surface = "ci"
 classification = "tooling"
 reason = "#4988: pinned EM CI requires a Bash script path; minimal shim prepares workspace temp and delegates command ownership to Rust and existing Rust Gates."
+# The shim and result scripts run through `linux_shell_tests` (real Bash child
+# processes), so these stay Linux-only. `covered_by_linux` is distinct from
+# `covered_by_unix`, so macOS is not credited with them.
 covered_by = []
 covered_by_linux = ["cargo test -p xtask --example contabo_product_proof"]
 
@@ -1304,7 +1307,7 @@ owner = "ci"
 surface = "ci"
 classification = "tooling"
 reason = "#4988: EM CI requires a Bash result script; bounded jq policy consumes the centrally authenticated product import without Cargo bootstrap, another uploader or native-auth implementation."
-# The example executes the Linux/Bash contract. The result-policy target
+# The example's `linux_shell_tests` execute the Linux/Bash contract. The result-policy target
 # also retains static controls on macOS, so its Unix applicability is kept.
 covered_by = []
 covered_by_unix = ["cargo test -p xtask --test contabo_result_policy"]
@@ -1317,8 +1320,14 @@ owner = "ci"
 surface = "ci"
 classification = "metadata"
 reason = "#4988/#7164: exact source-owned product member declaration recognized by the reviewed central ripr-product transport; preserves native producer paths and bounded custody without authorizing arbitrary .ci files."
-covered_by = []
-covered_by_linux = ["cargo test -p xtask --example contabo_product_proof product_members_are_bound_to_actual_producer_paths"]
+# #18021: the member-to-producer binding and its wrong-path/identity control
+# live in the platform-neutral `tests` module, so they are selected on every
+# host. Only the real Bash/child-process cells (`linux_shell_tests`) stay
+# Linux-only, declared on the shell rows above.
+covered_by = [
+  "cargo test -p xtask --example contabo_product_proof product_members_are_bound_to_actual_producer_paths",
+  "cargo test -p xtask --example contabo_product_proof wrong_member_path_or_producer_identity_refuses",
+]
 
 [[allow]]
 glob = "benchmarks/stub_quality/cases/**/Cargo.toml"

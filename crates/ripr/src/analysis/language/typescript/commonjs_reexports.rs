@@ -340,9 +340,22 @@ fn proxy_export_target(value: &Expression<'_>) -> bool {
 }
 
 /// Only inert class declarations followed by one plain export write establish
-/// every class binding. A computed key, decorator or initializer can run code.
+/// every class binding. Function declarations around them are inert too: a
+/// declaration only binds its name, and nothing at module scope calls it. A
+/// computed key, decorator or initializer can run code.
 fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> {
-    let (Statement::ExpressionStatement(write), declarations) = body.split_last()? else {
+    let mut functions = Vec::new();
+    let mut rest = Vec::new();
+    for statement in body {
+        match statement {
+            Statement::FunctionDeclaration(function) if function.declare => return None,
+            Statement::FunctionDeclaration(function) => {
+                functions.push(function.id.as_ref()?.name.as_str());
+            }
+            statement => rest.push(statement),
+        }
+    }
+    let (Statement::ExpressionStatement(write), declarations) = rest.split_last()? else {
         return None;
     };
     let mut classes = HashMap::new();
@@ -363,6 +376,13 @@ fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> 
             return None;
         }
         classes.insert(class.id.as_ref()?.name.as_str(), class);
+    }
+    // A declared function named like the CommonJS wrapper bindings or a
+    // class rebinds what the export write reads, so the body is not closed.
+    if functions.iter().any(|name| {
+        matches!(*name, "exports" | "module" | "require") || classes.contains_key(name)
+    }) {
+        return None;
     }
     let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else {
         return None;
