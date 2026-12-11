@@ -659,8 +659,19 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // owner's return value exactly as `expect(owner(..))` does, which
             // the owner-name check above already reads as another sink. It is
             // not a side channel for the changed effect.
+            // #17882: the same holds for any value the test builds only from
+            // the owner call (a copied local, an assignment after the
+            // declaration, a type assertion, a wrapper literal, arithmetic).
             if !observes_owner_alias
-                && ts_effect_local_holds_owner_result(observed, &effect_owner_names, candidate.test)
+                && (ts_effect_local_holds_owner_result(
+                    observed,
+                    &effect_owner_names,
+                    candidate.test,
+                ) || super::effect_owner_result::observed_reads_only_owner_result(
+                    observed,
+                    &effect_owner_names,
+                    candidate.test,
+                ))
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -5566,7 +5577,9 @@ fn is_test_framework_source(source: &str) -> bool {
 /// `true` when the word-bounded owner name occurs exactly once in the
 /// owner's module (its declaration). A second occurrence may be a
 /// recursive or mutually recursive call, a self alias, or a re-export that
-/// lets another path re-enter the owner with a different input.
+/// lets another path re-enter the owner with a different input. A file-level
+/// statement that only exports the owner under its own name
+/// (`module.exports = { price }`, `export { price }`) is not counted (#17977).
 pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path) -> bool {
     // Read the analyzed snapshot (HEAD under a committed-history diff), the
     // same text `owner.source_text` came from.
@@ -5578,7 +5591,10 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     else {
         return false;
     };
-    word_occurrences(&source, &owner.name) == 1
+    // #17977: a file-level statement that only exports the owner under its
+    // own name is the declaration's export, not a second use.
+    let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
+    word_occurrences(&source, &owner.name) == 1 + exported
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -5694,7 +5710,14 @@ fn test_file_names_owner_only_outside(
                 !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
             });
         if !(continuing || starts_import) {
-            outside_lines.push(line);
+            // #17977: a file-level `const x = require('<literal>')` binding
+            // the import reader recorded is dropped like an import.
+            if !super::static_require_binding::is_static_require_binding_line(
+                line,
+                &test.imports_in_file,
+            ) {
+                outside_lines.push(line);
+            }
             continue;
         }
         let mut statement = import_statement.take().unwrap_or_default();
@@ -10756,7 +10779,14 @@ fn classify_resolved_owner_once(
     // when its overall-strongest assertion is wrong-family (anti-over-correction).
     // RIPR-SPEC-0243 rule 4: an error payload that passes on both versions
     // of the changed line reads `broad_error` / weak for this change.
-    let changed_fields = ts_changed_object_fields(old_line_text, line_text);
+    let changed_fields = ts_changed_object_fields(old_line_text, line_text).or_else(|| {
+        ts_changed_multiline_object_fields(
+            owner.source_text.as_deref(),
+            line.checked_sub(owner.source_start_line()),
+            old_line_text,
+            line_text,
+        )
+    });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
@@ -12483,6 +12513,29 @@ fn ts_apply_post_ladder_rules(
         && let Some(edit) = context
             .old_line_text
             .and_then(|old| ts_comparison_edit(old, context.line_text))
+        && ts_comparison_witness(
+            &edit,
+            context.owner,
+            context.candidates,
+            context.all_tests,
+            context.alias_map,
+            context.workspace_root,
+        ) == ComparisonWitness::SameOutcome
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![edit.limitation(&context.owner.name)];
+        return;
+    }
+    // #17885: the same holds for a comparison written as a whole operand of
+    // a returned expression or a field value (`return ok && a >= 1`,
+    // `ok: a >= 18,`).
+    if matches!(
+        context.probe_shape.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && let Some(edit) = context
+        .old_line_text
+        .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
             context.owner,

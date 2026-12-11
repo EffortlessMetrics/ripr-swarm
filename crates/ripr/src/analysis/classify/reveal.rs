@@ -104,6 +104,13 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// stands for its single immutable initializer (#12056).
     pub(in crate::analysis) assertion_pins_other_function:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #17875: whether every call of the owner's name in this assertion (and
+    /// in the single initializer of each local it reads) is a method call on
+    /// a value of another workspace type with its own method of that name
+    /// (`OwnerReach::assertion_reads_other_receiver_method`). The assertion
+    /// then reads that method's result, not the owner's.
+    pub(in crate::analysis) assertion_reads_other_receiver_method:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #15476: whether the spelled function path, called in this assertion, is
     /// a free function whose result is a pure function of its primitive
     /// arguments (`TransitiveReachIndex::assertion_calls_closed_constant`).
@@ -248,6 +255,7 @@ fn reveal_evidence_closed_constant(
             proximity_may_reach_owner: &|_| false,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -303,6 +311,7 @@ fn reveal_evidence_with_exit(
             proximity_may_reach_owner: &|_| false,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -378,6 +387,7 @@ fn reveal_evidence_proximity_reach_pinning(
             proximity_may_reach_owner,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -3157,8 +3167,17 @@ fn analyze_related_assertions(
                     owner_pinned,
                     owner_bound,
                 );
-                proximity_token_named_expression |= unwithheld;
+                // #17875: a shared name read off another type's method is
+                // refused below for that reason, not for the token.
+                proximity_token_named_expression |= unwithheld
+                    && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
             }
+            // #17875: the owner's name on a value of another type is that
+            // type's method. Its result says nothing about the owner, so the
+            // shared name neither matches nor confirms.
+            let matched = matched
+                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+            has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).
@@ -3457,6 +3476,12 @@ fn analyze_related_assertions(
                         return_admission.expected_reaches_owner,
                     ) || expected_operand_bound_to_owner(
                         &assertion.text,
+                        owner,
+                        free_owner,
+                        &|operand| (return_admission.expected_operand_value)(test, operand),
+                    ) || expected_operand_rebound_from_owner(
+                        &assertion.text,
+                        &test.body,
                         owner,
                         free_owner,
                         &|operand| (return_admission.expected_operand_value)(test, operand),
@@ -4275,6 +4300,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 #[cfg(any(test, kani))]
 mod cap_contract;
 
+mod owner_selected_expected;
+
 #[cfg(kani)]
 mod kani_proofs;
 
@@ -4410,8 +4437,42 @@ fn expected_operand_bound_to_owner(
     };
     operand_value(&expected).is_some_and(|value| {
         calls(&value)
-            && terms_outside_owner_calls(&actual, owner) == terms_outside_owner_calls(&value, owner)
+            && (terms_outside_owner_calls(&actual, owner)
+                == terms_outside_owner_calls(&value, owner)
+                // #17876: a branch that yields the owner's result is the
+                // owner's value on that path, whatever chooses it.
+                || owner_selected_expected::selects_owner_value_on_a_branch(
+                    &value, owner, free_owner,
+                ))
     })
+}
+
+/// #17876: an equality whose one side calls the owner and whose other side
+/// is a name the single-binding reader cannot read (an rstest `#[case]`
+/// parameter or an earlier `let` that the body rebinds), when one of the
+/// name's bindings in `test_body` takes its value from an owner call. That
+/// binding may be the one the assertion sees, so the sides can move
+/// together.
+fn expected_operand_rebound_from_owner(
+    text: &str,
+    test_body: &str,
+    owner: &str,
+    free_owner: bool,
+    operand_value: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let Some([left, right]) = equality_operands(text) else {
+        return false;
+    };
+    let calls = |operand: &str| calls_owner(operand, owner, free_owner);
+    let expected = match (calls(&left), calls(&right)) {
+        (true, false) => right,
+        (false, true) => left,
+        _ => return false,
+    };
+    operand_value(&expected).is_none()
+        && owner_selected_expected::unread_name_bound_from_owner(
+            test_body, &expected, owner, free_owner,
+        )
 }
 
 /// RIPR-SPEC-0035 self-computed expected value (#5830): an `assert_eq!`
@@ -4448,6 +4509,14 @@ fn expected_computed_through_owner(
         // a difference (#6970 review).
         (true, true) => {
             terms_outside_owner_calls(left, owner) == terms_outside_owner_calls(right, owner)
+                // #17876: one side is a bare owner call and the other yields
+                // an owner call from a branch.
+                || [(left, right), (right, left)].iter().any(|(bare, other)| {
+                    terms_outside_owner_calls(bare, owner).is_empty()
+                        && owner_selected_expected::selects_owner_value_on_a_branch(
+                            other, owner, free_owner,
+                        )
+                })
         }
         (true, false) => reaches(right),
         (false, true) => reaches(left),

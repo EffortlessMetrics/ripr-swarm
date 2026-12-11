@@ -1053,7 +1053,7 @@ fn unanalyzed_source_language_limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 format!(
                     "Not analyzed ({languages}): {listed}. ripr analyzes Rust, plus \
                      TypeScript/JavaScript and Python as previews; review these changes with \
@@ -1680,7 +1680,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     LFS_POINTER_SOURCE_RECOVERY,
                 )?,
             )
@@ -2611,10 +2611,7 @@ fn run_pipeline_for_diff_text_with_language_config(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
-                AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
-                    BINARY_SOURCE_RECOVERY,
-                )?,
+                AnalysisRecovery::new(AnalysisRecoveryKind::EditSource, BINARY_SOURCE_RECOVERY)?,
             )
             .with_affected_items(binary_sources.len() as u64)?
             .with_detail(binary_source_detail(&binary_sources))?,
