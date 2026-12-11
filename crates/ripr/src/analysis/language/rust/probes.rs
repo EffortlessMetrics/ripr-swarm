@@ -284,6 +284,18 @@ pub(super) fn apply_rust_field_match_selector_limit(
     ));
 }
 
+/// Whether an assertion's text contains a call of `owner` (`owner(`,
+/// `x.owner(`, `Self::owner(`), not a longer name that merely ends with it.
+fn oracle_calls_owner(oracle: &str, owner: &str) -> bool {
+    let masked = mask_rust_comments_and_strings(oracle);
+    masked.match_indices(owner).any(|(at, _)| {
+        let before = masked[..at].chars().next_back();
+        let after = masked[at + owner.len()..].trim_start();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && (after.starts_with('(') || after.starts_with("::<"))
+    })
+}
+
 /// #15320: a changed `match` arm whose input is computed inside the owner
 /// (from a parameter, `self` or a local) and whose value reaches the owner's
 /// returned result cannot be matched statically against a test's input. When a
@@ -322,6 +334,16 @@ pub(super) fn apply_rust_computed_arm_input_limit(
         return;
     };
     if owners.next().is_some() {
+        return;
+    }
+    // The pin every surface cites must assert the owner call's own result: a
+    // strong assertion on state (`assert_eq!(limiter.budget, 10)`) beside a
+    // direct call is not an exact assertion on what the arm returns.
+    if !finding
+        .exact_owner_pin()
+        .and_then(|pin| pin.oracle.as_deref())
+        .is_some_and(|oracle| oracle_calls_owner(oracle, &owner.name))
+    {
         return;
     }
     let Some(scrutinee) = crate::analysis::classify::computed_arm_input(probe, owner) else {

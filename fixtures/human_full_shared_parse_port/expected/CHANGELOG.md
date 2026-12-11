@@ -510,3 +510,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — human_full_shared_parse_port (41)
+
+Reason:
+RIPR-SPEC-0229: #15320 the changed Ok(_) arm's input is computed inside parse_port and parses_valid_port asserts its result exactly, so the finding is the named rust_computed_arm_input limit (class stays weakly_exposed, no canonical gap, shared guidance inlined)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

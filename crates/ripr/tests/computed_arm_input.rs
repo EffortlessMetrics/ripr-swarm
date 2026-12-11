@@ -656,3 +656,65 @@ fn two_limited_arms_each_get_a_record_and_one_true_stop() -> Result<(), String> 
     assert!(stop.contains("further tests will not change"), "{stop}");
     Ok(())
 }
+
+/// The proximity fixtures' shape: a `&mut self` owner whose only strong
+/// assertion is on state the arm never writes.
+const STATEFUL: &str = "pub struct L {
+    pub budget: u64,
+}
+
+impl L {
+    pub fn consume(&mut self, a: &str, b: &str) -> u64 {
+        match (a.parse::<u64>(), b.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x + y,
+            _ => 0,
+        }
+    }
+}
+";
+
+fn stateful_arm(test: &str) -> Result<(Fixture, usize), String> {
+    let source = with_tests(STATEFUL, test);
+    let line = line_of(&source, "(Ok(x), Ok(y)) => x + y,")?;
+    let diff = line_diff(
+        &source,
+        &[("(Ok(x), Ok(y)) => x + y,", "(Ok(x), Ok(y)) => x * y,")],
+    )?;
+    Ok((Fixture::new(&source, &diff)?, line))
+}
+
+#[test]
+fn an_exact_assertion_on_state_beside_a_direct_call_is_not_an_owner_result_pin()
+-> Result<(), String> {
+    // The call's own result is never asserted; only `budget` is, exactly.
+    let (fixture, line) = stateful_arm(
+        "    #[test]\n    fn state_only() {\n        let mut l = L { budget: 10 };\n        l.consume(\"a\", \"b\");\n        assert_eq!(l.budget, 10);\n    }\n",
+    )?;
+    let output = fixture.check()?;
+    let arm = arm_at(&output, line)?;
+    assert_eq!(arm.class, ExposureClass::WeaklyExposed);
+    assert!(
+        arm.exact_owner_pin().is_some(),
+        "the state assertion is strong"
+    );
+    assert_eq!(
+        arm.static_limit_kind, None,
+        "it does not pin consume's result"
+    );
+    let text = agent(&output)?;
+    assert!(!text.contains("is computed inside the function"), "{text}");
+    assert!(!text.contains(" gaps=0"), "{text}");
+
+    // The same owner with its result asserted exactly names the limit.
+    let (fixture, line) = stateful_arm(
+        "    #[test]\n    fn result() {\n        let mut l = L { budget: 10 };\n        assert_eq!(l.consume(\"a\", \"b\"), 0);\n    }\n",
+    )?;
+    let output = fixture.check()?;
+    let arm = arm_at(&output, line)?;
+    assert_eq!(arm.class, ExposureClass::WeaklyExposed);
+    assert!(
+        arm.static_limit_kind.is_some(),
+        "result pin names the limit"
+    );
+    Ok(())
+}
