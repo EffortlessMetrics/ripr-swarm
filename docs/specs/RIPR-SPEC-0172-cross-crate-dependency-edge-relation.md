@@ -472,6 +472,7 @@ path names its owner (fail-closed, a missed credit rather than a false one). Fix
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_reexport_is_found_in_the_module_read_from_the_declared_root`
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_nested_root_keeps_a_module_named_like_another_target`
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_binary_beside_a_custom_root_leaves_its_modules_unplaced`
+- `crates/ripr/tests/relative_root_custom_lib_path.rs::the_class_does_not_depend_on_how_the_root_is_spelled` (#18935: a relative root with two or more leading `..` reads the same custom root as the absolute spelling)
 
 ## A library root outside `src/` (#14495, #15909)
 

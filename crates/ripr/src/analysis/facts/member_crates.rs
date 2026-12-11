@@ -2514,7 +2514,12 @@ fn lexical(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                // Only a named segment folds: a retained leading `..` (a
+                // relative analysis root such as `../..`) must not be
+                // popped by the next `..` (#18935).
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
                     out.push(component);
                 }
             }
