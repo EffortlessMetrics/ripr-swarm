@@ -1,0 +1,21 @@
+# A rounding call added or removed around an unchanged operand needs a fractional tested input (#17778).
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::rounding_wrap_reads_one_call_added_or_removed",
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::an_added_rounding_call_over_whole_inputs_is_not_discriminated",
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::an_added_rounding_call_over_a_fractional_input_keeps_the_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::a_removed_rounding_call_follows_the_same_witness",
+]
+fixtures = [
+  "fixtures/javascript_rounding_wrap_whole_input",
+  "fixtures/javascript_rounding_wrap_fractional_input_exposed",
+]
+code = ["crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_rounding_wrap_whole_input",
+  "fixtures/javascript_rounding_wrap_fractional_input_exposed",
+]
