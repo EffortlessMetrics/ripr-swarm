@@ -88,17 +88,37 @@ impl ExpectedHint {
 /// two constant texts that differ only in literal spelling compare equal. A
 /// token is a run of identifier characters that starts with a digit and is
 /// not part of a longer identifier; one `parse_integer` cannot read stays as
-/// written. Text with a string or char literal (or a lifetime) is not
-/// normalized at all: digits inside quotes are content, not integers, so
-/// `"0x78"` and `"120"` stay different.
+/// written. String literal contents are copied as written: digits inside
+/// quotes are content, not integers, so `"0x78"` and `"120"` stay different
+/// while `(0x78, "same")` equals `(120, "same")`. Text this scan cannot
+/// delimit safely (a char literal or lifetime, a raw string, an unterminated
+/// string) is not normalized at all and compares only exactly.
 fn integer_spellings_normalized(text: &str) -> Option<String> {
-    if text.contains(['"', '\'']) {
+    if text.contains('\'') || text.contains("r\"") || text.contains("r#") {
         return None;
     }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.char_indices().peekable();
     let mut previous_is_ident = false;
     while let Some((start, ch)) = chars.next() {
+        if ch == '"' {
+            out.push(ch);
+            let mut closed = false;
+            while let Some((_, inner)) = chars.next() {
+                out.push(inner);
+                if inner == '\\' {
+                    out.push(chars.next()?.1);
+                } else if inner == '"' {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            previous_is_ident = false;
+            continue;
+        }
         if ch.is_ascii_digit() && !previous_is_ident {
             let mut end = start + ch.len_utf8();
             while let Some(&(index, next)) = chars.peek() {

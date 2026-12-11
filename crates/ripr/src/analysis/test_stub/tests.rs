@@ -3852,6 +3852,16 @@ fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), Str
             "if x > 120 { Some(\"1_0\") } else { Some(\"10\") }",
             false,
         ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"same\") } else { (x, \"same\") }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"a\\\"0x1\") } else { (x, \"a\\\"1\") }",
+            false,
+        ),
     ] {
         let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
         let seam = seam_at(
