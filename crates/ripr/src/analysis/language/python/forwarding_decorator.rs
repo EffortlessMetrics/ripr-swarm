@@ -79,10 +79,12 @@ pub(super) fn is_forwarding_decorator_in(
     forwarding
 }
 
-/// Whether `name` is bound exactly once at module scope of `source` and
-/// nothing can rebind it. An unparsable source is not bound once (fail closed).
-/// A decorator spelling's leading name (`cache`, `functools`) must pass this
-/// before an import-only read may treat the decorator as the stdlib one.
+/// Whether a dotted decorator spelling (`cache`, `functools.cache`) still
+/// names what its import bound: the leading name is bound exactly once at
+/// module scope of `source` and nothing can rebind it, and no later segment
+/// is assigned as an attribute anywhere in the module (`functools.cache =
+/// fake`). An unparsable source fails closed. An import-only read must pass
+/// this before it treats the decorator as the stdlib one.
 pub(super) fn module_name_bound_once(name: &str, source: &str) -> bool {
     thread_local! {
         static MEMO: std::cell::RefCell<std::collections::HashMap<(u64, String), bool>> =
@@ -98,7 +100,14 @@ pub(super) fn module_name_bound_once(name: &str, source: &str) -> bool {
         return known;
     }
     let bound = match parse_module_result(Path::new("<owner>"), source) {
-        Ok(Mod::Module(module)) => ModuleBindingFacts::of(source, &module.body).bound_once(name),
+        Ok(Mod::Module(module)) => {
+            let facts = ModuleBindingFacts::of(source, &module.body);
+            let mut segments = name.split('.');
+            segments
+                .next()
+                .is_some_and(|leading| facts.bound_once(leading))
+                && segments.all(|segment| !facts.may_assign_attribute(segment))
+        }
         _ => false,
     };
     MEMO.with(|memo| {

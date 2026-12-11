@@ -546,13 +546,11 @@ fn owner_from_function(
             return true;
         }
         // The import read ignores later rebinding (`cache = fake`,
-        // `functools = Fake()`), so the decorator's leading name must also be
-        // bound exactly once in the module.
+        // `functools = Fake()`, `functools.cache = fake`), so the spelling's
+        // leading name must be bound exactly once and no later segment
+        // assigned as an attribute in the module.
         if super::static_limits::is_imported_functools_memoization_decorator(&name, context.imports)
-            && super::forwarding_decorator::module_name_bound_once(
-                name.split('.').next().unwrap_or_default(),
-                context.source,
-            )
+            && super::forwarding_decorator::module_name_bound_once(&name, context.source)
         {
             return true;
         }

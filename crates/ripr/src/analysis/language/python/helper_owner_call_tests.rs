@@ -294,6 +294,10 @@ fn given_a_rebound_memoization_decorator_name_then_the_helper_is_not_followed() 
             "from functools import cache\n\ncache = make_fake()\n\n\n",
             "@cache",
         ),
+        (
+            "import functools\n\nfunctools.cache = make_fake()\n\n\n",
+            "@functools.cache",
+        ),
     ] {
         let source = format!("{head}{body}{decorator}{tail}");
         assert!(
