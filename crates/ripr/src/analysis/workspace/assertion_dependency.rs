@@ -10,11 +10,6 @@ use registry::eligible_json_root;
 pub(crate) use registry::locked_at_audited_version;
 #[cfg(test)]
 pub(crate) use registry::verified_bolero_identity;
-// The only caller of this identity check is a unix-only test
-// (`identity_probe_never_runs_a_wrapper_the_analyzed_tree_names`), so the
-// import is unix-only too: a `#[cfg(test)]` import alone leaves the name
-// unused on Windows and `cargo clippy --all-targets -- -D warnings` fails
-// there while the Linux-only gate stays green (#5427).
 #[cfg(all(test, unix))]
 use registry::verified_json_identity;
 #[cfg(test)]

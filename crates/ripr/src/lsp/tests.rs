@@ -588,7 +588,7 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": relative}
             })
         })
-        // #14099: a change watcher for analyzed sources and a delete
+        // #14099: a create and change watcher for analyzed sources and a delete
         // watcher for every path under the root (a folder deleted as one
         // entry is reported as the folder) ride the same root-anchored
         // registration.
@@ -598,11 +598,19 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                     "baseUri": root_uri.as_str(),
                     "pattern": "**/*.{rs,py,pm,pl,t,psgi,ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 },
-                "kind": 2,
+                "kind": 3,
             }),
             serde_json::json!({
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": "**/*"},
                 "kind": 4,
+            }),
+            // The pytest configuration files the Python collection pass reads.
+            serde_json::json!({
+                "globPattern": {
+                    "baseUri": root_uri.as_str(),
+                    "pattern": "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}",
+                },
+                "kind": 3,
             }),
         ])
         // #15988: the detection inputs of packages below the root ride the
@@ -10144,6 +10152,47 @@ fn seam_code_actions_skip_proximity_only_related_tests() -> Result<(), String> {
             .any(|(title, _, _)| title == "Write targeted test: open best related test"),
         "a proximity-only related test must not be opened: {proximity_only:?}"
     );
+
+    // #18052: an assertion-target affinity on a function-bodied owner is a
+    // shared token (a doctest asserting `LevelFilter::Warn` beside a changed
+    // `LevelFilter::max`), not a link to the owner. Unconfirmed (`None`) or
+    // function owners (`Some(false)`) never navigate.
+    let affinity = |non_function: Option<bool>| {
+        std::sync::Arc::new(RelatedTestGrip {
+            assertion_targets_non_function: non_function,
+            test_name: "asserts_shared_token".to_string(),
+            file: PathBuf::from("tests/token_assert.rs"),
+            line: 8,
+            test_target: None,
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            evidence_summary: "exact value assertion on other code".to_string(),
+            relation_reason: RelationReason::AssertionTargetAffinity,
+            relation_confidence: RelationConfidence::Medium,
+        })
+    };
+    for non_function in [None, Some(false)] {
+        let token_only = commands_for(vec![affinity(non_function)])?;
+        assert!(
+            !token_only
+                .iter()
+                .any(|(title, _, _)| title == "Write targeted test: open best related test"),
+            "an assertion-target affinity on a function owner ({non_function:?}) must not be \
+             opened: {token_only:?}"
+        );
+    }
+    // A confirmed non-function owner is observed through that assertion, so
+    // the affinity reaches it and is offered.
+    let field_owner = commands_for(vec![affinity(Some(true))])?;
+    let Some((_, _, args)) = field_owner
+        .iter()
+        .find(|(title, _, _)| title == "Write targeted test: open best related test")
+    else {
+        return Err(format!(
+            "a confirmed non-function assertion affinity stays a target, got {field_owner:?}"
+        ));
+    };
+    assert_eq!(args[0]["test_name"], "asserts_shared_token");
     Ok(())
 }
 
@@ -28660,14 +28709,27 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
         }
 
         // hover on the saved-state diagnostic answers with its evidence.
-        let evidence_character = saved_items
+        let evidence_item = saved_items
             .iter()
             .find(|item| {
                 item.get("source").and_then(serde_json::Value::as_str) == Some("ripr")
                     && item["range"]["start"]["line"].as_u64() == Some(1)
             })
-            .and_then(|item| item["range"]["start"]["character"].as_u64())
+            .ok_or_else(|| format!("no ripr diagnostic on line 1: {re_served}"))?;
+        let evidence_character = evidence_item["range"]["start"]["character"]
+            .as_u64()
             .ok_or_else(|| format!("line 1 diagnostic carried no start character: {re_served}"))?;
+        let evidence_message = evidence_item["message"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| format!("line 1 diagnostic carried no message: {re_served}"))?;
+        // The paired control below hovers the `if` keyword at character 4;
+        // the fixture geometry must keep it before the diagnostic (#17622).
+        if evidence_character <= 4 {
+            return Err(format!(
+                "the line 1 diagnostic must start after the `if` keyword at character 4: {re_served}"
+            ));
+        }
         write_lsp_message(
             &mut client_write,
             serde_json::json!({
@@ -28686,35 +28748,37 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
         let hover_value = hover["result"]["contents"]["value"]
             .as_str()
             .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
-        if hover_value.is_empty() {
-            return Err("hover on the saved-state diagnostic must carry its evidence".to_string());
+        // The finding and gap hovers both render the diagnostic's own
+        // message, which a status-only hover never carries (#17622).
+        if !hover_value.contains(evidence_message) {
+            return Err(format!(
+                "hover on the saved-state diagnostic must carry its evidence message {evidence_message:?}: {hover}"
+            ));
         }
 
         // Paired control (#17338): the `if` keyword sits before the
         // diagnostic's range on the same analyzed line, so it has no
         // evidence; the server answers null rather than the generic
         // "ripr estimates static RIPR exposure" pointer.
-        if evidence_character > 4 {
-            write_lsp_message(
-                &mut client_write,
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": next_id,
-                    "method": "textDocument/hover",
-                    "params": {
-                        "textDocument": { "uri": text_uri },
-                        "position": { "line": 1, "character": 4 }
-                    }
-                }),
-            )
-            .await?;
-            let quiet = read_lsp_response(&mut client_read, next_id).await?;
-            next_id += 1;
-            if !quiet["result"].is_null() {
-                return Err(format!(
-                    "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
-                ));
-            }
+        write_lsp_message(
+            &mut client_write,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": { "uri": text_uri },
+                    "position": { "line": 1, "character": 4 }
+                }
+            }),
+        )
+        .await?;
+        let quiet = read_lsp_response(&mut client_read, next_id).await?;
+        next_id += 1;
+        if !quiet["result"].is_null() {
+            return Err(format!(
+                "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
+            ));
         }
 
         // Explicit refresh: the full scope runs the deferred seam inventory

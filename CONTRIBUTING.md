@@ -391,18 +391,28 @@ blockers when performing that explicit verification.
    `precommit`, or required merge qualification. Other edits still need their
    applicable checks, and hosted required CI remains authoritative for merge.
 
-4. For focused Rust product work, start with the
-   [package, target, and feature selection examples](docs/TESTING.md#focused-local-iteration).
-   For workspace-wide compilation feedback, run:
+4. For focused Rust product work, use the memory-safe route first: select the
+   package, target and features with the
+   [focused local iteration examples](docs/TESTING.md#focused-local-iteration),
+   for example `cargo test -p ripr --test <name> <filter>`. Integration targets
+   like this are the low-memory option. Run the local gate with
+   `cargo xtask check-fast` (see
+   [its scope](docs/TESTING.md#focused-local-iteration)). It is narrower than
+   the workspace commands, but on a `ripr` change its Clippy step still runs
+   `cargo clippy -p ripr --all-targets`, which type-checks `ripr`'s test
+   targets; its peak memory has not been measured.
+
+   Avoid `--lib`, `--all-targets` and `--workspace` builds unless you have
+   enough memory available at build time. The unit-test build of the `ripr`
+   library peaks around 13-14 GB RSS, so a 16 GB machine with other programs
+   open can still fail.
+
+   Run the workspace-wide compilation feedback and then the full test suite when you
+   have well over 14 GB of memory available or are reproducing what CI does. These are
+   slower and compile more of the workspace, including test-only code:
 
    ```bash
    cargo check --workspace --all-targets
-   ```
-
-   Once that passes, run the full test suite — it is slower and compiles
-   more of the workspace, including test-only code:
-
-   ```bash
    cargo test --workspace
    ```
 
@@ -785,6 +795,7 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see step 4.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
