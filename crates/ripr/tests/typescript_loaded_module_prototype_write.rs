@@ -95,6 +95,9 @@ fn related_count(finding: &Value) -> usize {
     finding["related_tests"].as_array().map_or(0, Vec::len)
 }
 
+/// A label, the test file and the extra workspace files of one case.
+type Case = (&'static str, String, Vec<(&'static str, &'static str)>);
+
 const PLUGIN: &str = "import { Cart } from './cart';\nCart.prototype.first = function patchedFirst() {\n  return 'a';\n};\n";
 
 /// The fixture itself: without a loaded patch the exact assertion grips the
@@ -111,7 +114,7 @@ fn an_unpatched_method_is_exposed() -> Result<(), String> {
 #[test]
 fn a_patch_in_a_loaded_module_withholds_the_relation() -> Result<(), String> {
     let helper = "import '../src/plugin';\nexport const ready = true;\n";
-    let cases: [(&str, String, Vec<(&str, &str)>); 5] = [
+    let cases: [Case; 5] = [
         (
             "side-effect import",
             test_file("import '../src/plugin';", ""),
@@ -190,7 +193,7 @@ fn each_literal_prototype_write_form_withholds_the_relation() -> Result<(), Stri
 fn a_patch_that_cannot_reach_the_call_keeps_the_relation() -> Result<(), String> {
     let other_member = "import { Cart } from './cart';\nCart.prototype.last = function patchedLast() {\n  return 'a';\n};\n";
     let own_class = "import { Cart } from './cart';\nexport class Basket extends Cart {}\nclass Local {\n  first() {\n    return 1;\n  }\n}\nLocal.prototype.first = () => 2;\nexport const local = new Local();\n";
-    let cases: [(&str, String, Vec<(&str, &str)>); 3] = [
+    let cases: [Case; 3] = [
         (
             "another member",
             test_file("import '../src/plugin';", ""),
