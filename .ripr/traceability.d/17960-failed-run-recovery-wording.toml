@@ -1,0 +1,6 @@
+# Registers the failed-run recovery wording test (#17960) under RIPR-SPEC-0026.
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = [
+  "crates/ripr/src/analysis/pipeline/tests.rs::failed_run_recovery_names_the_perl_exporter_only_for_a_perl_run",
+]

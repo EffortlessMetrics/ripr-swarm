@@ -15687,6 +15687,38 @@ fn memoized_file_renames_to_matches_the_direct_scan() {
     }
 }
 
+/// The rename memo copies each text it keeps, so its copied bytes stay under
+/// a fixed budget however many distinct large files a run asks about
+/// (#18035): with only the 2,048-entry cap, 200 distinct 64 KiB texts would
+/// keep about 12.5 MiB.
+#[test]
+fn rename_memo_copied_bytes_stay_under_the_budget() {
+    let body = "x".repeat(64 * 1024);
+    for n in 0..200 {
+        let source = format!("use a::B as Widget{n};\n// {body}");
+        assert!(file_renames_to(&source, &format!("Widget{n}")));
+        let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+        assert!(
+            resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+            "memo held {resident} bytes after {n} texts"
+        );
+    }
+    // A text larger than the budget is answered without being kept.
+    let huge = format!(
+        "use a::B as Huge;\n// {}",
+        "y".repeat(RENAME_MEMO_MAX_RESIDENT_BYTES)
+    );
+    assert!(file_renames_to(&huge, "Huge"));
+    assert!(file_renames_to(&huge, "Huge"));
+    // The second lookup's entry probe sees the memo after the first: the
+    // oversized text must not have been stored.
+    let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+    assert!(
+        resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+        "memo held {resident} bytes"
+    );
+}
+
 /// Two long files of equal length that differ only at a byte the memo key does
 /// not sample must still get their own rename answers: the key may collide,
 /// the stored text decides.
