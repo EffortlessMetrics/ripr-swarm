@@ -40,7 +40,7 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
-    let (raises, guarded) = owner_literal_raises(owner, owner_source, line)?;
+    let OwnerRaises { raises, guarded } = owner_literal_raises(owner, owner_source, line)?;
     let mut patterns: Vec<String> = Vec::new();
     for candidate in related_candidates
         .iter()
@@ -93,6 +93,14 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
     })
 }
 
+/// What [`owner_literal_raises`] read from the owner.
+struct OwnerRaises {
+    /// The `(exception, message)` of every `raise`.
+    raises: Vec<(String, String)>,
+    /// The message of the one raise the changed guard controls, if any.
+    guarded: Option<String>,
+}
+
 /// The `(exception, message)` of every `raise` in the owner when each is
 /// `raise Exc("literal")` with no cause, and the owner holds no `try` /
 /// `with` that could reshape a message. `None` for any other raise, an owner
@@ -104,7 +112,7 @@ fn owner_literal_raises(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     line: usize,
-) -> Option<(Vec<(String, String)>, Option<String>)> {
+) -> Option<OwnerRaises> {
     let source = owner_source?;
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
         return None;
@@ -149,7 +157,7 @@ fn owner_literal_raises(
             }
         }
     }
-    (!raises.is_empty()).then_some((raises, guarded))
+    (!raises.is_empty()).then_some(OwnerRaises { raises, guarded })
 }
 
 /// The exception name and message of `raise Exc("literal")`.
