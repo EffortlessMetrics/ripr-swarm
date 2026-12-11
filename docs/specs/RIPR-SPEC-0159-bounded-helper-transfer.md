@@ -797,6 +797,9 @@ read as item-preserving by name, so the names must be the compiler's own:
   tree, or an index with no workspace root to read manifests from, declines.
   A derive spelled with a leading `::`, or spelled or imported through
   `alloc::`, declines.
+  Named limit, shared with the assertion-root reading this manifest check
+  reuses: a dependency keyed under another name whose library target is itself
+  named `core` or `std` is not seen.
 
 Custom derives, any unknown (proc-macro) attribute, a `cfg_attr` introducing
 anything outside the list, `path` and `macro_use` still decline. A plain `cfg`
