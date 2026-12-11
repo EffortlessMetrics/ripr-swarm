@@ -445,6 +445,7 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
+# Memory: the next two build the ripr library unit tests (peak ~13-14 GB RSS); prefer `cargo test -p ripr --test <name>` on machines with less than about 16 GB of memory.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

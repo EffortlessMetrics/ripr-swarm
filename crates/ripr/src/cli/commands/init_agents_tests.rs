@@ -42,14 +42,22 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
     for needle in [
         "DONE",
         "STOP and report",
-        "Analyzer limit",
-        "verify is refused with `gaps=0`: only `limits=` remain",
-        "`verify=refused` with gap rows: return to FIND",
+        "verify is refused with no gap row: only `limits=` remain",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        // #17745: listed unconfirmed rows are gaps, the existing suite runs
+        // once, and `unanalyzed=` never means force-adding ignored files.
+        "`unconfirmed_gaps=` rows are gaps too (advisory)",
+        "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "the change may be unintended",
         "exits 2 or 3",
         "ripr repair",
     ] {
         assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
     }
+    assert!(
+        !AGENT_BLOCK.contains("with `gaps=0`") && !AGENT_BLOCK.contains("Analyzer limit"),
+        "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
+    );
 }
 
 #[test]
@@ -321,15 +329,23 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         !block.contains("gaps=0` with no"),
         "weak DONE rule came back"
     );
+    assert!(
+        !block.contains("with `gaps=0`") && !block.contains("Analyzer limit"),
+        "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
+    );
     for needle in [
         "last line `verify=complete|...`",
         "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
         "`verify=refused`",
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
-        "Analyzer limit",
-        "verify is refused with `gaps=0`: only `limits=` remain",
-        "`verify=refused` with gap rows: return to FIND",
+        "verify is refused with no gap row: only `limits=` remain",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        // #17745: listed unconfirmed rows are gaps, the existing suite runs
+        // once, and `unanalyzed=` never means force-adding ignored files.
+        "`unconfirmed_gaps=` rows are gaps too (advisory)",
+        "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "the change may be unintended",
         "after 3 exact-assert tests",
         "exits 2 or 3",
         "same root, `--base` and `--worktree` on the saved source",

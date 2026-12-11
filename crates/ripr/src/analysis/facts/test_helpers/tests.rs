@@ -96,6 +96,48 @@ fn helper_called_twice_is_credited_once() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn cfg_gated_statement_in_a_helper_does_not_hide_its_ungated_call() -> Result<(), Box<dyn Error>> {
+    // #17761: the unconditional first statement is credited; the gated
+    // statement's own call and assertion are not.
+    let index = index_for(&format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(x: u32, want: bool) {{\n        assert_eq!(gate(x), want);\n        #[cfg(feature = \"x\")]\n        assert_eq!(gate(x + 1), want);\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(10, false);\n    }}\n}}\n"
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(assertion_texts(test), vec!["assert_eq!(gate(x), want);"]);
+    assert!(
+        test.calls
+            .iter()
+            .filter(|call| call.name == "gate")
+            .all(|call| call.line == 10),
+        "only the ungated call is credited: {:?}",
+        test.calls
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_whose_only_owner_call_is_cfg_gated_grants_nothing() -> Result<(), Box<dyn Error>> {
+    // #17761 negative control: the gated statement may not run, so it gains
+    // no more credit than it had before.
+    let index = index_for(&format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(x: u32, want: bool) {{\n        #[cfg(feature = \"x\")]\n        assert_eq!(gate(x), want);\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(10, false);\n    }}\n}}\n"
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(!calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert!(
+        assertion_texts(test).is_empty(),
+        "{:?}",
+        assertion_texts(test)
+    );
+    Ok(())
+}
+
+#[test]
 fn helpers_that_cannot_be_resolved_to_one_cfg_test_function_grant_nothing()
 -> Result<(), Box<dyn Error>> {
     for (shape, helpers, body) in [
@@ -142,6 +184,23 @@ fn helpers_that_cannot_be_resolved_to_one_cfg_test_function_grant_nothing()
         (
             "cfg attribute with spaces",
             "    #[ cfg(any()) ]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
+            // #17761: a gated statement does not excuse the helper's own gate.
+            "cfg-gated helper with a cfg-gated statement",
+            "    #[cfg(any())]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n        #[cfg(any())]\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
+            // #17761: a gated early exit decides whether the ungated assertion runs.
+            "cfg-gated early return before an ungated assertion",
+            "    fn check(x: u32, want: bool) {\n        #[cfg(any())]\n        return;\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
+            "cfg-gated helper written as cfg_attr",
+            "    #[cfg_attr(any(), cfg(any()))]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n        #[cfg(any())]\n        assert_eq!(gate(x), want);\n    }\n",
             "        check(10, false);\n",
         ),
         (
@@ -988,6 +1047,12 @@ fn closure_callback_helpers_that_may_not_observe_the_closure_grant_nothing()
             "        run_test(true, || gate(11));\n",
         ),
         (
+            // #17761: the gated statement may be the one that runs the closure.
+            "callback invoked only under a cfg-gated statement",
+            "    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        #[cfg(any())]\n        let _ = f();\n        assert_eq!(want, true);\n    }\n",
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
             "callback invoked only in a loop",
             "    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        for _ in 0..0 {\n            let _ = f();\n        }\n        assert_eq!(want, true);\n    }\n",
             "        run_test(true, || gate(11));\n",
@@ -1421,6 +1486,29 @@ fn plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_asse
         calls(test)
     );
     assert_eq!(forwarded_limit(&index, "boundary")?, None);
+    Ok(())
+}
+
+#[test]
+fn plain_helper_forwarding_a_closure_under_a_cfg_gated_statement_lends_nothing()
+-> Result<(), Box<dyn Error>> {
+    // #17761: a gated statement is excused only on the plain route. Here the
+    // gated statement is the forward itself, so the closure may never run.
+    let index = index_for(&callback_source(
+        &format!(
+            "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        #[cfg(any())]\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }}\n"
+        ),
+        "        run_test(true, || gate(11));\n",
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(
+        assertion_texts(test).is_empty(),
+        "{:?}",
+        assertion_texts(test)
+    );
+    assert!(!calls(test).contains(&"with_default"), "{:?}", calls(test));
     Ok(())
 }
 
