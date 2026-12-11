@@ -168,15 +168,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — manual_let_else_pairing (16)
-
-Reason:
-RIPR-SPEC-0108 #18342: pad (called only from a Display fmt) and Prerelease::cmp findings move from no_static_path to infection_unknown with weak reach; a trait method can run through formatting or operators
-
-Command:
-`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
