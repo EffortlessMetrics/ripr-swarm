@@ -12471,6 +12471,19 @@ fn ts_apply_post_ladder_rules(
     if matches!(
         context.probe_shape.family,
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && let Some(key) = ts_clone_hides_symbol_key(context)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` edits the symbol-keyed property `[{key}]`, and every related assertion observes `{}` through `structuredClone(...)`, which does not copy symbol-keyed properties, so no assertion can see the field. Assert the result without cloning it, or read `result[{key}]` directly.",
+            context.owner.name, context.owner.name
+        )];
+        return;
+    }
+    if matches!(
+        context.probe_shape.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
     ) && ts_assertions_only_relate_owner_calls(context)
     {
         verdict.class = ExposureClass::WeaklyExposed;
@@ -14880,6 +14893,93 @@ fn ts_neutral_operand_hides(
         }
     }
     seen
+}
+
+/// RIPR-SPEC-0248 rule 5: the symbol key of the changed `[key]: value,`
+/// property when the owner returns it in a top-level object literal, the
+/// module declares `key` as a `Symbol`, and every related assertion that names
+/// the owner observes it only as `structuredClone(owner(...))`. `None` keeps
+/// the credit for any other shape.
+fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String> {
+    let owner = context.owner;
+    let key = ts_symbol_key_property(context.line_text)?;
+    if ts_symbol_key_property(context.old_line_text?).as_deref() != Some(key.as_str()) {
+        return None;
+    }
+    let lines = owner_source_lines(owner, context.workspace_root)?;
+    let changed = context.line.checked_sub(owner.start_line)?;
+    if lines.get(changed)?.trim() != context.line_text.trim()
+        || !ts_owner_returns_symbol_key(&lines, changed, &key)
+    {
+        return None;
+    }
+    let module = super::bounded_read::normalize_crlf(
+        String::from_utf8(
+            crate::analysis::committed_source::read_source_bytes(
+                context.workspace_root?,
+                &owner.file,
+            )
+            .ok()??,
+        )
+        .ok()?,
+    );
+    if !ts_module_symbol_const(&module, &key) {
+        return None;
+    }
+    let mut observed_through_clone = false;
+    for candidate in context
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let test = candidate.test;
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+                | TypeScriptRelationKind::ReExportChainFollowed
+        ) || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+            || local_identifier_declared_in_test_body(&test.body_text, "structuredClone")
+            || test
+                .imports_in_file
+                .iter()
+                .any(|import| import.local == "structuredClone")
+        {
+            return None;
+        }
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        let receivers = unshadowed_owner_namespace_receivers(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        );
+        let mut accounted = 0;
+        for assertion in &test.assertions {
+            if !ts_assertion_mentions_owner(assertion, &names, &receivers) {
+                continue;
+            }
+            let cloned = assertion
+                .observed_expression
+                .as_deref()
+                .and_then(ts_structured_clone_argument)?;
+            ts_whole_owner_call_arguments(cloned, &names, owner, &receivers)?;
+            accounted += 1;
+        }
+        // Every oracle-bearing test must observe the owner through a clone,
+        // and no owner call or mention may sit outside such an assertion.
+        if accounted == 0
+            || ts_owner_calls_in(&test.body_text, &names, &receivers) != accounted
+            || ts_owner_mentions_in(&ts_mask_literals_and_comments(&test.body_text), &names)
+                != accounted
+        {
+            return None;
+        }
+        observed_through_clone = true;
+    }
+    observed_through_clone.then_some(key)
 }
 
 /// RIPR-SPEC-0248 rule 3: at least one value assertion observes the whole

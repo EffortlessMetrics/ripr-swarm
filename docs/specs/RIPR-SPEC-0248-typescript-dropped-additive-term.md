@@ -24,6 +24,7 @@ Linked issues:
 - #7418 (evaluate a same-module call term)
 - #9515 (TypeScript grid false verdicts: property-test rows)
 - #9437 (false-exposed TypeScript rows: rounding-function swap)
+- #18938 (symbol-keyed property read through `structuredClone`)
 
 Linked PRs:
 
@@ -289,6 +290,35 @@ Known limits of rules 2 and 3:
   locals (`const a = f(t); const b = f(a); ...`) or a destructured binding
   keeps the credit.
 
+## Amendment 2026-12-10: rule 5
+
+**Rule 5. A symbol-keyed property cannot be seen through `structuredClone`
+(#18938).** `structuredClone` copies string-keyed properties only, so an
+assertion on `structuredClone(parseURL(input))` cannot notice an edit to a
+property keyed by a `Symbol`. On a `return_value` or `field_construction`
+probe, an `exposed` result reads `weakly_exposed` when all of these hold:
+
+- the changed line and the old line are each one `[key]: <value>,` property,
+  `key` the same plain identifier, the value balanced on the line;
+- the owner's source mentions `key` only as such a computed property key, so
+  no read, parameter, local binding or alias exists in the owner;
+- that property sits directly in the object literal of a `return {` that is at
+  the owner function's top level, not nested in a block, call or inner object;
+- the owner's module declares `key` exactly once, at column zero, as `const key
+  = Symbol(...)` or `Symbol.for(...)`, with no import or other binding of
+  `key` and no declaration of `Symbol`;
+- every oracle-bearing related test calls the owner directly or through an
+  import, and every assertion naming the owner observes it as
+  `structuredClone(<whole owner call>)`, with every owner call in the test body
+  inside such an assertion, and `structuredClone` neither imported nor
+  declared in the test.
+
+Any other shape keeps the credit: a string or expression key, a property that
+continues on another line, one direct assertion on the owner among the clones
+(the direct assertion can see the symbol key), a result bound to a local first,
+or a key the reader cannot show to be a module `Symbol`. The rule only moves
+`exposed` to `weakly_exposed`; it adds no credit.
+
 ## Required Evidence
 
 - The rule only moves `exposed` to `weakly_exposed`.
@@ -347,6 +377,11 @@ Known limits of rules 2 and 3:
     the only test is `expect(normalize(normalize(t))).toEqual(normalize(t))`:
     `weakly_exposed` (rule 3). Adding
     `expect(normalize(" a ")).toBe("a")`: `exposed`.
+14. `return { host, [tag]: !protocol, }` becomes `[tag]: protocol,` with
+    `const tag = Symbol.for("x")` in the module, and the only test is
+    `expect(structuredClone(parse(i))).toEqual(out)`: `weakly_exposed`
+    (rule 5). Asserting `expect(parse(i)).toEqual({ ..., [tag]: true })`
+    directly, or editing a string-keyed field, keeps `exposed`.
 
 ## Test Mapping
 
@@ -359,6 +394,9 @@ Known limits of rules 2 and 3:
   `shipping(subtotal)` call term.
 - `crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs`
   pins examples 11 to 13.
+- `crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs`
+  pins the rule 5 readers; fixtures `typescript_symbol_key_structured_clone`
+  and `typescript_symbol_key_direct_assertion` pin example 14 and its control.
 - `fixtures/typescript-verdict-corpus` pins example 1 itself:
   `ts-nodetest-quote-shipping-term` reads `gap`; `ts-grid-arithmetic-property`
   and `ts-grid-returns-property` pin rules 2 and 3.
@@ -377,6 +415,10 @@ Known limits of rules 2 and 3:
   `dynamic_argument_text` fills `TypeScriptAssertion::dynamic_expected_text`.
 - `crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs`:
   `ts_rounding_swap`, `ts_rounding_witness` (rule 2).
+- `crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard.rs`:
+  `ts_symbol_key_property`, `ts_module_symbol_const`,
+  `ts_owner_returns_symbol_key`; `classifier.rs`: `ts_clone_hides_symbol_key`
+  (rule 5).
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs`:
   `masked_owner_body`, shared with RIPR-SPEC-0247 rule 1.
 
