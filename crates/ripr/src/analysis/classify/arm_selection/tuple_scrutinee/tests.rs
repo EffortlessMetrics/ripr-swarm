@@ -85,9 +85,24 @@ fn the_scrutinee_itself_is_not_a_rebinding() {
         "(a, b)",
         &[("a", false), ("b", false)]
     ));
-    assert!(parameters_may_change(
+    // A `mut` parameter read only as the scrutinee cannot change before
+    // the match, as with a single-parameter scrutinee.
+    assert!(!parameters_may_change(
         body,
         "(a, b)",
         &[("a", true), ("b", false)]
+    ));
+    // Any other use of a `mut` parameter refuses; the same use of an
+    // immutable one does not.
+    let read = "    let c = a;\n    match (a, b) {\n        _ => c,\n    }\n}";
+    assert!(parameters_may_change(
+        read,
+        "(a, b)",
+        &[("a", true), ("b", false)]
+    ));
+    assert!(!parameters_may_change(
+        read,
+        "(a, b)",
+        &[("a", false), ("b", false)]
     ));
 }
