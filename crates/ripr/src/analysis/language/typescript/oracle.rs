@@ -2971,8 +2971,9 @@ fn oracle_for_chai_terminal(
 
 /// Match chai's BDD `expect(actual).to.equal(expected)` shape (#4547),
 /// including `.to.deep.equal(...)` / `.to.eql(...)` method assertions and
-/// `.to.be.true` property assertions. The `expect` callee must be chai's,
-/// bound through an import, so a Jest/Vitest `expect` is never read as chai.
+/// `.to.be.true` property assertions. The `expect` callee must be chai's or
+/// Vitest's (built on chai, #19166), bound through an import, so a Jest
+/// `expect` is never read as chai.
 /// Any chain word or terminal outside the recognised table fails closed.
 pub(crate) fn chai_expect_assertion_from_expression(
     expr: &Expression<'_>,
