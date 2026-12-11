@@ -1,4 +1,4 @@
-use super::{generic_builders, passing_calls};
+use super::{ASSERTION_MACROS, defines_macro, generic_builders, passing_calls};
 
 #[test]
 fn an_identifier_parameter_builder_is_counted() {
@@ -19,6 +19,8 @@ fn an_identifier_parameter_builder_is_counted() {
         // A whole `$v:path` or `$v:ty` fragment builds the variant too.
         ("$v { c: 1 }", 1),
         ("$ v (1)", 1),
+        // A Unicode metavariable is an identifier too.
+        ("DecodeError::$変数 { c: 'g' }", 1),
         // A repetition is not a parameter name.
         ("$($t:tt)*", 0),
     ] {
@@ -52,7 +54,11 @@ fn a_call_passing_the_bare_variant_name_is_counted() {
         // A negation is not a call.
         ("if !InvalidChar {}", 0),
     ] {
-        assert_eq!(passing_calls(source, "InvalidChar"), expected, "{source}");
+        assert_eq!(
+            passing_calls(source, "InvalidChar", ASSERTION_MACROS),
+            expected,
+            "{source}"
+        );
     }
 }
 
@@ -60,5 +66,26 @@ fn a_call_passing_the_bare_variant_name_is_counted() {
 fn a_call_inside_a_test_body_is_counted() {
     // A test-side build is one more value the related test may compare.
     let source = "fn a() {}\nfn t() { let _x = bad!(InvalidChar); }\n";
-    assert_eq!(passing_calls(source, "InvalidChar"), 1);
+    assert_eq!(passing_calls(source, "InvalidChar", ASSERTION_MACROS), 1);
+}
+
+#[test]
+fn a_local_macro_shadowing_an_assertion_name_is_found() {
+    assert!(defines_macro("macro_rules! assert { () => {} }", "assert"));
+    assert!(defines_macro(
+        "macro_rules !\n  assert_eq { () => {} }",
+        "assert_eq"
+    ));
+    // Another macro, or a longer name, is not the shadow.
+    assert!(!defines_macro(
+        "macro_rules! assert_bad { () => {} }",
+        "assert"
+    ));
+    assert!(!defines_macro("macro_rules! bad { () => {} }", "assert"));
+    // A shadowed name drops out of the excluded list, so its call counts.
+    assert_eq!(passing_calls("assert!(InvalidChar)", "InvalidChar", &[]), 1);
+    assert_eq!(
+        passing_calls("assert!(InvalidChar)", "InvalidChar", ASSERTION_MACROS),
+        0
+    );
 }

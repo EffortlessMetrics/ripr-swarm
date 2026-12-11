@@ -224,6 +224,17 @@ fn a_variant_a_macro_builds_from_its_name_stays_unconfirmed() -> Result<(), Stri
     let items = "\nmacro_rules! reassert {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n\npub fn first_bad() -> ParseError {\n    reassert!(BadDigit)\n}\n";
     let finding = pos_finding(assertion, items, "")?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
+    // A Unicode metavariable, and a crate-local macro shadowing `assert!`,
+    // build the variant too.
+    let finding = pos_finding(
+        assertion,
+        &macro_items("ParseError::$変数", "bad!(BadDigit)").replace("($v:ident)", "($変数:ident)"),
+        "",
+    )?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    let items = "\nmacro_rules! assert {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n\npub fn first_bad() -> ParseError {\n    assert!(BadDigit)\n}\n";
+    let finding = pos_finding(assertion, items, "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     // A macro call that names another variant leaves the reading as it was.
     let finding = pos_finding(
         assertion,

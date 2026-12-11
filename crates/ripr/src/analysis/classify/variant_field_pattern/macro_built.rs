@@ -19,18 +19,45 @@ use crate::analysis::rust_index::RustIndex;
 /// Production heads the variant `last` gains from macros that build a variant
 /// from an identifier parameter.
 pub(super) fn macro_built_heads(index: &RustIndex, last: &str) -> usize {
-    let mut generic = 0usize;
-    let mut calls = 0usize;
-    for (_, view) in index.files().iter() {
-        let source = &view.data().source;
-        if !(source.contains('$') || source.contains(last)) {
-            continue;
-        }
-        let masked = mask_comments_and_strings(source);
-        generic += generic_builders(&masked);
-        calls += passing_calls(&masked, last);
+    let masked: Vec<String> = index
+        .files()
+        .iter()
+        .map(|(_, view)| &view.data().source)
+        .filter(|source| source.contains('$') || source.contains(last))
+        .map(|source| mask_comments_and_strings(source))
+        .collect();
+    let generic: usize = masked.iter().map(|text| generic_builders(text)).sum();
+    if generic == 0 {
+        return 0;
     }
-    if generic > 0 { calls } else { 0 }
+    // A crate-local `macro_rules! assert` shadows the std assertion, so its
+    // calls may build the variant and are counted like any other macro.
+    let excluded: Vec<&str> = ASSERTION_MACROS
+        .iter()
+        .copied()
+        .filter(|name| !masked.iter().any(|text| defines_macro(text, name)))
+        .collect();
+    masked
+        .iter()
+        .map(|text| passing_calls(text, last, &excluded))
+        .sum()
+}
+
+/// Whether `masked` spells `macro_rules! name`, whitespace allowed.
+fn defines_macro(masked: &str, name: &str) -> bool {
+    masked.match_indices("macro_rules").any(|(at, _)| {
+        masked[at + "macro_rules".len()..]
+            .trim_start()
+            .strip_prefix('!')
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix(name))
+            .is_some_and(|rest| !rest.starts_with(is_word))
+    })
+}
+
+/// A Rust identifier character, Unicode letters included (`$変数`).
+fn is_word(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 /// How many `$name {` or `$name(` builders `masked` spells. The builder may
@@ -45,9 +72,7 @@ fn generic_builders(masked: &str) -> usize {
         .match_indices('$')
         .filter(|(at, _)| {
             let rest = masked[at + 1..].trim_start();
-            let name = rest
-                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                .unwrap_or(rest.len());
+            let name = rest.find(|ch: char| !is_word(ch)).unwrap_or(rest.len());
             // A path-qualified `::$v` names a variant whatever follows it
             // (`E::$v $fields` forwards the body through another parameter).
             name > 0
@@ -59,7 +84,8 @@ fn generic_builders(masked: &str) -> usize {
 
 /// Std assertion macros, which observe a value rather than build one. Matched
 /// by exact name: a production macro whose name merely contains `assert`
-/// (`reassert!`) may build the variant and still counts.
+/// (`reassert!`) may build the variant and still counts, and so does a call
+/// of a crate-local `macro_rules!` that shadows one of these names.
 const ASSERTION_MACROS: &[&str] = &[
     "matches",
     "assert",
@@ -75,8 +101,7 @@ const ASSERTION_MACROS: &[&str] = &[
 /// How many non-assertion macro calls pass the bare word `last`. A call in a
 /// test body counts too: a test-side build is one more value the related
 /// test may compare against, as a spelled test-side literal head already is.
-fn passing_calls(masked: &str, last: &str) -> usize {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+fn passing_calls(masked: &str, last: &str, excluded: &[&str]) -> usize {
     masked
         .match_indices('!')
         .filter(|(at, _)| {
@@ -94,8 +119,7 @@ fn passing_calls(masked: &str, last: &str) -> usize {
                 .into_iter()
                 .rev()
                 .collect();
-            if name.is_empty() || name == "macro_rules" || ASSERTION_MACROS.contains(&name.as_str())
-            {
+            if name.is_empty() || name == "macro_rules" || excluded.contains(&name.as_str()) {
                 return false;
             }
             let close = match open {

@@ -1,7 +1,7 @@
 #[derive(Debug, PartialEq)]
 pub enum DecodeError {
     InvalidChar { c: char, index: usize },
-    Empty,
+    Empty { c: char, index: usize },
 }
 
 macro_rules! bad {
