@@ -9,6 +9,9 @@ tests = [
   "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_test_reaching_the_owner_through_a_helper_keeps_its_credit",
   "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_helper_that_does_not_reach_the_owner_confirms_nothing",
   "crates/ripr/tests/return_value_proximity_constant_token.rs::a_trait_method_owner_does_not_admit_every_same_file_test",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_macro_body_naming_the_owner_does_not_admit_every_same_file_test",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_predicate_probe_with_a_constant_boundary_stays_below_exposed",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_return_value_probe_with_an_asserted_boundary_stays_exposed",
 ]
 fixtures = [
   "fixtures/return_value_proximity_constant_token",

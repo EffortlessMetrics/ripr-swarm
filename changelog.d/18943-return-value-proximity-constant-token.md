@@ -4,5 +4,6 @@
   asserts on an upper-case crate constant the changed expression also names
   (`assert_eq!(units.len() as u64 * MIB, ..)` beside `self.0 >= MIB`). Such a
   finding now reads `weakly_exposed`. A test that calls the function, directly
-  or through a helper in the crate, and asserts on the result keeps its credit
+  or through a production helper it calls by name, keeps its credit; one that
+  reaches it only through a test-only or aliased helper reads `weakly_exposed`
   (#18943).

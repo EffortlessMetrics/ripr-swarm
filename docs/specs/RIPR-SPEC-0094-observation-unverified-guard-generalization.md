@@ -1467,11 +1467,14 @@ Documented limits. When no related test reaches the owner by a call, the
 established reading is unchanged. The helper allowance is keyed by name and
 by call, not by what the assertion reads: a proximity test that calls a
 reaching helper but asserts only on the constant, or calls a different function
-sharing a reaching helper's name, keeps the reading it had before this rule
-(fail-open, unchanged). A helper declared inside the test module, or one that
-reaches the owner only through a macro or a chain past the transitive depth,
-is not a named path, so such a test loses the constant-token confirmation
-(conservative: `weakly_exposed` where an owner-result assertion exists). A qualified
+sharing a reaching helper's name or the owner's own name (`String::new()` for
+an owner `Size::new`), keeps the reading it had before this rule (fail-open,
+unchanged). A test-only helper (declared inside the test module or under
+`#[cfg(test)]`), a helper called through an import alias (`use super::check as
+c`) or a local binding (`let c = check;`), and a helper that reaches the owner
+only through a macro or a chain past the transitive depth are not named paths,
+so such a test loses the constant-token confirmation (conservative:
+`weakly_exposed` even where it asserts on the helper's result). A qualified
 spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
 a type name (`Size`) is not constant-like and is not covered.
 
