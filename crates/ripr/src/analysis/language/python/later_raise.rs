@@ -151,6 +151,12 @@ fn statement_unpacks(text: &str) -> bool {
         // over earlier lines (`(\n    a,\n    b,\n) = pair`).
         !augmented
             && text.get(..at).is_some_and(|target| {
+                // An annotation (`x: "A, B" = value`) is not part of the
+                // target: read only what precedes a top-level `:`.
+                let target = super::guard_atoms::split_top_level(target, ":")
+                    .first()
+                    .copied()
+                    .unwrap_or(target);
                 target.contains([',', '*']) || target.trim_start().starts_with([')', ']'])
             })
     })

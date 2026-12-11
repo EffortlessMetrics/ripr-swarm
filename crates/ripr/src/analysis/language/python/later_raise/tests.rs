@@ -128,6 +128,9 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
         "def f(a):\n    a *= 2\n    return a\n",
         "def f(a, b):\n    same = a == b\n    return same\n",
         "def f(a, b):\n    low = a <= b\n    return low\n",
+        // A comma or star inside an annotation is not a target list.
+        "def f(a):\n    x: \"A, B\" = a\n    return x\n",
+        "def f(a):\n    x: \"*A\" = a\n    return x\n",
         // A `;` inside a string does not start a statement.
         "def f(a):\n    text = \"x; a, b = 1\"\n    return text\n",
         "def f(a):\n    one = 1; two = 2\n    return one\n",
