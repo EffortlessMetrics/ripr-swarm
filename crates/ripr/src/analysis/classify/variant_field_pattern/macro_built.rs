@@ -55,12 +55,29 @@ fn defines_macro(masked: &str, name: &str) -> bool {
     })
 }
 
-/// A Rust identifier character. Every non-ASCII character other than
-/// whitespace counts: Rust identifiers also take `℘` and combining marks,
-/// which `is_alphanumeric` rejects, while Unicode whitespace (U+2028) still
-/// separates tokens.
+/// A Rust identifier character. Every non-ASCII character other than Rust's
+/// token whitespace counts: identifiers also take `℘` and combining marks,
+/// which `is_alphanumeric` rejects.
 fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || (!ch.is_ascii() && !ch.is_whitespace())
+    ch.is_alphanumeric() || ch == '_' || (!ch.is_ascii() && !is_rust_whitespace(ch))
+}
+
+/// Rust's token whitespace (`Pattern_White_Space`), which separates tokens
+/// although `char::is_whitespace` misses U+200E and U+200F.
+fn is_rust_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n'
+            | '\u{B}'
+            | '\u{C}'
+            | '\r'
+            | ' '
+            | '\u{85}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 /// How many `$name {` or `$name(` builders `masked` spells. The builder may

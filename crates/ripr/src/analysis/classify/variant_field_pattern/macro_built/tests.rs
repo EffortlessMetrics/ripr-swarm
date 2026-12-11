@@ -42,6 +42,10 @@ fn a_call_passing_the_bare_variant_name_is_counted() {
         // Unicode whitespace still ends the name.
         ("bad!(InvalidChar\u{2028})", 1),
         ("bad!(\u{2028}InvalidChar)", 1),
+        ("bad!(InvalidChar\u{200E})", 1),
+        ("bad!(InvalidChar\u{200F})", 1),
+        ("bad!(InvalidChar\u{2029})", 1),
+        ("bad!(InvalidChar\u{85})", 1),
         ("bad !\n(InvalidChar)", 1),
         // Another variant, a longer or embedded name, or no argument.
         ("bad!(Empty)", 0),
