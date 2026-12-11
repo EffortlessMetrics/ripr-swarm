@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Weak-oracle helper hops: a callee whose return type is spelled `String` (or another std name) but resolves to a user type, through a `type String = Mode;` alias, a same-named struct or enum, or a `use ... as String` import, no longer keeps a false weak-oracle gap; the finding abstains as `propagation_unknown` instead. An explicit `std::string::String` return still counts as std (#7666).

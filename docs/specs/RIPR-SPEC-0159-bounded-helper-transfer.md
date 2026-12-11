@@ -285,6 +285,13 @@ can only hint that a caller "may lead here" without changing anything.
   the callee declares a std string or scalar return type (`&str`,
   `&'static str`, `String`, `char`, an integer or a float), since a user
   type's `Display`, `Clone`, `From` or `Add` impl may decide on the value;
+  the std name must also be unshadowed (#7666): a type alias, a
+  `struct`/`enum`/`union`/`trait` of that name anywhere in the workspace, a
+  `use` that binds it (including `use crate::m::Mode as String`) or a glob
+  import in the callee's file, or a module redirecting `std`/`alloc` makes
+  the return type a user type, so the hop does not carry data; an explicit
+  `std::string::String`, `::std::` or `alloc::` path names the std item
+  itself and passes;
   the caller parses cleanly, does not return `bool`, and its body is one
   tail expression naming the callee, so no call is evaluated and
   discarded; it calls only its
