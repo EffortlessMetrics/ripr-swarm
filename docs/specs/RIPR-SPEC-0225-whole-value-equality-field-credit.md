@@ -544,10 +544,9 @@ rejected alternative. Any can be reversed later without touching the rest.
     local, or a test that reaches the owner through a helper, keeps the gap.
 
 13. **An exact `Display` rendering of the built value (2026-12-10,
-    #18826).** `assert_eq!(T::new(1, 2, 3).to_string(), "1.2.3")` (or
-    `format!("{}", T::new(1, 2, 3))`, or the same through a plain non-`mut`
-    `let name = T::new(..);` whose name the test mentions only in the binding
-    and in that one assertion) pins a changed integer field when all of
+    #18826).** `assert_eq!(format!("{}", T::new(1, 2, 3)), "1.2.3")` (or
+    the same through a plain non-`mut` `let name = T::new(..);` whose name
+    the test mentions only in the binding and in that one assertion) pins a changed integer field when all of
     these hold, and otherwise the gap stays: the owner is already admitted by this spec's whole-value
     gates (so `T` has derived `PartialEq`, one unwrapped struct-literal
     tail); the diff changes the owner's one line and no other line of it
@@ -577,27 +576,20 @@ rejected alternative. Any can be reversed later without touching the rest.
     `}}` are literal braces), every argument spelled exactly `self.<field>`
     (or `&self.<field>`) and every such field a primitive integer; `T` is
     declared once, has no competing `to_string`, and `write!` is not
-    rebound. The `.to_string()` spelling must also be the standard
-    `ToString`: a trait in scope with a by-value `to_string(self)` and a
-    blanket impl wins method resolution and no impl names `T`, so that
-    spelling (not `format!("{}", ..)`) is credited only when the file
-    holding the test cannot bring such a trait into scope. A trait is in
-    scope only through the prelude and that file's own imports, items,
-    macros and attributes (an inline `mod tests` reaches its own file
-    through `use super::*`), so the file is read with the parser and only
-    these are admitted: imports rooted at `std`/`core`/`alloc` (while no
-    dependency key of the file's package takes that name); one import of
-    exactly `T`'s name, unrenamed, with no `<path>::T` spelled outside an
-    import; `use super::*` inside an inline module; macros invoked by bare
-    name from a fixed list of standard ones (also inside macro arguments,
-    which may spell no item keyword); built-in attributes by bare name and
-    the standard derives. A `trait`, `extern crate` or macro definition in
-    the file, any other import, macro or attribute, every `cfg_attr`, a
-    file read by the lexical fallback or one that does not parse refuses
-    (2026-12-11 publication review, which replaced two hazard scans of the
-    workspace that kept missing shapes). Known limit, shared with every
-    assertion reader: a crate-wide `#[macro_use] extern crate` in another
-    file that shadows an admitted macro or attribute name. The text is then rendered exactly: every printed field is read
+    rebound. The `.to_string()` spelling is not credited (2026-12-11
+    publication review): method resolution may pick a `to_string` other than
+    `ToString`'s, so the assertion passes on both versions. A trait in scope
+    with a by-value `to_string(self)` and a blanket impl wins over
+    `ToString::to_string(&self)` with no impl naming `T`, and an inherent
+    `to_string` may be written by a macro or sit in a file the index skips.
+    Four review rounds tried a per-type check, two workspace hazard scans
+    and a parser-backed allowlist of the test's file; each still credited a
+    test that could not notice the change (a re-export behind an attribute,
+    a dependency whose library is named `core`, a local `mod core;`, a
+    macro-written inherent method). Ruling these out needs the call
+    resolved, which this analysis does not do, while `format!("{}", ..)`
+    names `Display` itself. Crediting `.to_string()` stays open on #18826.
+    The text is then rendered exactly: every printed field is read
     by the closed owner subset for the call's literal arguments on the old
     and the new constructor (the changed field from the diff, the others
     from their unchanged initializers, a shorthand `minor,` reading as
@@ -741,15 +733,15 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_err_variant_field_whole_equality_other_variant` (control),
   with their honesty-corpus rows.
 - Decision 13: `crates/ripr/tests/display_field_pin.rs` (the exact
-  `to_string`, reversed, `format!("{}")` and `let`-bound renderings read
+  `format!("{}")`, reversed and `let`-bound renderings read
   `exposed`, and so do escaped-brace templates and the new-side rendering;
   an expected text equal to neither rendering, a template without the field,
   an unevaluable printed field, a `should_panic` test, a second changed line
   in the constructor, formatters that skip, condition, delegate, flag or
   compute the field, weak assertion shapes, a `{:?}` rendering, agreeing
   arguments, a literal-built value, another type, a second `Display`, a
-  `Display` file a cfg may drop and a `.to_string()` in a test file that
-  may bring another `to_string` into scope keep the gap).
+  `Display` file a cfg may drop and every `.to_string()` spelling keep the
+  gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 

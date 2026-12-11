@@ -37,7 +37,7 @@ Evidence
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches constructed field: minor: patch (line 14)
-  - related test tests/version.rs:4 renders_the_version uses strong exact value oracle: assert_eq!(Version::new(1, 2, 3).to_string(), "1.3"); misses: no assertion pins `minor: patch`
+  - related test tests/version.rs:4 renders_the_version uses strong whole object equality oracle: assert_eq!(format!("{}", Version::new(1, 2, 3)), "1.3"); misses: no assertion pins `minor: patch`
   - source assertion argument value "1.3" at line 5
   - source function argument value major = 1 at line 5
   - source function argument value minor = 2 at line 5
@@ -79,7 +79,7 @@ Evidence
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator unknown: Assertions exist, but oracle strength is unknown
   - local flow reaches unknown sink (line 14) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/version.rs:4 renders_the_version uses exact value oracle, not graded against this probe: assert_eq!(Version::new(1, 2, 3).to_string(), "1.3");
+  - related test tests/version.rs:4 renders_the_version uses whole object equality oracle, not graded against this probe: assert_eq!(format!("{}", Version::new(1, 2, 3)), "1.3");
   - source assertion argument value "1.3" at line 5
   - source function argument value major = 1 at line 5
   - source function argument value minor = 2 at line 5

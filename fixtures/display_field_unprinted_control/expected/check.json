@@ -48,14 +48,14 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach new: renders_the_version", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: minor: patch", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: minor: patch (line 14)", "related test tests/version.rs:4 renders_the_version uses strong exact value oracle: assert_eq!(Version::new(1, 2, 3).to_string(), \"1.3\");", "source assertion argument value \"1.3\" at line 5", "source function argument value major = 1 at line 5", "source function argument value minor = 2 at line 5", "source function argument value patch = 3 at line 5", "missing discriminator minor: patch: No field-value assertion observes the constructed field: minor: patch"],
+      "evidence_path": ["reach yes: Related tests appear to reach new: renders_the_version", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: minor: patch", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: minor: patch (line 14)", "related test tests/version.rs:4 renders_the_version uses strong whole object equality oracle: assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");", "source assertion argument value \"1.3\" at line 5", "source function argument value major = 1 at line 5", "source function argument value minor = 2 at line 5", "source function argument value patch = 3 at line 5", "missing discriminator minor: patch: No field-value assertion observes the constructed field: minor: patch"],
       "flow_sinks": [
         {"kind":"struct_field","text":"minor: patch","line":14}
       ],
       "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: minor: patch", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach new: renders_the_version"],
       "missing": ["Missing check value: minor: patch", "No strong discriminator was detected"],
       "assertion_texts": {
-        "5": "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.3\");"
+        "5": "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");"
       },
       "activation": {
         "observed_values": [
@@ -124,8 +124,8 @@
           "file": "tests/version.rs",
           "line": 4,
           "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.3\");",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "missing_exact_assertion",
@@ -133,7 +133,7 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
+      "oracle_kind": "whole_object_equality",
       "oracle_strength": "strong",
       "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
       "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
@@ -179,14 +179,14 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach new: renders_the_version", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 14)", "related test tests/version.rs:4 renders_the_version uses exact value oracle, not graded against this probe: assert_eq!(Version::new(1, 2, 3).to_string(), \"1.3\");", "source assertion argument value \"1.3\" at line 5", "source function argument value major = 1 at line 5", "source function argument value minor = 2 at line 5", "source function argument value patch = 3 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach new: renders_the_version", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 14)", "related test tests/version.rs:4 renders_the_version uses whole object equality oracle, not graded against this probe: assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");", "source assertion argument value \"1.3\" at line 5", "source function argument value major = 1 at line 5", "source function argument value minor = 2 at line 5", "source function argument value patch = 3 at line 5"],
       "flow_sinks": [
         {"kind":"unknown","text":"unknown sink","line":14}
       ],
       "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach new: renders_the_version"],
       "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
       "assertion_texts": {
-        "5": "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.3\");"
+        "5": "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");"
       },
       "activation": {
         "observed_values": [
@@ -245,14 +245,14 @@
           "file": "tests/version.rs",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.3\");",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high"
         }
       ],
       "stop_reasons": ["static_probe_unknown"],
-      "oracle_kind": "exact_value",
+      "oracle_kind": "whole_object_equality",
       "oracle_strength": "unknown",
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",

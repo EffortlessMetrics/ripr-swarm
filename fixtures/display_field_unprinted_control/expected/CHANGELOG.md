@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — display_field_unprinted_control (3)
+
+Reason:
+RIPR-SPEC-0225: control fixture uses the format spelling, the only one decision 13 credits (#18826)
+
+Command:
+`cargo xtask goldens bless display_field_unprinted_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

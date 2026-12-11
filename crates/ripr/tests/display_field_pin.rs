@@ -139,7 +139,7 @@ impl Drop for TempRepo {
     }
 }
 
-const ISSUE_DISPLAY: &str = "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");";
+const ISSUE_DISPLAY: &str = "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.2.3\");";
 
 fn test_file(body: &str) -> String {
     format!("use f1::Version;\n#[test]\nfn t() {{\n    {body}\n}}\n")
@@ -169,9 +169,9 @@ fn assert_gap_survives(finding: &Finding, label: &str) {
 fn exact_display_string_of_the_built_value_is_exposed() -> Result<(), String> {
     for body in [
         ISSUE_DISPLAY,
-        "assert_eq!(\"1.2.3\", Version::new(1, 2, 3).to_string());",
+        "assert_eq!(\"1.2.3\", format!(\"{}\", Version::new(1, 2, 3)));",
         "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.2.3\");",
-        "let v = Version::new(1, 2, 3);\n    assert_eq!(v.to_string(), \"1.2.3\");",
+        "let v = Version::new(1, 2, 3);\n    assert_eq!(format!(\"{}\", v), \"1.2.3\");",
     ] {
         let finding = exposed(READS_MINOR, body)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
@@ -231,15 +231,15 @@ fn display_credit_refuses_weak_or_unrelated_test_shapes() -> Result<(), String> 
     for (label, body) in [
         (
             "assert_ne",
-            "assert_ne!(Version::new(1, 2, 3).to_string(), \"9.9.9\");",
+            "assert_ne!(format!(\"{}\", Version::new(1, 2, 3)), \"9.9.9\");",
         ),
         (
             "contains",
-            "assert!(Version::new(1, 2, 3).to_string().contains(\"1.\"));",
+            "assert!(format!(\"{}\", Version::new(1, 2, 3)).contains(\"1.\"));",
         ),
         (
             "starts_with",
-            "assert!(Version::new(1, 2, 3).to_string().starts_with(\"1\"));",
+            "assert!(format!(\"{}\", Version::new(1, 2, 3)).starts_with(\"1\"));",
         ),
         (
             "debug rendering",
@@ -247,15 +247,15 @@ fn display_credit_refuses_weak_or_unrelated_test_shapes() -> Result<(), String> 
         ),
         (
             "versions agree for these arguments",
-            "assert_eq!(Version::new(1, 3, 3).to_string(), \"1.3.3\");",
+            "assert_eq!(format!(\"{}\", Version::new(1, 3, 3)), \"1.3.3\");",
         ),
         (
             "value not built through the changed constructor",
-            "assert_eq!(Version { major: 1, minor: 2, patch: 3 }.to_string(), \"1.2.3\");",
+            "assert_eq!(format!(\"{}\", Version { major: 1, minor: 2, patch: 3 }), \"1.2.3\");",
         ),
         (
             "different type",
-            "struct Other(u64);\n    impl std::fmt::Display for Other {\n        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"{}\", self.0) }\n    }\n    assert_eq!(Other(2).to_string(), \"2\");",
+            "struct Other(u64);\n    impl std::fmt::Display for Other {\n        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"{}\", self.0) }\n    }\n    assert_eq!(format!(\"{}\", Other(2)), \"2\");",
         ),
     ] {
         let finding = exposed(READS_MINOR, body)?;
@@ -289,7 +289,7 @@ fn display_credit_requires_the_expected_string_to_equal_one_rendering() -> Resul
     ] {
         let finding = exposed(
             READS_MINOR,
-            &format!("assert_eq!(Version::new(1, 2, 3).to_string(), {body});"),
+            &format!("assert_eq!(format!(\"{{}}\", Version::new(1, 2, 3)), {body});"),
         )?;
         if credited {
             assert_eq!(
@@ -315,19 +315,19 @@ fn display_credit_renders_escaped_braces_and_refuses_a_template_without_the_fiel
     let all = fmt("{{}}{}.{}.{}", "self.major, self.minor, self.patch");
     let finding = exposed(
         &all,
-        "assert_eq!(Version::new(1, 2, 3).to_string(), \"{}1.2.3\");",
+        "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"{}1.2.3\");",
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     // The placeholder text is not the rendering: the braces are literal.
     let finding = exposed(
         &all,
-        "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");",
+        "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.2.3\");",
     )?;
     assert_gap_survives(&finding, "escaped braces missing from the expected text");
     let unprinted = fmt("{{}} {}.{}", "self.major, self.patch");
     let finding = exposed(
         &unprinted,
-        "assert_eq!(Version::new(1, 2, 3).to_string(), \"{} 1.3\");",
+        "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"{} 1.3\");",
     )?;
     assert_gap_survives(&finding, "template without the changed field");
     Ok(())
@@ -357,7 +357,7 @@ fn display_credit_refuses_a_printed_field_the_closed_reader_cannot_evaluate() ->
 
 #[test]
 fn display_credit_refuses_an_expected_panic_test() -> Result<(), String> {
-    let test = "use f1::Version;\n#[test]\n#[should_panic]\nfn t() {\n    assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n}\n";
+    let test = "use f1::Version;\n#[test]\n#[should_panic]\nfn t() {\n    assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.2.3\");\n}\n";
     let finding = TempRepo::create(&lib(READS_MINOR), test)?.field()?;
     assert_gap_survives(&finding, "should_panic");
     Ok(())
@@ -397,7 +397,7 @@ index 1111111..2222222 100644
         let finding = TempRepo::create_diff(
             &lib_with(constructor, READS_MINOR),
             &test_file(&format!(
-                "assert_eq!(Version::new(1, 2, 3).to_string(), \"{expected}\");"
+                "assert_eq!(format!(\"{{}}\", Version::new(1, 2, 3)), \"{expected}\");"
             )),
             MULTI,
         )?
@@ -452,7 +452,7 @@ fn changed_display_finding(
     TempRepo::create_diff(
         &lib(display),
         &test_file(&format!(
-            "assert_eq!(Version::new(1, 2, 3).to_string(), \"{expected}\");"
+            "assert_eq!(format!(\"{{}}\", Version::new(1, 2, 3)), \"{expected}\");"
         )),
         &two_hunks(second_hunk),
     )?
@@ -616,7 +616,7 @@ fn multi_finding(
             ("src/other.rs", MULTI_OTHER),
         ],
         &test_file(&format!(
-            "assert_eq!(Version::new(1, 2, 3).to_string(), \"{expected}\");"
+            "assert_eq!(format!(\"{{}}\", Version::new(1, 2, 3)), \"{expected}\");"
         )),
         diff,
     )?
@@ -712,192 +712,27 @@ fn display_credit_survives_a_scope_that_drops_nothing() -> Result<(), String> {
     Ok(())
 }
 
-/// Publication review: a blanket-implemented trait with a by-value
-/// `to_string(self)` wins method resolution over `ToString`, so the
-/// assertion never reads `Display` and passes on both versions. Such a trait
-/// is in scope only through the test file's own imports, items, macros and
-/// attributes, so each row changes the test file alone.
+/// Publication review: `value.to_string()` is not credited. Method
+/// resolution can pick another `to_string` (a blanket-implemented trait with
+/// a by-value `to_string(self)` in scope, or an inherent method a macro
+/// writes) and the assertion then passes on both versions; four review
+/// rounds showed no lexical or single-file read rules that out.
+/// `format!("{}", ..)` names `Display` itself.
 #[test]
-fn display_credit_refuses_a_to_string_another_trait_may_take_over() -> Result<(), String> {
-    const EXT: &str = "pub trait Ext {
-    fn to_string(self) -> String;
-}
-impl<T> Ext for T {
-    fn to_string(self) -> String {
-        String::from(\"1.2.3\")
-    }
-}
-";
-    let test = |head: &str, attribute: &str, before: &str| {
-        format!(
-            "use f1::Version;\n{head}{attribute}#[test]\nfn t() {{\n    {before}{ISSUE_DISPLAY}\n}}\n"
-        )
-    };
-    let lib_with_ext = format!("{}pub mod ext {{\n{EXT}}}\n", lib(READS_MINOR));
-    for (label, head, attribute, before) in [
-        ("trait in the test file", EXT, "", ""),
-        (
-            "named import of another item",
-            "use f1::ext::Ext;\n",
-            "",
-            "",
-        ),
-        ("outside import", "use dep2::Ext;\n", "", ""),
-        ("brace-led import", "use{dep2::Ext};\n", "", ""),
-        ("colon-led import", "use::dep2::Ext;\n", "", ""),
-        ("glob import", "use f1::ext::*;\n", "", ""),
-        (
-            "group import",
-            "use f1::{ext::Ext, Version as V};\n",
-            "",
-            "",
-        ),
-        ("underscore import", "use f1::ext::Ext as _;\n", "", ""),
-        (
-            "module of the test crate",
-            "mod common;\nuse common::Ext;\n",
-            "",
-            "",
-        ),
-        (
-            "extern crate",
-            "#[macro_use]\nextern  crate dep6;\n",
-            "",
-            "",
-        ),
-        ("unknown macro at item position", "mk_ext!();\n", "", ""),
-        ("macro by path", "dep6 :: mk_ext!();\n", "", ""),
-        (
-            "macro declared here",
-            "macro_rules! mk { () => {}; }\n",
-            "",
-            "",
-        ),
-        (
-            "macro inside assertion arguments",
-            "",
-            "",
-            "assert!({ mk_ext!(); true });\n    ",
-        ),
-        (
-            "import inside assertion arguments",
-            "",
-            "",
-            "assert!({ use dep2::Ext as _; true });\n    ",
-        ),
-        ("unknown statement macro", "", "", "mk_ext!();\n    "),
-        (
-            "attribute by path",
-            "#[dep2::with_ext]\nstruct Marker;\n",
-            "",
-            "",
-        ),
-        ("unknown attribute", "#[with_ext]\nstruct Marker;\n", "", ""),
-        (
-            "conditional attribute",
-            "#[cfg_attr(all(), with_ext)]\nstruct Marker;\n",
-            "",
-            "",
-        ),
-        (
-            "unknown derive",
-            "#[derive(WithExt)]\nstruct Marker;\n",
-            "",
-            "",
-        ),
-        (
-            "second import of the type name",
-            "use f1::ext::Version;\n",
-            "",
-            "",
-        ),
-        (
-            "qualified use of the type",
-            "",
-            "",
-            "let _ = f1::Version::new(0, 0, 0);\n    ",
-        ),
+fn display_credit_refuses_the_to_string_spelling() -> Result<(), String> {
+    for body in [
+        "assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");",
+        "assert_eq!(\"1.2.3\", Version::new(1, 2, 3).to_string());",
+        "let v = Version::new(1, 2, 3);\n    assert_eq!(v.to_string(), \"1.2.3\");",
+        "assert_eq!(format!(\"{}\", Version::new(1, 2, 3).to_string()), \"1.2.3\");",
+        "assert_eq!(ToString::to_string(&Version::new(1, 2, 3)), \"1.2.3\");",
     ] {
-        let finding = TempRepo::create(&lib_with_ext, &test(head, attribute, before))?.field()?;
-        assert_gap_survives(&finding, label);
+        let finding = exposed(READS_MINOR, body)?;
+        assert_gap_survives(&finding, body);
     }
-
-    // What cannot bring a trait into the test's scope keeps the credit:
-    // standard-library imports, plain attributes, derives and macros in the
-    // test file, and anything the library does without the test naming it.
-    for (label, head, attribute, before) in [
-        (
-            "library holds the trait, test does not import it",
-            "",
-            "",
-            "",
-        ),
-        (
-            "standard imports",
-            "use std::string::ToString;\nuse core::fmt::{self, Debug as D};\n",
-            "",
-            "",
-        ),
-        ("plain attribute", "", "#[allow(clippy::all)]\n", ""),
-        (
-            "plain derive",
-            "#[derive(Debug, Clone, PartialEq)]\nstruct Marker;\n",
-            "",
-            "",
-        ),
-        (
-            "plain macros",
-            "",
-            "",
-            "assert!(vec![format!(\"{}\", 7)].len() != 0);\n    let _ = 7.to_string();\n    ",
-        ),
-    ] {
-        let finding = TempRepo::create(&lib_with_ext, &test(head, attribute, before))?.field()?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {finding:?}"
-        );
-    }
-    let outside_in_lib = format!(
-        "{}#[doc(hidden)] pub use dep2::Ext;\n#[macro_use]\nextern crate dep6;\n",
-        lib(READS_MINOR)
-    );
-    let finding = TempRepo::create(&outside_in_lib, &test_file(ISSUE_DISPLAY))?.field()?;
+    // The same test with the `format!` spelling is credited.
+    let finding = exposed(READS_MINOR, ISSUE_DISPLAY)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
-
-    // An inline test module reaches its own file through `use super::*`:
-    // the file's plain items keep the credit, an outside import in it does not.
-    let inline = "#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {\n        assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n    }\n}\n";
-    let unrelated = "#[test]\nfn unrelated() {}\n";
-    let finding = TempRepo::create(&format!("{}{inline}", lib(READS_MINOR)), unrelated)?.field()?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
-    let finding = TempRepo::create(
-        &format!("{}pub use dep2::Ext;\n{inline}", lib(READS_MINOR)),
-        unrelated,
-    )?
-    .field()?;
-    assert_gap_survives(&finding, "inline module beside an outside import");
-
-    // `format!("{}", ..)` names `Display` itself: an outside import beside it
-    // changes nothing.
-    let formatted = "use f1::Version;\nuse dep2::Ext;\n#[test]\nfn t() {\n    assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.2.3\");\n}\n";
-    let finding = TempRepo::create(&lib(READS_MINOR), formatted)?.field()?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
-
-    // A dependency keyed `core` is not the sysroot crate: an import rooted
-    // there may name an outside trait. The same import with no such key
-    // reads the sysroot and keeps the credit (the "standard imports" row).
-    let core_import = "use f1::Version;\nuse core::fmt::Debug;\n#[test]\nfn t() {\n    assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n}\n";
-    let renamed = "[package]\nname = \"f1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\ncore = { package = \"dep2\", path = \"../dep2\" }\n\n[workspace]\n";
-    let library = lib(READS_MINOR);
-    let finding = TempRepo::create_files(
-        &[("Cargo.toml", renamed), ("src/lib.rs", library.as_str())],
-        core_import,
-        DIFF,
-    )?
-    .field()?;
-    assert_gap_survives(&finding, "dependency keyed core");
     Ok(())
 }
 

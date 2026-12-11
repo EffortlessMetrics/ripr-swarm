@@ -217,17 +217,18 @@ pub(super) fn rendered_template_call<'a>(operand: &'a str, expected: &str) -> Op
 }
 
 /// #18826: the call inside `operand` when it renders the call's value through
-/// `Display` (`<call>.to_string()`, or `format!("{}", <call>)` with exactly
-/// that template) and `expected` is a plain string literal. Which `Display`
-/// impl the call's type has is the caller's question; this reads only the
-/// spelling. `{:?}` and every other template or flag refuse.
+/// `Display` as `format!("{}", <call>)` with exactly that template, and
+/// `expected` is a plain string literal. Which `Display` impl the call's type
+/// has is the caller's question; this reads only the spelling. `{:?}` and
+/// every other template or flag refuse. `<call>.to_string()` is not read:
+/// method resolution may pick a `to_string` other than `ToString`'s (a
+/// blanket-implemented trait with a by-value `to_string(self)`, an inherent
+/// method a macro writes), which nothing short of resolving the call rules
+/// out, while `format!("{}", ..)` names `Display` itself.
 pub(super) fn display_rendered_call<'a>(operand: &'a str, expected: &str) -> Option<&'a str> {
     string_contents(expected)?;
-    let operand = operand.trim();
-    if let Some(call) = operand.strip_suffix(".to_string()") {
-        return Some(call.trim_end());
-    }
     let inner = operand
+        .trim()
         .strip_prefix("format!")?
         .trim_start()
         .strip_prefix('(')?

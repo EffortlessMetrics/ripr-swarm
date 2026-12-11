@@ -617,9 +617,6 @@ struct PathCallMemo {
     hidden: BTreeMap<(PathBuf, String), bool>,
     /// Per file: whether a `cfg` may drop the whole file (#7082).
     file_gated: BTreeMap<PathBuf, bool>,
-    /// Per (file, type name): whether `.to_string()` on the type there is
-    /// the standard `ToString` (#18826).
-    standard_to_string: BTreeMap<(PathBuf, String), bool>,
     /// Per (test crate root, path root): whether the test's crate may bind
     /// the root itself.
     test_crate_binds: BTreeMap<(PathBuf, String), bool>,
@@ -1028,21 +1025,6 @@ impl OwnerPinSyntax {
     /// `cfg_attr`) fails closed. The root test is per file, not the
     /// workspace-wide [`TargetRoots`] switch, so an unrelated unresolvable
     /// module elsewhere keeps other owners pinned (#7104 review).
-    /// #18826: [`display_field::file_keeps_standard_to_string`], kept per
-    /// (file, type name): the answer reads only the file and its manifest.
-    fn keeps_standard_to_string(&self, index: &RustIndex, file: &Path, type_name: &str) -> bool {
-        let key = (file.to_path_buf(), type_name.to_string());
-        if let Some(known) = self.path_memo.borrow().standard_to_string.get(&key) {
-            return *known;
-        }
-        let keeps = display_field::file_keeps_standard_to_string(index, file, type_name);
-        self.path_memo
-            .borrow_mut()
-            .standard_to_string
-            .insert(key, keeps);
-        keeps
-    }
-
     pub(super) fn file_cfg_gated(&self, index: &RustIndex, file: &Path) -> bool {
         if let Some(known) = self.path_memo.borrow().file_gated.get(file) {
             return *known;
@@ -7040,9 +7022,6 @@ impl OwnerReturnPin {
         let derived_call: Cell<Option<&str>> = Cell::new(None);
         // #18826: the pin reads the call through its `Display` rendering.
         let display_pin = Cell::new(false);
-        // #18826 review: the rendering is spelled `.to_string()`, which a
-        // by-value `to_string` of a blanket-implemented trait can take over.
-        let display_to_string = Cell::new(false);
         // RIPR-SPEC-0265: the text of the owner call, when one operand is it,
         // so an adaptor gate can read the argument the call passes.
         let (call, expected, call_text): (_, _, Option<&str>) = if let Some(operands) = &substituted
@@ -7246,8 +7225,8 @@ impl OwnerReturnPin {
                         })
                         .flatten()
                 })
-                // #18826: `owner(..).to_string()` / `format!("{}", owner(..))`
-                // against a string literal, for a field `Display` prints.
+                // #18826: `format!("{}", owner(..))` against a string
+                // literal, for a field `Display` prints.
                 .or_else(|| {
                     (matches!(&self.path, ReturnPathGate::WholeValueField(gate) if gate.display.is_some())
                         && !self.awaited)
@@ -7263,8 +7242,6 @@ impl OwnerReturnPin {
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
                                 derived_call.set(Some(call));
                                 display_pin.set(true);
-                                display_to_string
-                                    .set(operands[at].trim().ends_with(".to_string()"));
                                 Some((shape, operands[other], None))
                             })
                         })
@@ -7803,12 +7780,6 @@ impl OwnerReturnPin {
                             .sources()
                             .iter()
                             .any(|source| syntax.file_cfg_gated(index, source))
-                        || (display_to_string.get()
-                            && !syntax.keeps_standard_to_string(
-                                index,
-                                &test.file,
-                                display.type_name(),
-                            ))
                         || !display.pins_rendering(
                             &self.name,
                             self.closed_call_text(call),

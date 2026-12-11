@@ -7,7 +7,7 @@ Spec: RIPR-SPEC-0225
 Production code changes a field initializer of the struct literal `Version::new`
 returns (`minor,` to `minor: patch,`). The type's `Display` impl writes
 `self.major` and `self.patch` only. The related test compares
-`Version::new(1, 2, 3).to_string()` with an exact string.
+`format!("{}", Version::new(1, 2, 3))` with an exact string.
 
 ## When
 
