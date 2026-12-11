@@ -280,10 +280,11 @@ pub(crate) struct TypeScriptTest {
     /// a setup hook, a helper or module scope. Such a render can put text on
     /// screen that no test body shows, so Testing Library screen-query pins
     /// (#17571) are not credited in that file. `true` also when a test body
-    /// cannot be located in the file source. Populated once per file by
+    /// cannot be located in the file source, or when code outside the
+    /// imports rebinds `screen` or `render`. Populated once per file by
     /// `extract_tests`.
     #[serde(default)]
-    pub(crate) renders_outside_tests_in_file: bool,
+    pub(crate) screen_query_unsafe_in_file: bool,
     /// Identifier tokens the containing test file passes to a replacement
     /// call (`spyOn`, `mock`, `doMock`, `stubGlobal`, `stub`, `replace`,
     /// `mockImplementation`, `mockReturnValue`) or assigns as a member

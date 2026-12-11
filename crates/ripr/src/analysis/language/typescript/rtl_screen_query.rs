@@ -103,7 +103,7 @@ pub(crate) fn ts_rtl_screen_query_facts(
         let test = candidate.test;
         if !super::jsx_render::contains_jsx_element_name(&test.file, &test.body_text, &owner.name)
             || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
-            || test.renders_outside_tests_in_file
+            || test.screen_query_unsafe_in_file
         {
             continue;
         }
@@ -279,6 +279,58 @@ fn rebound_in_body(body: &str, name: &str, use_char: char) -> bool {
         }
         after != Some(use_char)
     })
+}
+
+/// Whether anything in the test file outside its import statements can bind
+/// `screen` or `render` to something other than the Testing Library import:
+/// an enclosing `describe` callback, a module-level helper parameter or a
+/// `vi.mock` factory key (`screen: {..}`). A test body alone does not show
+/// those scopes (CodeRabbit on #18729).
+pub(crate) fn testing_library_names_rebound(source: &str) -> bool {
+    let mut code = String::with_capacity(source.len());
+    let mut in_import = false;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if !in_import && (trimmed.starts_with("import ") || trimmed.starts_with("import{")) {
+            in_import = true;
+        }
+        if in_import {
+            let ends = ["from \"", "from '", "from `"]
+                .iter()
+                .any(|from| line.contains(from))
+                || trimmed.trim_end().ends_with(';');
+            if ends {
+                in_import = false;
+            }
+            continue;
+        }
+        code.push_str(&blank_line_strings(line));
+        code.push('\n');
+    }
+    rebound_in_body(&code, "screen", '.') || rebound_in_body(&code, "render", '(')
+}
+
+/// `line` with the contents of each string literal that closes on the same
+/// line blanked (`test("shows on screen", ..)`), so a test title never reads
+/// as a binding. An unclosed quote stops the blanking: the rest stays
+/// visible, which can only withhold more credit.
+fn blank_line_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        out.push(ch);
+        if !matches!(ch, '"' | '\'' | '`') {
+            continue;
+        }
+        let Some(len) = line[idx + 1..].find(ch) else {
+            out.push_str(&line[idx + 1..]);
+            break;
+        };
+        out.extend(std::iter::repeat_n(' ', len));
+        out.push(ch);
+        chars.nth(line[idx + 1..idx + 1 + len].chars().count());
+    }
+    out
 }
 
 fn is_testing_library_source(source: &str) -> bool {

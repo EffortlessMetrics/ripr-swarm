@@ -1719,11 +1719,12 @@ the old source, the new source and a mutant of the changed line):
   prop outside the parameter list and the returned line (a shift assignment
   such as `n >>= 1`, a destructuring assignment `[n] = [9]`, a statement
   before the return) counts as a reassignment.
-- the query's `screen` is the Testing Library import: a test body that
-  declares, destructures or takes a parameter named `screen` withholds the
-  credit (CodeRabbit on #18729). For either receiver, `render` is Testing
+- the query's `screen` is the Testing Library import: code in the test file
+  outside its imports that declares, destructures, takes a parameter named or
+  keys a mock with `screen` (a test body, an enclosing `describe`, a
+  `vi.mock` factory) withholds the credit (CodeRabbit on #18729). For either receiver, `render` is Testing
   Library's own: imported unaliased from `@testing-library/*` and never
-  rebound in the body, with any `rerender` destructured from it. A project
+  rebound in the file, with any `rerender` destructured from it. A project
   `render` (`../test-utils`) can wrap the tree in providers that render the
   text (Graphite on #18729).
 - text is compared whitespace-collapsed, as Testing Library's default
@@ -3374,8 +3375,9 @@ keys); do not take the next number.
   `typescript_rtl_screen_query_changed_text` (`exposed`) and
   `typescript_rtl_screen_query_other_arm`,
   `typescript_rtl_screen_query_aria_label_name`,
-  `typescript_rtl_screen_query_sibling_component` and
-  `typescript_rtl_screen_query_helper_arm` (each `weakly_exposed`,
+  `typescript_rtl_screen_query_sibling_component`,
+  `typescript_rtl_screen_query_helper_arm` and
+  `typescript_rtl_screen_query_prop_write` (each `weakly_exposed`,
   honesty corpus `must_not_promote`).
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or

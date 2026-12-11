@@ -295,13 +295,13 @@ fn a_render_outside_the_test_bodies_marks_the_file() {
     );
     let tests = extract_tests(Path::new("src/Badge.test.tsx"), &hooked);
     assert!(!tests.is_empty(), "fixture must register its test");
-    assert!(tests.iter().all(|test| test.renders_outside_tests_in_file));
+    assert!(tests.iter().all(|test| test.screen_query_unsafe_in_file));
     let plain = rtl_test(
         "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
     );
     let tests = extract_tests(Path::new("src/Badge.test.tsx"), &plain);
     assert!(!tests.is_empty(), "fixture must register its test");
-    assert!(tests.iter().all(|test| !test.renders_outside_tests_in_file));
+    assert!(tests.iter().all(|test| !test.screen_query_unsafe_in_file));
 }
 
 #[test]
@@ -557,12 +557,16 @@ fn a_prop_write_a_shadowed_screen_or_a_non_text_source_does_not_read_exposed() -
     let new_line = "  return <span>{n > 9 ? \"10+\" : String(n)}</span>;";
     let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     // A write to the prop before the return (`n >>= 1` turns 18 into 9;
-    // `[n] = [9]` rebinds it) moves the test off the changed arm.
+    // `[n] = [9]` rebinds it) moves the test off the changed arm: with 18
+    // read statically the `"9+"` arm looks selected, but at runtime `n` is 9
+    // and `n + "+"` renders "9+" on both sides of the edit.
+    let old_plus = "  return <span>{n > 9 ? \"9+\" : n + \"+\"}</span>;";
+    let new_plus = "  return <span>{n > 9 ? \"10+\" : n + \"+\"}</span>;";
     for write in ["n >>= 1;", "[n] = [9];"] {
         let badge =
-            format!("export function Badge({{ n }}: {{ n: number }}) {{ {write}\n{new_line}\n}}\n");
+            format!("export function Badge({{ n }}: {{ n: number }}) {{ {write}\n{new_plus}\n}}\n");
         let body = format!("  render(<Badge n={{18}} />);\n{query}");
-        let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
+        let finding = badge_finding_for(&badge, old_plus, "\"10+\"", &rtl_test(&body))?;
         assert_eq!(
             finding.class,
             ExposureClass::WeaklyExposed,
@@ -613,6 +617,19 @@ fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
         texts("  return <span>{n > 9 ? \"9+\" : \"few\"}</span>;"),
         Some(vec!["9+".to_string(), "few".to_string()])
     );
+    assert_eq!(
+        blank_line_strings("test(\"shows on screen\", () => { const s = 'x'"),
+        "test(\"               \", () => { const s = ' '"
+    );
+    assert!(!testing_library_names_rebound(
+        "import {\n  render,\n  screen,\n} from \"@testing-library/react\";\ntest(\"shows on screen\", () => {\n  render(<Badge />);\n  screen.getByText(\"x\");\n});\n"
+    ));
+    assert!(testing_library_names_rebound(
+        "describe(\"badge\", () => {\n  const screen = { getByText: () => document.body };\n});\n"
+    ));
+    assert!(testing_library_names_rebound(
+        "vi.mock(\"@testing-library/react\", () => ({ screen: {} }));\n"
+    ));
     let screen = |body: &str| rebound_in_body(body, "screen", '.');
     assert!(!screen("  expect(screen.getByText(\"x\")).toBeTruthy();"));
     assert!(screen("  const screen = within(el);"));
@@ -666,5 +683,24 @@ fn a_render_that_is_not_testing_librarys_does_not_read_exposed() -> Result<(), S
             "{render}: {finding:?}"
         );
     }
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (b39b61e3): an enclosing `describe` callback can
+/// shadow `screen`, and the test body alone does not show it.
+#[test]
+fn a_screen_shadowed_by_an_enclosing_scope_does_not_read_exposed() -> Result<(), String> {
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n}\n";
+    let old_line = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
+    let source = "import { render, screen } from \"@testing-library/react\";\nimport { describe, expect, test } from \"vitest\";\nimport { Badge } from \"./Badge\";\n\ndescribe(\"badge\", () => {\n  const screen = { getByText: (_t: string) => document.body };\n\n  test(\"renders\", () => {\n    render(<Badge n={10} />);\n    expect(screen.getByText(\"9+\")).toBeInTheDocument();\n  });\n});\n";
+    let finding = badge_finding_for(badge, old_line, "\"10+\"", source)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    // The same describe without the shadow still reads exposed.
+    let source = source.replace(
+        "  const screen = { getByText: (_t: string) => document.body };\n",
+        "",
+    );
+    let finding = badge_finding_for(badge, old_line, "\"10+\"", &source)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
