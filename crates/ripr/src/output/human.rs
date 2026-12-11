@@ -255,8 +255,12 @@ fn empty_scope_note(output: &CheckOutput) -> Option<String> {
     } else {
         format!("`{base}...HEAD` has no analyzable changed files")
     };
+    // #17931: name the deleted files rather than only listing the category.
+    let deleted = crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+        .map(|fact| format!(" Here {fact}."))
+        .unwrap_or_default();
     Some(format!(
-        "\nNote: {range}, so there was nothing to analyze. Deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.\n",
+        "\nNote: {range}, so there was nothing to analyze. Deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.{deleted}\n",
     ))
 }
 
@@ -366,27 +370,38 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
 /// The empty-findings headline. An incomplete analysis checked less than it
 /// was asked to, so claiming it "checked no changed behavior" would contradict
 /// the `Analysis outcome` disclosure printed just above it.
-fn no_findings_line(output: &CheckOutput) -> &'static str {
+fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
     match &output.analysis_outcome {
-        Some(outcome) if !outcome.kind.is_complete() => {
-            "No findings reported: the analysis was incomplete, so this is not a clean result.\n"
-        }
+        Some(outcome) if !outcome.kind.is_complete() => Cow::Borrowed(
+            "No findings reported: the analysis was incomplete, so this is not a clean result.\n",
+        ),
         // #11396: nothing in scope, or only non-source files changed, examined
         // no behavior; say what was not checked instead of "No findings".
         // #13036: an empty diff is a different cause from "no analyzable
         // language"; name the real one so the reader looks at the base.
         // #14265: a base that already contains HEAD is a third cause; name
         // it so the reader looks at which branch they are on, not at languages.
-        _ if no_source_examined(output) && head_already_in_base(output) => {
-            "Nothing to check: HEAD is already contained in the comparison base, so the diff from their merge base is empty (no changed files) and ripr examined no behavior.\n"
+        // #17931: a deletion is a change; never say the diff held no changed
+        // files, and name what was deleted.
+        _ if no_source_examined(output)
+            && let Some(deleted) =
+                crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()) =>
+        {
+            Cow::Owned(format!(
+                "Nothing to check: {deleted} (deleted behavior has no new-side code to analyze), and no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n"
+            ))
         }
-        _ if no_source_examined(output) && no_changed_files_in_range(output) => {
-            "Nothing to check: the diff against the comparison base is empty (no changed files), so ripr examined no behavior.\n"
-        }
-        _ if no_source_examined(output) => {
-            "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n"
-        }
-        _ => "No findings: ripr checked no changed behavior.\n",
+        _ if no_source_examined(output) && head_already_in_base(output) => Cow::Borrowed(
+            "Nothing to check: HEAD is already contained in the comparison base, so the diff from their merge base is empty (no changed files) and ripr examined no behavior.\n",
+        ),
+        _ if no_source_examined(output) && no_changed_files_in_range(output) => Cow::Borrowed(
+            "Nothing to check: the diff against the comparison base is empty (no changed files), so ripr examined no behavior.\n",
+        ),
+        _ if no_source_examined(output) => Cow::Borrowed(
+            "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n",
+        ),
+        _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
     }
 }
 
@@ -406,7 +421,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(no_findings_line(output));
+        out.push_str(&no_findings_line(output));
         out.push_str(&no_behavior_base_hint(output));
         let empty_range = output.no_scope_provided || triage::explicit_range_is_empty(output);
         if empty_range {
@@ -488,7 +503,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(no_findings_line(output));
+        out.push_str(&no_findings_line(output));
         out.push_str(&no_behavior_base_hint(output));
         // RIPR-SPEC-0083: disclose when no analysis scope was provided
         // (#4012: or when the established range is empty — the note then
@@ -2072,6 +2087,14 @@ mod sections;
 mod shared;
 mod triage;
 pub(crate) use triage::python_no_repair_packet_reason;
+
+/// Whether a finding's class names a reaching test while its reach stage does
+/// not establish one (#15295, #18028). The shared owner of that question for
+/// prose outside human output, so a refusal reason cannot claim reach the
+/// per-finding hint and Summary line withhold.
+pub(crate) fn finding_reach_claim_is_unsupported(finding: &crate::domain::Finding) -> bool {
+    sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+}
 
 /// The agent-format refusal record for a refused check run (#14452).
 /// `retry` is a timed run's bounded replay command, when one exists.
