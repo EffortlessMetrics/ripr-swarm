@@ -1484,10 +1484,25 @@ fn spelled_from_cwd(target: &Path) -> Result<PathBuf, String> {
 /// more than N, so the ancestor walk never reads a manifest above the root.
 #[test]
 fn a_relative_root_refuses_a_directory_that_escapes_it() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let outer = temp_workspace(
         "escape-root",
-        &[("Cargo.toml", "[package]\nname = \"outside\"\nversion = \"0.1.0\"\n")],
+        &[(
+            "Cargo.toml",
+            "[package]\nname = \"outside\"\nversion = \"0.1.0\"\n",
+        )],
     )?;
+    // A relative spelling cannot cross Windows volumes.
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let prefix = |path: &Path| {
+        path.components()
+            .next()
+            .map(|part| part.as_os_str().to_owned())
+    };
+    if prefix(&cwd) != prefix(&outer) {
+        let _ = std::fs::remove_dir_all(&outer);
+        return Ok(());
+    }
     let escaped = spelled_from_cwd(&outer)?;
     // Control: the same directory is found when the root really contains it.
     assert!(

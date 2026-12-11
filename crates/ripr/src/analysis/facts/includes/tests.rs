@@ -611,7 +611,10 @@ fn added_file_mentioning_include_extends_in_place_and_real_include_rebuilds() ->
 #[test]
 fn repository_relative_target_refuses_an_escaping_literal() {
     let parent = Path::new("src/lib.rs");
-    assert_eq!(repository_relative_target(parent, Path::new("../../x.rs")), None);
+    assert_eq!(
+        repository_relative_target(parent, Path::new("../../x.rs")),
+        None
+    );
     assert_eq!(
         repository_relative_target(parent, Path::new("../x.rs")),
         Some(PathBuf::from("x.rs"))

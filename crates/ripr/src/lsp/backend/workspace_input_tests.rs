@@ -521,6 +521,27 @@ fn root_relative_components_follow_explicit_host_case_rule() {
     );
 }
 
+/// #19173: a `..` with nothing to pop climbs above a relative root; it must
+/// not read as below the root and feed watched-input relevance.
+#[test]
+fn root_relative_components_refuse_an_unpoppable_parent_step() {
+    for root in ["", ".."] {
+        assert_eq!(
+            root_relative_components_on(Path::new(root), Path::new("../../x/y"), false),
+            None,
+            "root {root:?}"
+        );
+    }
+    assert_eq!(
+        root_relative_components_on(Path::new(".."), Path::new("../x/../y"), false),
+        Some(vec!["y".to_string()])
+    );
+    assert_eq!(
+        root_relative_components_on(Path::new(".."), Path::new("../x/y"), false),
+        Some(vec!["x".to_string(), "y".to_string()])
+    );
+}
+
 #[test]
 fn dynamic_watchers_cover_the_canonical_detection_input_set() {
     let actual = workspace_input_watchers()

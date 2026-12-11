@@ -1025,7 +1025,10 @@ proptest::proptest! {
 #[test]
 fn lexical_normalize_keeps_a_leading_parent_chain() {
     assert_eq!(lexical_normalize(Path::new("../..")), Path::new("../.."));
-    assert_eq!(lexical_normalize(Path::new("../../x")), Path::new("../../x"));
+    assert_eq!(
+        lexical_normalize(Path::new("../../x")),
+        Path::new("../../x")
+    );
     assert_eq!(lexical_normalize(Path::new("a/../..")), Path::new(".."));
     assert_eq!(lexical_normalize(Path::new("a/b/..")), Path::new("a"));
 }

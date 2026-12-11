@@ -1780,14 +1780,11 @@ fn committed_package(
     root: &Path,
     directory: &Path,
 ) -> Option<(PathBuf, Arc<toml::Table>)> {
-    for candidate in directory
-        .ancestors()
-        .take_while(|candidate| below_root(candidate, root).is_some())
-    {
-        let relative = below_root(candidate, root).map_or_else(
-            || PathBuf::from("Cargo.toml"),
-            |rel| rel.join("Cargo.toml"),
-        );
+    for candidate in directory.ancestors() {
+        let Some(relative) = below_root(candidate, root) else {
+            break;
+        };
+        let relative = relative.join("Cargo.toml");
         match crate::analysis::committed_source::read_cargo_manifest(read_root, &relative) {
             Ok(Some(bytes)) => {
                 let manifest = parse_manifest(&String::from_utf8(bytes).ok()?)?;
@@ -2417,7 +2414,7 @@ fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&to
     direct.chain(targets).collect()
 }
 
-/// `path` relative to `root` when it lies strictly below it with only named
+/// `path` relative to `root` when it lies at or below it with only named
 /// segments left over. `starts_with`/`strip_prefix` alone accept a relative
 /// `root` of `..` against `../..`, so an escaping declared path would read as
 /// contained and a manifest above the root would be read (#19173).

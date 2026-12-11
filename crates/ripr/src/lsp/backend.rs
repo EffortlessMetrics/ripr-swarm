@@ -5601,7 +5601,9 @@ fn root_relative_components_on(
             continue;
         }
         if name == ".." {
-            relative.pop();
+            // A `..` with nothing left to pop climbs above the root (for a
+            // relative root such as `..` or ``): not under it (#19173).
+            relative.pop()?;
             continue;
         }
         relative.push(name.clone());
