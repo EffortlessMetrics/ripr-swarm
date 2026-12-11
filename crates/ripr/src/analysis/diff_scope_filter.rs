@@ -126,6 +126,78 @@ impl DiffScopeFilter {
     }
 }
 
+/// How many distinct pattern misses [`LetterCaseMisses`] names.
+const LETTER_CASE_MISSES_SHOWN: usize = 3;
+
+/// #17936: patterns that missed a changed file only by ASCII letter case.
+///
+/// Matching stays exact, as Git pathspecs are, so `SRC/EVAL.RS` does not
+/// select `src/eval.rs` even on a file system where both name one file. This
+/// records, while the scope is applied, each pattern that would have matched
+/// a changed file had letter case been ignored, so the run can say so instead
+/// of leaving the miss unexplained (and, for `--exclude`, silent).
+#[derive(Debug, Default)]
+pub(crate) struct LetterCaseMisses {
+    /// `(flag, pattern)` to the first changed file it missed by case alone.
+    missed: std::cell::RefCell<std::collections::BTreeMap<(&'static str, String), String>>,
+    /// Patterns that matched some changed file exactly: the operator's
+    /// spelling names a real file, so a differently cased sibling is not a
+    /// typo to report.
+    matched: std::cell::RefCell<std::collections::BTreeSet<(&'static str, String)>>,
+}
+
+impl LetterCaseMisses {
+    /// Record how every pattern of `scope` relates to one changed `path`.
+    pub(crate) fn observe(&self, scope: &DiffScopeFilter, path: &Path) {
+        let path = path.to_string_lossy().replace('\\', "/");
+        let folded_path = path.to_ascii_lowercase();
+        let flagged = scope
+            .include
+            .iter()
+            .map(|pattern| ("--path", pattern))
+            .chain(scope.exclude.iter().map(|pattern| ("--exclude", pattern)));
+        for (flag, pattern) in flagged {
+            if pattern_matches(pattern, &path) {
+                self.matched
+                    .borrow_mut()
+                    .insert((flag, pattern.to_string()));
+            } else if pattern_matches(&pattern.to_ascii_lowercase(), &folded_path) {
+                self.missed
+                    .borrow_mut()
+                    .entry((flag, pattern.to_string()))
+                    .or_insert_with(|| path.trim_start_matches("./").to_string());
+            }
+        }
+    }
+
+    /// One clause per pattern that matched no changed file exactly but
+    /// would have matched one ignoring letter case; `None` when there is
+    /// nothing to say.
+    pub(crate) fn note(&self) -> Option<String> {
+        let matched = self.matched.borrow();
+        let clauses = self
+            .missed
+            .borrow()
+            .iter()
+            .filter(|(key, _)| !matched.contains(*key))
+            .take(LETTER_CASE_MISSES_SHOWN)
+            .map(|((flag, pattern), path)| {
+                format!(
+                    "`{flag} {}` differs only in letter case from {}",
+                    crate::terminal_text::prose_path_text(pattern),
+                    crate::terminal_text::prose_path_text(path)
+                )
+            })
+            .collect::<Vec<_>>();
+        (!clauses.is_empty()).then(|| {
+            format!(
+                "{}; patterns match letter case exactly, so spell the path as Git lists it",
+                clauses.join(", ")
+            )
+        })
+    }
+}
+
 fn normalize_pattern(flag: &str, raw: &str) -> Result<String, String> {
     let normalized = raw.trim().replace('\\', "/");
     let trimmed = normalized.trim_start_matches("./").trim_end_matches('/');
