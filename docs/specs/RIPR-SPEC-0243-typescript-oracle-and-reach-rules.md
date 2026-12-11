@@ -736,6 +736,26 @@ decides whether the throw runs, can fail a class check (the seam family
 filter still decides the class; see example 13). An object payload is
 unaffected.
 
+A third exception mirrors the second for a class-only change (#17989):
+both sides construct a built-in error class under the same tokens before
+`throw`, the two classes differ, and every other token of the line is
+the same (`throw new RangeError("negative value")` changed to
+`throw new TypeError("negative value")`). A built-in error's message is
+its first argument, so both versions carry the same message for the same
+call, and a payload that reads only the message passes on both. On such a
+change a string payload and a Jest or Vitest regex payload read
+`broad_error` / weak, and so does an all-literal object payload of
+`toThrow`, which Jest compares by `message`. An object payload of
+`.rejects.toMatchObject`, `node:assert` or AVA credits only when it has a
+top-level `name` key. A `node:assert` regex is tested against
+`String(err)`, which starts with the class name: a plain anchored one
+credits when it equals exactly one side's `Name: message`, and any other
+anchored regex only when it spells the old or the new class name right
+after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
+`exact_error_variant`). A user error class may build its own message, so
+a change that involves one is not read as class-only and keeps the
+ladder's reading.
+
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
 same token sequence, ignoring whitespace outside string literals
@@ -777,6 +797,17 @@ the `rejects` exact-error override, so neither re-raises it. Owner:
   yields no assertion. In a test registered through a `test` or `it`
   bound to `node:test`, `t.assert.<method>(...)` on the callback's first
   parameter reads as legacy `node:assert` (RIPR-SPEC-0252 rule 1).
+- AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
+  registered through AVA's own `test` import where every mention of the
+  receiver in the test body is a `t.method(...)` call, reads `snapshot` /
+  medium with `typescript_snapshot_discriminator_unresolved`, as an
+  unresolved `toMatchSnapshot()` does. The second argument is a label, not
+  an expected value. AVA's stored `.snap` is a compressed binary file and is
+  not read, so the reading is never strong, with or without snapshot files
+  beside the test; RIPR-SPEC-0258 stays Jest and Vitest only. tape and uvu
+  contexts have no such method and `node:test` spells it
+  `t.assert.snapshot`, so there and with no argument the call yields no
+  assertion. (Amended 2026-12-09, #17566.)
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
   the `strict` export; `deepEqual` is strong unless the module is legacy
@@ -2442,6 +2473,36 @@ case requires the same two distinct names in the same positions and a bare
 zero-argument owner call. An expression that could write to `verbose` while
 building the object remains outside this rule.
 
+The sibling rules also read a literal written one field per line (#17981):
+
+```ts
+return {
+  id: 1,
+  name: name,
+  role: "member", // changed from "user"
+};
+```
+
+The changed line is one whole `key: value` field of the owner's own returned
+literal; the statement's lines are joined into the one-line spelling, once
+with the removed line and once with the new one, and read by the same rule.
+`expect(mk("bo").name)` then names an untouched sibling and reads
+`weakly_exposed`; `expect(mk("bo").role)`, the alias read
+`const r = mk("bo"); expect(r.role)` and a whole-result assertion keep
+`exposed`. The forms read are `return {` and `return ({` in the owner's body
+or inside its plain control-flow blocks (`if`, `else`, `for`, `while`, `do`,
+`try`, `catch`, `finally`, `switch`), and the `=> ({` body of the owner's own
+single arrow; `//` comments and sibling values that span lines are allowed.
+The existing credit is kept when the literal is not plainly the owner's
+result (a nested function's or callback's `return`, a literal bound to a local
+first, anything chained after the closing brace such as `} as const`), when
+the changed value, old or new, holds a parenthesis, `++`, `--` or an
+assignment (a call or a write whose effect a later field can read), when the
+changed line sits inside a template literal or a nested value, when a block
+comment sits in the statement, and for every member the one-line rule already
+leaves alone (shorthand, spread, computed or quoted keys, methods, accessors,
+two fields on the changed line).
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
@@ -3710,6 +3771,28 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17977: the #8569 reader, the rounding-mode reader and the boundary-input
+  miss read CommonJS spellings like their ES-module twins. In the test file, an
+  unindented one-line `const name = require('<literal>')` or
+  `const { a, b: c } = require('<literal>')` whose every local is a binding
+  the import reader recorded from that module is dropped like an `import`
+  statement; its bindings are then judged as imports (owner module, test
+  framework, or keep the verdict). An indented or multi-line binding,
+  `let`/`var`, a computed or template path, a member read off the call, a
+  default in the pattern, a second statement or a comment on the line, and a
+  file that rebinds `require` keep the existing verdict, as does any other
+  `require(` outside the test bodies. In the owner module, the owner-named-once
+  count skips an unindented one-line statement that only exports the owner
+  under its own name: `module.exports = { a, price }` (shorthand members
+  only), `module.exports = price`, `exports.price = price`,
+  `module.exports.price = price`, `export { a, price }` and
+  `export default price`. A renamed member, a wrapped value, a sibling that
+  calls the owner and a re-export with `from` still count as a second use.
+  `crates/ripr/tests/javascript_commonjs_untaken_branch.rs` holds the
+  production-path positives and negatives, and the honesty-corpus fixtures
+  `javascript_commonjs_untaken_branch` (must not promote) and
+  `javascript_commonjs_entered_branch` (must stay `exposed`) refuse a
+  re-blessed promotion or demotion independently.
 - #15306: a changed one-line `return <literal>` whose owner returns only
   distinct scalar literals (a switch or if-chain lookup) is credited only when
   some strong related assertion expects the arm's old or new literal (either

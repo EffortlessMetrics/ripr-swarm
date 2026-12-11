@@ -4058,7 +4058,7 @@ pub(super) fn is_definition_name(body_text: &str, idx: usize) -> bool {
     )
 }
 
-fn contains_attribute_call(body_text: &str, receiver: &str, attr: &str) -> bool {
+pub(super) fn contains_attribute_call(body_text: &str, receiver: &str, attr: &str) -> bool {
     let needle = format!("{receiver}.{attr}(");
     body_text.match_indices(&needle).any(|(idx, _)| {
         python_callee_start_has_boundary(body_text, idx)

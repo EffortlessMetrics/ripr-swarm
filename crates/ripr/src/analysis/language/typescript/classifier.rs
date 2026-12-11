@@ -659,8 +659,19 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // owner's return value exactly as `expect(owner(..))` does, which
             // the owner-name check above already reads as another sink. It is
             // not a side channel for the changed effect.
+            // #17882: the same holds for any value the test builds only from
+            // the owner call (a copied local, an assignment after the
+            // declaration, a type assertion, a wrapper literal, arithmetic).
             if !observes_owner_alias
-                && ts_effect_local_holds_owner_result(observed, &effect_owner_names, candidate.test)
+                && (ts_effect_local_holds_owner_result(
+                    observed,
+                    &effect_owner_names,
+                    candidate.test,
+                ) || super::effect_owner_result::observed_reads_only_owner_result(
+                    observed,
+                    &effect_owner_names,
+                    candidate.test,
+                ))
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -4486,12 +4497,19 @@ fn returned_line_expression(line_text: &str) -> Option<&str> {
 pub(crate) fn ts_observation_guard_limitation(
     probe_shape: &TypeScriptProbeShape,
     line_text: &str,
+    changed_field: Option<&TypeScriptChangedField>,
 ) -> String {
-    let sink_hint = typescript_missing_discriminator_value(&probe_shape.family, line_text)
-        .map(|disc| {
-            let raw = strip_synthesized_prefix(&disc);
-            format!(" (`{raw}`)")
+    // #17566: on a one-line object literal the line-text reader names the
+    // first field's value; name the single changed field's value instead.
+    let changed_field_value = changed_field
+        .filter(|_| matches!(probe_shape.family, ProbeFamily::FieldConstruction))
+        .map(|field| field.value.clone());
+    let sink_hint = changed_field_value
+        .or_else(|| {
+            typescript_missing_discriminator_value(&probe_shape.family, line_text)
+                .map(|disc| strip_synthesized_prefix(&disc).to_string())
         })
+        .map(|raw| format!(" (`{raw}`)"))
         .unwrap_or_default();
     if matches!(
         probe_shape.family,
@@ -5559,7 +5577,9 @@ fn is_test_framework_source(source: &str) -> bool {
 /// `true` when the word-bounded owner name occurs exactly once in the
 /// owner's module (its declaration). A second occurrence may be a
 /// recursive or mutually recursive call, a self alias, or a re-export that
-/// lets another path re-enter the owner with a different input.
+/// lets another path re-enter the owner with a different input. A file-level
+/// statement that only exports the owner under its own name
+/// (`module.exports = { price }`, `export { price }`) is not counted (#17977).
 pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path) -> bool {
     // Read the analyzed snapshot (HEAD under a committed-history diff), the
     // same text `owner.source_text` came from.
@@ -5571,7 +5591,10 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     else {
         return false;
     };
-    word_occurrences(&source, &owner.name) == 1
+    // #17977: a file-level statement that only exports the owner under its
+    // own name is the declaration's export, not a second use.
+    let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
+    word_occurrences(&source, &owner.name) == 1 + exported
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -5687,7 +5710,14 @@ fn test_file_names_owner_only_outside(
                 !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
             });
         if !(continuing || starts_import) {
-            outside_lines.push(line);
+            // #17977: a file-level `const x = require('<literal>')` binding
+            // the import reader recorded is dropped like an import.
+            if !super::static_require_binding::is_static_require_binding_line(
+                line,
+                &test.imports_in_file,
+            ) {
+                outside_lines.push(line);
+            }
             continue;
         }
         let mut statement = import_statement.take().unwrap_or_default();
@@ -10749,7 +10779,14 @@ fn classify_resolved_owner_once(
     // when its overall-strongest assertion is wrong-family (anti-over-correction).
     // RIPR-SPEC-0243 rule 4: an error payload that passes on both versions
     // of the changed line reads `broad_error` / weak for this change.
-    let changed_fields = ts_changed_object_fields(old_line_text, line_text);
+    let changed_fields = ts_changed_object_fields(old_line_text, line_text).or_else(|| {
+        ts_changed_multiline_object_fields(
+            owner.source_text.as_deref(),
+            line.checked_sub(owner.source_start_line()),
+            old_line_text,
+            line_text,
+        )
+    });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
@@ -11276,7 +11313,7 @@ fn classify_resolved_owner_once(
                     )
                 })
         } else if boundary_witnessed {
-            ts_observation_guard_limitation(&probe_shape, boundary_text)
+            ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
         } else {
             ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name)
         };
@@ -11615,6 +11652,20 @@ fn classify_resolved_owner_once(
             boundary_text,
             flow_sink.as_ref(),
         );
+        // #17566: on a one-line object literal the line-text reader names the
+        // first field (`tag == 'div'`); when the old and new lines tell which
+        // single field changed, name that field instead.
+        if let (ProbeFamily::FieldConstruction, Some(field), false) = (
+            &probe_shape.family,
+            changed_field.as_ref(),
+            facts.is_empty(),
+        ) {
+            facts = vec![MissingDiscriminatorFact::equality_spelled(
+                format!("{} == {}", field.key, field.value),
+                typescript_missing_discriminator_reason(&probe_shape.family, line),
+                flow_sink.clone(),
+            )];
+        }
         if facts.is_empty() {
             let change = old_line_text
                 .and_then(|old| NullishChainChange::read(old, line_text, &owner.params));
@@ -12366,6 +12417,17 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #17777: a changed line in a `catch` arm that guards only
+    // `JSON.parse(param)`, where every related owner call passes valid JSON.
+    if let Some(param) = ts_catch_arm_json_parse_unreached(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
+            context.owner.name
+        )];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
@@ -12399,11 +12461,13 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
-    // RIPR-SPEC-0248 rule 2: a rounding-function swap no tested input tells apart.
-    if let Some(swap) = context
-        .old_line_text
-        .and_then(|old| ts_rounding_swap(old, context.line_text))
-    {
+    // RIPR-SPEC-0248 rule 2: a rounding-function swap no tested input tells
+    // apart, or a rounding call added or removed around an unchanged operand
+    // (#17778).
+    if let Some(swap) = context.old_line_text.and_then(|old| {
+        ts_rounding_swap(old, context.line_text)
+            .or_else(|| ts_rounding_wrap(old, context.line_text))
+    }) {
         let reason = match ts_rounding_witness(
             &swap,
             context.owner,
@@ -12423,9 +12487,22 @@ fn ts_apply_post_ladder_rules(
         if let Some(reason) = reason {
             verdict.class = ExposureClass::WeaklyExposed;
             verdict.discriminate_state = StageState::Weak;
+            let edit = if swap.old_function == ROUNDING_IDENTITY {
+                format!("wraps `{}` in `Math.{}`", swap.operand, swap.new_function)
+            } else if swap.new_function == ROUNDING_IDENTITY {
+                format!(
+                    "removes the `Math.{}` call around `{}`",
+                    swap.old_function, swap.operand
+                )
+            } else {
+                format!(
+                    "swaps `Math.{}` for `Math.{}` on `{}`",
+                    swap.old_function, swap.new_function, swap.operand
+                )
+            };
             verdict.missing = vec![format!(
-                "The change to `{}` only swaps `Math.{}` for `Math.{}` on `{}`, and {reason}. Add a case whose input makes the pre-rounding value fractional.",
-                context.owner.name, swap.old_function, swap.new_function, swap.operand
+                "The change to `{}` only {edit}, and {reason}. Add a case whose input makes the pre-rounding value fractional.",
+                context.owner.name
             )];
             return;
         }
@@ -12436,6 +12513,29 @@ fn ts_apply_post_ladder_rules(
         && let Some(edit) = context
             .old_line_text
             .and_then(|old| ts_comparison_edit(old, context.line_text))
+        && ts_comparison_witness(
+            &edit,
+            context.owner,
+            context.candidates,
+            context.all_tests,
+            context.alias_map,
+            context.workspace_root,
+        ) == ComparisonWitness::SameOutcome
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![edit.limitation(&context.owner.name)];
+        return;
+    }
+    // #17885: the same holds for a comparison written as a whole operand of
+    // a returned expression or a field value (`return ok && a >= 1`,
+    // `ok: a >= 18,`).
+    if matches!(
+        context.probe_shape.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && let Some(edit) = context
+        .old_line_text
+        .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
             context.owner,
@@ -12605,6 +12705,47 @@ fn ts_catch_arm_unreached(context: &TsPostLadderContext<'_>) -> bool {
                 ))
             })
     })
+}
+
+/// #17777: the parameter whose `JSON.parse` the changed line's `catch` arm
+/// guards, when every owner call of every related test passes a valid JSON
+/// string literal at that parameter's position, with no spread at or before
+/// it. Any call this reader cannot enumerate keeps the verdict.
+fn ts_catch_arm_json_parse_unreached(context: &TsPostLadderContext<'_>) -> Option<String> {
+    let owner = context.owner;
+    let source = owner.source_text.as_deref()?;
+    let param = super::catch_arm_guard::catch_arm_guarding_json_parse(
+        source,
+        owner.start_line,
+        context.line,
+        context.line_text,
+        &owner.params,
+    )?;
+    // A local `JSON` binding in the owner's module is not the built-in.
+    let masked_source = ts_mask_literals_and_comments(source);
+    if word_occurrences(&masked_source, "JSON") != masked_source.matches("JSON.parse(").count() {
+        return None;
+    }
+    let index = owner.params.iter().position(|name| *name == param)?;
+    let calls = super::rounding_mode_guard::observed_call_arguments(
+        owner,
+        context.candidates,
+        context.all_tests,
+        context.alias_map,
+        context.workspace_root,
+    )?;
+    calls
+        .iter()
+        .all(|arguments| {
+            arguments
+                .iter()
+                .take(index + 1)
+                .all(|argument| !argument.trim_start().starts_with("..."))
+                && arguments.get(index).is_some_and(|argument| {
+                    super::catch_arm_guard::argument_is_valid_json_literal(argument)
+                })
+        })
+        .then_some(param)
 }
 
 /// The guard no related test call enters, and what the tests pass instead.

@@ -225,3 +225,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — module_reach_cfg_alt_reexport (18)
+
+Reason:
+RIPR-SPEC-0147: a file out of reach until the source or diff changes carries recovery edit_source instead of inspect_failure (#17623)
+
+Command:
+`cargo xtask goldens bless module_reach_cfg_alt_reexport --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

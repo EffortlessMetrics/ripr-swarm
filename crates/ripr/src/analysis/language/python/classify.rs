@@ -49,9 +49,9 @@ use super::sink_alignment::{
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
-    contains_lambda_keyword, cross_module_reach_limit, heuristic_only_relation_limit,
-    implicit_dunder_dispatch_limit, integer_literal_swap, module_object_rebind_limit,
-    static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
+    heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
+    module_object_rebind_limit, static_limit_for_focused_change, unpinned_equality_dunder_limit,
     unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
@@ -1659,6 +1659,23 @@ fn classify_change_for_owner_inner<'a>(
             })
             .flatten()
     });
+    // #17847: Hypothesis `@example` rows are not every input a `@given`
+    // test passes. An activation gap read off them (no example enters the
+    // guard or sits on the boundary) abstains as `property_based_test` instead
+    // of a weak finding that prescribes an input the strategy may already
+    // generate. A chained-receiver gap is about what the assertion reads, not
+    // which inputs run, so it stays.
+    let example_rows_limit = (static_limit.is_none()
+        && (boundary_gap.is_some()
+            || guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| !gap.chained_receiver)))
+    .then(|| example_rows_leave_generated_inputs_open(&related_candidates))
+    .flatten();
+    let (static_limit, boundary_gap, guarded_arm_gap) = match example_rows_limit {
+        Some(limit) => (Some(limit), None, None),
+        None => (static_limit, boundary_gap, guarded_arm_gap),
+    };
     let mut guarded_arm_downgraded = false;
     // Message-pin gate (#9185): a message-only change to a `raise` is
     // discriminated by a `match=` pattern only when the pattern accepts one
@@ -2877,6 +2894,21 @@ fn classify_change_for_owner_inner<'a>(
         has_oracle_eligible_relation,
         &missing_discriminators,
     );
+    // #17853: when a strong related call already places the changed boundary,
+    // another boundary case is not what is missing; the finding stays weak
+    // because static evidence cannot tie that test's assertion to the owner.
+    let recommended = match (&class, missing_discriminators.first(), &boundary) {
+        (ExposureClass::WeaklyExposed, Some(missing), Some(evidence))
+            if matches!(evidence.activation, BoundaryActivation::Observed)
+                && evidence.discriminator.as_deref() == Some(missing.value.as_str()) =>
+        {
+            Some(format!(
+                "Python preview: a related test already calls `{}` with `{}`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case.",
+                owner.name, missing.value
+            ))
+        }
+        _ => recommended,
+    };
     // The value presentation (#13587) applies only to the plain no-card case.
     // A repair card requires a missing discriminator and keys its wording on
     // the family, so a finding with one keeps the analysis family: a message
