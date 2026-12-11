@@ -40,7 +40,13 @@ const TYPED_STATIC_LIMITATION_PREFIX: &str = "Typed static limitation (";
 /// Only a single terminal period is stripped: a value ending in an ellipsis
 /// ("TypeScript preview advisory: ...") or an abbreviation keeps its dots.
 pub(super) fn trim_field_period(value: &str) -> &str {
-    if value.ends_with('.') && !value.ends_with("..") {
+    // A lone `.` after a space or slash is a path (`typescript_package_root: .`,
+    // the repository root), not a sentence period (#17783).
+    if value.ends_with('.')
+        && !value.ends_with("..")
+        && !value.ends_with(" .")
+        && !value.ends_with("/.")
+    {
         value.strip_suffix('.').unwrap_or(value)
     } else {
         value

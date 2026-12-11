@@ -35,6 +35,7 @@ mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
 pub mod convergence;
+mod covered_by_reach;
 mod dispatch;
 mod dogfood;
 mod driver;
@@ -15368,7 +15369,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 14] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 15] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15405,6 +15406,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // of the facade package; the layout authority stays `is_test_file`
         // and the module decides no role of its own.
         "crates/ripr/src/analysis/classify/facade_reach.rs",
+        // #17396: partial-diff selection orders a language tier's production
+        // files before its test files. It dispatches to each adapter's own
+        // test-file authority (Rust `path_may_hold_unindexed_rust_tests`,
+        // the TypeScript and Python `is_test_file`) and decides no role of
+        // its own; it only orders the budget walk.
+        "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
     ];
 
     let files = tracked_files()?;

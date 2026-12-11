@@ -346,6 +346,13 @@ pub(crate) fn inline_prose_literal(text: &str) -> String {
     inline_prose_with(text, true)
 }
 
+/// [`inline_prose_literal`] for a GFM table cell: `|` also becomes `\|`, so
+/// repository free text (an owner, a reason) renders neither a link, emphasis
+/// nor a new column (#17514).
+pub(crate) fn table_cell_literal(text: &str) -> String {
+    inline_prose_literal(text).replace('|', "\\|")
+}
+
 /// [`inline_prose`] for a GFM table cell: `|` also becomes `\|`.
 pub(crate) fn table_cell_text(text: &str) -> String {
     inline_prose(text).replace('|', "\\|")

@@ -3485,7 +3485,8 @@ pub(crate) fn owner_call_relation(
 /// bounded re-export chain (RIPR-SPEC-0095): a barrel (`export { owner } from`,
 /// `export * from`, a directory `index`), a renamed re-export (`export { owner
 /// as alias } from`), or the owner file's own rename export. Each local is
-/// called as `local(` in the body and not shadowed. These calls give the test
+/// called as `local(` (or, in a `.tsx`/`.jsx` test, rendered as `<Local .../>`,
+/// #18082) in the body and not shadowed. These calls give the test
 /// its `ReExportChainFollowed` relation, and the predicate boundary witness
 /// reads the same locals as owner spellings (#16470): one binding rule.
 pub(crate) fn reexport_owner_call_locals<'t>(
@@ -3509,9 +3510,11 @@ pub(crate) fn reexport_owner_call_locals<'t>(
             {
                 return false;
             }
-            // The local alias in the test is what gets called; check the call site.
+            // The local alias in the test is what gets called; check the call
+            // site. A `.tsx`/`.jsx` test may render it as `<Local .../>`,
+            // the same call the direct-import arm credits (#15295, #18082).
             let local = &import.local;
-            if !contains_call_name(&test.body_text, local) {
+            if !contains_call_or_jsx_name(test, local) {
                 return false;
             }
             // Shadow guard (#4102): a test-body declaration of the local name
@@ -4279,6 +4282,7 @@ fn declared_by_direct_construction(body: &str, name: &str, constructors: &[Strin
             constructors.iter().any(|constructor| {
                 let Some(arguments) = after_new_trimmed
                     .strip_prefix(constructor.as_str())
+                    .and_then(skip_type_arguments)
                     .and_then(|rest| rest.trim_start().strip_prefix('('))
                 else {
                     return false;
@@ -4601,7 +4605,9 @@ fn exact_constructor_initializer(init: &str, ctors: &[String]) -> bool {
     if !ctors.iter().any(|ctor| ctor == &rest[..len]) {
         return false;
     }
-    let Some(args) = rest[len..].trim_start().strip_prefix('(') else {
+    let Some(args) = skip_type_arguments(rest[len..].trim_start())
+        .and_then(|after| after.trim_start().strip_prefix('('))
+    else {
         return false;
     };
     let Some(end) = super::classifier::balanced_close_offset(args) else {
@@ -5603,7 +5609,7 @@ fn inline_new_member_access(
         .collect::<Vec<_>>()
         .join("\n");
     constructor_names.iter().any(|constructor| {
-        let needle = format!("new {constructor}(");
+        let needle = format!("new {constructor}");
         body_text.match_indices(&needle).any(|(idx, _)| {
             let boundary_ok = body_text[..idx]
                 .chars()
@@ -5614,7 +5620,13 @@ fn inline_new_member_access(
             if !boundary_ok {
                 return false;
             }
-            let args_start = idx + needle.len();
+            let Some(after_name) = skip_type_arguments(&body_text[idx + needle.len()..]) else {
+                return false;
+            };
+            let Some(arguments) = after_name.strip_prefix('(') else {
+                return false;
+            };
+            let args_start = body_text.len() - arguments.len();
             let Some(close) = super::classifier::balanced_close_offset(&body_text[args_start..])
             else {
                 return false;
@@ -5637,12 +5649,13 @@ pub(crate) fn receiver_name_from_declaration(declaration: &str) -> Option<String
 }
 
 pub(crate) fn contains_new_constructor_call(text: &str, constructor_name: &str) -> bool {
-    let needle = format!("new {constructor_name}(");
+    let needle = format!("new {constructor_name}");
     text.match_indices(&needle).any(|(idx, _)| {
-        text[..idx]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+        skip_type_arguments(&text[idx + needle.len()..]).is_some_and(|rest| rest.starts_with('('))
+            && text[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
             && !line_prefix_looks_like_comment_or_string(text, idx)
             && !inside_block_comment(text, idx)
     })
@@ -7493,7 +7506,29 @@ fn normalized_relative_import_module_uncached(
     // `typescript_path_alias_unresolved` gap discloses the miss) when it
     // cannot be compiled exactly. Root fallback is unchanged when no nearer
     // config declares `paths`.
-    match importer_alias_map(alias_map, root, test_file) {
+    let importer_map = importer_alias_map(alias_map, root, test_file);
+    // A `#` subpath import resolves through the importer's nearest
+    // `package.json` `imports` field unless a `paths` key of the governing
+    // config claims it (`tsc` applies `paths` first).
+    if source.starts_with('#') {
+        let claimed = match &importer_map {
+            ImporterAliasMap::Nested(nested) => {
+                nested.has_tsconfig() && nested.paths_key_matches(source)
+            }
+            ImporterAliasMap::NestedUnavailable(config_dir) => {
+                unavailable_config_claims(alias_map, config_dir, source)
+            }
+            ImporterAliasMap::Root => {
+                alias_map.has_tsconfig() && alias_map.paths_key_matches(source)
+            }
+        };
+        if !claimed {
+            let resolved_path = alias_map.resolve_subpath_import(test_file, source)?;
+            let normalized = normalized_path(&resolved_path);
+            return Some(strip_typescript_module_extension(&normalized));
+        }
+    }
+    match importer_map {
         ImporterAliasMap::Nested(nested) => {
             let resolved_path = run_cached_alias_resolution(&nested, source)?;
             let normalized = normalized_path(&resolved_path);
@@ -8076,12 +8111,43 @@ pub(crate) fn contains_member_read_name(
     })
 }
 
+/// The text after a constructor name with one optional balanced type-argument
+/// list (`<number>`, `<Map<string, T[]>>`) skipped, or `rest` unchanged when it
+/// does not start with `<`. `None` (callers fail closed) when the list holds
+/// anything but type tokens (identifier characters, whitespace, `,` `.` `[` `]`
+/// `|` `&` and nested `<>`) or is unbalanced. Type arguments do not change which
+/// class is constructed (#18093). A JS comparison `new Foo < a > (b)` would
+/// read as a type list; it is a theoretical false relation, bounded by the
+/// type-only content rule (`new C<a + b>(` stays closed).
+pub(crate) fn skip_type_arguments(rest: &str) -> Option<&str> {
+    let Some(inner) = rest.strip_prefix('<') else {
+        return Some(rest);
+    };
+    let mut depth = 1usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&inner[idx + 1..]);
+                }
+            }
+            ',' | '.' | '[' | ']' | '|' | '&' => {}
+            ch if ch.is_whitespace() || is_javascript_identifier_char(ch) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// `true` when `body_text` constructs `class_name` with `new class_name(`.
 /// Boundary-guarded on both sides: `newX(` and `renew Wallet(` do not match,
 /// `new WalletFactory(` does not credit a `Wallet` constructor, and
-/// `new Wallet.Provider(` is a different constructor. Fail-closed on generic
-/// type arguments (`new Wallet<Foo>(`) — a missed relation is honest, a
-/// wrong one is not.
+/// `new Wallet.Provider(` is a different constructor. A balanced, type-only
+/// argument list (`new Wallet<Foo>(`, see `skip_type_arguments`) is skipped;
+/// anything else between the name and `(` fails closed — a missed relation is
+/// honest, a wrong one is not.
 pub(crate) fn contains_new_expression_call(body_text: &str, class_name: &str) -> bool {
     if !is_safe_javascript_identifier(class_name) {
         return false;
@@ -8097,6 +8163,7 @@ pub(crate) fn contains_new_expression_call(body_text: &str, class_name: &str) ->
         // The next non-whitespace character must open the argument list.
         let tail_opens_call = body_text
             .get(idx + needle.len()..)
+            .and_then(|rest| skip_type_arguments(rest.trim_start()))
             .and_then(|rest| rest.trim_start().chars().next())
             .is_some_and(|ch| ch == '(');
         new_starts_clean
