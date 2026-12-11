@@ -78,7 +78,8 @@ impl ExpectedHint {
         self.neighbor.as_ref().is_some_and(|(_, value)| {
             self.changed == *value
                 || integer_spellings_normalized(&self.changed)
-                    == integer_spellings_normalized(value)
+                    .zip(integer_spellings_normalized(value))
+                    .is_some_and(|(changed, neighbor)| changed == neighbor)
         })
     }
 }
@@ -87,8 +88,13 @@ impl ExpectedHint {
 /// two constant texts that differ only in literal spelling compare equal. A
 /// token is a run of identifier characters that starts with a digit and is
 /// not part of a longer identifier; one `parse_integer` cannot read stays as
-/// written.
-fn integer_spellings_normalized(text: &str) -> String {
+/// written. Text with a string or char literal (or a lifetime) is not
+/// normalized at all: digits inside quotes are content, not integers, so
+/// `"0x78"` and `"120"` stay different.
+fn integer_spellings_normalized(text: &str) -> Option<String> {
+    if text.contains(['"', '\'']) {
+        return None;
+    }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.char_indices().peekable();
     let mut previous_is_ident = false;
@@ -114,7 +120,7 @@ fn integer_spellings_normalized(text: &str) -> String {
         previous_is_ident = ch.is_alphanumeric() || ch == '_';
         out.push(ch);
     }
-    out
+    Some(out)
 }
 
 /// What a statement does to the walk.
