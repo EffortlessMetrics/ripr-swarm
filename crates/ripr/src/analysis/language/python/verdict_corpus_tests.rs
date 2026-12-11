@@ -876,6 +876,75 @@ fn an_unreadable_example_row_does_not_lift_the_property_limit() -> Result<(), St
 }
 
 #[test]
+fn example_rows_off_the_boundary_do_not_make_a_gap_the_strategy_may_fill() -> Result<(), String> {
+    // #17847: `@example(49)` is only the explicit case; the strategy also
+    // feeds 0..100, which includes 50. No example sits on the boundary, so
+    // the gap is not established and the finding abstains instead of
+    // prescribing an input the generate phase may already pass.
+    let finding = classify_finding(
+        PASSED,
+        2,
+        PASSED_OLD,
+        &test_module(
+            HYPOTHESIS_IMPORTS,
+            "@given(st.integers(0, 100))\n@example(49)\ndef test_passed(score):\n    assert passed(score) == (score >= 50)\n",
+        ),
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(finding.canonical_gap.is_none());
+    assert!(finding.recommended_next_step.is_none());
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|entry| entry.starts_with("static_limit property_based_test:"))
+    );
+    // A plain test with the same single row keeps the boundary gap.
+    assert_eq!(
+        classify(
+            PASSED,
+            2,
+            PASSED_OLD,
+            &test_module(
+                "from src.shop import passed",
+                "def test_passed():\n    assert passed(49) is False\n",
+            ),
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn example_rows_outside_a_guard_do_not_make_a_gap_the_strategy_may_fill() -> Result<(), String> {
+    // #17847: only `@example(3)` is read, but the strategy
+    // generates 7, which enters the changed arm, and the real test fails.
+    let owner = "def parity(n):\n    if n == 7:\n        return \"lucky!\"\n    return \"odd\" if n % 2 else \"even\"\n";
+    let old = "        return \"lucky\"";
+    let body = "@given(st.integers(min_value=0, max_value=10))\n@example(3)\ndef test_parity(n):\n    assert parity(n) == (\"lucky\" if n == 7 else (\"odd\" if n % 2 else \"even\"))\n";
+    let imports = "from hypothesis import example, given\nfrom hypothesis import strategies as st\n\nfrom src.shop import parity";
+    // The guarded-arm gate reads the owner's source.
+    let finding = classify_finding_with_source(
+        owner,
+        3,
+        old,
+        &test_module(imports, body),
+        false,
+        Some(owner),
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(finding.canonical_gap.is_none());
+    assert!(finding.recommended_next_step.is_none());
+    // An example inside the guard is still credited.
+    let entered = body.replace("@example(3)", "@example(7)");
+    assert_eq!(
+        classify_with_owner_source(owner, 3, old, &test_module(imports, &entered))?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
 fn an_effect_observation_reports_its_own_alignment_reason() -> Result<(), String> {
     // Acceptance example 36: the expected `'4\n'` holds no changed-line
     // token, so only the effect branch credits.
