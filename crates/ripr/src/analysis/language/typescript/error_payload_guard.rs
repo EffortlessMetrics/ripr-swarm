@@ -1278,5 +1278,9 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
     Some(literal)
 }
 
+mod payload_call;
+
+pub(crate) use payload_call::payload_call_may_reach_owner;
+
 #[cfg(test)]
 mod tests;

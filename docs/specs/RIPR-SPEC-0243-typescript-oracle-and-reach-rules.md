@@ -736,6 +736,19 @@ decides whether the throw runs, can fail a class check (the seam family
 filter still decides the class; see example 13). An object payload is
 unaffected.
 
+Every error payload, on any change, also reads `broad_error` / weak when
+the test body names the owner as a whole word but the payload's actual
+argument does not (amended 2026-12-10, #18869). The thrown callback of
+`assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
+runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
+in the same test relates the test to `parse`, but the payload never reaches
+`parse`'s changed line. A plain local callback (`assert.throws(bad, ...)`)
+is read through its one-line `const` / `let` / `var` binding or
+`function bad(` line in the body; an unread argument, a multi-line binding
+and a rebound local read `broad_error` / weak. A test that never names the
+owner (reach through a caller or an import alias) keeps its reading: this
+guard does not follow calls.
+
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
 same token sequence, ignoring whitespace outside string literals

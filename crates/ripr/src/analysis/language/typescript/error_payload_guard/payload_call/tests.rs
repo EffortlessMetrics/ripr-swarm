@@ -1,0 +1,66 @@
+use super::*;
+
+fn test_with_body(body: &str) -> String {
+    body.to_string()
+}
+
+#[test]
+fn a_payload_wrapping_another_function_does_not_reach_the_owner() {
+    let test = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nassert.throws(() => parseStrict(''), { message: 'invalid media type' })",
+    );
+    assert!(!payload_call_may_reach_owner(
+        &test,
+        Some("() => parseStrict('')"),
+        "parse"
+    ));
+    // The owner named in the wrapped call reaches it.
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => parse('text')"),
+        "parse"
+    ));
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => lib.parse('text')"),
+        "parse"
+    ));
+    // An unread actual argument is not established.
+    assert!(!payload_call_may_reach_owner(&test, None, "parse"));
+}
+
+#[test]
+fn a_test_that_never_names_the_owner_keeps_its_reading() {
+    // Reach through another function or an alias is not read by this guard.
+    let test = test_with_body("assert.throws(() => run(''), { message: 'bad' })");
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => run('')"),
+        "parse"
+    ));
+}
+
+#[test]
+fn a_local_callback_is_read_through_its_one_line_binding() {
+    let reaches =
+        |body: &str| payload_call_may_reach_owner(&test_with_body(body), Some("bad"), "parse");
+    assert!(reaches(
+        "parse('a/b')\nconst bad = () => parse('')\nassert.throws(bad, { message: 'x' })"
+    ));
+    assert!(!reaches(
+        "parse('a/b')\nconst bad = () => parseStrict('')\nassert.throws(bad, { message: 'x' })"
+    ));
+    assert!(reaches(
+        "parse('a/b')\nfunction bad () { parse('') }\nassert.throws(bad, { message: 'x' })"
+    ));
+    // Two bindings of the same name are not read.
+    assert!(!reaches(
+        "parse('a/b')\nlet bad = () => parse('')\nbad = () => other()\nlet bad = 1\nassert.throws(bad, { message: 'x' })"
+    ));
+    // A literal or comment naming the owner is not a call of it.
+    assert!(!payload_call_may_reach_owner(
+        &test_with_body("parse('a/b')\nassert.throws(() => other('parse'), { message: 'x' })"),
+        Some("() => other('parse') // parse"),
+        "parse"
+    ));
+}
