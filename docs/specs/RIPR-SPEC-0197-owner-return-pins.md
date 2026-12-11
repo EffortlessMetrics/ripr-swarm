@@ -2406,6 +2406,17 @@ admitting a nested `vec!` is an execution fact shared by every
 `trap-stack-container-length` (`assert_eq!(vec![stack(2)].len(), 1)`) now
 reaches the ordinary token rule and reads `weakly_exposed`, still a gap.
 
+Input separation (#18860). Each derived pin above (`vec![call][0]`, the
+`format!` rendering of the call, and the exact integer
+projection) holds the call's own value, so it separates the two versions
+exactly where the bare call does. It is read through the same bare-call fold:
+a literal call at which the old and new owner fold to the same value
+(`vec![weight(0)][0] == 0` under `input * 2` and `input * 3`) passes on both
+versions and refuses, as `assert_eq!(weight(0), 0)` does; a separating input
+(`vec![weight(4)][0] == 12`) keeps the pin. A call whose arguments are not
+literals the fold reads, or an owner it cannot fold, keeps the pin: the check
+only withholds credit.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one
