@@ -80,7 +80,7 @@ fn python_repair_card_inventory_drift(
 }
 
 #[test]
-fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() {
+fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() -> Result<(), String> {
     let rows = [
         ("python_a", Direct, 1),
         ("python_b", Orthogonal, 2),
@@ -91,7 +91,7 @@ fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() {
         .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
         .collect();
     let mut observed = expected.clone();
-    assert!(python_repair_card_inventory_drift(&rows, &expected, &observed).is_ok());
+    python_repair_card_inventory_drift(&rows, &expected, &observed)?;
 
     // A new card without a row, a changed count, a category move and a
     // stale row are each named for their own fixture.
@@ -133,6 +133,7 @@ fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() {
             .unwrap_or_default();
         assert!(error.contains("out of order or repeated"), "{error}");
     }
+    Ok(())
 }
 
 fn require_one_record_per_python_repair_card(
