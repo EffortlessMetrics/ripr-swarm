@@ -1146,7 +1146,7 @@ fn baseline_delta_propagates_current_run_limitations() -> Result<(), String> {
           "analysis_scope": {
             "scope": "diff",
             "run_status": "limited_partial_scope",
-            "basis": "rust_partial_diff_budget",
+            "basis": "partial_diff_budget",
             "downstream_consumable": false
           },
           "run_limitations": [
