@@ -1367,27 +1367,7 @@ fn heartbeat_after_notice_starts_a_new_in_place_line() {
 }
 
 #[test]
-fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() -> Result<(), String> {
-    const TEST: &str =
-        "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink";
-    // Only install an owner in a harness running this test alone. Other
-    // in-process CLI tests also install owners through `for_stderr`.
-    let mut child = progress_probe(TEST)?;
-    child.arg("--format=pretty");
-    if !child.get_args().eq(std::env::args_os().skip(1)) {
-        let output = child
-            .output()
-            .map_err(|err| format!("spawn isolated stderr owner test: {err}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let pass = format!("test {TEST} ... ok");
-        assert!(
-            output.status.success() && stdout.lines().any(|line| line == pass),
-            "isolated stderr owner test must run and pass: {stdout}\n{stderr}"
-        );
-        return Ok(());
-    }
-
+fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() {
     let buffer = Buffer::new();
     let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), true, tty_immediate_policy());
     sink.install_as_stderr_notice_owner();
@@ -1410,6 +1390,61 @@ fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() -> Resu
     assert!(
         buffer.text().contains("ripr: second notice"),
         "try_emit_notice must use the sink writer"
+    );
+}
+
+/// Pins that a concurrent `for_stderr` install cannot steal the active stderr
+/// owner between another test's install and its shadowed `eprintln!` (#16463).
+#[test]
+fn parallel_stderr_owner_install_blocks_until_drop() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::Duration;
+
+    let buffer = Buffer::new();
+    let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), true, tty_immediate_policy());
+    sink.install_as_stderr_notice_owner();
+    sink.emit(event(AnalysisProgressStage::Analyzing));
+
+    let peer_started = Arc::new(AtomicBool::new(false));
+    let peer_installed = Arc::new(AtomicBool::new(false));
+    let barrier = Arc::new(Barrier::new(2));
+    let peer = thread::spawn({
+        let peer_started = Arc::clone(&peer_started);
+        let peer_installed = Arc::clone(&peer_installed);
+        let barrier = Arc::clone(&barrier);
+        move || {
+            peer_started.store(true, Ordering::Release);
+            barrier.wait();
+            let _other_owner = CliProgressSink::for_stderr(false, non_tty_policy());
+            peer_installed.store(true, Ordering::Release);
+        }
+    });
+
+    while !peer_started.load(Ordering::Acquire) {
+        thread::yield_now();
+    }
+    barrier.wait();
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        !peer_installed.load(Ordering::Acquire),
+        "a second owner install must block while the first sink is active"
+    );
+
+    eprintln!("{LONG_UNAVAILABLE_NOTICE}");
+    assert!(
+        buffer.text().contains(LONG_UNAVAILABLE_NOTICE),
+        "shadowed eprintln must stay on the active owner while a peer install is blocked: {:?}",
+        buffer.text()
+    );
+
+    drop(sink);
+    peer.join()
+        .map_err(|err| format!("peer stderr-owner thread: {err:?}"))?;
+    assert!(
+        peer_installed.load(Ordering::Acquire),
+        "peer install must finish after the first owner drops"
     );
     Ok(())
 }
