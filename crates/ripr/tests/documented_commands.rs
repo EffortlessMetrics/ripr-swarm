@@ -514,8 +514,35 @@ fn usage_line_flags_are_in_the_catalog_inventory() -> Result<(), String> {
             continue;
         };
         let usage = after.split("\n\n").next().unwrap_or("");
-        checked += 1;
-        for token in usage.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        // Bare gate dispatches evaluator flags to the explicit evaluator form.
+        let usage_path = if path == "gate" {
+            "gate evaluate"
+        } else {
+            path
+        };
+        let mut matches_row = false;
+        let mut saw_form = false;
+        let lines = usage.lines().map(str::trim).filter(|line| {
+            if let Some(invocation) = line.strip_prefix("ripr ") {
+                // A help body can show sibling commands and wrapped forms.
+                // Resolve the longest catalog path and retain its continuations.
+                let owner = catalog
+                    .commands
+                    .keys()
+                    .filter(|candidate| {
+                        invocation
+                            .strip_prefix(candidate.as_str())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '|']))
+                    })
+                    .max_by_key(|candidate| candidate.len());
+                matches_row = owner.is_some_and(|owner| owner == usage_path);
+                saw_form |= matches_row;
+            }
+            matches_row
+        });
+        for token in
+            lines.flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')))
+        {
             let Some((name, _)) = long_flag(token) else {
                 continue;
             };
@@ -526,6 +553,8 @@ fn usage_line_flags_are_in_the_catalog_inventory() -> Result<(), String> {
                 ));
             }
         }
+        assert!(saw_form, "no usage form for {path} in {usage}");
+        checked += 1;
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(

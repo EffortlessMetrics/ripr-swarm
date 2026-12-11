@@ -15,6 +15,22 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    // #17342: help requests in the wrong shape name the route that works.
+    Case {
+        args: &["help", "check", "extra"],
+        exit: 2,
+        stderr: "ripr: `ripr help check` takes no further words; got \"extra\". Run `ripr help check`, or `ripr check --help`.\n",
+    },
+    Case {
+        args: &["check", "help"],
+        exit: 2,
+        stderr: "ripr: `help` after `ripr check` is not a path. For check's help, run `ripr help check`; to limit the run to a path named `help`, pass `--path help`.\n",
+    },
+    Case {
+        args: &["explain", "some-finding", "--json"],
+        exit: 2,
+        stderr: "ripr: unknown explain argument \"--json\". `ripr explain` prints prose; for the same finding as JSON run `ripr context --at <finding-id>` (output is always JSON). Run `ripr explain --help`.\n",
+    },
     // `check` deadlines are seconds; `pilot`'s is milliseconds. The suggestion
     // names the unit when it crosses between the two spellings.
     Case {
@@ -32,6 +48,17 @@ const CASES: &[Case] = &[
         args: &["check", "--timout", "5"],
         exit: 2,
         stderr: "ripr: unknown check argument \"--timout\". Did you mean `--timeout`? Run `ripr check --help --all`.\n",
+    },
+    // #17342: a synonym from another command names this command's spelling.
+    Case {
+        args: &["pr-ledger", "record", "--pull-request", "7"],
+        exit: 2,
+        stderr: "ripr: unknown pr-ledger record argument \"--pull-request\". This command spells it `--pr-number`. Run `ripr pr-ledger record --help`.\n",
+    },
+    Case {
+        args: &["explain", "--finding", "x"],
+        exit: 2,
+        stderr: "ripr: unknown explain argument \"--finding\". This command spells it `--at`. Run `ripr explain --help`.\n",
     },
     Case {
         args: &["outcome"],
