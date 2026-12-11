@@ -174,7 +174,12 @@ target reaches is never compiled, so diff analysis drops it before
 indexing: a changed file its own orphan check proved unreached, and an
 unchanged file the walk proves unreached. Target roots honor `autotests`,
 `autobenches` and `autoexamples = false`: only declared targets are roots,
-and a name-only declaration keeps its default paths. An incomplete walk
+and a name-only declaration keeps its default paths. An autodiscovered
+`tests/<name>.rs` or `tests/<name>/main.rs` is not a root when an explicit
+`[[test]]` of that exact name has a `path` elsewhere: Cargo gives the name to
+the explicit target and never builds the file (#19189). A same-named entry
+without `path`, or whose `path` is the file, keeps it, and `my-api` is not
+`my_api`. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
@@ -522,6 +527,12 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   or added by the diff) and a `tests/` file that `autotests = false`
   leaves undeclared relate to nothing, while the declared file and the
   name-only `[[test]]` target keep their relation.
+- Shadowed integration tests (#19189): `tests/gate.rs` and
+  `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
+  "checks/gate.rs"` (also under an explicit `autotests = true`) are not
+  evidence, while a same-named entry without `path`, an entry whose `path` is
+  the file, a different name and a hyphen/underscore spelling difference keep
+  the file's relation.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed

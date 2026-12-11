@@ -707,20 +707,23 @@ fn may_be_unreached(
         // `auto* = false`, or edition 2015 with a declared target of that
         // kind (#15877), turns discovery off.
         return manifest.is_some_and(|manifest| {
-            [
-                ("autotests", "test"),
-                ("autobenches", "bench"),
-                ("autoexamples", "example"),
-            ]
-            .iter()
-            .any(|(key, section)| {
-                !workspace::discovers_targets(
-                    &manifest,
-                    || committed_inherited_edition(root, &manifest, package_dir),
-                    key,
-                    section,
-                )
-            })
+            // A `tests/<name>.rs` that an explicit `[[test]]` of that name
+            // with another `path` shadows is never built either (#19189).
+            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, path)
+                || [
+                    ("autotests", "test"),
+                    ("autobenches", "bench"),
+                    ("autoexamples", "example"),
+                ]
+                .iter()
+                .any(|(key, section)| {
+                    !workspace::discovers_targets(
+                        &manifest,
+                        || committed_inherited_edition(root, &manifest, package_dir),
+                        key,
+                        section,
+                    )
+                })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
