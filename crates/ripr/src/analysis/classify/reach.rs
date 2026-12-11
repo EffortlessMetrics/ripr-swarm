@@ -972,9 +972,10 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
 /// marker's separating space (an indented block is a doctest) and no line of
 /// the comment run above it holds a code fence. The run is every doc line,
 /// plain comment, attribute and blank line up to the nearest code line, the
-/// lines rustdoc joins into one doc block; a ``` or `~~~` anywhere in a doc
-/// line of it (leading, in a list item or in a blockquote) keeps the naming,
-/// closed or not.
+/// lines rustdoc joins into one doc block; a ``` or `~~~` anywhere in a line
+/// of it (leading, in a list item, in a blockquote or in a `#[doc = ..]`
+/// attribute) keeps the naming, closed or not, and so does a run that ends
+/// at the tail of a multi-line attribute or of a block comment.
 ///
 /// Fail closed: a trailing comment after code, a block comment, a string and
 /// any line this does not recognise answer `false`, so the mention keeps
@@ -995,14 +996,18 @@ fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
         return false;
     }
     for line in source[..line_start].lines().rev() {
-        let trimmed = line.trim_start();
-        if let Some(text) = doc_line_text(line) {
-            if text.contains("```") || text.contains("~~~") {
+        let trimmed = line.trim();
+        let in_run = trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#');
+        if in_run {
+            // A doc line, or a `#[doc = "```"]` attribute, opening a fence.
+            if trimmed.contains("```") || trimmed.contains("~~~") {
                 return false;
             }
-        } else if !(trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#')) {
-            break;
+            continue;
         }
+        // The tail of a multi-line attribute or of a block comment: the
+        // run may go on above it, unread.
+        return !(trimmed.ends_with(']') || trimmed.ends_with("*/"));
     }
     true
 }

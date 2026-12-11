@@ -9772,14 +9772,22 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
 /// stands where only a type can: a return type (`-> f32`), a cast target
 /// (`as f32`), an annotation closed by `=`, `;` or `)` (`x: f32 = ..`,
 /// `(x: f32)`), a generic argument (`Vec<f32>`, `<f32 as T>`, `Map<K, f32>`)
-/// or a path qualifier (`f32::MAX`). No expression naming a same-named
-/// function fits any of these.
+/// or a path qualifier (`f32::MAX`), and no call paren follows it. A bare
+/// function item fits none of these (it is no operand of `<` or `>`), and a
+/// call (`x < f32()`, `1 << u8()`, `f32::<T>()`) is excluded first.
+///
+/// Known limit: a macro that takes `name: f32` or `<f32>` tokens and calls
+/// the second one as a function reads as a type position.
 ///
 /// Fail closed: every other position answers `false` and keeps the naming,
 /// including the ambiguous ones (`a: f32,` is a parameter or a struct
 /// literal field, `[f32; 2]` a type or an array of the function, `&f32` a
 /// reference type or a borrowed function).
 fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> bool {
+    // A call is a call wherever it stands: `x < f32()`, `1 << u8()`.
+    if call_paren_follows(text, after) {
+        return false;
+    }
     let bytes = text.as_bytes();
     let head = &bytes[..before.min(bytes.len())];
     let next_at = bytes.get(after..).and_then(|rest| {
@@ -9799,7 +9807,6 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     }
     // `f32::MAX`: a path through the type. `f32::<T>(..)` is a call.
     next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::"))
-        && !call_paren_follows(text, after)
 }
 
 /// Whether `owner` is established as a module-level free function: the

@@ -1373,6 +1373,10 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "/// ```\n// note\n/// kb(4);\n/// ```\n",
         "/// ```\n#[allow(dead_code)]\n/// kb(4);\n/// ```\n",
         "/// ```\n\n/// kb(4);\n/// ```\n",
+        "#[doc = \"```\"]\n/// kb(4);\n",
+        "#[cfg_attr(all(), doc = \"```\")]\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[cfg_attr(\n    feature = \"x\",\n    doc = \"hi\"\n)]\n/// kb(4);\n/// ```\n",
+        "/** ```\n */\n/// kb(4);\n/// ```\n",
         "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` stays a naming.\n",
         // A trailing comment, a block comment and a one-line string are
         // left as they were.
@@ -1402,6 +1406,12 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "fn t() { let x = f32(); }\n",
         "fn t() { let x = fastrand::f32(); }\n",
         "fn t() { let x = f32::<u8>(); }\n",
+        // A call after `<`, `<<`, `as` or `:` is still a call.
+        "fn t(x: f32) -> bool { x < f32() }\n",
+        "fn t() { assert!(0.5<f32()); }\n",
+        "fn t() -> u64 { 1u64 << f32() }\n",
+        "macro_rules! m { ($x:expr) => { $x < f32() }; }\n",
+        "fn t() { let s = S { cb: f32() }; g(s); }\n",
         "fn t() { let v = (0..4).map(|_| 0).map(f32); }\n",
         "fn t() { apply(1, f32); }\n",
         "use fastrand::{f32, f64};\n",
