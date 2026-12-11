@@ -188,6 +188,14 @@ artifact root not covered by git ignore rules, the artifact root tracked by
 git, and an unwritable cache each use `~`. `ripr doctor --help` documents both
 marks. This obligation does not change JSON fields or output schemas.
 
+A missing language runtime (`python3`/`python`, `node`) is advisory in every
+profile (#17341, #17615). `ripr check` parses Python and TypeScript itself and
+never spawns either interpreter, so a sandbox or container without them gets
+the same findings. Doctor still probes the primary runtime of each detected or
+enabled language and reports it with `required: false`; a missing one prints a
+`~` line saying check runs without it and naming the install route for the
+verify commands ripr prints, and doctor still recommends `ripr check`.
+
 When a repository has a `.mcp.json`, doctor also checks that it registers a
 `ripr` server whose command is `ripr` and whose args are exactly `mcp`,
 `--stdio` (what `ripr init --mcp` writes). A missing entry, a mismatched entry
@@ -1079,6 +1087,8 @@ Current tests:
 - `crates/ripr/tests/cli_smoke.rs::doctor_file_root_is_not_reported_as_missing`
 - `crates/ripr/src/cli/commands/doctor.rs::tests::source_build_profile_keeps_enabled_language_runtime_failure_advisory`
 - `crates/ripr/src/cli/commands/doctor.rs::tests::required_runtime_failure_gets_a_fix_line`
+- `crates/ripr/src/cli/commands/doctor.rs::tests::missing_primary_runtime_is_advisory_and_still_recommends_check`
+- `crates/ripr/src/cli/commands/doctor.rs::tests::configured_primary_runtime_failure_stays_advisory`
 - `crates/ripr/src/cli/commands/doctor.rs::tests::cargo_toml_failure_suppresses_check`
 - `crates/ripr/src/cli/commands/doctor.rs::tests::compact_discloses_ignored_perl_executable`
 - `crates/ripr/src/cli/commands/doctor.rs::tests::perl_path_exporter_refused_only_inside_root_without_opt_in`

@@ -158,7 +158,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
     record_mcp_checks(&root, &binary, &mut report);
-    ok &= add_language_runtime_probes(
+    add_language_runtime_probes(
         &root,
         &detected,
         &enabled_languages,
@@ -219,7 +219,7 @@ fn doctor_json(
     record_mcp_checks(root, &binary, &mut report);
     report.binary = Some(binary);
     let enabled_languages = enabled_languages(&evaluation.config);
-    let _ = add_language_runtime_probes(
+    add_language_runtime_probes(
         root,
         detected,
         &enabled_languages,
@@ -1437,9 +1437,10 @@ fn language_status(id: LanguageId) -> LanguageStatus {
 }
 
 /// Probe the runtimes the verify/proof route needs for each detected
-/// language (#2071). A primary runtime is required only when its language is
-/// enabled in the effective config. Detected-but-disabled preview runtimes
-/// and optional test/package runners remain advisory.
+/// language (#2071). Every probe is advisory (#17341, #17615): `ripr check`
+/// parses Python and TypeScript itself and never spawns python or node, so a
+/// missing runtime limits only the verify commands ripr prints, not analysis.
+/// An enabled language's primary runtime still stays on the compact screen.
 fn add_language_runtime_probes<F>(
     root: &Path,
     detected: &[LanguageId],
@@ -1447,11 +1448,9 @@ fn add_language_runtime_probes<F>(
     report: &mut output::doctor::DoctorReport,
     print: bool,
     mut probe: F,
-) -> bool
-where
+) where
     F: FnMut(&str) -> (output::doctor::DoctorStatus, String),
 {
-    let mut ok = true;
     for (language, tool, hint) in language_runtime_probes_for(root, detected, enabled) {
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
@@ -1472,23 +1471,16 @@ where
             } else {
                 hint
             };
-        // A language runtime is an analysis capability, not a prerequisite
-        // for building RIPR from source: the source-build profile keeps the
-        // probe visible but never lets it decide that profile's status.
-        let required = report.profile == output::doctor::DoctorProfile::Analysis
-            && runtime_probe_is_required(language, tool, enabled);
-        report.add_runtime_probe(language, tool, status, &evidence, required, hint);
+        // Neither profile requires a language runtime: analysis never runs
+        // one, and building RIPR from source does not need one either.
+        report.add_runtime_probe(language, tool, status, &evidence, false, hint);
         if let Some(probe) = report.runtime_probes.last_mut() {
             probe.elapsed_ms = Some(probe_elapsed.as_millis() as u64);
-        }
-        if required && status == output::doctor::DoctorStatus::Fail {
-            ok = false;
         }
         if print && let Some(probe) = report.runtime_probes.last() {
             println!("{}", language_runtime_probe_display_line(probe));
         }
     }
-    ok
 }
 
 /// The pytest probe describes the interpreter the printed verify command
@@ -1641,14 +1633,6 @@ fn probe_runtime(tool: &str) -> (output::doctor::DoctorStatus, String) {
     output::doctor::doctor_tool_check_isolated(tool)
 }
 
-fn runtime_probe_is_required(language: &str, tool: &str, enabled: &[LanguageId]) -> bool {
-    // The language's primary runtime is the configured capability doctor can
-    // require. A detected package manager or test runner is still useful
-    // evidence, but remains advisory because a project may use another route.
-    primary_runtime(language).is_some_and(|(primary, _)| primary == tool)
-        && enabled.iter().any(|id| id.as_str() == language)
-}
-
 /// The primary runtime probe per language. Python's command name and install
 /// hint depend on the host ([`python_runtime_for_os`]).
 fn primary_runtime_probes() -> [(&'static str, &'static str, &'static str); 3] {
@@ -1715,7 +1699,18 @@ fn append_missing_primary_runtime_probes(
 fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProbe) -> String {
     let evidence = display_text(&probe.evidence);
     let hint = display_text(&probe.hint);
-    if probe.status == output::doctor::DoctorStatus::Fail && !probe.required {
+    if probe.status == output::doctor::DoctorStatus::Fail
+        && !probe.required
+        && primary_runtime_probe(probe)
+    {
+        // The interpreter is missing, not just an optional runner: say what
+        // still works so a sandbox without it is not sent to install one
+        // before its first check (#17341).
+        format!(
+            "~ {} verify-route runtime: {} — optional for `ripr check`; {} to run the verify commands ripr prints",
+            probe.language, evidence, hint
+        )
+    } else if probe.status == output::doctor::DoctorStatus::Fail && !probe.required {
         if hint.is_empty() {
             format!(
                 "- {} verify-route runtime: {} — optional for `ripr check`",

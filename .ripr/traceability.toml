@@ -1534,6 +1534,8 @@ tests = [
   "crates/ripr/src/output/doctor/tests.rs::a_symlink_into_an_unreadable_directory_is_not_reported_as_a_file",
   "crates/ripr/src/output/doctor/tests.rs::doctor_root_path_recovery_guidance_does_not_borrow_sibling_wording",
   "crates/ripr/src/cli/commands/doctor_tests.rs::source_build_profile_keeps_enabled_language_runtime_failure_advisory",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::missing_primary_runtime_is_advisory_and_still_recommends_check",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::configured_primary_runtime_failure_stays_advisory",
   "crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_ignores_a_repo_local_prove_cmd",
   "crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_prefers_path_prove_over_repo_local_prove_cmd",
   "crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_windows_prefers_pathext_over_extensionless",
