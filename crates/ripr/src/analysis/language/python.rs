@@ -655,7 +655,8 @@ struct PythonOwner {
     module_constants: Vec<module_constants::PythonModuleConstant>,
     /// Same-class methods this method may call through its receiver
     /// (`self.` / `cls.`) or a bound-method alias (`f = self.x`). Empty for
-    /// non-methods and `@staticmethod`. Used only to name a Python
+    /// non-methods and `@staticmethod`. Used to relate the tests that call a
+    /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
     /// Names this function/method body calls as bare `name(` calls, minus
@@ -2744,6 +2745,8 @@ mod cross_module_caller_tests;
 mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
+#[cfg(test)]
+mod same_class_caller_reach_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;
