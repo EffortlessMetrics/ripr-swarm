@@ -1972,7 +1972,11 @@ fn walrus_targets(text: &str, name: &str) -> bool {
 /// Walking back from each `:=` over whitespace to the maximal word run before
 /// it finds exactly the names `walrus_targets` accepts: that run is a
 /// whole-word occurrence followed by whitespace and `:=`.
-fn walrus_target_names(text: &str) -> std::collections::HashSet<&str> {
+///
+/// The set is ordered: callers turn it into stored fact lists (an owner's
+/// `bound_names`), and a hash order made a cached envelope differ from a fresh
+/// extraction of the same file.
+fn walrus_target_names(text: &str) -> std::collections::BTreeSet<&str> {
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     text.match_indices(":=")
         .filter_map(|(start, _)| {
