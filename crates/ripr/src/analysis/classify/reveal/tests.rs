@@ -8669,6 +8669,7 @@ fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&st
         callee_bodies: &bodies,
         owner_fed: &owner_fed,
         body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+        visiting: std::cell::RefCell::new(Vec::new()),
     }
     .binding_independent(binding, 0)
 }
@@ -9056,4 +9057,44 @@ fn a_nested_rebinding_does_not_replace_an_owner_built_twin() {
     ));
     // A same-depth reassignment still replaces the earlier definition.
     assert!(ok("    let mut d = make_bag(20);\n    d = Bag::new();"));
+}
+
+/// #18003 CodeRabbit review: values fed into the twin, turbofish calls,
+/// repeat-count `vec!`, shadowed aliases, uppercase snapshots and a crate
+/// type named like a std one.
+#[test]
+fn values_fed_into_a_twin_are_traced() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad(
+        "    let e = make_bag(20);\n    let mut d = Bag::new();\n    d.items.extend(e.items);"
+    ));
+    assert!(ok(
+        "    let e = Bag { items: vec![20] };\n    let mut d = Bag::new();\n    d.items.extend(e.items);"
+    ));
+    assert!(bad("    let d = make_bag::<u32>(20);"));
+    assert!(ok("    let d = Bag { items: Vec::<u32>::new() };"));
+    assert!(bad(
+        "    let d = Bag { items: vec![20; make_bag(20).items.len()] };"
+    ));
+    assert!(ok("    let d = Bag { items: vec![20; 1] };"));
+    assert!(bad(
+        "    let e = make_bag(20);\n    let d = e;\n    let e = Bag::new();"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let Saved = d.items.clone();\n    d.items.clear();\n    d.items.extend(Saved);"
+    ));
+    let crate_vec: &[(&str, &str)] = &[
+        ("Vec::new", "fn new() -> Vec { make_bag(20).items }"),
+        (
+            "make_bag",
+            "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+        ),
+    ];
+    assert!(!twin_independent(
+        "    let d = Bag { items: crate::Vec::new() };",
+        "d",
+        crate_vec,
+        &["c"]
+    ));
 }

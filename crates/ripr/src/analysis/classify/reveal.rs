@@ -829,6 +829,7 @@ fn field_collection_observer_confirms(
             callee_bodies,
             owner_fed: &owner_fed,
             body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            visiting: std::cell::RefCell::new(Vec::new()),
         };
         if reads
             .iter()
@@ -1112,6 +1113,8 @@ struct TwinIndependence<'a> {
     owner_fed: &'a std::collections::BTreeMap<&'a str, Option<&'a str>>,
     /// Memoized `callee_bodies` lookups by name.
     body_cache: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<Vec<String>>>>,
+    /// Bindings whose independence is being judged further up the stack.
+    visiting: std::cell::RefCell<Vec<String>>,
 }
 
 /// Std types whose associated functions (`Vec::new`) are never a crate body.
@@ -1282,9 +1285,7 @@ fn twin_snapshot_restored(text: &str, rewrite_at: usize, binding: &str) -> bool 
             let pre_rewrite = start < rewrite_at;
             if (touches_binding && pre_rewrite) || tokens.iter().any(|t| derived.contains(t)) {
                 for token in tokens {
-                    if token != binding
-                        && token.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
-                    {
+                    if token != binding && !token.starts_with(|ch: char| ch.is_ascii_digit()) {
                         derived.insert(token);
                     }
                 }
@@ -1350,6 +1351,29 @@ fn twin_std_macro(word: &str) -> bool {
             | "concat"
             | "stringify"
     )
+}
+
+/// Whether the identifier `word` is called by the text `after` it: `(` or,
+/// for a function or method name, a turbofish `::<..>(`.
+fn twin_call_follows(word: &str, after: &str) -> bool {
+    let after = after.trim_start();
+    after.starts_with('(')
+        || (after.starts_with("::<") && word.starts_with(|ch: char| ch.is_lowercase() || ch == '_'))
+}
+
+/// `text` up to the first `;` outside brackets (`vec![20; n]` keeps its
+/// repeat count).
+fn twin_statement(text: &str) -> &str {
+    let mut depth = 0i64;
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ';' if depth <= 0 => return &text[..at],
+            _ => {}
+        }
+    }
+    text
 }
 
 /// A numeric literal with an optional fraction and type suffix (`20`,
@@ -1487,6 +1511,18 @@ impl TwinIndependence<'_> {
         if depth > 3 || self.owner_fed.contains_key(binding) {
             return false;
         }
+        // A binding already being judged further up is decided by that
+        // frame: its result is part of the same conjunction.
+        if self.visiting.borrow().iter().any(|seen| seen == binding) {
+            return true;
+        }
+        self.visiting.borrow_mut().push(binding.to_string());
+        let independent = self.binding_independent_inner(binding, depth);
+        self.visiting.borrow_mut().pop();
+        independent
+    }
+
+    fn binding_independent_inner(&self, binding: &str, depth: usize) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
         let end = read_window_end(&masked, self.test.start_line, self.read_line);
         let window = masked.get(..end).unwrap_or_default();
@@ -1502,7 +1538,7 @@ impl TwinIndependence<'_> {
             if let Some(after) = simple.strip_prefix(binding)
                 && !after.starts_with(twin_ident)
             {
-                let stmt = after.split(';').next().unwrap_or_default();
+                let stmt = twin_statement(after);
                 events.push((at, stmt.split_once('=').map(|(_, rhs)| rhs.to_string())));
             } else if twin_tokens(pattern)
                 .iter()
@@ -1532,10 +1568,7 @@ impl TwinIndependence<'_> {
             if let Some(rhs) = after.strip_prefix('=')
                 && !rhs.starts_with(['=', '>'])
             {
-                events.push((
-                    from,
-                    at_statement.then(|| rhs.split(';').next().unwrap_or_default().to_string()),
-                ));
+                events.push((from, at_statement.then(|| twin_statement(rhs).to_string())));
             }
         }
         // A definition inside a nested block (`if flag() { d = Bag::new(); }`,
@@ -1550,6 +1583,12 @@ impl TwinIndependence<'_> {
                 _ => depth,
             })
         };
+        // An alias or argument (judged below the twin) with several
+        // definitions may be read at an earlier one than the last (`let e =
+        // make_bag(20); let d = e; let e = Bag::new();`): unresolved.
+        if depth > 0 && events.len() > 1 {
+            return false;
+        }
         let mut depths = events.iter().map(|(at, _)| block_depth(*at));
         if let Some(first) = depths.next()
             && depths.any(|other| other != first)
@@ -1614,9 +1653,44 @@ impl TwinIndependence<'_> {
                     if twin_macro_call(stmt, to) {
                         return twin_std_macro(word);
                     }
-                    let method = stmt[..from].trim_end().ends_with('.')
-                        && stmt[to..].trim_start().starts_with('(');
-                    !method || self.callee_owner_free(word, None, 0)
+                    let before = stmt[..from].trim_end();
+                    let after = stmt[to..].trim_start();
+                    let method = before.ends_with('.') && after.starts_with('(');
+                    if method {
+                        return self.callee_owner_free(word, None, 0);
+                    }
+                    // Any other binding the statement feeds into the twin
+                    // (`d.items.extend(e.items)`) must be independent too.
+                    word == binding
+                        || matches!(
+                            word,
+                            "let"
+                                | "mut"
+                                | "ref"
+                                | "move"
+                                | "if"
+                                | "else"
+                                | "match"
+                                | "for"
+                                | "in"
+                                | "while"
+                                | "loop"
+                                | "return"
+                                | "true"
+                                | "false"
+                                | "as"
+                                | "self"
+                                | "crate"
+                                | "super"
+                                | "std"
+                                | "core"
+                        )
+                        || twin_path_step(before)
+                        || after.starts_with(['(', '!'])
+                        || after.starts_with("::")
+                        || !word.starts_with(|c: char| c.is_lowercase() || c == '_')
+                        || !self.is_local(word)
+                        || self.binding_independent(word, depth + 1)
                 }) && self.operators_owner_free(stmt))
         });
         if !method_free {
@@ -1769,13 +1843,15 @@ impl TwinIndependence<'_> {
         if name == self.owner {
             return false;
         }
-        if qualifier.is_some_and(twin_std_type) {
-            return true;
-        }
         let key = match qualifier {
             Some(ty) => format!("{ty}::{name}"),
             None => name.to_string(),
         };
+        // A std type's function never maps to a crate body, unless the crate
+        // declares a type of that name with that function (`crate::Vec::new`).
+        if qualifier.is_some_and(twin_std_type) && self.bodies(&key).is_empty() {
+            return true;
+        }
         // A call already being judged adds nothing new.
         if stack.contains(&key) {
             return true;
@@ -1836,7 +1912,7 @@ impl TwinIndependence<'_> {
                 if twin_macro_call(&masked, to) {
                     return twin_std_macro(word);
                 }
-                let called = masked[to..].trim_start().starts_with('(');
+                let called = twin_call_follows(word, &masked[to..]);
                 !called
                     || self.callee_owner_free_on(
                         word,
@@ -1895,7 +1971,7 @@ impl TwinIndependence<'_> {
             if word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
                 return true;
             }
-            if after.starts_with('(') {
+            if twin_call_follows(word, after) {
                 let method = before.ends_with('.');
                 let qualified = before.ends_with("::");
                 // A call through a local (a closure) hides its body.
