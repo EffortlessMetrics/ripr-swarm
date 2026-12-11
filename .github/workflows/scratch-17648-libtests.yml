@@ -1,0 +1,16 @@
+name: scratch 17648 lib tests
+on:
+  push:
+    branches: [claude/scratch-17648-libtests]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: cargo test -p ripr --lib 'analysis::language::python::tests::'
+      - run: cargo test -p ripr --lib 'lsp::tests::pep758'
+      - run: cargo test -p ripr --lib 'lsp::tests::only_parse_failure'
+      - run: cargo test -p ripr-contract
