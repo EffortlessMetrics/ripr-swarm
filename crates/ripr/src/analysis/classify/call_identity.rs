@@ -2393,6 +2393,7 @@ fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::Syn
             }
             derives |= text.contains("derive");
             crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items(&text)
+                || gates_only_an_out_of_line_module(&attr)
         })
         && (!derives || entry_prelude_macros_are_std(index, source))
 }
@@ -2448,6 +2449,24 @@ impl CrateMates<'_> {
     }
 }
 
+/// A plain outer `#[cfg(..)]` on an out-of-line `mod name;` (#19134, semver's
+/// `#[cfg(feature = "serde")] mod serde;`). Whether or not the module is
+/// compiled, it lives in another file: it cannot redefine the entry type or
+/// its inherent method (a second definition does not compile), and a trait it
+/// declares reaches a call site only through an import the test file's own
+/// checks read. A gate on an inline module, or on any other item, still
+/// refuses.
+fn gates_only_an_out_of_line_module(attr: &ra_ap_syntax::ast::Attr) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    attr.simple_name().as_deref() == Some("cfg")
+        && attr.excl_token().is_none()
+        && attr
+            .syntax()
+            .parent()
+            .and_then(ast::Module::cast)
+            .is_some_and(|module| module.item_list().is_none())
+}
+
 /// Prelude macro names the widened entry attribute list reads as std's.
 const ENTRY_PRELUDE_MACROS: &[&str] = &[
     "derive",
@@ -2461,6 +2480,12 @@ const ENTRY_PRELUDE_MACROS: &[&str] = &[
     "Ord",
     "Hash",
 ];
+
+/// The path roots a builtin derive may be qualified with or imported from.
+/// `alloc` re-exports some of the traits, but it is an ordinary name that
+/// crates bind (`use alloc::alloc::alloc;`), so a derive spelled or imported
+/// through it is not read as std's.
+const DERIVE_ROOTS: &[&str] = &["std", "core"];
 
 /// What one file does to the names in [`ENTRY_PRELUDE_MACROS`].
 #[derive(Clone, Copy, Default)]
@@ -2522,9 +2547,10 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
     let mut found = EntryMacroBindings::default();
     for node in source.descendants() {
         if let Some(module) = ast::Module::cast(node.clone()) {
-            if module.name().is_none_or(|name| {
-                STD_ROOTS.contains(&name.text().trim_start_matches("r#"))
-            }) {
+            if module
+                .name()
+                .is_none_or(|name| DERIVE_ROOTS.contains(&name.text().trim_start_matches("r#")))
+            {
                 found.rebinds = true;
             }
         } else if let Some(extern_crate) = ast::ExternCrate::cast(node.clone()) {
@@ -2544,10 +2570,10 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
             let macro_use = extern_crate
                 .attrs()
                 .any(|attr| attr.syntax().text().to_string().contains("macro_use"));
-            if (macro_use && !STD_ROOTS.contains(&target.as_str()))
+            if (macro_use && !DERIVE_ROOTS.contains(&target.as_str()))
                 || bound.as_deref().is_some_and(|bound| {
                     ENTRY_PRELUDE_MACROS.contains(&bound)
-                        || (STD_ROOTS.contains(&bound) && bound != target)
+                        || (DERIVE_ROOTS.contains(&bound) && bound != target)
                 })
             {
                 found.rebinds = true;
@@ -2560,7 +2586,7 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
             }
             for (segments, glob, rename) in leaves {
                 let root = segments.first().map(String::as_str).unwrap_or("");
-                let std_rooted = STD_ROOTS.contains(&root);
+                let std_rooted = DERIVE_ROOTS.contains(&root);
                 if glob {
                     if std_rooted {
                     } else if matches!(root, "crate" | "self" | "super") {
@@ -2582,7 +2608,7 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
                 if bound == "_" {
                     continue;
                 }
-                if STD_ROOTS.contains(&bound) {
+                if DERIVE_ROOTS.contains(&bound) {
                     // `use std;` and `use std::{self};` bind the root to itself.
                     if rename.is_some() || item_path.len() != 1 {
                         found.rebinds = true;
@@ -2866,17 +2892,28 @@ impl OwnerCallIdentity {
             || scope.fn_body
             || !scope.child_modules.contains(module)
             || !integration_test_root(index, &test.file)
-            || index
-                .execution_context(&test.file)
-                .is_none_or(|context| context.roots.len() != 1 || !context.roots.contains(&test.file))
+            || index.execution_context(&test.file).is_none_or(|context| {
+                context.roots.len() != 1 || !context.roots.contains(&test.file)
+            })
         {
             return false;
         }
-        let Some(child) = index
-            .call_identity_memos
-            .receiver_pin_syntax
-            .module_child(index, &test.file, module)
-        else {
+        // The helper module may be shared by several test crates (`mod util;`
+        // in each `tests/*.rs`), so read the edges this file declares.
+        let mut children = index
+            .execution_module_parents
+            .iter()
+            .flat_map(|parents| parents.iter())
+            .filter(|(_, edges)| {
+                edges.iter().any(|edge| {
+                    edge.kind == crate::analysis::facts::SourceRoleProvenanceEdgeKind::Module
+                        && edge.parent == test.file
+                        && super::owner_pin::module_declaration_name(&edge.declaration).as_deref()
+                            == Some(module.as_str())
+                })
+            })
+            .map(|(child, _)| child.clone());
+        let (Some(child), None) = (children.next(), children.next()) else {
             return false;
         };
         let Some(facts) = index.files().get(&child) else {
@@ -3426,6 +3463,16 @@ fn library_declaration_chain_reaches_file(
 fn module_declaration_is_ambiguous(index: &RustIndex, segment: &str, library_only: bool) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let mut declarations = 0usize;
+    // #19134: a root-package file outside `src/` (a bench, an example, a fuzz
+    // target, the build script) is its own crate. It can declare a module of
+    // the library or binary only through a `#[path]` remap or an `include!`,
+    // so without either its item-position macros (`criterion_group!`,
+    // `fuzz_target!`) and its own `mod` items cannot touch these modules.
+    let shape = call_identity_shape(index, None);
+    let src_confined = !(shape.remaps_module_paths
+        || shape.remaps_test_modules
+        || shape.includes_source
+        || shape.mounts_outside_directory);
     for (path, facts) in index.files().iter() {
         if package_key_in(index, path).is_some() || under_tests_dir(path) {
             continue;
@@ -3434,6 +3481,9 @@ fn module_declaration_is_ambiguous(index: &RustIndex, segment: &str, library_onl
         // binary that also declares the module does not rebind the library's.
         let normalized = super::related_tests::normalize_path(path);
         let body = src_body(&normalized);
+        if src_confined && body.is_none() {
+            continue;
+        }
         if library_only && (body == Some("main.rs") || body.is_some_and(|b| b.starts_with("bin/")))
         {
             continue;

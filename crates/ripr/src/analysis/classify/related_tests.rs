@@ -1915,8 +1915,11 @@ fn find_related_tests_with_candidates<'a>(
                         &entry.self_type,
                         &BTreeSet::new(),
                         index,
-                    ) && entry.identity.binds_inherent_entry_type(test, index, &entry.caller.name)
-                        && (method_call_resolves_to_impl(
+                    ) && entry.identity.binds_inherent_entry_type(
+                        test,
+                        index,
+                        &entry.caller.name,
+                    ) && (method_call_resolves_to_impl(
                             test,
                             &entry.caller.name,
                             &entry.self_type,
@@ -7100,14 +7103,17 @@ fn helper_borne_method_entry(
                         &entry.self_type,
                         &typed,
                         index,
-                    ) && entry.identity.binds_inherent_entry_type(&helper, index, &entry.caller.name)
-                        && !impl_identity_is_shadowed(
-                            &helper,
-                            entry.caller,
-                            &entry.self_type,
-                            source,
-                            index,
-                        )
+                    ) && entry.identity.binds_inherent_entry_type(
+                        &helper,
+                        index,
+                        &entry.caller.name,
+                    ) && !impl_identity_is_shadowed(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        source,
+                        index,
+                    )
                 },
             )
             && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
