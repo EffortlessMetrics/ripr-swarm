@@ -103,7 +103,9 @@ fn a_single_error_keeps_its_text() -> Result<(), String> {
     let (code, stderr) = validate("[analysis]\nseam_diagnostics = true\n")?;
     let expected = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of `mode`, `include_unchanged_tests`, `production_like_targets`, `test_harnesses`\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
     if code != Some(2) || !stderr.contains(expected) {
-        return Err(format!("single-error text changed (exit {code:?}):\n{stderr}"));
+        return Err(format!(
+            "single-error text changed (exit {code:?}):\n{stderr}"
+        ));
     }
     if stderr.contains("errors, listed above") || stderr.matches("TOML parse error").count() != 1 {
         return Err(format!("single error grew extra output:\n{stderr}"));
