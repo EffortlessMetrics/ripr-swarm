@@ -1,8 +1,13 @@
-//! #3727 Slice A: the parser-produced body facts must decide the shared
-//! shadow authority EXACTLY like the lexical scanners decide the same
-//! masked body, so switching consumers between the two authorities
-//! cannot move a verdict. The battery pins scanner equivalence over the
-//! #3722/#3728 pin families plus the positional and same-line rules.
+//! #3727 Slice A: the parser-produced body facts and the lexical
+//! scanners must agree on the shared families — `let` bindings and
+//! nested `fn` names — so switching consumers between the two
+//! authorities cannot move a verdict for those forms. The battery pins
+//! that shared-family equivalence over the #3722/#3728 pin families plus
+//! the positional and same-line rules. It does not cover the scoped
+//! forms (closure, `for`, match-arm, `if let`/`while let` and nested-`fn`
+//! parameters): the parser carries their `scope_end` and credits a
+//! genuine call after the scope, while the lexical fallback withholds the
+//! whole body by design (see `analysis::extract::shadow`).
 
 use super::*;
 use crate::analysis::extract::{

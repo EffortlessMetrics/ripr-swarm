@@ -59,12 +59,12 @@ use related_tests::{
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, call_text_may_call_free_function,
-    direct_collection_mutation_receiver, is_ignored, observed_owner_call_rows_on_line,
-    owner_call_text, predicate_line_arms_all_agree, predicate_line_bool_guards,
-    qualified_owner_calls_resolve, reach_evidence as classify_reach_evidence,
-    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
-    whole_signature_parameters,
+    direct_collection_mutation_receiver, free_function_call_text, is_ignored,
+    observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
+    predicate_line_bool_guards, qualified_owner_calls_resolve,
+    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
+    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument, whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -3997,11 +3997,30 @@ fn observed_value_facts_for_test(
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
     for call in indexed.test.body_calls() {
-        if call.name != owner_name || expanded_lines.contains(&call.line) {
+        if expanded_lines.contains(&call.line) {
             continue;
         }
-        let Some(argument_rows) = owner_call_rows_for_seam(call, indexed.test, context, owner_fn)
-        else {
+        let is_alias = call.name != owner_name;
+        // The alias names a free function. An associated owner resolves its
+        // own calls through its type; a free alias of the same name must not
+        // lend it arguments (#14508 review).
+        if is_alias && owner_fn.impl_context != FunctionImplContext::Free {
+            continue;
+        }
+        if is_alias && !context.is_direct_owner_alias(indexed, owner_name, &owner_fn.file, call) {
+            continue;
+        }
+        let argument_rows = if is_alias {
+            // The alias names a free function, so only a free-call spelling
+            // reaches it; `Rival::dt(..)` calls an associated function on
+            // another type and must not lend its arguments (#14508 review).
+            free_function_call_text(&call.text, &call.name)
+                .and_then(|text| call_arguments(text, &call.name))
+                .map(|args| vec![args])
+        } else {
+            owner_call_rows_for_seam(call, indexed.test, context, owner_fn)
+        };
+        let Some(argument_rows) = argument_rows else {
             continue;
         };
         if argument_rows.len() > 1 {
@@ -4625,12 +4644,30 @@ fn boundary_equality_overlap_score(
 
     let mut score = 0;
     for call in indexed.test.body_calls() {
-        if call.name != owner_fn.name {
+        let is_alias = call.name != owner_fn.name;
+        // The alias names a free function; an associated owner's boundary
+        // can only be closed by its own calls (#14508 review).
+        if is_alias && owner_fn.impl_context != FunctionImplContext::Free {
             continue;
         }
-        let Some(args) = owner_call_text(&call.text, owner_fn)
-            .and_then(|text| call_arguments(text, &owner_fn.name))
-        else {
+        if is_alias && !context.is_direct_owner_alias(indexed, &owner_fn.name, &owner_fn.file, call)
+        {
+            continue;
+        }
+        let call_name = if is_alias {
+            call.name.as_str()
+        } else {
+            owner_fn.name.as_str()
+        };
+        let Some(args) = (if is_alias {
+            // Same free-call authority as the observed-value loop: a
+            // qualified `Rival::dt(..)` is not the aliased free function
+            // (#14508 review).
+            free_function_call_text(&call.text, call_name)
+                .and_then(|text| call_arguments(text, call_name))
+        } else {
+            owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, call_name))
+        }) else {
             continue;
         };
         let Some(left_arg) = args.get(left_operand.index) else {
