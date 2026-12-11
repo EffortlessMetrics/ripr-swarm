@@ -674,6 +674,16 @@ example, Python project markers in a binary built without the `lang-python`
 feature), validate still succeeds and carries the detection note in its
 output, because there is no user-written file to fail.
 
+A file with several unknown keys or wrong-typed values reports every one in a
+single run, in file order, each with its own line, column and hint, followed by
+a count line (#17935). The loader removes each rejected entry and checks the
+rest, so one mistake prints exactly as it always did. Only structural errors
+(unknown keys, wrong value types, wrong table shapes) are collected together.
+Checks that run after parsing, such as an unknown severity value, a path rule
+or an override's shape, report one error at a time once the structural ones are
+fixed, and an entry removed after an error is not checked further, so a key
+that is both misplaced and mistyped shows its first problem.
+
 `config validate` also checks the suppressions manifest that the config
 selects, resolved against `--root` as `ripr check` resolves it. A configured
 `[suppressions] path` that does not exist fails, naming the path, and so does
