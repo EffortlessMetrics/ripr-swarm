@@ -20,7 +20,7 @@ ripr check --root fixtures/display_field_unprinted_control/input \
 
 The exact rendering never reads `minor`, so it cannot notice the edit and the
 finding stays `weakly_exposed`. This is the should-stay-`weakly_exposed`
-control for decision 12 (an exact `Display` rendering pins only a field the
+control for decision 13 (an exact `Display` rendering pins only a field the
 type's `Display` impl prints).
 
 ```expected-classes

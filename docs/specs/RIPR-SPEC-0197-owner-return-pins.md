@@ -834,6 +834,26 @@ wrong credits.
      bare call (#7082): with the cfg off, `T::name` can reach a trait
      default the index never sees. A bare `name(..)` still never names the
      associated owner (shape 1 above).
+     A test beside the type in the owner's own file is the second
+     admitted placement (#17892), since the usual unit-test layout
+     (`mod tests { use super::*; }`) neither sits at the file's top level
+     nor imports `T` by crate name. The file must spell exactly one
+     `struct`, `enum` or `union T`, as a module-level item, and no
+     `trait`, `mod` or `type` alias of the name and no rename to it. The
+     test's module is the declaring module with no `use` binding `T`, or a
+     direct inline child of it that takes `T` through a `use super::*;`
+     glob or one plain `use super::T;` and no other `use` binding `T`. An
+     explicit item beats every glob and the prelude, and a second glob
+     that delivered another `T` would make the name ambiguous, which does
+     not compile. A module-level macro invocation or definition in the
+     test's module that mentions `T` refuses (it may emit a declaration
+     ripr does not read), as do a `use` binding `T` in the declaring
+     module, a `cfg`-conditional glob or import of `T` in the test's
+     module, a test `fn` nested in another `fn`, a deeper nesting, a
+     declaration in another
+     module reached through a re-export, a doctest and a generated
+     property test. The body rules above (no `use`, item of `T` or macro
+     mentioning `T` in the body) and the owner-side cfg rule stay.
 Replaced whole-body constant (#14852). A changed `return_value` tail with
 no text cue for a returned value (`false`, `!true`, `vec![]`, `'a'`) gets the
 owner's returned-value sink and a complete direct-return witness only when

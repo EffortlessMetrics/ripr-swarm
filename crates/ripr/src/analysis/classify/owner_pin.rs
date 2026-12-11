@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod beside_owner_type;
 mod call_term_fold;
 mod display_field;
 mod offset_core;
@@ -8197,6 +8198,10 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // #17892: a test beside the type's declaration in the owner's file.
+        if self.associated_type_beside_owner(type_name, test, test_source, index, syntax) {
+            return true;
+        }
         // Only file-level imports reach a test at the file's top level.
         if syntax
             .item_nesting(index, &test.file, &test.name, test.start_line)
@@ -18711,12 +18716,15 @@ fn same_file_root_enum_variant_import(
 }
 
 fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
-    attr.path().is_some_and(|path| {
-        matches!(
-            path.syntax().text().to_string().as_str(),
-            "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
-        )
-    })
+    // `#[cfg(..)]` and `#[cfg_attr(..)]` parse as their own meta kinds with
+    // no path child, so the name comes from `simple_name` (#17892 review).
+    matches!(attr.simple_name().as_deref(), Some("cfg" | "cfg_attr"))
+        || attr.path().is_some_and(|path| {
+            matches!(
+                path.syntax().text().to_string().as_str(),
+                "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
+            )
+        })
 }
 
 fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {

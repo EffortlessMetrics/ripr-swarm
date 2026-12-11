@@ -1,5 +1,5 @@
 # An exact Display rendering of the built value pins a changed integer field
-# the type's one Display impl prints (#18826, RIPR-SPEC-0225 decision 12).
+# the type's one Display impl prints (#18826, RIPR-SPEC-0225 decision 13).
 [[extend]]
 id = "RIPR-SPEC-0225"
 tests = [

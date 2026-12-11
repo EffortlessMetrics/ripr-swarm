@@ -1830,7 +1830,14 @@ pub(crate) fn rust_toolchain_scope(
     }
     let mut others: Vec<&'static str> = Vec::new();
     for language in detected.iter().chain(enabled) {
-        if *language != LanguageId::Rust && !others.contains(&language.as_str()) {
+        // The `typescript` entry enables a detected JavaScript project; it is
+        // not a second language in scope (#17787).
+        let covered_javascript = *language == LanguageId::TypeScript
+            && others.contains(&LanguageId::JavaScript.as_str());
+        if *language != LanguageId::Rust
+            && !covered_javascript
+            && !others.contains(&language.as_str())
+        {
             others.push(language.as_str());
         }
     }
