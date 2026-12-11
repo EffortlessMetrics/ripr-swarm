@@ -179,7 +179,9 @@ and a name-only declaration keeps its default paths. An autodiscovered
 `[[test]]` of that exact name has a `path` elsewhere: Cargo gives the name to
 the explicit target and never builds the file (#19189). A same-named entry
 without `path`, or whose `path` is the file, keeps it, and `my-api` is not
-`my_api`. An incomplete walk
+`my_api`. A shadowed file that a built target still declares with `mod` is
+reached by the walk and kept; one loaded only through `#[path]` or `include!`
+reads as any other non-root test file loaded that way does. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
