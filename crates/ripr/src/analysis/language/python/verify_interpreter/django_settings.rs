@@ -23,13 +23,107 @@
 //! in the user's shell cannot be seen statically, so the route keeps its
 //! command but no longer claims `high`. Detection reads files only; it never
 //! imports or runs project code.
+//!
+//! #18098: a Django project's own runner is `python manage.py test <label>`,
+//! which configures settings and the test database before loading the test.
+//! When the route would be `python -m unittest <label>`, the test module
+//! imports `django`, and the directory the command runs from holds a
+//! `manage.py` whose code imports `django` and names
+//! `DJANGO_SETTINGS_MODULE`, the producer swaps the runner prefix and keeps
+//! the same shell-quoted label (Django's runner takes unittest's dotted
+//! labels). The route is `medium`, never `high`: the settings module, its
+//! imports and the database it needs are not established statically, and a
+//! project may test under a different settings module (`--settings`), which
+//! is left to the user. The route gains
+//! `suggested_verify_django_settings: manage_py`.
 
 use super::import_scan;
-use super::{CONFIDENCE, SUGGESTED, cap_confidence, conftest_dirs};
+use super::{CONFIDENCE, PER_TEST, SUGGESTED, cap_confidence, conftest_dirs};
 use std::path::Path;
 
 /// Evidence line naming why a Django route is not `high`.
 pub(crate) const DJANGO_SETTINGS: &str = "suggested_verify_django_settings: ";
+
+/// Value of [`DJANGO_SETTINGS`] for a route rewritten to `manage.py test`.
+const MANAGE_PY: &str = "manage_py";
+const SUGGESTED_TEST_QUALIFIED_NAME: &str = "suggested_test_qualified_name: ";
+
+/// #18098: route a Django test module's unittest command through the
+/// project's `manage.py test`. `project` is the directory the command runs
+/// from, `test_file` the test module relative to it, and `foreign` the
+/// per-test lines left root-relative outside a nested project.
+pub(super) fn route_through_manage_py(
+    project: &Path,
+    test_file: Option<&Path>,
+    foreign: &[usize],
+    evidence: &mut Vec<String>,
+) {
+    let Some(suggested) = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(SUGGESTED))
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let Some(manage_test) = crate::domain::python_django_manage_test_display(&suggested) else {
+        return;
+    };
+    if !evidence.iter().any(|line| line.starts_with(CONFIDENCE))
+        || evidence
+            .iter()
+            .any(|line| line.starts_with(DJANGO_SETTINGS))
+    {
+        return;
+    }
+    let Some(test_file) = test_file else {
+        return;
+    };
+    let imports_django = |path: &Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| import_scan::scan(&text))
+            .filter(|facts| facts.heads.iter().any(|head| head == "django"))
+    };
+    let Some(test_facts) = imports_django(&project.join(test_file)) else {
+        return;
+    };
+    // A module (or a package `__init__.py` above it) that configures
+    // settings itself already makes the unittest route run; keep it.
+    if test_facts.django_settings
+        || settings_configured(project, test_file.parent(), Runner::Unittest)
+        || !imports_django(&project.join("manage.py")).is_some_and(|facts| facts.django_settings)
+    {
+        return;
+    }
+    // Per-test lines for tests in the same module share its Django import;
+    // the module label is the suggested label without the qualified name.
+    let module_label = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(SUGGESTED_TEST_QUALIFIED_NAME))
+        .and_then(|qualified| suggested.strip_suffix(&format!(".{qualified}")))
+        .map(|module| format!("{module}."));
+    for (index, line) in evidence.iter_mut().enumerate() {
+        if let Some(command) = line.strip_prefix(SUGGESTED) {
+            if command == suggested {
+                *line = format!("{SUGGESTED}{manage_test}");
+            }
+        } else if let Some(command) = line.strip_prefix(PER_TEST)
+            && !foreign.contains(&index)
+            && module_label
+                .as_deref()
+                .is_some_and(|module| command.starts_with(module))
+            && let Some(rewritten) = crate::domain::python_django_manage_test_display(command)
+        {
+            *line = format!("{PER_TEST}{rewritten}");
+        }
+    }
+    cap_confidence(evidence, "medium");
+    let at = evidence
+        .iter()
+        .position(|line| line.starts_with(CONFIDENCE))
+        .map_or(evidence.len(), |at| at + 1);
+    evidence.insert(at, format!("{DJANGO_SETTINGS}{MANAGE_PY}"));
+}
 
 /// Which runner the suggested command names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
