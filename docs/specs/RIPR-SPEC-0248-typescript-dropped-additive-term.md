@@ -351,6 +351,11 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   `const r = parse(x)`, an alias (`const p = parse`), `m.parse`, a dynamic
   `import(...)` or a destructured `require` refuses, since another test could
   then assert the uncloned result without naming the owner in its own body;
+- the test file reaches module exports only through static named imports:
+  a namespace import, a default import or `default` member, a dynamic
+  `import(...)`, `require`, `importActual`, `requireActual` or `Reflect`
+  refuses, since each can call the owner under a spelling the count above
+  cannot see (`m["parse"]`, a re-exported default);
 - the test file registers no `beforeEach`, `afterEach`, `beforeAll` or
   `afterAll` hook and names no snapshot matcher: a hook can assert on the
   owner outside the test bodies, and a snapshot prints symbol keys;
@@ -364,7 +369,12 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   reads the property outside the test bodies.
 
 Known limits, disclosed rather than read: an assertion on the owner made by
-a helper or setup file other than the test file; a `Symbol` global replaced
+a helper or setup file other than the test file; a file-level value computed
+through a named import that another module re-exports under a different name
+(`export { parse as direct }`, then `const r = direct(x)` outside every test)
+and asserted by a test that never calls the owner; a test in another file
+that reaches the owner through a spelling the related-test relation does not
+resolve (`m["parse"]`), which is not a related test at all; a `Symbol` global replaced
 through a quoted name (`globalThis["Symbol"] = ...`) or by a module imported
 for its side effects; a replacement of `structuredClone`
 installed outside the test file (a setup file that stubs the global) or

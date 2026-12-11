@@ -282,10 +282,7 @@ pub(crate) fn ts_file_owner_mentions(test_file_source: &str, names: &[&str]) -> 
     let masked = ts_mask_literals_and_comments(test_file_source);
     masked
         .lines()
-        .filter(|line| {
-            let line = line.trim_start();
-            !(line.starts_with("import ") && line.contains(" from ") && !line.contains('('))
-        })
+        .filter(|line| !is_one_line_static_import(line))
         .map(|line| {
             names
                 .iter()
@@ -293,6 +290,51 @@ pub(crate) fn ts_file_owner_mentions(test_file_source: &str, names: &[&str]) -> 
                 .sum::<usize>()
         })
         .sum()
+}
+
+/// `true` when the masked `line` is exactly one static import and nothing
+/// else: `import <clause> from "<module>"` with an optional semicolon. Code
+/// after the import on the same line (`...; const p = parse;`) is not.
+fn is_one_line_static_import(line: &str) -> bool {
+    let line = line.trim();
+    let line = line.strip_suffix(';').unwrap_or(line).trim_end();
+    line.starts_with("import ")
+        && line.contains(" from ")
+        && line.ends_with(['"', '\''])
+        && !line.contains(['(', ';'])
+}
+
+/// `true` when the test file's source can reach a module's exports without
+/// naming them in a static named import: a namespace import (`* as m`), a
+/// default import or `default` member, a dynamic `import(...)`, `require`,
+/// `importActual`/`requireActual` or `Reflect`. Each can call the owner
+/// under a spelling the mention count cannot see (`m["parse"]`, a re-exported
+/// default), so the rule steps aside.
+pub(crate) fn ts_file_may_reach_exports_indirectly(test_file_source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(test_file_source);
+    let dynamic_import = word_positions(&masked, "import")
+        .iter()
+        .any(|at| masked[at + "import".len()..].trim_start().starts_with('('));
+    let default_import = masked.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("import ")
+            .map(str::trim_start)
+            .is_some_and(|clause| {
+                !clause.starts_with(['{', '*', '"', '\'']) && !clause.starts_with("type ")
+            })
+    });
+    dynamic_import
+        || default_import
+        || masked.contains("* as")
+        || [
+            "require",
+            "importActual",
+            "requireActual",
+            "Reflect",
+            "default",
+        ]
+        .iter()
+        .any(|word| !word_positions(&masked, word).is_empty())
 }
 
 /// The argument of a whole `structuredClone(<argument>)` expression.

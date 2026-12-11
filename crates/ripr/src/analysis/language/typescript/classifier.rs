@@ -15092,6 +15092,7 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
             if ts_file_may_rebind_structured_clone(&source)
                 || ts_file_may_read_symbol_key(&source, &key)
                 || ts_file_may_assert_outside_tests(&source)
+                || ts_file_may_reach_exports_indirectly(&source)
             {
                 return None;
             }

@@ -226,10 +226,33 @@ fn owner_mentions_are_counted_across_the_whole_test_file() {
         "before(() => { r = parse(1); });\n",
         "import('../src').then((m) => m.parse(1));\n",
         "import {\n  parse,\n} from '../src';\n",
+        "import { parse as again } from '../src'; const p = parse;\n",
     ] {
         assert!(
             count(&format!("{header}{extra}{clone_test}")) > 1,
             "{extra}"
         );
+    }
+}
+
+#[test]
+fn indirect_access_to_module_exports_refuses() {
+    let indirect = ts_file_may_reach_exports_indirectly;
+    assert!(!indirect(
+        "import { expect, test } from 'vitest';\nimport { parse } from '../src';\nimport type { Parsed } from '../src';\ntest('p', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n"
+    ));
+    for refused in [
+        "import * as m from '../src';\n",
+        "import parse2 from '../src/parse';\n",
+        "import parse2, { parse } from '../src/parse';\n",
+        "import { default as parse2 } from '../src/parse';\n",
+        "const m = await import('../src');\n",
+        "const m = require('../src');\n",
+        "const m = await vi.importActual('../src');\n",
+        "const m = jest.requireActual('../src');\n",
+        "const f = Reflect.get(m, 'parse');\n",
+        "export * as m from '../src';\n",
+    ] {
+        assert!(indirect(refused), "{refused}");
     }
 }
