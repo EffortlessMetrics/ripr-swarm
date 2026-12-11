@@ -357,8 +357,8 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
         ))
     };
     for (name, section) in [
-        ("diff-mode-only-label", MODE_ONLY_LIB),
         ("diff-binary-patch-label", BINARY_PATCH_LOGO),
+        ("diff-binary-sentinel-label", BINARY_LOGO),
     ] {
         let (human, stderr, json) = run(name, &[section])?;
         let detail = &json["analysis_outcome"]["outcome"]["limitations"][0]["bounded_detail"];
@@ -399,6 +399,57 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
         assert!(!json.to_string().contains("well formed"), "{name}: {json}");
         assert!(
             !stderr.contains("only binary files or file modes"),
+            "{name}: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+/// #17359: a `chmod +x` changes no byte, so a mode-only diff is a complete
+/// empty scope that exits 0 with its own stderr note, never `unsupported_input`
+/// and never the "not a valid unified diff" hedge. A changed binary asset keeps
+/// the non-text refusal (#8831).
+#[test]
+fn a_mode_only_diff_is_a_complete_empty_scope() -> TestResult {
+    for (name, section, complete, exit) in [
+        ("diff-mode-only-complete", MODE_ONLY_LIB, true, 0),
+        (
+            "diff-binary-patch-refused-control",
+            BINARY_PATCH_LOGO,
+            false,
+            2,
+        ),
+    ] {
+        let (root, diff) = intake_workspace(name, &[section])?;
+        let _cleanup = DeclaredHunkScratch(root.clone());
+        let run = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &["check", "--diff", &diff, "--format", "json"],
+        )?;
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let json: serde_json::Value = serde_json::from_slice(&run.stdout)?;
+        assert_eq!(run.status.code(), Some(exit), "{name}: {stderr}");
+        assert_eq!(
+            json["analysis_outcome"]["analysis_complete"], complete,
+            "{name}: {json}"
+        );
+        let limitations = json["analysis_outcome"]["outcome"]["limitations"]
+            .as_array()
+            .ok_or("limitations missing")?;
+        assert_eq!(limitations.is_empty(), complete, "{name}: {json}");
+        if complete {
+            assert_eq!(
+                json["analysis_outcome"]["outcome"]["kind"], "no_scope",
+                "{name}: {json}"
+            );
+        }
+        assert!(
+            stderr.contains("only binary files or file modes"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("not a valid unified diff"),
             "{name}: {stderr}"
         );
     }
