@@ -1661,7 +1661,7 @@ fn only_prelude_attributes_in_the_count_owner_scope_can_defeat_its_agreement() -
         let line = lib
             .lines()
             .position(|line| line.contains("4294967298"))
-            .unwrap()
+            .ok_or_else(|| format!("{name}: the changed count line is missing"))?
             + 1;
         let test =
             format!("use invisible::{call};\n#[test]\nfn witness() {{ assert_eq!(f(0), 2); }}\n");
