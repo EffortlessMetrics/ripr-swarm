@@ -8,7 +8,7 @@
 //! body is evaluated on every run of the arm.
 
 use super::{arm_pattern_text, find_fat_arrow, same_pattern, without_comments};
-use crate::analysis::classify::changed_span::ChangedSpan;
+use crate::analysis::classify::changed_span::{ChangedSpan, with_kept_value_replaced};
 
 /// Whether the part of the one-line arm body on `current` that differs from
 /// its old line `before` is evaluated only on some runs of the arm: it sits
@@ -41,7 +41,14 @@ pub(super) fn arm_body_change_is_conditional(current: &str, before: &str) -> boo
         .as_deref()
         .is_some_and(|old| is_whole_body_rewrite(&current_body, old))
     {
-        return false;
+        // #19182: `7` to `if strict { 7 } else { 21 }` keeps the old value
+        // in one branch, so a run through that branch returns the same
+        // value on both versions. Where the old body reappears whole at a
+        // place the new body may skip, the arm's selection does not confirm
+        // the rewrite.
+        return old_body
+            .as_deref()
+            .is_some_and(|old| keeps_old_value_conditionally(&current_body, old));
     }
     super::super::owner_pin::changed_part_evaluates_conditionally(
         &current_body,
@@ -58,6 +65,18 @@ fn is_whole_body_rewrite(current: &str, old: &str) -> bool {
         |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
     ChangedSpan::of(current, Some(old))
         .is_some_and(|span| span.covering == span.tail && squeeze(&span.removed) == squeeze(old))
+}
+
+/// Whether `old` reappears whole in `current` at a place that only some
+/// runs evaluate: a branch value, a fallback argument, a short-circuit
+/// operand or a closure body. Each such place is read as an edit at that
+/// place, with the same conditional reading a localized edit gets.
+fn keeps_old_value_conditionally(current: &str, old: &str) -> bool {
+    with_kept_value_replaced(current, old)
+        .iter()
+        .any(|replaced| {
+            super::super::owner_pin::changed_part_evaluates_conditionally(current, Some(replaced))
+        })
 }
 
 #[cfg(test)]
