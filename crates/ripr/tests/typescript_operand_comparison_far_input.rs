@@ -291,3 +291,21 @@ fn a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand() -> Re
     assert_eq!(class_of(&finding)?, "exposed");
     Ok(())
 }
+
+#[test]
+fn a_comparison_that_ends_the_line_is_not_read_as_an_operand() -> Result<(), String> {
+    // `a >= 1` then `+ 2;` on the next line compares `a` with 3. `f(3)` is
+    // true before the change and false after it, although 3 is on one side
+    // of both `a >= 1` and `a > 1`. The changed line alone cannot show where
+    // the number ends, so the operand rule leaves it.
+    let finding = finding_for(
+        "  return ok && a >= 1\n    + 2;",
+        "expect(f(3)).toBe(true);",
+    )?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    // The same far input with the statement closed on the line still does
+    // not expose the edit.
+    let finding = finding_for("  return ok && a >= 1;", "expect(f(3)).toBe(true);")?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
+    Ok(())
+}

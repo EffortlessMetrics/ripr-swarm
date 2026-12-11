@@ -135,6 +135,10 @@ fn operand_comparison_edit_refuses_a_comparison_that_is_not_a_whole_operand() {
         // `base +`, which would bind tighter.
         ("    a >= 18;", "    a > 18;"),
         ("    a >= 18 &&", "    a > 18 &&"),
+        // The line ends after the number: the next line may continue it
+        // with `+ 2`.
+        ("  return a >= 18", "  return a > 18"),
+        ("  return ok && a >= 18", "  return ok && a > 18"),
         ("return ok && a >= 18 + k;", "return ok && a > 18 + k;"),
         ("return ok && a >= 18 * k;", "return ok && a > 18 * k;"),
         ("return !a >= 18;", "return !a > 18;"),
