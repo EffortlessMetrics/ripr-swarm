@@ -630,7 +630,8 @@ changed line, not its strongest assertion overall (#5572):
    effects admit every shape, with one exception (#17974): when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
-   `yield` or `await` in that text, and the statement is not inside a loop,
+   unpacking target such as `a, b = value`, `yield` or `await` in that text,
+   and the statement is not inside a loop,
    `try`, `with` or `match`), an exception assertion pins a raise that ended
    the call before the changed statement ran, and is not kept. A changed
    line outside a function, or source that does not parse, keeps every

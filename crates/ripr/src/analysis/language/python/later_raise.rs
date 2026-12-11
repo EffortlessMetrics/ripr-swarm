@@ -99,6 +99,11 @@ fn line_can_raise(text: &str) -> bool {
     if words(text).any(|word| matches!(word, "raise" | "assert" | "yield" | "await" | "del")) {
         return true;
     }
+    // An unpacking target (`a, b = value`, `*rest, last = value`) raises
+    // `ValueError` or `TypeError` when the value does not fit it.
+    if unpacking_target(text) {
+        return true;
+    }
     // A call: `(` after a name that is not a keyword, or after `)` / `]`.
     text.match_indices('(').any(|(at, _)| {
         let head = text.get(..at).unwrap_or("").trim_end();
@@ -110,6 +115,50 @@ fn line_can_raise(text: &str) -> bool {
             .map_or(0, |index| index + 1);
         let name = head.get(name_start..).unwrap_or("");
         !name.is_empty() && !NON_CALL_KEYWORDS.contains(&name)
+    })
+}
+
+/// Whether `text` assigns to more than one target at once: a `,` or `*`
+/// left of the first assignment `=`. A comparison (`==`, `<=`, `>=`, `!=`),
+/// a walrus and a keyword argument sit after an earlier `(`, which the call
+/// check already reads, or are not followed by a plain `=`.
+fn unpacking_target(text: &str) -> bool {
+    // `a = 1; b, c = pair` holds two statements; each is read on its own.
+    // The split skips a `;` inside quotes or brackets.
+    super::guard_atoms::split_top_level(text, ";")
+        .into_iter()
+        .any(statement_unpacks)
+}
+
+/// [`unpacking_target`] for one simple statement.
+fn statement_unpacks(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let assignment = (0..bytes.len()).find(|&at| {
+        bytes[at] == b'='
+            && bytes.get(at + 1) != Some(&b'=')
+            && !matches!(
+                at.checked_sub(1).and_then(|before| bytes.get(before)),
+                Some(b'=' | b'<' | b'>' | b'!' | b':')
+            )
+    });
+    assignment.is_some_and(|at| {
+        // An augmented assignment (`total *= 2`) has one target.
+        let augmented = at
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_some_and(|byte| b"+-*/%&|^@".contains(byte));
+        // A target that opens with `)` or `]` closes a target list spread
+        // over earlier lines (`(\n    a,\n    b,\n) = pair`).
+        !augmented
+            && text.get(..at).is_some_and(|target| {
+                // An annotation (`x: "A, B" = value`) is not part of the
+                // target: read only what precedes a top-level `:`.
+                let target = super::guard_atoms::split_top_level(target, ":")
+                    .first()
+                    .copied()
+                    .unwrap_or(target);
+                target.contains([',', '*']) || target.trim_start().starts_with([')', ']'])
+            })
     })
 }
 

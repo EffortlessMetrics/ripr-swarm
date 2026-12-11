@@ -104,3 +104,47 @@ fn the_reading_gives_no_opinion_where_a_raise_can_follow() {
         3
     ));
 }
+
+#[test]
+fn an_unpacking_target_can_raise() -> Result<(), String> {
+    // `a, b = value` raises when the value does not fit the targets, so a
+    // `raises` test can tell `a, b = (1,)` from `a, b = 1, 2`.
+    for source in [
+        "def f():\n    a, b = 1, 2\n    return a\n",
+        "def f(pair):\n    first, *rest = pair\n    return first\n",
+        "def f(pair):\n    (a, b) = pair\n    return a\n",
+        "def f(pair):\n    total = 0\n    a, b = pair\n    return total\n",
+        // A target list spread over several lines closes on the `=` line.
+        "def f(pair):\n    total = 0\n    (\n        a,\n        b,\n    ) = pair\n    return total\n",
+        "def f(pair):\n    total = 0\n    [\n        a,\n        b,\n    ] = pair\n    return total\n",
+        // A second statement on the line is read too.
+        "def f(pair):\n    total = 0; a, b = pair\n    return total\n",
+    ] {
+        assert!(!no_raise_can_follow(source, 2), "{source}");
+    }
+    // One target: a tuple value, an augmented product and a comparison.
+    for source in [
+        "def f(a):\n    pair = a, 2\n    return pair\n",
+        "def f(a):\n    a *= 2\n    return a\n",
+        "def f(a, b):\n    same = a == b\n    return same\n",
+        "def f(a, b):\n    low = a <= b\n    return low\n",
+        // A comma or star inside an annotation is not a target list.
+        "def f(a):\n    x: \"A, B\" = a\n    return x\n",
+        "def f(a):\n    x: \"*A\" = a\n    return x\n",
+        // A `;` inside a string does not start a statement.
+        "def f(a):\n    text = \"x; a, b = 1\"\n    return text\n",
+        "def f(a):\n    one = 1; two = 2\n    return one\n",
+    ] {
+        assert!(no_raise_can_follow(source, 2), "{source}");
+    }
+    let source = "def f():\n    a, b = 1, 2\n    return a\n";
+    let tests = "import pytest\nfrom lib import f\n\n\ndef test_f():\n    with pytest.raises(ValueError, match=\"not enough values to unpack\"):\n        f()\n";
+    let finding = classify(source, 2, "    a, b = (1,)", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // The same edit on the closing line of a target list spread over lines.
+    let spread = "def f():\n    (\n        a,\n        b,\n    ) = 1, 2\n    return a\n";
+    assert!(!no_raise_can_follow(spread, 5), "{spread}");
+    let finding = classify(spread, 5, "    ) = (1,)", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
