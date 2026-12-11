@@ -1429,21 +1429,42 @@ fn worktree_origin_cache_hits_are_attributed_to_the_cache_slot() -> std::io::Res
         fs::write(dir.join("README"), "edited in the worktree\n")?;
     }
 
-    // Both roots miss on the first load and hit on the second.
+    // Both roots miss on the first load and are served from the validated
+    // cache on the second.
     for dir in [&first_dir, &second_dir] {
         load_worktree_diff_with_effective_base_core(dir, Some("base"), None)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
     }
     for dir in [&first_dir, &second_dir] {
-        let hits_before = worktree_origin_cache_hits(dir, Some("base"));
         load_worktree_diff_with_effective_base_core(dir, Some("base"), None)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
-        assert_eq!(
-            worktree_origin_cache_hits(dir, Some("base")),
-            hits_before + 1,
-            "a verified serve on another root must not move this root's hit count"
-        );
     }
+    assert_eq!(
+        worktree_origin_cache_hits(&first_dir, Some("base")),
+        1,
+        "the first root has one verified serve of its own"
+    );
+    assert_eq!(
+        worktree_origin_cache_hits(&second_dir, Some("base")),
+        1,
+        "the second root has one verified serve of its own"
+    );
+
+    // A further verified serve on the second root must not move the number
+    // the first root reports. A process-global total reads two for the first
+    // root here, because it counts the second root's serve as well.
+    load_worktree_diff_with_effective_base_core(&second_dir, Some("base"), None)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&first_dir, Some("base")),
+        1,
+        "a verified serve on another root must not move this root's hit count"
+    );
+    assert_eq!(
+        worktree_origin_cache_hits(&second_dir, Some("base")),
+        2,
+        "the second root's own verified serves are counted for that root"
+    );
     ignore_remove_dir_all(&first_dir);
     ignore_remove_dir_all(&second_dir);
     Ok(())
