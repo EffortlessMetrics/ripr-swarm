@@ -3063,6 +3063,44 @@ function-item alias outside the macro whose statement discards the result
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
 
+### A statement that fails whatever the owner returns (#19186)
+
+A pin beside a top-level statement that always fails is not a discriminator:
+the test fails on the old source and on the changed one, so it cannot notice a
+wrong value. Execution admission refuses every assertion of such a test
+(`AlwaysFailingStatement`), named in the "not credited" note, whether the
+statement comes before or after the pin. The reading is lexical and closed.
+Only the test body's own top-level statements and `let` initializers count,
+never an `if`, loop, closure or nested block, and only these literal forms:
+
+- a statement-position `panic!`, `todo!`, `unimplemented!` or `unreachable!`
+  (a `let` initializer such as `let expected: i32 = todo!(..)` keeps the stub
+  reading and its own note);
+- `assert_eq!(a, b)` over two unequal plain literals, `assert_ne!(a, b)` over
+  two equal ones, `assert!(false)` and `assert!(!true)` (`debug_assert*` is not
+  read: a release test build drops it);
+- `None.unwrap()` and `None.expect(..)`;
+- indexing `vec![]` or `[]` by an integer literal, directly or through an
+  immutable top-level `let` of that literal no later `let` rebinds.
+
+A test that also holds `#[should_panic]` keeps its attribute refusal first, and
+is read as before. A rebound macro name keeps its binding refusal.
+
+The class follows the existing leading-`panic!` reading: the refused pin leaves
+no credited oracle, so the finding reads `reachable_unrevealed` (the test
+reaches the owner and no assertion is credited). A form with its own weak
+oracle (`None.unwrap()` is a smoke oracle) reads `weakly_exposed`. Neither can
+read `exposed`. Example:
+
+```rust
+assert_eq!(weight(4), 12);
+assert_eq!(1, 2); // the test fails before and after the change
+```
+
+Controls that keep reading `exposed`: the pin alone, a pin plus a passing
+literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
+a `Vec` the test mutates before indexing.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`

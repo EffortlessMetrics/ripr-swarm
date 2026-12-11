@@ -6,6 +6,7 @@
 //! A test may also borrow the `assert_eq!` or `assert!` of one test-local check
 //! helper it calls eagerly (#6482, #7788); see [`local_helper_assertions`].
 
+mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod scan_memo;
@@ -183,6 +184,11 @@ pub(crate) enum AssertionContextRefusal {
     GuardedReturn(String),
     /// The test uses a macro name some workspace file may rebind.
     MacroBinding(String),
+    /// A top-level statement of the test body fails whatever the owner
+    /// returns (`assert_eq!(1, 2)`, `panic!()`, `None.unwrap()`): the test
+    /// fails on the old source and the changed one, so a pin beside it
+    /// discriminates nothing (#19186). Names that statement.
+    AlwaysFailingStatement(String),
     /// The indexed body no longer matches the parsed source.
     StaleSource,
 }
@@ -4862,6 +4868,17 @@ fn owner_pin_assertions_with_matches(
         } else {
             item_context_refusal(function.syntax(), default_features)
         };
+        // #19186: every other refusal names a limit of the reading or a shape
+        // that can keep the assertion from running; this one is read last so
+        // it never replaces them. An outcome-settling attribute above already
+        // names `#[should_panic]`, so an expected-panic test never reaches it.
+        let refusal = refusal.or_else(|| {
+            if !is_test_function(&function) {
+                return None;
+            }
+            always_failing::always_failing_statement(&body)
+                .map(AssertionContextRefusal::AlwaysFailingStatement)
+        });
         // #10389: a function refused only for a nested comparison macro keeps
         // its per-assertion verdicts, so a caller that trusts those macros
         // still sees a dead context the function-level scan reported first.

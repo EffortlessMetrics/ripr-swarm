@@ -11668,6 +11668,34 @@
       ]
     },
     {
+      "id": "rust_owner_pin_always_failing_statement",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_return_pin_always_failing_statement",
+      "vector": "owner_return_pin_beside_always_failing_statement",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_owner_pin_called_closure",
       "language": "rust",
       "tier": "pure",
