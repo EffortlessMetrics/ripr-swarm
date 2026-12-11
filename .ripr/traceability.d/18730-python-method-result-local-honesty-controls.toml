@@ -1,0 +1,22 @@
+# Registers the #18730 review honesty controls for method-result locals under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_method_result_local_wrapped_alias_weak",
+  "fixtures/python_method_result_local_nested_tuple_alias_weak",
+  "fixtures/python_method_result_local_tuple_rebind_weak",
+  "fixtures/python_method_result_local_unchanged_key_weak",
+  "fixtures/python_method_result_local_copied_dict_exposed",
+  "fixtures/python_method_result_local_hex_key_weak",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_result_local_wrapped_alias_weak",
+  "fixtures/python_method_result_local_nested_tuple_alias_weak",
+  "fixtures/python_method_result_local_tuple_rebind_weak",
+  "fixtures/python_method_result_local_unchanged_key_weak",
+  "fixtures/python_method_result_local_copied_dict_exposed",
+  "fixtures/python_method_result_local_hex_key_weak",
+]

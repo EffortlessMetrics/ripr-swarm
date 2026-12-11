@@ -1,0 +1,90 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_method_result_local_overwritten_branch_weak/input
+config: <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING app/view.py:4
+  id: probe:app_view.py:python_preview:fc7a0995
+
+Changed
+  after:          if status >= 500:
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:app/view.py::View.headers_for
+  gap id (for scripts): gap:python:app/view.py:View.headers_for:predicate_boundary:predicate:status>=500
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `headers_for`
+  - infection yes: Changed Python predicate can alter branch selection: `if status >= 500:`
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: if status >= 500: (line 4) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_view.py:4 test_headers_for uses strong exact value oracle: assert response["Cache-Control"] == "private"
+  - source function argument value status = 500 at line 5
+  - source function argument value status == 500 at line 5
+
+Weakness
+  - A strong Python oracle reaches `headers_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - missing discriminator status == 500: changed Python equality-boundary at line 4 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `status == 500`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:app/view.py:View.headers_for:predicate_boundary:predicate:status>=500
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: View.headers_for
+  changed behavior: predicate_boundary changed at app/view.py:4: `if status >= 500:`
+  current test evidence: tests/test_view.py:4 test_headers_for currently has oracle_strength=strong, oracle_kind=exact_value: assert response["Cache-Control"] == "private"
+  missing discriminator: status == 500
+  recommended test shape: Strengthen the existing pytest boundary assertion for `status == 500`. Keep the equality case as the minimum repair; optional pytest parameterization can add `499`, `500`, and `501` rows when expected values are clear.
+  suggested assertion: Assert the owner result or effect at `status == 500` first. Optional pytest shape: @pytest.mark.parametrize("status, expected", [(499, ...), (500, ...), (501, ...)]); fill expected values from domain behavior only.
+  suggested file: tests/test_view.py
+  suggested test: test_headers_for
+  pytest node: tests/test_view.py::test_headers_for
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input && python -m pytest tests/test_view.py::test_headers_for) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+    - Stop before adding parametrized below/above rows if their expected values are not clear; keep only the equality-boundary assertion.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input --diff <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/diff.patch --mode fast probe:app_view.py:python_preview:fc7a0995
+  ripr context --root <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input --diff <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:fc7a0995
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

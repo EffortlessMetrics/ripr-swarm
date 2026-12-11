@@ -2154,12 +2154,20 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
+    // #18730: `python_method_result_local_hex_key_weak` asserts the string
+    // key `"0x10"` while the edit changes the integer key `0x10`, so it stays
+    // `weakly_exposed` with one orthogonal
+    // `strong_oracle_observes_different_sink` card, one more orthogonal card.
+    // #18742: `python_method_result_local_overwritten_branch_weak` asserts a
+    // key that an unconditional store overwrites after the changed
+    // condition's branches, so it stays `weakly_exposed` with one orthogonal
+    // `strong_oracle_observes_different_sink` card, one more orthogonal card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

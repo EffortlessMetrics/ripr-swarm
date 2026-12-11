@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a method-result local now counts as observed only when every use of it in the test is a plain read: a comparison, a truth test, a read-only key or attribute read, a read-only builtin argument, a loop, an f-string or a bare expression. Dict keys are typed, so `0` and `"0"` are different keys. A changed condition or a changed `name = ...` selects only the stores that depend on it. A test body that does not parse withholds credit. These cases now read `weakly_exposed` instead of `exposed` (#18730).

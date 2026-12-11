@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a method-result local no longer counts as observed when the test module defines its own `len` (or another builtin name) that changes its argument, or when the test binds the result to another name and passes that alias to a helper. Both now read `weakly_exposed`, because the helper may rewrite the result before the assertion runs. The real builtin `len` still counts as read-only (#18706).
