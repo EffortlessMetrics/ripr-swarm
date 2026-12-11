@@ -1,0 +1,9 @@
+--- a/fmt.py
++++ b/fmt.py
+@@ -3,5 +3,5 @@ def rounding_by_fmt(format, value):
+     try:
+         value = int(result)
+     except ValueError:
+-        value = float(result)
++        value = float(result) + 1e-9
+     return value

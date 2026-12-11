@@ -543,6 +543,8 @@ fn a_bare_approx_is_read_with_pytests_default_band() -> Result<(), String> {
     for assertion in [
         "band(10) == pytest.approx(30)",
         "pytest.approx(30) == band(10)",
+        // `expected` passed by keyword leaves both tolerances at default.
+        "band(10) == pytest.approx(expected=30)",
     ] {
         // 30 -> 30.000000001 sits inside 30 * 1e-6.
         assert_eq!(

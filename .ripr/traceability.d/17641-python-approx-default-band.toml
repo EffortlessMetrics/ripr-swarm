@@ -11,5 +11,6 @@ code = [
 ]
 fixtures = [
   "fixtures/python_approx_default_band_absorbs",
+  "fixtures/python_approx_default_band_keyword_absorbs",
   "fixtures/python_approx_default_band_rejects",
 ]
