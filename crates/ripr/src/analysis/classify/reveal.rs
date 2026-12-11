@@ -719,30 +719,34 @@ fn effect_observer_confirms(assertion: &OracleFact) -> bool {
     ) && !compares_block_expression(&assertion.text)
 }
 
-/// #18413: whether a compared side is a block, `if`, `match` or similar
-/// control-flow expression (`assert_eq!(c.items, { make_bag(20).items })`).
-/// The extractor reads the braces as a whole-object operand, but ripr does
-/// not follow the values such a side builds, so it may run the owner out of
-/// sight and the equality cannot confirm an effect. A struct literal
-/// (`Bag { items: .. }`) starts with a path, not a brace or keyword, and is
-/// unaffected.
+/// #18413: whether a compared side holds a block, `if`, `match` or similar
+/// control-flow expression anywhere (`assert_eq!(c.items, { make_bag(20).items })`,
+/// `(if .. { .. } else { .. })`, `Vec::from({ .. })`). The extractor reads such
+/// a side as a whole-object operand, but ripr does not follow the values a
+/// block builds, so it may run the owner out of sight and the equality cannot
+/// confirm an effect. A brace that follows an identifier or path
+/// (`Bag { items: .. }`, a struct literal) or a macro bang is not a block.
 fn compares_block_expression(assertion_text: &str) -> bool {
     super::propagation_witness::compared_sides(&mask_comments_and_strings(assertion_text))
         .iter()
-        .any(|side| {
-            let mut text = side.trim();
-            while let Some(rest) = text.strip_prefix('&').or_else(|| text.strip_prefix('*')) {
-                text = rest.trim_start();
-            }
-            text.starts_with('{')
-                || text.starts_with('(') && text[1..].trim_start().starts_with('{')
-                || twin_tokens(text).first().is_some_and(|&(from, to)| {
-                    from == 0
-                        && matches!(
-                            &text[from..to],
-                            "if" | "match" | "unsafe" | "loop" | "while" | "for" | "move" | "async"
-                        )
-                })
+        .any(|side| side_holds_block_expression(side))
+}
+
+fn side_holds_block_expression(side: &str) -> bool {
+    let opens_block = side.char_indices().any(|(at, ch)| {
+        ch == '{'
+            && side[..at]
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_none_or(|before| !(twin_ident(before) || before == '!'))
+    });
+    opens_block
+        || twin_tokens(side).iter().any(|&(from, to)| {
+            matches!(
+                &side[from..to],
+                "if" | "match" | "unsafe" | "loop" | "while" | "for" | "move" | "async"
+            )
         })
 }
 

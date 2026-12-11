@@ -8749,6 +8749,17 @@ fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
     assert!(blocked("match 1 { _ => make_bag(20).items }"));
     assert!(blocked("&{ make_bag(20).items }"));
     assert!(blocked("({ make_bag(20).items })"));
+    assert!(blocked("(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("(match 1 { _ => make_bag(20).items })"));
+    assert!(blocked("(unsafe { make_bag(20).items })"));
+    assert!(blocked("(({ make_bag(20).items }))"));
+    assert!(blocked("*&(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("std::convert::identity({ make_bag(20).items })"));
+    assert!(blocked("Vec::from({ make_bag(20).items })"));
+    // Identifier lookalikes are not keywords.
+    assert!(!blocked("iffy"));
+    assert!(!blocked("matcher.items"));
+    assert!(!blocked("format_it()"));
     assert!(compares_block_expression(
         "assert_eq!({ make_bag(20).items }, c.items);"
     ));
