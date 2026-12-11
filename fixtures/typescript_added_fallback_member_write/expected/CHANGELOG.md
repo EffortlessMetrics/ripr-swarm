@@ -59,3 +59,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_added_fallback_member_write (6)
+
+Reason:
+RIPR-SPEC-0027: the missing check groups a loose top-level operator in parentheses so it reads as the returned expression (#18993)
+
+Command:
+`cargo xtask goldens bless typescript_added_fallback_member_write --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

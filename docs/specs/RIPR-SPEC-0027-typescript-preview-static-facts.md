@@ -527,6 +527,14 @@ operands to the same value. Predicates without a comparable boundary (such as
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
+A changed return names the missing check `return value == <expression>`. An
+expression whose top-level operator binds no tighter than `==` (comparison,
+equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,
+`in` or `instanceof`) is wrapped in one pair of parentheses, so the check reads
+as the returned expression (`return value == (min <= v && v <= max)`) rather
+than a regrouped one (#18993). The first line of a multi-line return, which
+ends in an operator, keeps its text.
+
 The named boundary is the comparison the edit changed (#10399). On a compound
 condition (`a > b || c >= d`) the adapter compares parser-owned tokens of the old and new line and reads
 the boundary from the one condition-level comparison whose tokens differ,
