@@ -16,16 +16,16 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Bag::add:call_deletion:call_deletion:self.items.push_x
   Changed behavior: self.items.push(x);
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (5 matched before the display limit).
-  Next step: The related test `twin_reassigned_from_a_helper` already asserts an exact value; the
-    gap is not the assertion shape. Check whether the value that test asserts depends on the changed
-    call. If it does, the assertion may already notice this change, which ripr could not confirm
-    from the source. If it does not, assert the effect the call produces
+  No discriminating test identified: the retained rows do not identify an observer (9 matched before the display limit).
+  Next step: The related test `twin_filled_through_a_borrowing_helper` already asserts an exact
+    value; the gap is not the assertion shape. Check whether the value that test asserts depends on
+    the changed call. If it does, the assertion may already notice this change, which ripr could not
+    confirm from the source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach add: twin_bound_by_a_pattern_let, twin_built_by_a_builder, twin_built_by_a_helper
+    - reach yes: Related tests appear to reach add: expected_side_is_a_block_with_a_helper_field, expected_side_is_a_block_with_a_let, expected_side_is_a_match_expression
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 14 more detail line(s) in --format human-full
+    - 19 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

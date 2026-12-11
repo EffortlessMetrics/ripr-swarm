@@ -195,6 +195,10 @@ a block-local shadow ends with its block. A new `let` enters scope after its
 initializer, so a write inside it may still change the preceding binding. A
 conditional write can leave either value at the assertion. An alias reads the
 value visible at its initializer. Parentheses preserve the enclosed value.
+A compared side that is a block, `if`, `match` or other control-flow
+expression (`assert_eq!(c.items, { make_bag(20).items })`) is never read as
+an independent whole-object operand: ripr does not follow the value it builds,
+so it cannot confirm the write (#18413 follow-up).
 It is independent only when
 that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
 `0..n`), a struct or array literal, `vec![..]` or a call whose callee

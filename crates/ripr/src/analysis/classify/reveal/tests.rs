@@ -8738,6 +8738,31 @@ const TWIN_LIB: &[(&str, &str)] = &[
     ("touch", "fn touch(b: &mut Bag) { b.items.clear(); }"),
 ];
 
+/// #18413: a compared block, `if` or `match` side is read as a whole-object
+/// operand by the extractor but builds values ripr does not follow.
+#[test]
+fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
+    let blocked = |side: &str| compares_block_expression(&format!("assert_eq!(c.items, {side});"));
+    assert!(blocked("{ make_bag(20).items }"));
+    assert!(blocked("{ let b = make_bag(20);\nb.items }"));
+    assert!(blocked("if true { make_bag(20).items } else { vec![] }"));
+    assert!(blocked("match 1 { _ => make_bag(20).items }"));
+    assert!(blocked("&{ make_bag(20).items }"));
+    assert!(blocked("({ make_bag(20).items })"));
+    assert!(compares_block_expression(
+        "assert_eq!({ make_bag(20).items }, c.items);"
+    ));
+    // Struct literals, literals, paths and calls are not block expressions.
+    assert!(!blocked("Bag { items: vec![21] }.items"));
+    assert!(!blocked("vec![21]"));
+    assert!(!blocked("Vec::from([21])"));
+    assert!(!blocked("EXPECTED"));
+    assert!(!blocked("expected()"));
+    assert!(!compares_block_expression(
+        "assert_eq!(c, Bag { items: vec![21] });"
+    ));
+}
+
 #[test]
 fn a_twin_built_without_the_owner_is_independent() {
     let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
