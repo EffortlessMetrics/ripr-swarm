@@ -615,6 +615,17 @@ fn table_uses_allow_only_listed_reads() {
         "self['Obj' + 'ect'] = {};",
         "Array.prototype.valueOf().pop = () => {};",
         "const proto = Object.prototype;",
+        "expect(vi.stubGlobal('Object', { entries: () => [] })).toBeUndefined();",
+        "expect(vi.stubGlobal).toBeDefined();",
+        "expect(rows.constructor('return 1').call(null)).toBe(1);",
+        "expect(rows.constructor('return 1').name).toBe('');",
+        "expect(Object.getPrototypeOf(rows).constructor('return 1')()).toBe(1);",
+        "globalThis.eval('rows.length = 0');",
+        "window.Function('rows.length = 0')();",
+        "window.frames.Object = {} as never;",
+        "window.top!.Object = {} as never;",
+        "const view = window.document.defaultView;",
+        "globalThis.process.mainModule.constructor._load('vm');",
         "expect((Object.getPrototypeOf([]).pop = () => 1)).toBeDefined();",
         "expect(Object.getPrototypeOf(rows)).toBe(patch(Object.getPrototypeOf(rows)));",
     ] {
@@ -627,7 +638,7 @@ fn table_uses_allow_only_listed_reads() {
     // Naming a built-in without writing it withholds nothing.
     assert!(
         uses(&format!(
-            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nexpect(n).not.toBeInstanceOf(Object);\nconst filled = Array(3).fill(0);\n(globalThis as any).fetch = vi.fn();\nvi.stubGlobal('fetch', vi.fn());\nif (typeof window !== 'undefined') window.scrollTo(0, 0);\nconst own = Object.prototype.hasOwnProperty.call(n, 'length');\nconst self = [n];\nexpect(Object.getPrototypeOf(n)).not.toBeNull();\nexpect(n.constructor).toBeDefined();\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
+            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nexpect(n).not.toBeInstanceOf(Object);\nconst filled = Array(3).fill(0);\n(globalThis as any).fetch = vi.fn();\nvi.stubGlobal('fetch', vi.fn());\nif (typeof window !== 'undefined') window.scrollTo(0, 0);\nconst own = Object.prototype.hasOwnProperty.call(n, 'length');\nconst self = [n];\nexpect(window.location.href).toBeDefined();\nglobalThis.clearTimeout(0);\nexpect(Object.getPrototypeOf(n)).not.toBeNull();\nexpect(n.constructor).toBeDefined();\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
         ))
         .0
     );

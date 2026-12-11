@@ -351,9 +351,9 @@ pub(crate) struct TableUses {
     /// Span starts of references that only name a constructor
     /// (`expect.any(Object)`, `new Array(2)`, `x instanceof Array`).
     named_only: HashSet<u32>,
-    /// Span starts of member chains handed straight to `expect(...)`:
-    /// `expect(Object.getPrototypeOf(x))`, `expect(x.constructor)` compare a
-    /// value and keep nothing.
+    /// Span starts of what is handed straight to `expect(...)` and only
+    /// compared: a member chain down to a name (`expect(x.constructor)`) or
+    /// the callee of `expect(Object.getPrototypeOf(x))`.
     compared_only: HashSet<u32>,
     /// The file declares, spies on, aliases or writes `console`
     /// (`vi.spyOn(console, "warn")` is ordinary test code), so a table
@@ -463,14 +463,17 @@ fn reaches_prototype(member: &MemberExpression<'_>, writing: bool) -> bool {
     }
 }
 
-/// A chain rooted at the global object stays clear of the built-ins: its
-/// first link is an ordinary name (`globalThis.fetch`, `window.location`).
+/// A chain rooted at the global object stays clear of the built-ins: no
+/// link names one, and its first link is not the global object under
+/// another name (`window.frames`, `window.top`, `document.defaultView`).
+/// `globalThis.fetch` and `window.location.href` are ordinary.
 fn global_member_is_ordinary(member: &MemberExpression<'_>) -> bool {
     chain_links(member).is_some_and(|links| {
         links.first().is_some_and(|first| {
-            !TRUSTED_GLOBALS.contains(first)
-                && !GLOBAL_OBJECTS.contains(first)
-                && !matches!(*first, "eval" | "Function" | "Reflect")
+            !GLOBAL_OBJECTS.contains(first)
+                && !matches!(*first, "frames" | "top" | "parent" | "opener" | "document")
+        }) && links.iter().all(|link| {
+            !TRUSTED_GLOBALS.contains(link) && !matches!(*link, "eval" | "Function" | "Reflect")
         })
     })
 }
@@ -756,10 +759,31 @@ impl<'a> Visit<'a> for UseVisitor {
                     Some(other) => other,
                     None => continue,
                 };
-                if let Some(member) = compared.as_member_expression() {
+                let Some(member) = compared.as_member_expression() else {
+                    continue;
+                };
+                let only_compared = match argument.as_expression().map(runtime_expression) {
+                    Some(Expression::CallExpression(_)) => {
+                        member.static_property_name() == Some("getPrototypeOf")
+                            && matches!(runtime_expression(member.object()), Expression::Identifier(object) if object.name == "Object")
+                    }
+                    _ => {
+                        member_root(member).is_some()
+                            && chain_links(member)
+                                .is_some_and(|links| !links.contains(&"stubGlobal"))
+                    }
+                };
+                if only_compared {
                     self.uses.compared_only.insert(member.span().start);
                 }
             }
+        }
+        // `globalThis.eval(...)`, `window.Object.assign(...)`.
+        if let Some(callee) = runtime_expression(&it.callee).as_member_expression()
+            && member_root(callee).is_some_and(|(root, _)| GLOBAL_OBJECTS.contains(&root))
+            && !global_member_is_ordinary(callee)
+        {
+            self.uses.dynamic_code = true;
         }
         if let Expression::StaticMemberExpression(member) = runtime_expression(&it.callee) {
             let names_only = match member.property.name.as_str() {
