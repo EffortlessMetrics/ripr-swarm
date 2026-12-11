@@ -1745,9 +1745,9 @@ impl TypeScriptAdapter {
                     let inferred_cmd = best_test.as_ref().and_then(|(file, line)| {
                         verify_command_for_test_file(&pkg_discovery, file, *line, &options.root)
                     });
-                    // #17346: `node --test` cannot load a `.tsx`/`.jsx` file,
-                    // so no command is printed; say why instead of leaving the
-                    // gap unexplained.
+                    // #17346: ripr cannot confirm that a bare `node --test`
+                    // loads a `.tsx`/`.jsx` file, so no command is printed;
+                    // say why instead of leaving the gap unexplained.
                     let extension_blocked = inferred_cmd.is_none()
                         && best_test.as_ref().is_some_and(|(file, line)| {
                             package::node_test_extension_blocks_verify(
@@ -1785,7 +1785,7 @@ impl TypeScriptAdapter {
                         // place of the generic packet-contract reason.
                         const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
                         let reason = format!(
-                            "why_not_actionable: `node --test` cannot load `{}`: Node does not run `.tsx` or `.jsx` files without a loader, so no verify command is printed",
+                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
                             best_test
                                 .as_ref()
                                 .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))

@@ -1055,16 +1055,21 @@ pub(crate) fn verify_command_for_test_file(
     verify_command_for_discovery(discovery, test_file)
 }
 
-/// Limitation code for a `node:test` file whose extension `node --test`
-/// cannot load (#17346).
+/// Limitation code for a `node:test` file that ripr cannot confirm a bare
+/// `node --test` loads, by its extension (#17346). The code keeps its
+/// published name; the reason text states the narrower fact.
 pub(crate) const NODE_TEST_EXTENSION_UNLOADABLE: &str = "node_test_extension_unloadable";
 
-/// Whether `node --test <file>` refuses `test_file` by its extension (#17346).
-/// Node strips types from `.ts`, `.mts` and `.cts` (22.18+ and 23.6+ by
-/// default), but it never transforms JSX: `.tsx` and `.jsx` fail with
-/// `ERR_UNKNOWN_FILE_EXTENSION`. Such a file runs only through a loader
-/// (`--import tsx`) that the bare command does not name, so no verify command
-/// is offered for it.
+/// Whether ripr withholds `node --test <file>` for `test_file` by its
+/// extension (#17346). Node strips types from `.ts`, `.mts` and `.cts` (22.18+
+/// and 23.6+ by default), but it has no loader for JSX or `.tsx`: in an ES
+/// module package `.tsx` and `.jsx` fail with `ERR_UNKNOWN_FILE_EXTENSION`,
+/// and JSX or TypeScript syntax fails anywhere. A CommonJS `.jsx` with plain
+/// JavaScript does run (Node 22 and 24, measured on #18576), but ripr reads
+/// neither the package mode nor the syntax here, so it fails closed: a
+/// missing verify command is a gap, a wrong one is a false repair signal.
+/// Such a file usually runs through a loader (`--import tsx`) that the bare
+/// command does not name.
 pub(crate) fn node_test_cannot_load(test_file: &Path) -> bool {
     test_file
         .extension()
@@ -1075,7 +1080,7 @@ pub(crate) fn node_test_cannot_load(test_file: &Path) -> bool {
 }
 
 /// Whether the verify command for `test_file` is withheld only because
-/// `node --test` cannot load its extension: the framework is `node:test`, or
+/// ripr withholds `node --test` by its extension: the framework is `node:test`, or
 /// no framework resolved and the test registers through `node:test` while
 /// `scripts.test` cannot take the file (the [`verify_command_for_test_file`]
 /// fallback).
