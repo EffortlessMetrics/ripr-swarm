@@ -455,7 +455,13 @@ fn persisted_closure_entries_require_callback_product_metadata() -> Result<(), S
         .ok_or("expected an entry object")?
         .remove("callback_factory")
         .ok_or("missing callback_factory")?;
-    assert!(serde_json::from_value::<TypeScriptModuleEntry>(json).is_err());
+    let Err(error) = serde_json::from_value::<TypeScriptModuleEntry>(json) else {
+        return Err("an entry without callback_factory deserialized".into());
+    };
+    assert!(
+        error.to_string().contains("callback_factory"),
+        "unexpected error: {error}"
+    );
     Ok(())
 }
 
