@@ -1511,21 +1511,30 @@ impl TwinIndependence<'_> {
                 events.push((at, None));
             }
         }
-        // A plain reassignment `binding = rhs;`.
+        // A plain reassignment `binding = rhs;`. An assignment anywhere else
+        // (a match arm `k => d = make_bag(20),`, a closure body
+        // `|| d = make_bag(20)`) cannot be traced, so it is unresolved.
         for (from, to) in twin_tokens(window) {
             if &window[from..to] != binding {
                 continue;
             }
             let before = window[..from].trim_end();
             let after = window[to..].trim_start();
+            // `let d = ..` and `let mut d = ..` are read by the `let` scan.
+            let keyword = before
+                .rsplit(|ch: char| !twin_ident(ch))
+                .next()
+                .unwrap_or_default();
+            if twin_path_step(before) || matches!(keyword, "let" | "mut") {
+                continue;
+            }
             let at_statement = before.is_empty() || before.ends_with([';', '{', '}']);
-            if at_statement
-                && let Some(rhs) = after.strip_prefix('=')
+            if let Some(rhs) = after.strip_prefix('=')
                 && !rhs.starts_with(['=', '>'])
             {
                 events.push((
                     from,
-                    Some(rhs.split(';').next().unwrap_or_default().to_string()),
+                    at_statement.then(|| rhs.split(';').next().unwrap_or_default().to_string()),
                 ));
             }
         }

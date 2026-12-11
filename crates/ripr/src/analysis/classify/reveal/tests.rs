@@ -9047,6 +9047,13 @@ fn a_nested_rebinding_does_not_replace_an_owner_built_twin() {
     assert!(bad(
         "    let mut d = make_bag(20);\n    for _ in 0..0 { d = Bag::new(); }"
     ));
+    // An assignment in a match arm or a closure body cannot be traced.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    match k { 1 => d = make_bag(20), _ => {} }"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let mut f = || d = make_bag(20);\n    f();"
+    ));
     // A same-depth reassignment still replaces the earlier definition.
     assert!(ok("    let mut d = make_bag(20);\n    d = Bag::new();"));
 }
