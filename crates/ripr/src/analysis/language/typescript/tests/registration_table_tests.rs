@@ -105,7 +105,7 @@ const CREDITED: [(&str, &str); 9] = [
 
 /// Shapes where the registration may never run: reached, never credited.
 /// Each was `exposed` before #18939 or would be without its guard.
-const WITHHELD: [(&str, &str); 40] = [
+const WITHHELD: [(&str, &str); 43] = [
     // A loop that can end before its last row says nothing about later
     // rows (review of #18939).
     (
@@ -161,6 +161,19 @@ const WITHHELD: [(&str, &str); 40] = [
     (
         "stringify-replacer",
         "const rows = [['a', '/a']];\nJSON.stringify(rows, function (this: string[][], key: string, value: unknown) {\n  if (key) this.length = 0;\n  return value;\n});\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    (
+        "object-entries-spied",
+        "const table = { x: [['a', '/a']] };\nvi.spyOn(Object, 'entries').mockReturnValue([]);\nfor (const [name, cases] of Object.entries(table)) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    (
+        "array-iterator-patched",
+        "const rows = [['a', '/a']];\nObject.defineProperty(Array.prototype, Symbol.iterator, { value: function* () {} });\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    // `{ __proto__: x }` sets the prototype; the object has no own key.
+    (
+        "proto-only-object",
+        "const table = { __proto__: { a: '/a' } } as Record<string, string>;\nfor (const [a, b] of Object.entries(table)) {\n  REGISTRATION\n}\n",
     ),
     // Calls no rule names.
     (
@@ -577,6 +590,16 @@ fn table_uses_allow_only_listed_reads() {
         "Object.entries = () => [];",
         "Object.defineProperty(Object, 'entries', { value: () => [] });",
         "Reflect.set(JSON, 'stringify', () => '');",
+        // A built-in used as a value may be replaced out of sight.
+        "Object = { entries: () => [] } as never;",
+        "const O: any = Object;\nO.entries = () => [];",
+        "vi.spyOn(Object, 'entries').mockReturnValue([]);",
+        "vi.stubGlobal('Object', { entries: () => [] });",
+        "(globalThis as any).Object = { entries: () => [] };",
+        "global.Array = undefined as never;",
+        "Object.defineProperty(Array.prototype, Symbol.iterator, { value: function* () {} });",
+        "Array.prototype.forEach = () => {};",
+        "Array['prototype'].pop.call(rows);",
     ] {
         assert_eq!(
             uses(&format!("{declared}{dynamic}\n")),
@@ -587,10 +610,28 @@ fn table_uses_allow_only_listed_reads() {
     // Naming a built-in without writing it withholds nothing.
     assert!(
         uses(&format!(
-            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\n"
+            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
         ))
         .0
     );
+    // A replaced `console` withholds only the tables handed to it.
+    for replaced in [
+        "vi.spyOn(console, 'log').mockImplementation((list) => list.pop());",
+        "const console = { log: (list: unknown[]) => list.pop() };",
+        "console.log = (list: unknown[]) => list.pop();",
+        "const c = console;",
+    ] {
+        assert_eq!(
+            uses(&format!("{declared}{replaced}\nconsole.log(rows);\n")),
+            (false, false),
+            "{replaced}"
+        );
+        assert_eq!(
+            uses(&format!("{declared}{replaced}\n")),
+            (true, true),
+            "{replaced}"
+        );
+    }
     // A name the file never declares has no known contents.
     assert_eq!(uses("for (const row of other) {}\n"), (true, false));
 }

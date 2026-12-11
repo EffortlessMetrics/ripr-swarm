@@ -27,8 +27,8 @@ use oxc_ast::ast::{
     WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_syntax::operator::UnaryOperator;
-use std::collections::HashMap;
+use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
+use std::collections::{HashMap, HashSet};
 
 /// Literal nodes read per table. A larger table reads as unknown from the
 /// container that runs out.
@@ -341,11 +341,21 @@ pub(crate) struct TableUses {
     names: HashMap<String, NameUse>,
     /// `eval`, `Function` or `with`: code this pass cannot read. Also set
     /// when the file declares or imports a name the rules below trust as a
-    /// built-in (`Object`, `JSON`, `Array`, `console`), writes a member of
-    /// one or hands one to an `Object.*` / `Reflect.*` call, or reads
-    /// `arguments`,
-    /// through which a callback reaches the array it iterates.
+    /// built-in (`Object`, `JSON`, `Array`, `console`), uses one as a value
+    /// (assigns, aliases or passes it, other than to name the constructor),
+    /// writes a member of one, reads its `prototype`, names the global
+    /// object, calls `stubGlobal`, or reads `arguments`, through which a
+    /// callback reaches the array it iterates.
     dynamic_code: bool,
+    /// Span starts of references that only name a constructor
+    /// (`expect.any(Object)`, `new Array(2)`, `x instanceof Array`).
+    named_only: HashSet<u32>,
+    /// The file declares, spies on, aliases or writes `console`
+    /// (`vi.spyOn(console, "warn")` is ordinary test code), so a table
+    /// handed to a `console.*` call is no longer known to be only read.
+    console_replaced: bool,
+    /// Names handed to a `console.*` call as its one argument.
+    console_arguments: Vec<String>,
 }
 
 /// Globals the rules trust by spelling.
@@ -359,14 +369,34 @@ impl TableUses {
         };
         visitor.visit_program(program);
         let mut uses = visitor.uses;
-        if TRUSTED_GLOBALS.iter().any(|global| {
-            uses.names
-                .get(*global)
+        for global in TRUSTED_GLOBALS {
+            if uses
+                .names
+                .get(global)
                 .is_some_and(|uses| uses.declarations > 0)
-        }) {
-            uses.dynamic_code = true;
+            {
+                uses.distrust(global);
+            }
+        }
+        if uses.console_replaced {
+            for name in std::mem::take(&mut uses.console_arguments) {
+                let passed = uses.names.entry(name).or_default();
+                passed.container_touched = true;
+                passed.contents_reached = true;
+            }
         }
         uses
+    }
+
+    /// The built-in `global` may be replaced in this file. A replaced
+    /// `console` only matters to the tables handed to it; any other one
+    /// withholds every table.
+    fn distrust(&mut self, global: &str) {
+        if global == "console" {
+            self.console_replaced = true;
+        } else {
+            self.dynamic_code = true;
+        }
     }
 
     /// `Object` is the global: the file declares or imports nothing by that
@@ -399,6 +429,19 @@ impl TableUses {
     }
 }
 
+/// Some link of the member chain is `.prototype` or a computed property.
+fn names_prototype(member: &MemberExpression<'_>) -> bool {
+    let mut link = Some(member);
+    while let Some(member) = link {
+        match member.static_property_name() {
+            Some("prototype" | "__proto__") | None => return true,
+            Some(_) => {}
+        }
+        link = runtime_expression(member.object()).as_member_expression();
+    }
+    false
+}
+
 struct UseVisitor {
     uses: TableUses,
     /// Depth of assignment, update and `delete` targets being visited.
@@ -421,10 +464,23 @@ impl UseVisitor {
         true
     }
 
+    /// Record a bare trusted global in `expression` as only naming its
+    /// constructor.
+    fn names_constructor(&mut self, expression: &Expression<'_>) {
+        if let Expression::Identifier(identifier) = runtime_expression(expression)
+            && TRUSTED_GLOBALS.contains(&identifier.name.as_str())
+        {
+            self.uses.named_only.insert(identifier.span.start);
+        }
+    }
+
     fn entry(&mut self, name: &str) -> &mut NameUse {
         // Reached for every use of a name, a member chain's root included
         // (`arguments[2]`, `Function.prototype`).
-        if matches!(name, "eval" | "Function" | "arguments") {
+        if matches!(
+            name,
+            "eval" | "Function" | "arguments" | "globalThis" | "global" | "window" | "self"
+        ) {
             self.uses.dynamic_code = true;
         }
         self.uses.names.entry(name.to_string()).or_default()
@@ -565,9 +621,29 @@ impl<'a> Visit<'a> for UseVisitor {
     /// Any reference no rule below accounts for: the value may be aliased,
     /// passed on or rebound, so nothing is known about it afterwards.
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if TRUSTED_GLOBALS.contains(&it.name.as_str()) {
+            if self.uses.named_only.contains(&it.span.start) {
+                return;
+            }
+            // `Object = ...`, `const O = Object`, `vi.spyOn(Object, ...)`:
+            // the built-in may be replaced where this pass cannot follow.
+            self.uses.distrust(it.name.as_str());
+        }
         let uses = self.entry(it.name.as_str());
         uses.container_touched = true;
         uses.contents_reached = true;
+    }
+
+    fn visit_new_expression(&mut self, it: &oxc_ast::ast::NewExpression<'a>) {
+        self.names_constructor(&it.callee);
+        walk::walk_new_expression(self, it);
+    }
+
+    fn visit_binary_expression(&mut self, it: &oxc_ast::ast::BinaryExpression<'a>) {
+        if it.operator == BinaryOperator::Instanceof {
+            self.names_constructor(&it.right);
+        }
+        walk::walk_binary_expression(self, it);
     }
 
     fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
@@ -577,6 +653,9 @@ impl<'a> Visit<'a> for UseVisitor {
 
     /// `typeof rows` in a type position runs nothing.
     fn visit_ts_type_query(&mut self, _it: &TSTypeQuery<'a>) {}
+
+    /// A type name (`Array<string>`, `Record<string, Object>`) runs nothing.
+    fn visit_ts_type_name(&mut self, _it: &oxc_ast::ast::TSTypeName<'a>) {}
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
         self.visit_loop_left(&it.left);
@@ -606,19 +685,21 @@ impl<'a> Visit<'a> for UseVisitor {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        // `Object.assign(Object, ...)`, `Object.defineProperty(JSON, ...)`,
-        // `Reflect.set(Object, ...)`: a trusted global handed to a call that
-        // can write its members. (`expect.any(Object)` only names it.)
-        if let Expression::StaticMemberExpression(member) = runtime_expression(&it.callee)
-            && matches!(runtime_expression(&member.object), Expression::Identifier(root)
-                if matches!(root.name.as_str(), "Object" | "Reflect"))
-            && it.arguments.iter().any(|argument| {
-                matches!(argument.as_expression().map(runtime_expression),
-                    Some(Expression::Identifier(passed))
-                        if TRUSTED_GLOBALS.contains(&passed.name.as_str()))
-            })
-        {
-            self.uses.dynamic_code = true;
+        if let Expression::StaticMemberExpression(member) = runtime_expression(&it.callee) {
+            match member.property.name.as_str() {
+                // `expect.any(Object)`, `toBeInstanceOf(Array)` name the
+                // constructor and do nothing else with it.
+                "any" | "toBeInstanceOf" => {
+                    for argument in &it.arguments {
+                        if let Some(expression) = argument.as_expression() {
+                            self.names_constructor(expression);
+                        }
+                    }
+                }
+                // `vi.stubGlobal("Object", ...)` replaces a global by name.
+                "stubGlobal" => self.uses.dynamic_code = true,
+                _ => {}
+            }
         }
         // `Object.keys(table).length`: the enumeration is a fresh array of
         // the same elements.
@@ -634,9 +715,20 @@ impl<'a> Visit<'a> for UseVisitor {
         // `Array.from` mapper is handed the container again.
         if it.arguments.len() == 1 && callee_only_reads_arguments(&it.callee) {
             self.visit_expression(&it.callee);
+            let console = matches!(
+                runtime_expression(&it.callee)
+                    .as_member_expression()
+                    .and_then(member_root),
+                Some(("console", _))
+            );
             for argument in &it.arguments {
                 match argument.as_expression().map(runtime_expression) {
                     Some(Expression::Identifier(identifier)) => {
+                        if console {
+                            self.uses
+                                .console_arguments
+                                .push(identifier.name.to_string());
+                        }
                         self.entry(identifier.name.as_str()).contents_reached = true;
                     }
                     _ => self.visit_argument(argument),
@@ -711,9 +803,10 @@ impl<'a> Visit<'a> for UseVisitor {
             return;
         };
         let writing = self.writing > 0;
-        // `Object.entries = ...` replaces a built-in the rules trust.
-        if writing && TRUSTED_GLOBALS.contains(&root) {
-            self.uses.dynamic_code = true;
+        // `Object.entries = ...` replaces a built-in the rules trust, and
+        // `Array.prototype` hands out the object every array inherits from.
+        if TRUSTED_GLOBALS.contains(&root) && (writing || names_prototype(it)) {
+            self.uses.distrust(root);
         }
         let reads_length = depth == 1 && it.static_property_name() == Some("length");
         let uses = self.entry(root);

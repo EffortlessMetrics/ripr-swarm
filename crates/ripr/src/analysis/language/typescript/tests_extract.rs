@@ -5548,9 +5548,12 @@ fn nonempty_literal(expression: &Expression<'_>) -> Option<IterableLiteral> {
         }
         Expression::ObjectExpression(object)
             if object.properties.iter().any(|property| {
+                // `{ __proto__: x }` sets the prototype and adds no key.
                 matches!(
                     property,
-                    oxc_ast::ast::ObjectPropertyKind::ObjectProperty(_)
+                    oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property)
+                        if property.shorthand
+                            || property.key.static_name().as_deref() != Some("__proto__")
                 )
             }) =>
         {

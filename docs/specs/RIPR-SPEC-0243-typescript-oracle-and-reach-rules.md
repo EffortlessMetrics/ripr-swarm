@@ -319,9 +319,15 @@ passes last (at most element and index; accumulator, element and index for
 a template tag, `expect(rows)` and `it.each(rows)` are unrecognized uses. The
 built-ins are trusted by name, so a file that declares or imports `Object`,
 `JSON`, `Array` or `console`, writes a member of one (`Object.entries = ...`),
-hands one to an `Object.*` or `Reflect.*` call, or reads `arguments`, withholds
-every table. Patching through an alias (`const O = Object`) or a prototype
-(`Array.prototype.forEach = ...`) is not detected. For the row readings above the
+uses one as a value (`Object = ...`, `const O = Object`,
+`vi.spyOn(Object, "entries")`; naming the constructor in `expect.any(Array)`,
+`toBeInstanceOf(Array)`, `new Array(2)` or `x instanceof Object` is not such a
+use), reads its `prototype` or a computed member, names `globalThis`, `global`,
+`window` or `self`, calls `stubGlobal`, or reads `arguments`, withholds every
+table. `console` is the exception: declaring, spying on, aliasing or writing
+it (`vi.spyOn(console, "warn")`) withholds only the tables handed to a
+`console.*` call. A built-in replaced from another module or a setup file is
+not detected. For the row readings above the
 contents must also be untouched: the name is declared once in the file,
 iterated at most once, and its elements are reached no other way. `eval`,
 `Function` or a `with` statement anywhere in the file withholds every table.
