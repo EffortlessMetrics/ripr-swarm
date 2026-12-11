@@ -198,6 +198,11 @@ origin witnesses.
    changed owner `matches_greater`. Result: `no_static_path` plus
    `static_limit_kind: rust_integration_public_api_path_unresolved`.
    Fixture: `fixtures/rust_transitive_reach_test_helper_chain/`.
+   Since #19010 (RIPR-SPEC-0159) a helper whose plain `assert!` checks a
+   receiver call on a parameter declared as the entry method's own type
+   relates the test instead: the verdict-corpus row
+   `spec0118-semver-shaped-greater` now reads `infection_unknown`, not this
+   limitation. It still abstains, because no boundary input is established.
 3. [abstain] **Pinned external semver launch point**: the semver boundary patch emits
    `rust_integration_public_api_path_unresolved`, discloses the exact witness
    and limitation detail, and stays non-actionable.
