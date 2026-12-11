@@ -1,0 +1,2 @@
+crates/ripr/tests/gap_ledger_summary_buckets.rs|use std::process::Command|1|gap-ledger-summary-buckets|#16533: integration test runs the built `ripr reports gap-ledger` binary over fixture records in a temp directory to check the summary buckets; no network or repository mutation.
+crates/ripr/tests/gap_ledger_summary_buckets.rs|Command::new|1|gap-ledger-summary-buckets|#16533: spawns the built `ripr` binary (CARGO_BIN_EXE_ripr) with fixed arguments; writes only under the temp directory.

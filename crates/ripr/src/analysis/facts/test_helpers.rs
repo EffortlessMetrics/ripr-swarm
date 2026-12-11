@@ -70,8 +70,10 @@
 //!   to it anywhere (parameter, `let`, `for`, `if let`, closure or match
 //!   binding, or any named item such as `const`, `static`, nested `fn` or
 //!   tuple `struct`);
-//! - the helper has no `cfg`/`cfg_attr` attribute anywhere (a disabled
-//!   helper can stand beside a macro-defined real one), it is not `async`
+//! - the helper has no `cfg`/`cfg_attr` attribute other than on a whole
+//!   statement of its body (a disabled helper can stand beside a
+//!   macro-defined real one; #17761: a gated statement's own calls and
+//!   assertions are not credited, its ungated statements still are), it is not `async`
 //!   and holds no closure or `async` block (an assertion there may never
 //!   run), no `use` item or nested `fn` in its body, binds no name it also calls (a `let`
 //!   closure over the owner's name), and does not share a line with the
@@ -129,10 +131,10 @@
 use super::{FunctionFact, FunctionSourceRole, OracleFact, RustIndex, TestFact};
 use crate::analysis::syntax::{
     ForwardedCallbackParam, InvokedCallbackParam, ModuleItemScopes, call_making_closure_positions,
-    closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns, module_item_scopes,
-    param_never_mentioned, parser_oracles_for_function, parser_oracles_for_functions_many,
-    passes_call_making_closure, passes_call_making_closure_many,
+    cfg_gated_statement_lines, closure_argument_positions, closure_argument_positions_many,
+    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
+    macro_call_columns, module_item_scopes, param_never_mentioned, parser_oracles_for_function,
+    parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -334,6 +336,11 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 // parameter at that position is the closure's; other
                 // parameters the helper forwards bare (a span, a subscriber)
                 // receive no call-making closure and are ordinary values.
+                // #17761: the forwarding statement may be cfg-gated, so a
+                // helper with any cfg attribute forwards nothing creditable.
+                if scopes.fns_with_cfg.contains(&helper_key) {
+                    continue;
+                }
                 let Some(closure_position) = call_making_closure_positions(&test.body, &call.name)
                     .and_then(|positions| {
                         let mut positions = positions.into_iter();
@@ -419,12 +426,19 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             .then(|| reach_only_credit(helper, &assertions))
             .flatten();
             let mut assertions = role_admitted_assertions(helper, assertions);
+            let helper_gated = cfg_gated_lines(scopes, &helper_key, helper);
+            assertions.retain(|assertion| !on_gated_line(&helper_gated, assertion.line));
             let mut reach_only_calls: Option<Vec<super::CallFact>> = None;
             if assertions.is_empty()
-                && let Some((capped, receiver_calls)) = reach_only
+                && let Some((mut capped, mut receiver_calls)) = reach_only
             {
-                assertions = capped;
-                reach_only_calls = Some(receiver_calls);
+                // A cfg-gated line lends nothing on this route either.
+                capped.retain(|assertion| !on_gated_line(&helper_gated, assertion.line));
+                receiver_calls.retain(|call| !on_gated_line(&helper_gated, call.line));
+                if !capped.is_empty() && !receiver_calls.is_empty() {
+                    assertions = capped;
+                    reach_only_calls = Some(receiver_calls);
+                }
             }
             if let Some(callee) = unestablished_callee {
                 // #9981: the helper asserts after forwarding the closure, but
@@ -455,10 +469,17 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .into_iter()
                     .filter(|assertion| starts_after(target, assertion, end))
                     .collect::<Vec<_>>();
-                assertions.extend(role_admitted_assertions(target, observing));
+                let target_gated =
+                    cfg_gated_lines(scopes, &(target.start_line, target.name.clone()), target);
+                assertions.extend(
+                    role_admitted_assertions(target, observing)
+                        .into_iter()
+                        .filter(|assertion| !on_gated_line(&target_gated, assertion.line)),
+                );
                 target_calls = target
                     .calls
                     .iter()
+                    .filter(|call| !on_gated_line(&target_gated, call.line))
                     .filter(|call| call.name != invoked.name)
                     .cloned()
                     .collect();
@@ -475,7 +496,12 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             let credited = credited.get_or_insert_with(|| test.clone());
             let lent_calls: Vec<super::CallFact> = match reach_only_calls {
                 Some(receiver_calls) => receiver_calls,
-                None => helper.calls.iter().cloned().collect(),
+                None => helper
+                    .calls
+                    .iter()
+                    .filter(|call| !on_gated_line(&helper_gated, call.line))
+                    .cloned()
+                    .collect(),
             };
             for call in lent_calls.into_iter().chain(target_calls) {
                 // The callback parameter's own call names no function.
@@ -1229,9 +1255,51 @@ fn calls_directly(scopes: &ModuleItemScopes, test_key: &(usize, String), name: &
         .is_some_and(|called| called.contains(name))
 }
 
+/// The absolute line spans of the statements a `cfg`/`cfg_attr` attribute
+/// gates inside `helper` (#17761); empty when it has none. A gated statement
+/// may not run, so its calls and assertions lend nothing to a test. Only
+/// meaningful for a helper [`helper_body_is_plain`] admitted.
+fn cfg_gated_lines(
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+    helper: &FunctionFact,
+) -> Vec<(usize, usize)> {
+    if !scopes.fns_with_cfg.contains(helper_key) {
+        return Vec::new();
+    }
+    cfg_gated_statement_lines(&helper.body)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(start, end)| (helper.start_line + start - 1, helper.start_line + end - 1))
+        .collect()
+}
+
+/// Whether every `cfg`/`cfg_attr` attribute of a cfg-flagged `helper` sits
+/// on a whole body statement (#17761). The stored body starts at the `fn`
+/// keyword, so the helper's own outer attributes are read from its parsed
+/// `attrs`; a helper gated itself (or with no gated statement explaining the
+/// flag) stays refused.
+fn cfg_is_statement_only(helper: &FunctionFact) -> bool {
+    let own_cfg = helper.attrs.iter().any(|attribute| {
+        let compact: String = attribute
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        compact.starts_with("#[cfg") || compact.starts_with("#![cfg")
+    });
+    !own_cfg && cfg_gated_statement_lines(&helper.body).is_some_and(|spans| !spans.is_empty())
+}
+
+fn on_gated_line(gated: &[(usize, usize)], line: usize) -> bool {
+    gated
+        .iter()
+        .any(|(start, end)| (*start..=*end).contains(&line))
+}
+
 /// A helper whose assertion is the one that runs: no `cfg`/`cfg_attr`
-/// attribute anywhere in it (a cfg-disabled helper can stand beside a
-/// macro-defined real one), not `async` and no closure or `async` block in
+/// attribute in it other than on a whole statement (#17761; a cfg-disabled
+/// helper can stand beside a macro-defined real one, but a gated statement
+/// only drops its own calls and assertions), not `async` and no closure or `async` block in
 /// its body (their assertions may never run), no `use` item or nested `fn`
 /// in its body, and
 /// no name it binds (a `let` closure, a parameter) that it also calls,
@@ -1245,7 +1313,11 @@ fn helper_body_is_plain(
     helper: &FunctionFact,
     callbacks: &[String],
 ) -> bool {
-    !scopes.fns_with_cfg.contains(helper_key)
+    // #17761: a gated statement is excused only on the plain route; with a
+    // closure parameter the invoking or forwarding statement may be the
+    // gated one, so the callback routes keep the whole-helper refusal.
+    (!scopes.fns_with_cfg.contains(helper_key)
+        || (callbacks.is_empty() && cfg_is_statement_only(helper)))
         && !scopes.fns_with_local_use.contains(helper_key)
         && !scopes.fns_with_deferred_code.contains(helper_key)
         && helper.nested_fn_names.is_empty()
