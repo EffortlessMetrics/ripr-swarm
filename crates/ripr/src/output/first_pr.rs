@@ -3,8 +3,7 @@ use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
 };
 use crate::app::agent_status::pilot_select_command;
-use crate::config::{TYPESCRIPT_PROJECT_MARKERS, detect_python_project, detect_typescript_project};
-use crate::domain::{CommandSpec, LanguageId};
+use crate::domain::CommandSpec;
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
@@ -22,7 +21,6 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 const SCHEMA_VERSION: &str = "0.1";
 const DEFAULT_ROOT: &str = ".";
@@ -138,16 +136,25 @@ impl ProofPathLabels {
 }
 
 mod freshness;
+mod git_support;
 mod options;
+mod pilot_snapshot;
 mod preflight;
+#[cfg(test)]
+pub(crate) use preflight::preflight_project_check_text;
 mod rendering;
 mod run_chain;
 mod validation;
 
 use freshness::{producing_ripr_version, start_here_packet_version_freshness};
 pub(crate) use freshness::{start_here_json_version_freshness, start_here_version_stale_detail};
+pub(crate) use git_support::base_fetch_refspec;
+use git_support::{CommandOutput, git_args, git_worktree_available_with_ceiling, run_git};
 pub(crate) use options::{FIRST_PR_HELP, FirstPrOptions};
-use preflight::{FirstPrPreflight, first_pr_preflight};
+use preflight::preview_project;
+use preflight::{
+    FirstPrPreflight, first_pr_preflight, git_preflight_recovery, root_preflight_recovery,
+};
 #[cfg(test)]
 use rendering::markdown_code_or_text;
 use rendering::{render_start_here_markdown_named, start_here_cli_summary};
@@ -1048,318 +1055,6 @@ fn materialize_check_output_gap_ledger(
     Ok(Some(digest))
 }
 
-fn missing_base_command(options: &FirstPrOptions) -> String {
-    let command = options.command;
-    options.base.strip_prefix("origin/")
-        .filter(|branch| !branch.trim().is_empty())
-        .map(|branch| {
-            format!(
-                "git fetch origin -- {}; then rerun `ripr {command} --root {} --base {} --head {}`.",
-                shell_arg(&base_fetch_refspec(branch)),
-                shell_arg(&options.command_root()),
-                shell_arg(&options.base),
-                shell_arg(&options.head)
-            )
-        })
-        .unwrap_or_else(|| {
-            format!(
-                "Fetch or choose a local base ref, then rerun `ripr {command} --root {} --base {} --head {}`.",
-                shell_arg(&options.command_root()),
-                shell_arg(&options.base),
-                shell_arg(&options.head)
-            )
-        })
-}
-
-fn git_args(args: &[&str]) -> Vec<String> {
-    args.iter().map(|arg| (*arg).to_string()).collect()
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct CommandOutput {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
-impl CommandOutput {
-    fn success(&self) -> bool {
-        matches!(self.code, Some(0))
-    }
-}
-
-/// Cooperative deadline for the first-pr git probes (#4363): revision,
-/// worktree and ref questions that must not pin the command on a hung git.
-const FIRST_PR_GIT_DEADLINE: Duration = Duration::from_mins(1);
-
-/// Deadline for the diff-range probes, which walk the whole range and can
-/// take far longer than a revision probe on a large pull request.
-const FIRST_PR_GIT_DIFF_DEADLINE: Duration = Duration::from_mins(5);
-
-fn run_git(root: &Path, args: &[String]) -> Result<CommandOutput, String> {
-    let deadline = if args.first().map(String::as_str) == Some("diff") {
-        FIRST_PR_GIT_DIFF_DEADLINE
-    } else {
-        FIRST_PR_GIT_DEADLINE
-    };
-    run_git_within(root, args, deadline)
-}
-
-/// [`run_git`] with the deadline as a parameter, so a test can prove the
-/// deadline reaches the shared git runner.
-fn run_git_within(
-    root: &Path,
-    args: &[String],
-    deadline: Duration,
-) -> Result<CommandOutput, String> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = crate::git::run_git_output_with_deadline(root, &args, Some(deadline))?;
-    Ok(CommandOutput {
-        code: output.status.code(),
-        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-    })
-}
-
-fn command_problem(summary: &str, output: &CommandOutput, fallback: &str) -> String {
-    let detail = output
-        .stderr
-        .trim()
-        .lines()
-        .next()
-        .or_else(|| output.stdout.trim().lines().next())
-        .filter(|line| !line.trim().is_empty());
-    match detail {
-        Some(detail) => format!("{summary} {detail}"),
-        None => fallback.to_string(),
-    }
-}
-
-fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Selection> {
-    if !root.is_dir() {
-        return Some(Selection::blocked(
-            "wrong_root",
-            format!(
-                "The first-pr root `{}` is not a directory. Pass an existing Rust/Cargo workspace with `--root` before assigning repair work.",
-                options.root
-            ),
-            Some(doctor_command(&options.command_root())),
-        ));
-    }
-    if !root.join("Cargo.toml").is_file() {
-        if preview_project(root).is_some() {
-            return None;
-        }
-        // `doctor` detects TypeScript or JavaScript from a `package.json` or
-        // shallow source files, but the no-config rule above enables the
-        // adapter from a supported project marker, detectable source, or a
-        // `package.json` beside JavaScript or TypeScript source at the root or
-        // in `src`/`test`/`tests` (`package.json` alone is deliberately not a
-        // marker). The root is the right one in that case, so name the
-        // missing marker instead of calling it a wrong root and looping back
-        // to `doctor` (#10713). A root `doctor` also detects as Python keeps
-        // `wrong_root` (its `package.json` is likely tooling), and Rust below
-        // the root still means a wrong root.
-        let doctor_languages = crate::config::language_detection::detect_languages(root);
-        let doctor_javascript = doctor_languages.contains(&LanguageId::JavaScript);
-        if LanguageId::TypeScript.is_available()
-            && (doctor_javascript || doctor_languages.contains(&LanguageId::TypeScript))
-            && !doctor_languages.contains(&LanguageId::Python)
-            && !doctor_languages.contains(&LanguageId::Rust)
-            && !crate::analysis::workspace_has_rust_source(root)
-        {
-            let (kind, marker) = if doctor_javascript {
-                ("JavaScript", "jsconfig.json")
-            } else {
-                ("TypeScript", "tsconfig.json")
-            };
-            let project_markers = TYPESCRIPT_PROJECT_MARKERS.join("` or `");
-            return Some(Selection::blocked_with_reason(
-                "blocked_artifact",
-                "typescript_project_marker_missing",
-                format!(
-                    "The first-pr root `{}` looks like a {kind} project, but first-pr needs a `{project_markers}` at the root, or a `package.json` with JavaScript or TypeScript files at the root or under `src/`, `test/` or `tests/`; a `package.json` alone is not enough. This root is not necessarily wrong: add a `{marker}` (an empty `{{}}` is enough) and rerun `ripr first-pr`.",
-                    options.root
-                ),
-                None,
-            ));
-        }
-        // A Go or Java repository is the right root; sending it to `--root`
-        // and doctor loops. Name the languages ripr cannot analyze instead.
-        // Rust or preview source below the root (a nested crate) means the
-        // root really is wrong, so that case keeps `wrong_root`.
-        let analyzable_below = crate::analysis::workspace_has_rust_source(root)
-            || !crate::analysis::workspace_preview_language_files(root).is_empty();
-        let unanalyzed = crate::analysis::workspace_unanalyzed_source_languages(root);
-        if !analyzable_below && !unanalyzed.is_empty() {
-            let found = unanalyzed
-                .iter()
-                .map(|(language, count)| format!("{language} ({count} file(s))"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Some(Selection::no_action(
-                "no_action",
-                format!(
-                    "The first-pr root `{}` has {found} source and no Rust, Python or TypeScript project. ripr does not analyze these languages, so there is no gap to assign; review their changes with their own tests.",
-                    options.root
-                ),
-                0,
-            ));
-        }
-        // #15573: Python packages below a root whose `ripr.toml` does not
-        // enable Python are named, instead of reporting that no markers
-        // exist. The hint names the two routes `ripr check` itself accepts.
-        let nested = crate::config::language_detection::nested_python_packages_unclaimed(root);
-        if !nested.is_empty() {
-            let names = nested
-                .iter()
-                .map(|package| format!("`{}`", package.display()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Some(Selection::blocked(
-                "wrong_root",
-                format!(
-                    "The first-pr root `{}` has no Cargo.toml and no Python or TypeScript project markers at the root, but Python packages were found below it: {names}. Pass the package with the changes as `--root`, or enable Python for this root with `[languages] enabled = [\"python\"]` in its ripr.toml, then rerun `ripr check` and `ripr first-pr`.",
-                    options.root
-                ),
-                Some(doctor_command(&options.command_root())),
-            ));
-        }
-        return Some(Selection::blocked(
-            "wrong_root",
-            format!(
-                "The first-pr root `{}` is not a Rust/Cargo workspace because Cargo.toml is missing, and no Python or TypeScript project markers were found. Pass the repository root with `--root` before assigning repair work.",
-                options.root
-            ),
-            Some(doctor_command(&options.command_root())),
-        ));
-    }
-    None
-}
-
-fn git_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Selection> {
-    match git_worktree_available_with_ceiling(root, options.git_ceiling.as_deref()) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr root `{}` is not a git worktree. Run setup checks before assigning repair work.",
-                    options.root
-                ),
-                Some(doctor_command(&options.command_root())),
-            ));
-        }
-        Err(message) => {
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr git preflight could not run for root `{}`: {message}. Run setup checks before assigning repair work.",
-                    options.root
-                ),
-                Some(doctor_command(&options.command_root())),
-            ));
-        }
-    }
-
-    match git_rev_exists(root, &options.base) {
-        Ok(true) => {}
-        Ok(false) => {
-            // A shallow clone (actions/checkout's default `fetch-depth: 1`)
-            // is a likely cause in CI: the base branch is usually not
-            // fetched. A mistyped `--base` lands here too, so the wording
-            // stays conditional. The command fetches the base branch with
-            // full history; a bare `fetch --unshallow` would not create
-            // `origin/<base>` in a single-branch clone.
-            if crate::analysis::is_shallow_repository(root, None) {
-                return Some(Selection::blocked(
-                    "blocked_artifact",
-                    format!(
-                        "The first-pr base `{}` does not resolve to a commit. This is a shallow clone, which usually means the base branch was not fetched (in GitHub Actions, set `fetch-depth: 0` on actions/checkout); if you passed `--base`, also check its spelling. Fix the base before assigning repair work.",
-                        options.base
-                    ),
-                    Some(fetch_base_deep_command(options)),
-                ));
-            }
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr base `{}` does not resolve to a commit. Fetch the base ref or pass a valid `--base` before assigning repair work.",
-                    options.base
-                ),
-                Some(fetch_base_command(options)),
-            ));
-        }
-        Err(message) => {
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr base `{}` could not be checked: {message}. Run setup checks before assigning repair work.",
-                    options.base
-                ),
-                Some(doctor_command(&options.command_root())),
-            ));
-        }
-    }
-
-    match git_rev_exists(root, &options.head) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr head `{}` does not resolve to a commit. Pass a valid `--head` before assigning repair work.",
-                    options.head
-                ),
-                Some(verify_ref_command(options, &options.head)),
-            ));
-        }
-        Err(message) => {
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr head `{}` could not be checked: {message}. Run setup checks before assigning repair work.",
-                    options.head
-                ),
-                Some(doctor_command(&options.command_root())),
-            ));
-        }
-    }
-
-    if let Err(message) = git_diff_range_valid(root, &options.base, &options.head) {
-        // #4538: a range with no merge base names its cause (shallow clone or
-        // unrelated histories) like `ripr check` does, and a shallow clone's
-        // next command is the unshallow repair, not the same failing diff.
-        if message.contains("no merge base") {
-            let (diagnosis, shallow) =
-                crate::analysis::no_merge_base_diagnosis(root, &options.base, &options.head, None);
-            let command = if shallow {
-                unshallow_command(options)
-            } else {
-                diff_range_command(options)
-            };
-            return Some(Selection::blocked(
-                "blocked_artifact",
-                format!(
-                    "The first-pr diff range `{}...{}` has no merge base: {diagnosis}",
-                    options.base, options.head
-                ),
-                Some(command),
-            ));
-        }
-        return Some(Selection::blocked(
-            "blocked_artifact",
-            format!(
-                "The first-pr diff range `{}...{}` could not be checked: {message}. Refresh the base/head inputs before assigning repair work.",
-                options.base, options.head
-            ),
-            Some(diff_range_command(options)),
-        ));
-    }
-
-    None
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Selection {
     TopGap(Box<TopGapSelection>),
@@ -1456,7 +1151,12 @@ impl Selection {
 
     fn is_unbound_no_action_limit(&self) -> bool {
         matches!(self, Self::Blocked { reason_code: Some(code), .. }
-            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
+        if matches!(
+            code.as_str(),
+            "check_output_wrong_root"
+                | "check_output_relative_root"
+                | "source_currentness_unavailable"
+        ))
     }
 
     fn agent_packet_command(&self) -> Option<String> {
@@ -1870,6 +1570,15 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
                 reason.push(' ');
                 reason.push_str(&note);
             }
+            // #16230: the ledger and cards read the whole-code seam view,
+            // which can judge a changed line covered where `ripr check`'s
+            // changed-line view still lists a weak finding. Say so and name
+            // the command, so "no actionable gap" is not read as "tested".
+            reason.push_str(&format!(
+                " This is not a statement that the change is tested: `ripr check --root {} --base {}` can still list changed-line findings that have no repair start; read them before treating this pull request as covered.",
+                shell_arg(&options.command_root()),
+                shell_arg(&options.base)
+            ));
             // #7374: the printed regeneration chain mixes a repo-scoped
             // repo-exposure/gap-ledger artifact with a diff-scoped
             // review-cards artifact. On a local checkout where the work is
@@ -1948,6 +1657,44 @@ fn unbound_no_action_limit(
     };
     let source_root = string_path(ledger, &["input_root"]);
     let root_identity = check_output_root(ledger, root);
+    // #17618: a check run without `--root` records its root as `.`. That
+    // names no directory first-pr can verify, so the refusal stands, but the
+    // shared human-full inspection cannot be passed back as `--check-output`.
+    // Name the cause and print the JSON route first-pr will bind: a fresh
+    // check with the absolute root, written to the root's own report slot,
+    // then the same first-pr over it.
+    if matches!(root_identity, CheckOutputRoot::Unknown)
+        && let Some(relative) = source_root
+            .as_deref()
+            .filter(|source| !Path::new(source).is_absolute())
+    {
+        let recovery = inspect
+            .is_some()
+            .then(|| relative_root_recovery(root, options));
+        let boundary = match &recovery {
+            Some((_, slot)) => format!(
+                "The next command writes a fresh check JSON with the absolute root to `{slot}` and runs first-pr on it."
+            ),
+            None => inspection_boundary.to_string(),
+        };
+        let recovery = recovery.map(|(command, _)| command);
+        let mut message = format!(
+            "The check output records its root as `{relative}`, a relative path, so first-pr cannot tell which directory that check analyzed. Run `ripr check` with an absolute `--root` and pass its JSON back. {boundary} The supplied input is not overwritten."
+        );
+        if let Some(note) = gap_records(ledger)
+            .iter()
+            .find_map(|record| static_limitation_note(record))
+        {
+            message.push(' ');
+            message.push_str(&note);
+        }
+        return Some(Selection::blocked_with_reason(
+            "blocked_artifact",
+            "check_output_relative_root",
+            message,
+            recovery,
+        ));
+    }
     if let CheckOutputRoot::Foreign(source) = &root_identity {
         return Some(Selection::blocked_with_reason(
             "wrong_root",
@@ -1988,6 +1735,130 @@ fn unbound_no_action_limit(
         message,
         inspect,
     ))
+}
+
+/// The recovery for a check output whose producer root is relative
+/// (#17618): `ripr check` with the canonical absolute root writes a JSON
+/// whose root first-pr can bind, and the same first-pr reads it. The JSON
+/// goes in first-pr's output directory, which this run has just written its
+/// packet to (so a shell redirect into it cannot fail on a missing
+/// directory), as `check.json`, or `check-rooted.json` when the supplied
+/// input already is that file, so the recovery never overwrites the input it
+/// refuses. Returns the command and the slot it writes, as first-pr spells
+/// its output paths.
+fn relative_root_recovery(root: &Path, options: &FirstPrOptions) -> (String, String) {
+    let out_dir = options.out_dir.trim_end_matches(['/', '\\']);
+    let slot_named = |name: &str| {
+        if out_dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{out_dir}/{name}")
+        }
+    };
+    // The printed `--json > <slot>` truncates the slot before the check runs,
+    // so the slot must never be the supplied input under another spelling
+    // (`..`, a symlink, or a case variant on a case-insensitive filesystem).
+    let names_supplied = |slot: &str| {
+        options
+            .check_output
+            .as_deref()
+            .is_some_and(|supplied| slot_may_name_supplied(root, supplied, slot))
+    };
+    let slot = ["check.json", "check-rooted.json"]
+        .into_iter()
+        .map(slot_named)
+        .find(|slot| !names_supplied(slot))
+        .unwrap_or_else(|| slot_named("check-rerun.json"));
+    let command_root = shell_arg(&options.command_root());
+    let base = shell_arg(&options.base);
+    let check_output = options.anchored_arg(&slot);
+    // Replay the caller's own head and output locations so the rerun lands
+    // where this run did; defaults stay implicit.
+    let mut replay = String::new();
+    if options.head != DEFAULT_HEAD {
+        replay.push_str(&format!(" --head {}", shell_arg(&options.head)));
+    }
+    if options.gap_ledger_explicit {
+        replay.push_str(&format!(
+            " --gap-ledger {}",
+            options.anchored_arg(&options.gap_ledger)
+        ));
+    }
+    for (flag, value, default) in [
+        (
+            "--first-action",
+            &options.first_action,
+            DEFAULT_FIRST_ACTION,
+        ),
+        (
+            "--review-comments",
+            &options.review_comments,
+            DEFAULT_REVIEW_COMMENTS,
+        ),
+        (
+            "--agent-packet",
+            &options.agent_packet,
+            DEFAULT_AGENT_PACKET,
+        ),
+        (
+            "--gate-decision",
+            &options.gate_decision,
+            DEFAULT_GATE_DECISION,
+        ),
+        (
+            "--receipts-dir",
+            &options.receipts_dir,
+            DEFAULT_RECEIPTS_DIR,
+        ),
+    ] {
+        if value != default {
+            replay.push_str(&format!(" {flag} {}", options.anchored_arg(value)));
+        }
+    }
+    if options.out_dir != DEFAULT_OUT_DIR {
+        replay.push_str(&format!(
+            " --output-dir {}",
+            options.anchored_arg(&options.out_dir)
+        ));
+    }
+    (
+        format!(
+            "ripr check --root {command_root} --base {base} --json > {check_output} && ripr {} --root {command_root} --base {base}{replay} --check-output {check_output}",
+            options.command
+        ),
+        slot,
+    )
+}
+
+/// Whether the printed redirect target `slot` could be the supplied
+/// `--check-output` file under another spelling. The supplied file exists
+/// (first-pr read it), so its canonical form resolves `..` and symlinks. The
+/// slot may not exist yet: then its parent directory is canonicalized and
+/// the file name is compared. Names compare without regard to ASCII case, so
+/// a case variant on a case-insensitive filesystem counts as the same file.
+/// Erring toward "same" only moves the printed slot to another name; a slot
+/// whose directory does not exist cannot be the supplied file. A supplied
+/// path that does not resolve here falls back to comparing spellings.
+fn slot_may_name_supplied(root: &Path, supplied: &str, slot: &str) -> bool {
+    let slot = resolve_path(root, slot);
+    let supplied = resolve_path(root, supplied);
+    let Ok(supplied) = supplied.canonicalize() else {
+        // Not readable here: keep the plain spelling comparison.
+        return supplied
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&slot.to_string_lossy());
+    };
+    let slot = match slot.canonicalize() {
+        Ok(slot) => slot,
+        Err(_) => match (slot.parent().map(Path::canonicalize), slot.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => return false,
+        },
+    };
+    supplied == slot
+        || supplied
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&slot.to_string_lossy())
 }
 
 /// A `--check-output` supplied as a plain root-relative path names the
@@ -3527,8 +3398,9 @@ fn regenerate_gap_ledger_command(root: &Path, options: &FirstPrOptions) -> Strin
 
 /// The repo-exposure report the gap ledger is built from: the default report
 /// when present, else (only while the ledger itself is still missing) the
-/// report `ripr pilot` wrote (#3905) when it parses and carries the producer
-/// `artifact` identity, else `None`. Pilot writes an identity-less snapshot
+/// report `ripr pilot` wrote (#3905) when it parses, carries the producer
+/// `artifact` identity and was written for the current `HEAD` (#17727), else
+/// `None`. Pilot writes an identity-less snapshot
 /// when its seam budget truncated the population, which is not comparable
 /// with the default report, so that one stays missing. A ledger that already
 /// exists is stale, timed out, wrong-rooted or malformed, and regenerating it
@@ -3539,13 +3411,11 @@ fn available_repo_exposure(root: &Path, options: &FirstPrOptions) -> Option<&'st
         return Some(DEFAULT_REPO_EXPOSURE);
     }
     (!resolve_path(root, &options.gap_ledger).exists()
-        && pilot_repo_exposure_is_identified(&resolve_path(root, PILOT_REPO_EXPOSURE)))
+        && pilot_snapshot::pilot_repo_exposure_is_current(
+            root,
+            &resolve_path(root, PILOT_REPO_EXPOSURE),
+        ))
     .then_some(PILOT_REPO_EXPOSURE)
-}
-
-fn pilot_repo_exposure_is_identified(path: &Path) -> bool {
-    path.is_file()
-        && read_json(path).is_ok_and(|report| report.get("artifact").is_some_and(Value::is_object))
 }
 
 /// A blocked ledger could not use its input, so regenerating the ledger
@@ -3569,74 +3439,6 @@ fn regenerate_blocked_gap_ledger_command(root: &Path, options: &FirstPrOptions) 
 
 fn uses_check_output_gap_ledger(root: &Path) -> bool {
     preview_project(root).is_some()
-}
-
-/// The preview-language project a first-pr root without `Cargo.toml` holds.
-/// Root admission, the packet's project row and the check-output ledger
-/// route all read this one decision, so they cannot disagree (#15573).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PreviewProject {
-    /// Python project markers or source at the root.
-    Python,
-    /// TypeScript or JavaScript project markers at the root.
-    TypeScript,
-    /// The `ripr.toml` resolved for the root enables Python and Python source sits
-    /// below the root (a nested `py/pyproject.toml` monorepo layout).
-    ConfiguredPython,
-    /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
-    /// JavaScript source sits below the root.
-    ConfiguredTypeScript,
-}
-
-pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
-    if root.join("Cargo.toml").is_file() {
-        return None;
-    }
-    if detect_python_project(root) {
-        return Some(PreviewProject::Python);
-    }
-    if detect_typescript_project(root) {
-        return Some(PreviewProject::TypeScript);
-    }
-    configured_nested_preview_project(root)
-}
-
-/// A nested project counts only when the configuration `ripr check` resolves
-/// for this root explicitly enables its language: the root's own `ripr.toml`
-/// or one inherited from an ancestor inside the repository. `ripr check`
-/// analyzes the nested project on exactly that evidence, so first-pr admits
-/// the root on the same evidence. Marker presence below the root is not
-/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
-/// `ripr check` reads, and source of that language must sit below the root.
-fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
-    let config = crate::config::load_for_root(root).ok()?;
-    if !crate::config::languages_enabled_is_explicit(&config) {
-        return None;
-    }
-    let enabled = |language: LanguageId| {
-        language.is_available() && config.languages.enabled.contains(&language)
-    };
-    let python = enabled(LanguageId::Python);
-    let typescript = enabled(LanguageId::TypeScript) || enabled(LanguageId::JavaScript);
-    if !python && !typescript {
-        return None;
-    }
-    let files = crate::analysis::workspace_preview_language_files(root);
-    if python
-        && files
-            .iter()
-            .any(|(language, _)| *language == LanguageId::Python)
-    {
-        return Some(PreviewProject::ConfiguredPython);
-    }
-    if typescript
-        && files.iter().any(|(language, _)| {
-            matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
-        })
-    {
-        return Some(PreviewProject::ConfiguredTypeScript);
-    }
-    None
 }
 
 /// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and
@@ -3746,148 +3548,6 @@ fn check_output_gap_ledger_command(
 
 fn regenerate_repo_exposure_command(root: &str) -> String {
     check_repo_exposure_command(root, "instant", DEFAULT_REPO_EXPOSURE)
-}
-
-fn git_worktree_available_with_ceiling(
-    root: &Path,
-    ceiling: Option<&Path>,
-) -> Result<bool, String> {
-    git_success_with_ceiling(root, &["rev-parse", "--is-inside-work-tree"], ceiling)
-}
-
-fn git_rev_exists(root: &Path, rev: &str) -> Result<bool, String> {
-    let commit = format!("{rev}^{{commit}}");
-    git_success(root, &["rev-parse", "--verify", "--quiet", &commit])
-}
-
-fn git_diff_range_valid(root: &Path, base: &str, head: &str) -> Result<(), String> {
-    // Validity probe only (#4006): the exit status is the entire signal —
-    // stdout is never parsed, so no path identity flows from this call. It
-    // still passes `-z` so the grammar is unambiguous and no C-quoted
-    // rendering is ever produced on this route.
-    let range = format!("{base}...{head}");
-    let output = crate::git::run_git_output_with_deadline(
-        root,
-        &["diff", "--name-only", "-z", "--no-ext-diff", &range],
-        Some(FIRST_PR_GIT_DIFF_DEADLINE),
-    )
-    .map_err(|err| format!("failed to run git diff: {err}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if stderr.is_empty() {
-        Err("git diff failed without stderr".to_string())
-    } else {
-        Err(stderr)
-    }
-}
-
-fn git_success(root: &Path, args: &[&str]) -> Result<bool, String> {
-    git_success_with_ceiling(root, args, None)
-}
-
-fn git_success_with_ceiling(
-    root: &Path,
-    args: &[&str],
-    ceiling: Option<&Path>,
-) -> Result<bool, String> {
-    let envs: Vec<(&str, &std::ffi::OsStr)> = ceiling
-        .map(|c| ("GIT_CEILING_DIRECTORIES", c.as_os_str()))
-        .into_iter()
-        .collect();
-    let output = crate::git::run_git_output_with_deadline_and_env(
-        root,
-        args,
-        &envs,
-        Some(FIRST_PR_GIT_DEADLINE),
-    )
-    .map_err(|err| format!("failed to run git: {err}"))?;
-    Ok(output.status.success())
-}
-
-/// Fetch refspec with an explicit destination. In a single-branch or shallow
-/// checkout the remote has no mapping for the branch, so a bare
-/// `git fetch origin -- <branch>` only fills FETCH_HEAD and `origin/<branch>`
-/// stays unresolved. Every printed missing-base fetch uses this one spelling.
-pub(crate) fn base_fetch_refspec(branch: &str) -> String {
-    format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")
-}
-
-fn fetch_base_command(options: &FirstPrOptions) -> String {
-    if let Some(branch) = options.base.strip_prefix("origin/") {
-        if branch.is_empty() {
-            // Fail closed (#7368): an `origin/` base with an empty branch is
-            // an invalid ref that no fetch spelling can make resolve, so
-            // fetch-everything advice would be dead recovery. Point at a
-            // rerun with a valid base instead; the example ref is concrete so
-            // the line stays safe to copy into a shell (an unquoted `<ref>`
-            // would parse as redirection).
-            return format!(
-                "ripr {} --root {} --base origin/main --head HEAD",
-                options.command,
-                shell_arg(&options.command_root())
-            );
-        }
-        format!(
-            "git -C {} fetch origin -- {}",
-            shell_arg(&options.command_root()),
-            shell_arg(&base_fetch_refspec(branch))
-        )
-    } else {
-        format!(
-            "git -C {} fetch --all --prune",
-            shell_arg(&options.command_root())
-        )
-    }
-}
-
-fn verify_ref_command(options: &FirstPrOptions, rev: &str) -> String {
-    format!(
-        "git -C {} rev-parse --verify {}",
-        shell_arg(&options.command_root()),
-        shell_arg(&format!("{rev}^{{commit}}"))
-    )
-}
-
-/// Human-facing suggested command (#4006 named non-claim): this string is
-/// rendered into a blocked-selection message for the operator to read and
-/// run — it is never executed by ripr and its output is never machine-parsed,
-/// so no path identity flows through it. It intentionally stays
-/// human-readable (no `-z`): NUL-delimited output is a machine grammar, and
-/// suggesting it to a human reader would degrade the message it lives in.
-fn diff_range_command(options: &FirstPrOptions) -> String {
-    format!(
-        "git -C {} diff --name-only --no-ext-diff {}",
-        shell_arg(&options.command_root()),
-        shell_arg(&format!("{}...{}", options.base, options.head))
-    )
-}
-
-/// Fetch the base branch with its full history into a shallow clone. Unlike a
-/// bare `fetch --unshallow`, the explicit refspec creates `origin/<base>` even
-/// in a single-branch clone. Without a nameable `origin/<branch>` base there
-/// is nothing to fetch by name, so it falls back to the plain unshallow.
-fn fetch_base_deep_command(options: &FirstPrOptions) -> String {
-    match options.base.strip_prefix("origin/") {
-        Some(branch) if !branch.is_empty() => format!(
-            "git -C {} fetch --unshallow origin -- {}",
-            shell_arg(&options.command_root()),
-            shell_arg(&base_fetch_refspec(branch))
-        ),
-        _ => unshallow_command(options),
-    }
-}
-
-fn unshallow_command(options: &FirstPrOptions) -> String {
-    format!(
-        "git -C {} fetch --unshallow",
-        shell_arg(&options.command_root())
-    )
-}
-
-fn doctor_command(root: &str) -> String {
-    format!("ripr doctor --root {}", shell_arg(root))
 }
 
 fn with_extension(path: &str, extension: &str) -> String {
