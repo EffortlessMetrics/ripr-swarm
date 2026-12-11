@@ -177,6 +177,7 @@ async fn fatal_output_limit_wakes_receive_while_input_remains_open() -> Result<(
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -227,6 +228,7 @@ async fn oversized_frame_error_carries_explicit_null_id() -> Result<(), String> 
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -274,6 +276,7 @@ async fn oversized_request_id_is_rejected_with_null_id_and_the_session_continues
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -336,6 +339,7 @@ async fn oversized_id_on_a_shape_invalid_request_is_not_echoed() -> Result<(), S
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -376,6 +380,7 @@ async fn syntax_error_and_typed_shape_error_are_each_answered_then_next_request_
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -423,6 +428,7 @@ async fn error_frames_for(input: &[u8]) -> Result<Vec<Value>, String> {
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -601,6 +607,7 @@ async fn typed_shape_error_keeps_a_recoverable_request_id() -> Result<(), String
             held: None,
             held_next: None,
             attempt_running: Arc::new(AtomicBool::new(false)),
+            attempt_cancel: Default::default(),
             input_closed: Arc::new(AtomicBool::new(false)),
             idle_interrupt: None,
         };
@@ -647,6 +654,7 @@ async fn typed_shape_error_with_an_oversized_id_uses_null_and_the_session_contin
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };
@@ -723,6 +731,7 @@ async fn consumed_protocol_error_survives_receive_cancellation_behind_busy_write
         held: None,
         held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     };

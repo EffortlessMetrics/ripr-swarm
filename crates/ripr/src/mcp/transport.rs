@@ -124,6 +124,26 @@ impl Admission {
         self.slots()
             .map(|slots| slots.serial.is_none() && slots.refresh.is_none())
     }
+    /// The admitted refreshes: the refresh slot and a refresh in the serial
+    /// slot (a successor admitted while the previous reply flushes).
+    fn admitted_refreshes(&self) -> Vec<RequestId> {
+        self.slots()
+            .map(|slots| {
+                slots
+                    .refresh
+                    .iter()
+                    .cloned()
+                    .chain(
+                        slots
+                            .serial
+                            .iter()
+                            .filter(|(_, lane)| *lane == Lane::Refresh)
+                            .map(|(id, _)| id.clone()),
+                    )
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     fn admit(&self, id: RequestId, lane: Lane) -> Result<(), Error> {
         let mut slots = self.slots()?;
         if slots.serial.is_some() {
@@ -254,6 +274,119 @@ fn request_id(message: Option<&ClientJsonRpcMessage>) -> Option<&RequestId> {
         _ => None,
     }
 }
+/// The refresh attempt's cancellation state (#18022): the token the running
+/// handler published under its request id, plus the ids of admitted refreshes
+/// whose cancel or EOF arrived before their handler published a token.
+/// Requests are keyed by id so a late cancel naming a finished refresh never
+/// reaches a later one, and a second admitted refresh never wipes an earlier
+/// one's recorded cancel.
+#[derive(Default)]
+pub(super) struct AttemptCancelState {
+    pub(super) token: Option<crate::analysis::cancellation::AnalysisCancellationToken>,
+    /// The request whose handler published `token`.
+    pub(super) running: Option<RequestId>,
+    /// Refreshes cancelled before their handler started. Consumed at
+    /// publication, removed when the handler exits or the id is admitted
+    /// again, and capped so ids whose handler never ran cannot accumulate.
+    /// A record outlives its admission: the transport releases a cancelled
+    /// request's slot at once, before its handler may have published.
+    pub(super) requested: Vec<RequestId>,
+    /// Recently exited handlers. A cancel naming one (read while its reply
+    /// was still flushing) is not recorded, so such leftovers cannot crowd a
+    /// live record out of the cap.
+    pub(super) finished: Vec<RequestId>,
+}
+/// At most two refreshes are admitted at once (refresh and serial slots);
+/// the cap leaves room for ids the SDK dropped before their handler ran.
+const MAX_RECORDED_CANCELS: usize = 8;
+fn push_capped(ids: &mut Vec<RequestId>, id: RequestId) {
+    if !ids.contains(&id) {
+        if ids.len() >= MAX_RECORDED_CANCELS {
+            ids.remove(0);
+        }
+        ids.push(id);
+    }
+}
+pub(super) type AttemptCancel = Arc<std::sync::Mutex<AttemptCancelState>>;
+impl AttemptCancelState {
+    /// Publishes the handler's token, honouring a cancel recorded for `id`.
+    pub(super) fn publish(
+        &mut self,
+        id: Option<RequestId>,
+        token: crate::analysis::cancellation::AnalysisCancellationToken,
+    ) {
+        if let Some(id) = &id
+            && let Some(position) = self.requested.iter().position(|recorded| recorded == id)
+        {
+            self.requested.remove(position);
+            let _recorded =
+                token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+        }
+        self.token = Some(token);
+        self.running = id;
+    }
+    /// Ends the claim of the handler for `id` on the state.
+    pub(super) fn clear(&mut self, id: Option<&RequestId>) {
+        if self.running.as_ref() == id {
+            self.token = None;
+            self.running = None;
+        }
+        if let Some(id) = id {
+            self.requested.retain(|recorded| recorded != id);
+            push_capped(&mut self.finished, id.clone());
+        }
+    }
+    /// Stops the attempt for `id` when its handler is running, otherwise
+    /// records the request for its handler to apply at publication, unless
+    /// that handler already exited.
+    fn request(&mut self, id: &RequestId) {
+        if self.running.as_ref() == Some(id) {
+            if let Some(token) = &self.token {
+                let _recorded =
+                    token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+            }
+            return;
+        }
+        if !self.finished.contains(id) {
+            push_capped(&mut self.requested, id.clone());
+        }
+    }
+}
+/// Stops the refresh `id` through the cancellation a termination signal
+/// takes: bounded child waits end, owned process trees are terminated, and
+/// the attempt settles as a failed (cancelled) attempt that commits nothing.
+/// When its handler has not published a token yet the request is recorded
+/// and applied at publication. Callers pass only admitted refresh ids.
+fn cancel_refresh(attempt_cancel: &AttemptCancel, id: &RequestId) {
+    if let Ok(mut state) = attempt_cancel.lock() {
+        state.request(id);
+    }
+}
+/// Input ended: stop the running attempt and every admitted refresh that has
+/// not started, since nobody will read their analysis.
+fn cancel_on_end_of_input(
+    attempt_cancel: &AttemptCancel,
+    attempt_running: bool,
+    admitted: &[RequestId],
+) {
+    if let Ok(mut state) = attempt_cancel.lock() {
+        if attempt_running && let Some(token) = &state.token {
+            let _recorded =
+                token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+        }
+        for id in admitted {
+            state.request(id);
+        }
+    }
+}
+/// A newly admitted refresh `id` starts without a leftover request recorded
+/// under the same id (a client may reuse the id of a finished request).
+fn forget_recorded_cancel(attempt_cancel: &AttemptCancel, id: &RequestId) {
+    if let Ok(mut state) = attempt_cancel.lock() {
+        state.requested.retain(|recorded| recorded != id);
+        state.finished.retain(|finished| finished != id);
+    }
+}
 /// The request a typed `notifications/cancelled` names.
 ///
 /// The SDK drops the reply of a request it cancelled, so no reply frame would
@@ -335,6 +468,8 @@ struct BoundedTransport<R, W> {
     held_next: Option<ClientJsonRpcMessage>,
     /// The serving session's attempt flag (see [`BesideRunningRefresh`]).
     attempt_running: Arc<AtomicBool>,
+    /// The running attempt's cancellation (#18022).
+    attempt_cancel: AttemptCancel,
     /// Input reached EOF while a request was still admitted. Shared across
     /// handshake attempts like the reader it describes.
     input_closed: Arc<AtomicBool>,
@@ -651,6 +786,13 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
             let frame = match read {
                 Ok(FrameRead::Eof) => {
                     self.input_closed.store(true, Ordering::SeqCst);
+                    // The reply is still owed, but nobody will read the
+                    // analysis: stop it instead of computing past EOF.
+                    cancel_on_end_of_input(
+                        &self.attempt_cancel,
+                        self.attempt_running.load(Ordering::SeqCst),
+                        &self.admission.admitted_refreshes(),
+                    );
                     continue;
                 }
                 Ok(FrameRead::Empty) => continue,
@@ -775,6 +917,9 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                         // Its handler returns the in-flight refusal.
                                         lane = Lane::Observer;
                                     }
+                                    if lane == Lane::Refresh {
+                                        forget_recorded_cancel(&self.attempt_cancel, &id);
+                                    }
                                     self.admission.admit(id, lane)
                                 }
                                 Err(error) => Err(error),
@@ -792,6 +937,15 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                     if request_id(self.held.as_ref()) == cancelled.as_ref() {
                                         self.held = self.held_next.take();
                                     }
+                                }
+                                // Only the running refresh's own cancellation
+                                // stops the analysis (#18022); a cancel naming
+                                // any other request leaves it running.
+                                let admitted = self.admission.admitted_refreshes();
+                                if let Some(id) = &cancelled
+                                    && admitted.contains(id)
+                                {
+                                    cancel_refresh(&self.attempt_cancel, id);
                                 }
                                 self.admission.complete(cancelled)
                             }
@@ -989,6 +1143,7 @@ where
         let server = InitializeSessionService::new(status.clone(), analysis_root.clone())
             .map_err(|_error| "MCP status projection failed; restart `ripr mcp --stdio`, or report this as a ripr bug with the MCP client and ripr version".to_owned())?;
         let attempt_running = server.attempt_running();
+        let attempt_cancel = server.attempt_cancel();
         let transport = BoundedTransport {
             reader: reader.clone(),
             writer: writer.clone(),
@@ -999,6 +1154,7 @@ where
             held: None,
             held_next: None,
             attempt_running,
+            attempt_cancel,
             input_closed: input_closed.clone(),
             idle_interrupt: idle_interrupt.clone(),
         };

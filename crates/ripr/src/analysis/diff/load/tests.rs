@@ -254,6 +254,22 @@ fn utf16_diff_that_cannot_decode_exactly_fails_closed() -> std::io::Result<()> {
 }
 
 #[test]
+fn utf16_byte_order_mark_with_no_text_fails_closed() -> std::io::Result<()> {
+    // #17739: a bare mark is not a diff and must not decode to an empty one.
+    for bom in [vec![0xFF, 0xFE], vec![0xFE, 0xFF]] {
+        let Err(message) = decode_diff_text("diff file change.diff", bom) else {
+            return Err(std::io::Error::other("a bare mark must fail closed"));
+        };
+        assert!(message.contains("byte-order mark"), "{message}");
+    }
+    // Control: a mark followed by text still decodes.
+    let text = decode_diff_text("diff file change.diff", vec![0xFF, 0xFE, b'a', 0])
+        .map_err(std::io::Error::other)?;
+    assert_eq!(text, "a");
+    Ok(())
+}
+
+#[test]
 fn utf8_diff_is_not_read_as_utf16() -> std::io::Result<()> {
     // Negative control: a UTF-8 BOM and a first byte that is half of a
     // UTF-16 mark both stay on the byte-preserving UTF-8 route.
