@@ -159,6 +159,12 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             cap_unestablished_src_import(root, None, &mut finding.evidence);
             let test_file = project_test_file(&finding.evidence, None);
+            django_settings::route_through_manage_py(
+                root,
+                test_file.as_deref(),
+                &[],
+                &mut finding.evidence,
+            );
             django_settings::cap_unconfigured_django(
                 root,
                 test_file.as_deref(),
@@ -175,6 +181,12 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         }
         cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
         let test_file = project_test_file(&finding.evidence, Some(&dir));
+        django_settings::route_through_manage_py(
+            &root.join(&dir),
+            test_file.as_deref(),
+            &foreign,
+            &mut finding.evidence,
+        );
         django_settings::cap_unconfigured_django(
             &root.join(&dir),
             test_file.as_deref(),
