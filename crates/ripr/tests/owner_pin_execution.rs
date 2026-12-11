@@ -24,6 +24,9 @@ mod literal_json_output;
 #[path = "owner_pin_execution/operand_callee_identity.rs"]
 mod operand_callee_identity;
 
+#[path = "owner_pin_execution/always_failing_statement.rs"]
+mod always_failing_statement;
+
 #[path = "owner_pin_execution/boundary_call_identity.rs"]
 mod boundary_call_identity;
 

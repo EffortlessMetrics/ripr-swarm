@@ -1240,6 +1240,11 @@ fn refused_assertion_next_step(
         format!("the standard `{macro_name}!`")
     };
     match note {
+        // #19186: the test itself cannot pass, whatever the owner returns.
+        Some(note) if note.calls_owner && note.is_always_failing => format!(
+            "ripr did not credit the {}; the \"not credited\" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right.",
+            note.location
+        ),
         Some(note) if note.calls_owner && note.is_analyzer_limit => {
             if crate::domain::guard_refusal_kind(&note.reason)
                 == Some(crate::domain::GuardRefusalKind::ValueGuard)

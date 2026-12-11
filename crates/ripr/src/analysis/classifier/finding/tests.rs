@@ -1409,6 +1409,7 @@ fn refused_assertion_next_step_offers_a_static_limit_only_for_a_limit_refusal() 
         reason: "reason".to_string(),
         calls_owner,
         is_analyzer_limit,
+        is_always_failing: false,
     };
     let limit = refused_assertion_next_step(
         Some(&note(true, true)),
@@ -1450,4 +1451,20 @@ fn refused_assertion_next_step_offers_a_static_limit_only_for_a_limit_refusal() 
                 .starts_with("Establish that the test is collected")
         );
     }
+}
+
+#[test]
+fn refused_assertion_next_step_names_an_always_failing_statement_as_a_test_defect() {
+    use super::{AssertionRefusalNote, refused_assertion_next_step};
+    let note = AssertionRefusalNote {
+        macro_name: "assert_eq".to_string(),
+        location: "`assert_eq!` in t at tests/t.rs:3".to_string(),
+        reason: "reason".to_string(),
+        calls_owner: true,
+        is_analyzer_limit: false,
+        is_always_failing: true,
+    };
+    let step = refused_assertion_next_step(Some(&note), "assert_eq", "changed returned value");
+    assert!(step.contains("Remove or fix the statement that fails on every run"));
+    assert!(!step.contains("make the check run on every default test run"));
 }

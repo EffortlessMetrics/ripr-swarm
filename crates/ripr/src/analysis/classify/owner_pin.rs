@@ -4271,6 +4271,7 @@ impl AssertionRefusal {
                 | AssertionContextRefusal::OpaqueMacro(_)
                 | AssertionContextRefusal::MacroOperandExit(_)
                 | AssertionContextRefusal::ClosureExit
+                | AssertionContextRefusal::AlwaysFailingStatement(_)
                 | AssertionContextRefusal::ConditionalPath(_)
                 | AssertionContextRefusal::GuardedReturn(_)
                 | AssertionContextRefusal::MacroBinding(_) => false,
@@ -4282,6 +4283,15 @@ impl AssertionRefusal {
                 !site.as_ref().is_some_and(|(_, site)| rebinds(site))
             }
         }
+    }
+
+    /// Whether the refusal is a top-level statement that fails whatever the
+    /// owner returns (#19186).
+    pub(in crate::analysis) fn is_always_failing_statement(&self) -> bool {
+        matches!(
+            self,
+            Self::Syntax(AssertionContextRefusal::AlwaysFailingStatement(_))
+        )
     }
 
     /// Whether the refusal is an enclosing `cfg` gate on the test (#9643).
@@ -4410,6 +4420,9 @@ impl AssertionRefusal {
                 AssertionContextRefusal::ClosureExit => {
                     "a closure in the test can return early, or the test yields".into()
                 }
+                AssertionContextRefusal::AlwaysFailingStatement(statement) => format!(
+                    "the test body holds `{statement}`, which fails whatever the owner returns, so the test fails on the old source too"
+                ),
                 AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns => {
                     "the same assertion text appears twice on one line".into()
