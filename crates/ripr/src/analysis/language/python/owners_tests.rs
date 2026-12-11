@@ -1078,6 +1078,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,
@@ -1236,6 +1237,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,

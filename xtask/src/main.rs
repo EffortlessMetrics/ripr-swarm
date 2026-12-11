@@ -45,6 +45,7 @@ mod evidence_quality;
 mod first_run;
 mod fixture_contracts;
 mod fixture_expected_classes;
+mod fixture_traceability;
 mod generation_pins;
 mod kani_lane;
 mod public_proof;
@@ -6813,12 +6814,19 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("next") => {
             println!("{}", next_spec_id(Path::new("."))?);
+            Ok(())
+        }
+        Some("fixture-links") => {
+            let [_, id] = args else {
+                return Err(SPECS_USAGE.to_string());
+            };
+            print!("{}", fixture_traceability::fragment(id)?);
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7736,11 +7744,7 @@ fn validate_fixture_spec_references(
             continue;
         }
         let text = read_text_lossy(&spec_path)?;
-        for line in text.lines() {
-            let Some(value) = line.strip_prefix("Spec:") else {
-                continue;
-            };
-            let spec_id = value.trim();
+        for spec_id in fixture_traceability::declared_specs(&text) {
             if !is_spec_id(spec_id) {
                 violations.push(format!(
                     "{} references invalid spec id `{spec_id}`",
