@@ -1440,6 +1440,19 @@ fn classify_change_for_owner_inner<'a>(
             && !connective_swap_only
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
+            if no_behavior.sole_line_replacement
+                && let Some((old, source)) = old_line_text.zip(owner_source)
+                && let Some(read) = super::boundary::splat_length::evidence(
+                    line,
+                    line_text,
+                    old,
+                    owner,
+                    source,
+                    &related_candidates,
+                )
+            {
+                return Some(read);
+            }
             python_boundary_evidence(
                 line_text,
                 old_line_text,
@@ -1895,7 +1908,16 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit
+        static_limit.or_else(|| {
+            boundary
+                .as_ref()
+                .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
+                .map(|read| PythonStaticLimit {
+                    kind: StaticLimitKind::UnsupportedSyntax,
+                    evidence: format!("static_limit unsupported_syntax: {}", read.reason),
+                    missing: read.reason.clone(),
+                })
+        })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
