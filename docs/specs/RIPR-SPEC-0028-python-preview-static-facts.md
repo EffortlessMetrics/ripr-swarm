@@ -218,6 +218,9 @@ Test discovery:
   statically lacks pytest, and `medium` when its layout cannot be read
   statically (system site-packages included, ambiguous `lib/python3.X`); the
   fact rides as `suggested_verify_venv_pytest: present|missing|unknown`.
+  On Windows, a project `.venv/Scripts/python.exe` or `venv/Scripts/python.exe`
+  caps the suggested PATH pytest command at `medium` because PATH may select
+  a different interpreter from the project venv (#17657).
   With no project venv the command keeps PATH `python` at its existing
   confidence: a static producer cannot know whether system Python has pytest,
   and a runtime probe would make reports and goldens host-dependent, so
@@ -281,7 +284,10 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal. A local module import between the binding and use of a path name
+  can replace that binding in the conftest module. Such a use does not
+  establish the path, while a completed edit or a later binding can still
+  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
@@ -312,6 +318,20 @@ Test discovery:
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
+- a Django project's own runner is `python manage.py test <label>` (#18098).
+  When the route would be `python -m unittest <label>`, the test module
+  imports `django`, and the directory the command runs from (the root, or a
+  nested project's directory) holds a `manage.py` whose code imports
+  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
+  command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. The
+  route is `medium`, never `high`, and gains
+  `suggested_verify_django_settings: manage_py`: the settings module's
+  imports and database are not established statically, and a project that
+  tests under another settings module needs `--settings`, which is left to
+  the user. A pytest route (pytest-django) is unchanged. The editor command
+  validator accepts `python manage.py test` with workspace-local labels
+  only; options and other management commands stay refused
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -1541,6 +1561,20 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+For a changed `if` or `elif len(sequence) == N` threshold, a single
+`assert owner(*args) == expected` (either operand order) can establish an
+observed boundary (#16974). A direct pytest row must supply exactly one
+list or tuple argument inside the starred list or tuple, and a separate
+literal expected string. The single-parameter function may test the sequence
+directly, copy it with `list(items)`, or build `[str(item) for item in items]`.
+The reader follows empty and exact-length guards to the selected return on
+each side. A literal, index, plain f-string, concatenation or joined slice
+can establish a result. One row whose expectation accepts exactly one side
+is enough, including in a table with unresolved sibling values. Equal results
+or an expectation that rejects both sides provide no witness. When only an
+unresolved starred row or return could distinguish the change, the finding
+records an unsupported-syntax limit.
+
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
 different witness: a strong related call counts only when the old and the new
@@ -1625,7 +1659,11 @@ as `"a" "b"` is conservatively not one either).
 Otherwise it is the `<expected value>` placeholder
 (`return value == <expected value>`, `self.total == <expected value>`,
 `result.total == <expected value>`), and no concrete expected value is
-claimed. These facts are evidence only until a later
+claimed. A signature line names no equality boundary (#17857): a `def` or
+`async def` header, or a continuation line carrying the `->` return
+annotation arrow, compares nothing, so a changed default such as
+`fast: bool = True) -> None` yields no `True == None` discriminator and no
+boundary repair card. These facts are evidence only until a later
 repair-card contract supplies the test shape, verify command, receipt command,
 and edit boundaries. Heuristic-only links, no related-test paths, and static
 limits must not emit repair guidance. "Repair guidance" here means an

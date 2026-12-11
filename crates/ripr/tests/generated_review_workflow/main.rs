@@ -5589,7 +5589,8 @@ fn ci_packet_replays_child_stderr_inside_a_stop_commands_window() -> Result<(), 
 /// A pull request can name a file `a<newline>::error ...`, and a child's
 /// report quotes that path, so the path's second line starts a job-log line
 /// with a workflow command. The real `reports ci-packet` pilot step prints the
-/// line (the fixture is live) and the runner reads none of it: the only
+/// line (the fixture is live) with its leading `:` spelled `\u{3a}` (#17467),
+/// so the line stays visible and the runner reads none of it: the only
 /// commands outside a window are the step's own group markers.
 #[cfg(unix)]
 #[test]
@@ -5622,9 +5623,16 @@ fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn
         let stdout = String::from_utf8(output.stdout)?;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stdout}\n--\n{stderr}");
+        let escaped = format!("\\u{{3a}}{}", &forged[1..]);
         assert!(
-            stdout.lines().any(|line| line == forged),
-            "the pilot report must print the forged line: {stdout}\n--\n{stderr}"
+            stdout.lines().any(|line| line == escaped),
+            "the pilot report must print the forged line, escaped: {stdout}\n--\n{stderr}"
+        );
+        assert!(
+            !stdout
+                .lines()
+                .any(|line| line.trim_start().starts_with(forged)),
+            "the forged line must not reach the log raw: {stdout}"
         );
         assert!(!stderr.contains("INJECTED"), "{stderr}");
         let (read, _) = commands_read_by_the_runner(&stdout)?;

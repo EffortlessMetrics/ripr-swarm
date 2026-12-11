@@ -163,6 +163,10 @@ struct LspSession {
     stdin: Option<ChildStdin>,
     events: Receiver<WireEvent>,
     next_id: u64,
+    /// Reply `null` to every server-to-client request as it is read, the way
+    /// an editor acknowledges `client/registerCapability`. Off by default:
+    /// most cases model a client that never answers.
+    answer_server_requests: bool,
 }
 
 impl LspSession {
@@ -227,6 +231,7 @@ impl LspSession {
             stdin: Some(stdin),
             events,
             next_id: 1,
+            answer_server_requests: false,
         })
     }
 
@@ -324,7 +329,16 @@ impl LspSession {
             .checked_duration_since(Instant::now())
             .ok_or_else(|| format!("timed out waiting {RESPONSE_TIMEOUT:?} for {waiting_for}"))?;
         match self.events.recv_timeout(remaining) {
-            Ok(WireEvent::Message(message)) => Ok(message),
+            Ok(WireEvent::Message(message)) => {
+                if self.answer_server_requests
+                    && message.get("method").is_some()
+                    && let Some(id) = message.get("id")
+                {
+                    let reply = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": null});
+                    self.send_frame(reply.to_string().as_bytes())?;
+                }
+                Ok(message)
+            }
             Ok(WireEvent::Failed(err)) => Err(format!(
                 "stdout framing failed while awaiting {waiting_for}: {err}"
             )),
@@ -3060,11 +3074,39 @@ fn build_one_file_python_worktree_diff(root: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn is_terminal_analysis_state(state: Option<&str>) -> bool {
-    matches!(
-        state,
-        Some("succeeded" | "failed" | "cancelled" | "stopped")
-    )
+fn is_terminal_analysis_attempt(message: &serde_json::Value) -> bool {
+    message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
+        && message
+            .pointer("/params/attempt_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        && matches!(
+            message
+                .pointer("/params/state")
+                .and_then(serde_json::Value::as_str),
+            Some("succeeded" | "failed" | "cancelled" | "stopped")
+        )
+}
+
+#[test]
+fn startup_status_is_not_a_terminal_analysis_attempt() -> Result<(), String> {
+    let status = |state: &str, attempt_id: Option<&str>| {
+        serde_json::json!({
+            "method": "ripr/analysisStatus",
+            "params": { "state": state, "attempt_id": attempt_id }
+        })
+    };
+    if is_terminal_analysis_attempt(&status("stopped", None))
+        || is_terminal_analysis_attempt(&status("stopped", Some("")))
+        || is_terminal_analysis_attempt(&status("running", Some("2")))
+        || !is_terminal_analysis_attempt(&status("succeeded", Some("2")))
+    {
+        return Err(
+            "only a terminal status for an actual analysis attempt should finish the wait"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Open and save the changed Python file, then return the last terminal
@@ -3109,6 +3151,7 @@ fn open_save_and_read_terminal_status(
         })),
     )?;
 
+    // Initialization can publish stopped/no_snapshot before the save's attempt starts.
     let deadline = Instant::now() + ANALYSIS_TIMEOUT;
     let mut published = Vec::new();
     let mut terminal: Option<serde_json::Value> = None;
@@ -3120,13 +3163,7 @@ fn open_save_and_read_terminal_status(
             published.push(message);
             continue;
         }
-        if message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
-            && is_terminal_analysis_state(
-                message
-                    .pointer("/params/state")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
+        if is_terminal_analysis_attempt(&message) {
             terminal = Some(message);
         }
     }
@@ -3140,13 +3177,7 @@ fn open_save_and_read_terminal_status(
             published.push(message);
             continue;
         }
-        if message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
-            && is_terminal_analysis_state(
-                message
-                    .pointer("/params/state")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
+        if is_terminal_analysis_attempt(&message) {
             terminal = Some(message);
         }
     }
