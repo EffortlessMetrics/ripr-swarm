@@ -37,7 +37,7 @@ Evidence
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator yes: Strong oracle found: exact value or pattern assertion
   - local flow reaches returned value: self.cap - self.items.len() + 1 (line 26)
-  - related test tests/probe.rs:4 room_starts_full uses strong exact value oracle: assert_eq!(s.room(), 4);
+  - related test tests/room.rs:4 room_starts_full uses strong exact value oracle: assert_eq!(s.room(), 4);
   - source assertion argument value 4 at line 6
 Drill in:
   (finding id, for explain/context)

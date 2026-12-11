@@ -14,7 +14,7 @@ Start here:
   Static exposure: exposed (severity: info, confidence 1.00)
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Sender<T>::room:return_value:return_value:self.cap-self.items.len+1
   Changed behavior: self.cap - self.items.len() + 1
-  Related test: tests/probe.rs:4 room_starts_full
+  Related test: tests/room.rs:4 room_starts_full
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach room: room_starts_full
