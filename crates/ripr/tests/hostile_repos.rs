@@ -3529,6 +3529,32 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
             ran.code, ran.stderr
         ));
     }
+
+    // A named input of the report layer (`outcome --before/--after`) is
+    // refused on the same rule: both paths are FIFOs, so the refusal does
+    // not depend on which one is read first.
+    let before = fifo("before.json")?;
+    let before_arg = as_str(&before)?;
+    let after = fifo("after.json")?;
+    let after_arg = as_str(&after)?;
+    let ran = ripr(
+        &root,
+        &[
+            "outcome",
+            "--before",
+            before_arg.as_str(),
+            "--after",
+            after_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo outcome snapshot")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO outcome snapshot\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
     Ok(())
 }
 

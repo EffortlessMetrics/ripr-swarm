@@ -21,9 +21,12 @@
 //! `read_repository_artifact`) are the exception: nothing legitimate puts a
 //! FIFO or device there, so they refuse non-regular files (#15275).
 //! A user-named input that has no legitimate FIFO form uses
-//! `read_regular_input` or `read_regular_artifact_text` instead: it refuses a
-//! FIFO, device or socket before opening it, so the command answers with the
-//! cause instead of waiting for a writer that never comes.
+//! `read_regular_input`, `read_regular_artifact_text` or
+//! `read_regular_bytes` instead: it refuses a FIFO, device or socket before
+//! opening it, so the command answers with the cause instead of waiting for
+//! a writer that never comes. That is the rule for every input a user names
+//! on the command line (#19227); only the `--diff` family keeps the FIFO
+//! form, because a process substitution is a FIFO by design.
 
 use std::io::Read;
 use std::path::Path;
@@ -63,6 +66,17 @@ pub(crate) fn read_regular_artifact_text(path: impl AsRef<Path>) -> std::io::Res
     let path = path.as_ref();
     refuse_non_regular(path)?;
     read_artifact_text(path)
+}
+
+/// Bounded byte read of a user-named input that has to be a regular file.
+///
+/// The bytes-once readers that hash the exact input they parsed (a gate
+/// decision, a calibration) use this one, so the digest covers the bytes of a
+/// regular file and a FIFO is refused instead of blocking the read.
+pub(crate) fn read_regular_bytes(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    refuse_non_regular(path)?;
+    read_with_limit(path, MAX_CLI_INPUT_BYTES)
 }
 
 /// Refuse a path that is not a regular file, before it is opened.
@@ -453,12 +467,16 @@ pub(crate) fn unreadable_input_phrase(err: &std::io::Error, next_step: &str) -> 
 /// words for a missing file, and appends `recovery` — the command that
 /// produces the artifact, in the sibling commands' vocabulary — when one
 /// exists.
+///
+/// The input is a file a command wrote and a user names, so it is read
+/// through [`read_regular_artifact_text`]: a FIFO at that path would block
+/// the read until some other process opened the write end (#19227).
 pub(crate) fn read_required_input(
     attempted: &str,
     path: &Path,
     recovery: Option<&str>,
 ) -> Result<String, String> {
-    read_artifact_text(path).map_err(|err| {
+    read_regular_artifact_text(path).map_err(|err| {
         let mut message = format!(
             "{attempted} {} failed: {}",
             crate::output::path::display_path(path),

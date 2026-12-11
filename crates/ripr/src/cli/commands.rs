@@ -303,12 +303,13 @@ pub(super) fn evidence_health(args: &[String]) -> Result<(), String> {
     )?;
     let calibration = match &options.mutation_calibration {
         Some(path) => {
-            let contents = crate::bounded_input::read_artifact_text(path).map_err(|err| {
-                format!(
-                    "read evidence-health calibration context {} failed: {err}",
-                    output::outcome::display_path(path)
-                )
-            })?;
+            let contents =
+                crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
+                    format!(
+                        "read evidence-health calibration context {} failed: {err}",
+                        output::outcome::display_path(path)
+                    )
+                })?;
             output::evidence_health::EvidenceHealthCalibration::from_json(
                 output::outcome::display_path(path),
                 &contents,
@@ -1159,7 +1160,7 @@ fn read_calibration_text(
             snapshot_capture_hint(kind, Path::new("snapshot.json"))
         ));
     }
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let displayed = output::outcome::display_path(path);
         if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -2088,7 +2089,7 @@ pub(super) fn read_optional_text_with_errno_for_report(
     label: &str,
     path: &Path,
 ) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read {label} {} failed: {err}",
             output::baseline_delta::display_path(path)
@@ -2140,7 +2141,7 @@ impl SuppliedInputReads {
     ) -> Result<String, String> {
         // A JSON flag names a ripr artifact a shell redirect may have
         // written, so read it in the PowerShell 5.1 encodings too (#15936).
-        let read = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+        let read = crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
             format!(
                 "read {label} {} failed: {}",
                 output::baseline_delta::display_path(path),
@@ -2176,7 +2177,7 @@ impl SuppliedInputReads {
 /// A missing file reads `not found` (#9851 vocabulary) instead of the host's
 /// errno text; other failures drop the `(os error N)` suffix.
 fn read_report_input_plain(label: &str, path: &Path) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read {label} {} failed: {}",
             output::baseline_delta::display_path(path),
@@ -2191,7 +2192,7 @@ fn read_report_input_plain_typed(
     label: &str,
     path: &Path,
 ) -> Result<String, output::pr_review_front_panel::PanelInputError> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let detail = crate::bounded_input::read_failure_detail(&err);
         let detail = match detail.find(" (os error ") {
             Some(index) => detail[..index].to_string(),
@@ -2244,7 +2245,10 @@ fn read_optional_manifest_for_report(
         return crate::output::suppressions::read_root_manifest(root, manifest).transpose();
     }
     let read_path = manifest.to_path_buf();
-    match crate::bounded_input::read_to_string(&read_path) {
+    // The absolute path is the one the user names, so it is read through the
+    // regular-file reader: the relative path above already refuses a
+    // non-regular file, and one rule covers both (#19227).
+    match crate::bounded_input::read_regular_input(&read_path) {
         Ok(text) => Some(Ok(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(format!(

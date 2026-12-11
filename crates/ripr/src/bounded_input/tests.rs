@@ -303,16 +303,20 @@ fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String>
         let _ = tx.send((
             read_regular_input(&probe),
             read_regular_artifact_text(&probe),
+            read_regular_bytes(&probe),
+            read_required_input("input", &probe, None),
         ));
     });
-    let (text, artifact) = rx
+    let (text, artifact, bytes, required) = rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|err| format!("reading a FIFO as a user-named input blocked: {err}"))?;
-    for outcome in [text, artifact] {
-        let err = outcome.err().ok_or("a FIFO must be refused")?;
+    for outcome in [text.err(), artifact.err(), bytes.err()] {
+        let err = outcome.ok_or("a FIFO must be refused")?;
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("is not a regular file"), "{err}");
     }
+    let message = required.err().ok_or("a FIFO must be refused")?;
+    assert!(message.contains("is not a regular file"), "{message}");
     Ok(())
 }
 
@@ -334,6 +338,14 @@ fn a_user_named_input_reads_a_regular_file() -> Result<(), String> {
     let path = temp_file("regular-utf16", &utf16)?;
     assert_eq!(
         read_regular_artifact_text(&path).map_err(|err| err.to_string())?,
+        "plain text"
+    );
+    assert_eq!(
+        read_regular_bytes(&path).map_err(|err| err.to_string())?,
+        utf16
+    );
+    assert_eq!(
+        read_required_input("input", &path, None).map_err(|err| err.to_string())?,
         "plain text"
     );
     Ok(())

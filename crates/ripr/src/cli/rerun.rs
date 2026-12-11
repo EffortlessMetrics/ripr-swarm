@@ -1674,7 +1674,7 @@ fn apply_before(report: &mut TargetedRerunReport, before: &Path) {
     if report.state == "limited" {
         return;
     }
-    let before_text = match crate::bounded_input::read_artifact_text(before) {
+    let before_text = match crate::bounded_input::read_regular_artifact_text(before) {
         Ok(text) => text,
         Err(err) => {
             set_before_limitation(
