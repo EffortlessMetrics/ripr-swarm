@@ -843,6 +843,7 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
 /// The enclosing index entry for this checkout, even when its own
 /// administrative directory belongs to another repository. Git reports stage
 /// entries relative to the parent, so a descendant gitlink does not count.
+#[cfg(feature = "lang-typescript")]
 pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
     let parent = checkout.parent()?;
     let name = checkout.file_name()?.to_str()?;
