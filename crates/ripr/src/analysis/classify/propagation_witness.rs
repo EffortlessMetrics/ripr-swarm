@@ -1676,9 +1676,75 @@ fn assertion_observes_direct_collection_with_start(
     let Some(subject) = assertion_primary_subject(assertion_text) else {
         return false;
     };
-    subject_names_collection(&subject, receiver)
-        && (count_reads || !reads_only_count(&subject))
-        && (starts_empty || !reads_only_first_element(&subject, receiver))
+    // #18369: `assert_eq!(vec![11], items)` writes the expected value first.
+    // The second operand is the observed subject only when the first is a
+    // literal that names no binding at all, so it cannot be the receiver's
+    // own value or a read of it.
+    let swapped = match compared_sides(assertion_text).as_slice() {
+        [first, second] if *first == subject && is_identifier_free_literal(first) => {
+            Some(second.clone())
+        }
+        _ => None,
+    };
+    std::iter::once(subject).chain(swapped).any(|subject| {
+        subject_names_collection(&subject, receiver)
+            && (count_reads || !reads_only_count(&subject))
+            && (starts_empty || !reads_only_first_element(&subject, receiver))
+    })
+}
+
+/// #18369: an operand that is a literal value and names no binding: numbers,
+/// strings, chars, `true`/`false`, and `vec!`/array/tuple literals of them
+/// (`vec![11]`, `[1, 2]`, `(3, "a")`, `-1`). Any other identifier (a binding,
+/// a const, a call, a path) refuses.
+fn is_identifier_free_literal(text: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let trimmed = masked.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut chars = trimmed.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if ch.is_alphabetic() || ch == '_' {
+            let start = at;
+            let mut end = at + ch.len_utf8();
+            while let Some(&(next_at, next)) = chars.peek() {
+                if next.is_alphanumeric() || next == '_' {
+                    end = next_at + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let word = &trimmed[start..end];
+            let is_vec_macro = word == "vec" && trimmed[end..].starts_with('!');
+            if !(is_vec_macro || matches!(word, "true" | "false")) {
+                return false;
+            }
+        } else if ch.is_ascii_digit() {
+            // A number, with any type suffix or exponent (`11u8`, `1e3`).
+            // A `.` belongs to the number only before a digit (`1.5`); `11.len()`
+            // or `11.items` leaves the `.` for the outer loop to refuse.
+            while let Some(&(_, next)) = chars.peek() {
+                let decimal_point = next == '.'
+                    && chars
+                        .clone()
+                        .nth(1)
+                        .is_some_and(|(_, after)| after.is_ascii_digit());
+                if next.is_alphanumeric() || next == '_' || decimal_point {
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+        } else if !matches!(
+            ch,
+            '[' | ']' | '(' | ')' | ',' | '!' | '-' | '"' | '\'' | ' ' | '\n' | '\t' | '&'
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 /// True when `body` proves `receiver` started empty: every assignment to

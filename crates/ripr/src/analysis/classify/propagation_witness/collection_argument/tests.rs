@@ -152,3 +152,21 @@ fn projection_shape_preserves_full_named_and_tuple_observers() -> Result<(), Str
 fn projection_shape_does_not_replace_full_binding_admission() -> Result<(), String> {
     assert_projection_case(false, "assert_eq!(other.0, vec![11]);", false, 1)
 }
+
+/// #18369: the `vec!` literal may come first; the projection is the other
+/// operand. Two literals, a binding, or another receiver still project
+/// nothing.
+#[test]
+fn projection_shape_reads_an_expected_first_vec_literal() -> Result<(), String> {
+    assert_projection_case(false, "assert_eq!(vec![11], b.0);", true, 1)?;
+    assert_projection_case(true, "assert_eq!(vec![11], b.items);", true, 1)?;
+    assert_projection_case(false, "assert_eq!(vec![11], other.0);", false, 1)?;
+    for assertion in [
+        "assert_eq!(vec![11], vec![11]);",
+        "assert_eq!(expected, b.0);",
+        "assert_eq!(vec![x], b.0);",
+    ] {
+        assert_projection_case(false, assertion, false, 0)?;
+    }
+    Ok(())
+}
