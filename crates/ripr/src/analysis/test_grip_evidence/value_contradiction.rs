@@ -2379,7 +2379,14 @@ impl FoldPlan {
                     .any(|token| matches!(token, Token::Ident(name) if name == "as"));
                 let operand_width =
                     comparison_operand_width(range, uniform, &parameter_widths, has_cast);
-                fold_block(tokens, &environment, range, uniform, &self.widths, operand_width)
+                fold_block(
+                    tokens,
+                    &environment,
+                    range,
+                    uniform,
+                    &self.widths,
+                    operand_width,
+                )
             }
         }
     }
