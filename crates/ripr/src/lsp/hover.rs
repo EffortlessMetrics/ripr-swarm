@@ -14,6 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
+use crate::output::markdown::code_span;
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -259,10 +260,10 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
     let mut lines = vec!["## Other removed code at this position".to_string()];
     for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: `{}` (`{}`, finding `{}`)",
-            finding.probe.expression,
-            finding.class.as_str(),
-            finding.id
+            "- old line {line}: {} ({}, finding {})",
+            code_span(&finding.probe.expression),
+            code_span(finding.class.as_str()),
+            code_span(&finding.id)
         ));
     }
     if removed.len() > MAX_LINE_HOVER_FINDINGS {
@@ -907,15 +908,17 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
 fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
+        // #17835: plain words. These lines are read by editor users, so they
+        // say what to do, not which internal state produced the line.
         FixInstructionState::FixSiteReady => {
-            "fix site ready — navigate to the test and inspect the oracle"
+            "test location found — open the related test and check what it asserts"
         }
         FixInstructionState::StaticLimitation => {
-            "static limitation — no bounded repair instruction available"
+            "none — this is a limit of static analysis, so ripr offers no repair step"
         }
-        FixInstructionState::Stale => "stale — refresh analysis before acting",
-        FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
-        FixInstructionState::Unavailable => "unavailable — no producer-owned witness",
+        FixInstructionState::Stale => "out of date — refresh the analysis before acting",
+        FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
+        FixInstructionState::Unavailable => "none — ripr has no evidence to base a fix on",
     }
     .to_string()
 }
@@ -925,18 +928,23 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     lines.push("## Missing check details".to_string());
     lines.push(format!("- kind: `{}`", witness.kind));
     lines.push(format!("- probe family: `{}`", witness.probe_family));
-    lines.push(format!(
-        "- changed expression: `{}`",
-        witness.changed_expression
-    ));
+    // #17414: producers can carry source indentation (a leading tab) into
+    // these fields; an inline code span shows it as stray whitespace.
+    let changed = witness.changed_expression.trim();
+    lines.push(format!("- changed expression: `{changed}`"));
     if let Some(before) = &witness.before {
-        lines.push(format!("- before: `{before}`"));
+        lines.push(format!("- before: `{}`", before.trim()));
     }
     if let Some(condition) = &witness.before_condition {
-        lines.push(format!("- old condition: `{condition}`"));
+        lines.push(format!("- old condition: `{}`", condition.trim()));
     }
     if let Some(after) = &witness.after {
-        lines.push(format!("- after: `{after}`"));
+        // #17414: with no old side to compare against, an `after` that only
+        // repeats the changed expression reads as a second, different fact.
+        let has_old_side = witness.before.is_some() || witness.before_condition.is_some();
+        if has_old_side || after.trim() != changed {
+            lines.push(format!("- after: `{}`", after.trim()));
+        }
     }
     if let Some(expected_sink) = &witness.expected_sink {
         lines.push(format!("- expected sink: `{expected_sink}`"));
@@ -1866,3 +1874,6 @@ mod top_limitation_parity_tests;
 
 #[cfg(test)]
 mod plain_hover_summary_tests;
+
+#[cfg(test)]
+mod witness_change_lines_tests;

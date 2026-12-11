@@ -71,10 +71,9 @@ pub(crate) fn refresh_static_limit_actionability(finding: &mut Finding) {
     };
     let actionability = TypeScriptActionability::for_static_limit(
         kind,
-        finding
-            .recommended_next_step
-            .as_deref()
-            .unwrap_or_else(|| kind.next_step()),
+        finding.recommended_next_step.as_deref().unwrap_or_else(|| {
+            kind.next_step_for_language(Some(crate::domain::LanguageId::TypeScript))
+        }),
     );
     const FIELDS: [&str; 6] = [
         "gap_state:",
