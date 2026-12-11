@@ -8,7 +8,7 @@
 //!
 //! The diff-mode `ripr check` fixture writes only the file-facts cache layer.
 //! The `seam` tests (#17995) drive `ripr check --format repo-exposure-json`
-//! (and the compact `repo-exposure-summary-json`) over a repository-wide
+//! (and `repo-exposure-summary-json`, which reads the same full family since #18294) over a repository-wide
 //! fixture, asserting before any interruption that the seam-facts,
 //! compact-classified and corpus-fingerprint layers exist, in both the
 //! single-entry shape and the sharded-generation shape (a lowered shard
@@ -61,7 +61,8 @@ const DIFF_GE_11: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs
 const SHARD_BYTES_ENV: &str = "RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES";
 /// Seam-inventory output formats the chaos runs drive: the classified walk
 /// (writes seam-facts, compact-classified and fingerprint on a cold run) and
-/// the compact summary (reads and writes only the compact-classified layer).
+/// the summary (reads the full classified family since #18294; it no longer
+/// touches the compact-classified layer).
 const SEAM_FORMAT: &str = "repo-exposure-json";
 const SEAM_SUMMARY_FORMAT: &str = "repo-exposure-summary-json";
 
@@ -256,6 +257,15 @@ impl Fixture {
     /// directories must hold no published entry, so a mode that quietly wrote
     /// the wrong shape fails here.
     fn assert_seam_layers_written(&self, mode: SeamMode) {
+        self.assert_seam_layers_written_with(mode, true);
+    }
+
+    /// As [`Self::assert_seam_layers_written`]. With `require_compact` false the
+    /// compact-classified layer may be unpublished, but must still hold no
+    /// entry in the other shape. Since #18294 only a cold classified walk
+    /// publishes it, so a run that interrupted that publish leaves it absent
+    /// until the seam-facts layer next misses.
+    fn assert_seam_layers_written_with(&self, mode: SeamMode, require_compact: bool) {
         // The corpus fingerprint is computed only on Unix.
         if cfg!(unix) {
             let fingerprint = self.layer_entries("repo-corpus-fingerprint");
@@ -277,15 +287,16 @@ impl Fixture {
                 (single, sharded)
             };
             let entries = self.layer_entries(written);
+            let optional = !require_compact && single == "repo-compact-classified-seams";
             assert!(
-                !entries.is_empty(),
+                optional || !entries.is_empty(),
                 "no entry was written under {written} for {mode:?}"
             );
             assert!(
                 self.layer_entries(absent).is_empty(),
                 "{absent} holds an entry although {mode:?} publishes {written}"
             );
-            if mode == SeamMode::Sharded {
+            if mode == SeamMode::Sharded && !entries.is_empty() {
                 let named = |name: &str| {
                     entries.iter().any(|path| {
                         path.file_name()
@@ -633,7 +644,15 @@ fn artifact_is_previous_or_complete_new(
 /// arrives or the child exits first, so a kill that missed the window cannot
 /// pass as one that landed in it.
 #[cfg(debug_assertions)]
-fn terminate_tree_in_publish_window(mut command: Command, marker: &Path) -> Result<(), String> {
+fn terminate_tree_in_publish_window(
+    command: Command,
+    marker: &Path,
+    only_under: Option<&Path>,
+) -> Result<(), String> {
+    let mut command = command;
+    if let Some(directory) = only_under {
+        command.env("RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER", directory);
+    }
     command
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -691,7 +710,7 @@ fn cache_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold() ->
     let cold = reference.result("ge12.diff")?;
 
     let marker = fixture.base.join("window.marker");
-    terminate_tree_in_publish_window(fixture.command("ge12.diff", &[]), &marker)?;
+    terminate_tree_in_publish_window(fixture.command("ge12.diff", &[]), &marker, None)?;
     // Only the atomic writer's own temporaries count as proof the kill landed
     // between temp creation and rename.
     let stranded: Vec<PathBuf> = fixture
@@ -746,7 +765,7 @@ fn artifact_publish_window_kill_keeps_the_previous_artifact_and_strands_a_temp()
     let marker = fixture.base.join("window.marker");
     let mut command = fixture.command("ge11.diff", &["--write-artifact", &artifact_arg]);
     command.env(CACHE_DIR_ENV, &blocker);
-    terminate_tree_in_publish_window(command, &marker)?;
+    terminate_tree_in_publish_window(command, &marker, None)?;
 
     let stranded = stranded_atomic_temps_in(&fixture.base);
     assert!(
@@ -2430,8 +2449,8 @@ fn corrupt_seam_layers_never_change_the_result() -> Result<(), String> {
                 corrupt(&path).map_err(|error| format!("{label}: {}: {error}", path.display()))?;
             }
             let label = format!("{mode:?} {label}");
-            // The compact summary reads the compact-classified layer the
-            // corruption just damaged.
+            // The summary reads the full classified family the corruption
+            // just damaged (#18294).
             same_result(
                 &format!("{label}, summary"),
                 &cold_summary,
@@ -2481,14 +2500,18 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
             )?;
             // A kill between the classified and compact-classified publishes
             // leaves only the former, and a warm classified run does not
-            // republish the latter; the compact summary reader does, and must
-            // agree with its own cold result while repairing the layer.
+            // republish the latter. The summary must agree with its own cold
+            // result whichever layers survive.
             same_result(
                 &format!("{label}, summary"),
                 &cold_summary,
                 &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
             )?;
-            fixture.assert_seam_layers_written(mode);
+            // A run interrupted between the classified and compact-classified
+            // publishes leaves the latter unpublished, and since #18294 the
+            // summary no longer republishes it (it reads the full family), so
+            // the compact layer is not required here. Every other layer is.
+            fixture.assert_seam_layers_written_with(mode, false);
         }
         assert!(
             interrupted > 0,
@@ -2537,11 +2560,16 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             block_fingerprint: true,
             interrupted_layer: "repo-seam-facts",
         },
+        // Since #18294 (#18373) no production format reads the compact layer:
+        // the summary reads the full classified family. Only a cold classified
+        // walk still publishes it, after the seam-facts layer, so its window
+        // is reached by a cold `repo-exposure-json` run whose seam-facts
+        // publish is not paused.
         SeamWindowKill {
             label: "compact classified",
             mode: SeamMode::Single,
-            format: SEAM_SUMMARY_FORMAT,
-            republished: &["repo-compact-classified-seams"],
+            format: SEAM_FORMAT,
+            republished: &["repo-seam-facts", "repo-compact-classified-seams"],
             block_fingerprint: true,
             interrupted_layer: "repo-compact-classified-seams",
         },
@@ -2559,8 +2587,11 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
         SeamWindowKill {
             label: "sharded compact classified generation",
             mode: SeamMode::Sharded,
-            format: SEAM_SUMMARY_FORMAT,
-            republished: &["repo-compact-classified-seams-sharded"],
+            format: SEAM_FORMAT,
+            republished: &[
+                "repo-seam-facts-sharded",
+                "repo-compact-classified-seams-sharded",
+            ],
             block_fingerprint: true,
             interrupted_layer: "repo-compact-classified-seams-sharded",
         },
@@ -2580,6 +2611,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
         } = kill;
         let fixture = Fixture::new_seam("window-seam")?;
         let cold = seam_cold_reference(&fixture, mode, format)?;
+        let cold_summary = seam_cold_reference(&fixture, mode, SEAM_SUMMARY_FORMAT)?;
         fixture.seam_result(mode, SEAM_FORMAT)?;
         fixture.assert_seam_layers_written(mode);
 
@@ -2598,8 +2630,16 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
         }
 
         let marker = fixture.base.join("window.marker");
-        terminate_tree_in_publish_window(fixture.seam_command(mode, format), &marker)?;
         let layer_dir = fixture.cache.join(interrupted_layer);
+        // Pause only a publish into the layer under test: a cold classified
+        // walk publishes several layers in sequence, and the first would
+        // otherwise take every pause.
+        terminate_tree_in_publish_window(
+            fixture.seam_command(mode, format),
+            &marker,
+            Some(&layer_dir),
+        )
+        .map_err(|error| format!("{label}: {error}"))?;
         let stranded: Vec<PathBuf> = fixture
             .cache_files()
             .into_iter()
@@ -2635,7 +2675,20 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             &cold,
             &fixture.seam_result(mode, format)?,
         )?;
-        fixture.assert_seam_layers_written(mode);
+        // The summary reads the full family, so it agrees with its own cold
+        // result whichever layers the interruption left.
+        same_result(
+            &format!("{label}: summary after a publish-window kill"),
+            &cold_summary,
+            &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+        )?;
+        // A warm classified run does not republish the compact layer, so an
+        // interruption inside its window leaves it unpublished (#18294: no
+        // production reader needs it); every other layer must be complete.
+        fixture.assert_seam_layers_written_with(
+            mode,
+            !interrupted_layer.starts_with("repo-compact-classified-seams"),
+        );
     }
     Ok(())
 }

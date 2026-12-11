@@ -740,7 +740,7 @@ fn publish_staged(
                 .map_err(|err| fail(Stage::Sync, tmp_path, err))?;
         }
         drop(file);
-        pause_in_publish_window_for_test();
+        pause_in_publish_window_for_test(path);
         match publish {
             Publish::Replace => {
                 // A synced publish is a file the user asked for, so it rides
@@ -773,6 +773,13 @@ fn publish_staged(
 #[cfg(debug_assertions)]
 const TEST_PAUSE_AFTER_TEMP_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP";
 
+/// Optional directory narrowing the pause to publishes whose destination lies
+/// under it (#17995). A cold classified walk publishes several cache layers in
+/// sequence; without the filter the first publish always takes the pause, so a
+/// later layer's window cannot be reached.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_ONLY_UNDER_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER";
+
 /// How long a paused publish waits before carrying on, so a leaked paused
 /// process cannot hang forever.
 #[cfg(debug_assertions)]
@@ -782,12 +789,18 @@ const TEST_PAUSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30)
 /// is published, create the marker file named by
 /// `RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP` and wait so a test can terminate the
 /// process inside the publish window. Compiled out of release builds; with the
-/// variable unset it does nothing.
+/// variable unset it does nothing. When `RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER`
+/// names a directory, only a publish to a destination under it pauses.
 #[cfg(debug_assertions)]
-fn pause_in_publish_window_for_test() {
+fn pause_in_publish_window_for_test(destination: &Path) {
     let Some(marker) = std::env::var_os(TEST_PAUSE_AFTER_TEMP_ENV) else {
         return;
     };
+    if let Some(only_under) = std::env::var_os(TEST_PAUSE_ONLY_UNDER_ENV)
+        && !destination.starts_with(Path::new(&only_under))
+    {
+        return;
+    }
     if std::fs::write(&marker, b"paused").is_err() {
         return;
     }
@@ -795,7 +808,7 @@ fn pause_in_publish_window_for_test() {
 }
 
 #[cfg(not(debug_assertions))]
-fn pause_in_publish_window_for_test() {}
+fn pause_in_publish_window_for_test(_destination: &Path) {}
 
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on
