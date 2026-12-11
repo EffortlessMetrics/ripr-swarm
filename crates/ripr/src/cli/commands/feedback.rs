@@ -278,8 +278,10 @@ pub(in crate::cli) fn parse_export_options(
 pub(in crate::cli) const FEEDBACK_HELP: &str = r#"Record local usefulness feedback against an immutable analysis result.
 
 Usage:
-  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json]
-  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH]
+                       [--json]
+  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                       [--json]
 
 `ripr feedback record` writes one versioned receipt under
 `target/ripr/feedback/`. Recording is explicit: analyze, hover, and packet
@@ -314,7 +316,8 @@ Run `ripr feedback record --help` or `ripr feedback export --help` for flags.
 pub(in crate::cli) const FEEDBACK_RECORD_HELP: &str = r#"Record one local usefulness-feedback receipt bound to an immutable result.
 
 Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
-                            [--route-digest DIGEST] [--attempt ID] [--receipt ID]
+                            [--route-digest DIGEST] [--attempt ID]
+                            [--receipt ID]
                             [--actor human|agent|unknown]
                             [--review unreviewed|reviewed_accepted|reviewed_rejected]
                             [--review-actor human|agent|unknown]
@@ -367,7 +370,8 @@ accepted as identity.
 
 pub(in crate::cli) const FEEDBACK_EXPORT_HELP: &str = r#"Join local usefulness-feedback receipts onto existing route-quality rows.
 
-Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                            [--json]
 
 Options:
   --root PATH             Repository root. Default `.`. Reads

@@ -1,15 +1,26 @@
 pub(super) const REPORTS_HELP: &str = r#"Write reviewer-first report projections from explicit artifacts.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
+  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH]
+                     [--receipts-dir PATH] [--workflow-dir PATH]
+                     [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH]
+                     [--out PATH] [--out-md PATH]
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
-  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF]
+                          [--upload-sarif VALUE] [--gate-baseline VALUE]
+                          [--comment-mode MODE]
+  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH]
+                    [--out-md PATH]
+  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH]
+                              [--out-md PATH]
+  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH]
+                                   [--out-md PATH]
 
 Index options:
   --root PATH           Workspace root label. Defaults to current directory.
@@ -141,7 +152,9 @@ static_limit_kind.
 "#;
 pub(super) const COVERAGE_GRIP_HELP: &str = r#"Report whether line coverage and behavior evidence moved together.
 
-Usage: ripr coverage-grip frontier (--ledger PATH|--baseline-delta PATH|--zero-status PATH) [--coverage PATH] [--out PATH] [--out-md PATH]
+Usage: ripr coverage-grip frontier
+           (--ledger PATH|--baseline-delta PATH|--zero-status PATH)
+           [--coverage PATH] [--out PATH] [--out-md PATH]
 
 Frontier options:
   --coverage PATH          Optional coverage summary JSON.
@@ -159,8 +172,12 @@ or make CI blocking by default.
 pub(super) const ASSISTANT_LOOP_HELP: &str = r#"Produce or summarize advisory agent proof and proof-loop health.
 
 Usage:
-  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH] [--before PATH] [--after PATH] [--receipt PATH] [--ledger PATH] [--coverage-frontier PATH] [--gate-decision PATH] [--out PATH] [--out-md PATH]
-  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH] [--out-md PATH]
+  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH]
+                            [--before PATH] [--after PATH] [--receipt PATH]
+                            [--ledger PATH] [--coverage-frontier PATH]
+                            [--gate-decision PATH] [--out PATH] [--out-md PATH]
+  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH]
+                             [--out-md PATH]
 
 Proof options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -198,7 +215,12 @@ make CI blocking by default.
 "#;
 pub(super) const FIRST_ACTION_HELP: &str = r#"Recommend the next focused test to add from existing review artifacts.
 
-Usage: ripr first-action [--root PATH] [--pr-guidance PATH] [--assistant-proof PATH] [--gap-ledger PATH] [--gap-base REV] [--ledger PATH] [--baseline-delta PATH] [--receipt PATH] [--gate-decision PATH] [--coverage-frontier PATH] [--editor-context PATH] [--out PATH] [--out-md PATH]
+Usage: ripr first-action [--root PATH] [--pr-guidance PATH]
+                         [--assistant-proof PATH] [--gap-ledger PATH]
+                         [--gap-base REV] [--ledger PATH]
+                         [--baseline-delta PATH] [--receipt PATH]
+                         [--gate-decision PATH] [--coverage-frontier PATH]
+                         [--editor-context PATH] [--out PATH] [--out-md PATH]
 
 At least one artifact input is required. Each one below is individually
 optional, but `ripr first-action` with none exits 2 rather than guessing where
@@ -233,7 +255,10 @@ Start-here vocabulary:
 "#;
 pub(super) const CALIBRATE_HELP: &str = r#"Import cargo-mutants outcomes as advisory calibration over static evidence.
 
-Usage: ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH [--format md|markdown|text|json] [--out PATH]
+Usage: ripr calibrate cargo-mutants --mutants-json PATH
+                                    --repo-exposure-json PATH
+                                    [--format md|markdown|text|json]
+                                    [--out PATH]
 
 Options:
   --mutants-json PATH          cargo-mutants JSON file, or mutants.out directory containing outcomes.json and/or mutants.json. A mutants.json-only import counts unexecuted candidates in matched_total.

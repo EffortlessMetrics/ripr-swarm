@@ -755,14 +755,24 @@ fn command_specific_help_usage_lines_are_stable() {
     }
 }
 
+/// The `pr-ledger record` Usage form, read with the indented continuation
+/// lines it wraps onto at 80 columns (#17342).
+fn pr_ledger_record_usage() -> String {
+    PR_LEDGER_HELP
+        .lines()
+        .skip_while(|line| !line.starts_with("Usage: ripr pr-ledger record"))
+        .enumerate()
+        .take_while(|(index, line)| *index == 0 || crate::cli::suggest::is_usage_continuation(line))
+        .map(|(_, line)| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The Usage synopsis names every Record option, so a flag the parser
 /// accepts is never documented only below the fold (#4391).
 #[test]
 fn pr_ledger_usage_names_every_record_option() {
-    let usage = PR_LEDGER_HELP
-        .lines()
-        .find(|line| line.starts_with("Usage: ripr pr-ledger record"))
-        .unwrap_or_default();
+    let usage = pr_ledger_record_usage();
     let options: Vec<&str> = PR_LEDGER_HELP
         .split("Record options:")
         .nth(1)
@@ -790,10 +800,7 @@ fn pr_ledger_usage_names_every_record_option() {
 /// cannot be read as "every flag is optional" (#7746).
 #[test]
 fn pr_ledger_help_discloses_required_artifact_input() {
-    let usage = PR_LEDGER_HELP
-        .lines()
-        .find(|line| line.starts_with("Usage: ripr pr-ledger record"))
-        .unwrap_or_default();
+    let usage = pr_ledger_record_usage();
     for flag in [
         "--gate",
         "--baseline-delta",
@@ -1249,6 +1256,11 @@ fn extract_flags(help: &str) -> Vec<String> {
         // Wrapped usage blocks list one `ripr <command>` line per
         // subcommand until the first blank line.
         if in_usage_block && trimmed.starts_with("ripr ") {
+            scan_usage_flag_tokens(line, &mut flags);
+            continue;
+        }
+        // A long form wraps onto indented continuation lines (#17342).
+        if in_usage_block && crate::cli::suggest::is_usage_continuation(line) {
             scan_usage_flag_tokens(line, &mut flags);
             continue;
         }

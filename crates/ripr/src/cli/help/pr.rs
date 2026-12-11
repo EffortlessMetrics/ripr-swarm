@@ -1,6 +1,12 @@
 pub(super) const PR_LEDGER_HELP: &str = r#"Record a read-only PR evidence ledger entry over existing reports.
 
-Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV [--label LABEL]... (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV
+                             [--label LABEL]...
+                             (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH)
+                             [--recommendation-calibration PATH]
+                             [--agent-receipt PATH] [--coverage PATH]
+                             [--history PATH] [--out PATH] [--out-md PATH]
+                             [--out-jsonl PATH]
 
 At least one artifact input is required: `--gate`, `--baseline-delta`,
 `--zero-status`, `--pr-guidance`, or `--gap-ledger`. Each one below is
@@ -36,7 +42,14 @@ only when `--out-jsonl` is explicit; generated workflows never pass that flag.
 "#;
 pub(super) const PR_COMMENTS_HELP: &str = r#"Plan or publish bounded inline PR comments (off / plan / inline).
 
-Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
+Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
+                             [--existing-comments PATH] [--mode off|plan|inline]
+                             [--pull-request N] [--event-name NAME]
+                             [--head-repo OWNER/REPO] [--base-repo OWNER/REPO]
+                             [--token-available | --no-token]
+                             [--write-permission | --no-write-permission]
+                             [--max-inline-comments N] [--out PATH]
+                             [--out-md PATH]
 
 Plan options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -69,7 +82,9 @@ Existing options:
   --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
   --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
 
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--output-dir PATH]
+Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH]
+                                [--pr-guidance PATH] [--raw PATH]
+                                [--run-url URL] [--output-dir PATH]
 
 Summary options:
   --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
@@ -89,7 +104,8 @@ target/ripr/reports/gate-decision.json: a blocked or misconfigured gate, or an
 unknown mode, is stated first, and a mode that can fail the job replaces the
 advisory footer. It does not call GitHub or read a token.
 
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
+Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH]
+                                 [--plan PATH] [--output-dir PATH]
 
 Requests options:
   --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
@@ -109,7 +125,15 @@ workflow's comment steps hold GH_TOKEN and run `gh api`.
 "#;
 pub(super) const PR_REVIEW_HELP: &str = r#"Compose the first-screen PR review summary from existing review artifacts.
 
-Usage: ripr pr-review front-panel [--root PATH] [--pr-guidance PATH] [--first-action PATH] [--assistant-proof PATH] [--assistant-health PATH] [--ledger PATH] [--baseline-delta PATH] [--zero-status PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--coverage-frontier PATH] [--receipt PATH] [--out PATH] [--out-md PATH]
+Usage: ripr pr-review front-panel [--root PATH] [--pr-guidance PATH]
+                                  [--first-action PATH] [--assistant-proof PATH]
+                                  [--assistant-health PATH] [--ledger PATH]
+                                  [--baseline-delta PATH] [--zero-status PATH]
+                                  [--gate-decision PATH]
+                                  [--recommendation-calibration PATH]
+                                  [--mutation-calibration PATH]
+                                  [--coverage-frontier PATH] [--receipt PATH]
+                                  [--out PATH] [--out-md PATH]
 
 At least one artifact input is required. Each one below is individually
 optional, but `ripr pr-review front-panel` with none exits 2 rather than
