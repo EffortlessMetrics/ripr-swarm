@@ -155,7 +155,7 @@ fn owning_package(
         let relative_manifest = directory.join("Cargo.toml");
         let manifest = root.join(&relative_manifest);
         if manifest.is_file() {
-            let text = std::fs::read_to_string(&manifest)
+            let text = crate::bounded_input::read_metadata_toml(&manifest)
                 .map_err(|_read| NewTestProposalBlocker::LibraryTargetUnresolved)?;
             let value = text
                 .parse::<toml::Table>()
