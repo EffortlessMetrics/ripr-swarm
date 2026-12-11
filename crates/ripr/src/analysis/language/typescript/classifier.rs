@@ -260,6 +260,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         unchanged_shorthand,
     } = credits;
     let owner_name = owner.name.as_str();
+    let change_facts = super::exact_actual_guard::change_facts(line_text, changed_fields);
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
     // families (ReturnValue / FieldConstruction). All other families keep the
     // pre-guard (always-confirmed) behaviour.
@@ -497,6 +498,19 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     &namespace_receivers,
                     candidate.test,
                     &changed_tokens,
+                )
+            {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
+            // #18185: an exact assertion whose every owner reference sits in
+            // a collapsing projection (`f(1) > 0`, `Math.sign(f(1))`,
+            // `String(f(1)).length`) passes on both versions.
+            if assertion.oracle_kind == OracleKind::ExactValue
+                && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
+                    observed,
+                    &owner_names,
+                    change_facts,
                 )
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
@@ -1819,11 +1833,9 @@ fn ts_observed_local_aliases_owner_with_mutation(
             // A single `=`: reject `==` / `===` / `=>`.
             if i < body.len() && body[i] == b'=' && body.get(i + 1) != Some(&b'=') {
                 let rhs_start = i + 1;
-                let rhs_end = test_body[rhs_start..]
-                    .find([';', '\n'])
-                    .map(|p| rhs_start + p)
-                    .unwrap_or(test_body.len());
-                let rhs = &test_body[rhs_start..rhs_end];
+                // #18185: read the whole initializer (it may span lines).
+                let (rhs, rhs_complete) =
+                    super::exact_actual_guard::initializer_extent(&test_body[rhs_start..]);
                 // RIPR-SPEC-0243 rules 6 and 7, plus the #7507/#7813
                 // bare-call owner exception: the same whole-identifier
                 // test, over the owner name and its alias-rename locals
@@ -1831,14 +1843,24 @@ fn ts_observed_local_aliases_owner_with_mutation(
                 // credit only method owners; a bare-call owner needs a
                 // bare occurrence or an owner-module namespace call.
                 let rhs_code = ts_mask_literals_and_comments(rhs);
-                if ts_masked_observes_owner(
-                    &rhs_code,
+                // #18185: a local initialized from a collapsing projection of
+                // the owner (`const ok = f(total) > 0`) does not hold the
+                // value, whichever disjunct would otherwise confirm it: a
+                // changed token in the initializer must not re-credit it.
+                let collapsing = super::exact_actual_guard::initializer_is_lossy_around_owner(
+                    rhs,
+                    rhs_complete,
                     owner_names,
-                    owner_is_method,
-                    namespace_receivers,
-                ) || changed_tokens
-                    .iter()
-                    .any(|tok| ts_references_identifier(rhs, tok))
+                );
+                if !collapsing
+                    && (ts_masked_observes_owner(
+                        &rhs_code,
+                        owner_names,
+                        owner_is_method,
+                        namespace_receivers,
+                    ) || changed_tokens
+                        .iter()
+                        .any(|tok| ts_references_identifier(rhs, tok)))
                 {
                     // #7497: a local the test rewrites or escapes observes
                     // the test's own write, so the one-hop credit stays

@@ -1981,6 +1981,42 @@ A helper in another file, a call under a
 condition or loop, a nested `describe` test, a computed argument, or a helper
 with control flow stays `no_static_path` exactly as before.
 
+**An exact assertion on a collapsing projection of the owner earns no exact
+credit (#18185).** A value-seam `exact_value` assertion whose actual expression
+names the owner only inside projections that commonly map the old and the new
+result to the same answer does not confirm the changed sink and reads
+`weakly_exposed`: an ordering comparison (`<`, `>`, `<=`, `>=`, `instanceof`,
+`in`), `%`, boolean coercion (prefix `!`, a ternary condition, the left side of
+`&&`, `Boolean(...)`), `typeof` / `void`, `Math.sign`, `isNaN` / `isFinite` and
+the `Number.is*` / `Array.isArray` checks, a predicate method
+(`.includes`, `.has`, `.startsWith`, `.endsWith`, `.some`, `.every`, `.test`)
+on or around the owner value, the length of a stringified value
+(`String(score(1)).length`), and `.length` / `.size` of
+the owner value when the changed line may keep the length (it returns a string
+or array literal, or pads with `padStart` / `padEnd`, and calls no
+length-changing method such as `.slice(`). `assert.strictEqual(score(1) > 0, true)`
+passes on `n + 1` and `n + 2`, so it reads weak.
+
+Every other expression keeps the reading it had before this rule. A lossless
+projection still discriminates: `String(score(1))`, a character of it
+(`String(score(1))[0]`, `.charAt(0)`), `Number(score(1))`,
+`score(1) === 3`, `score(1) * 10`, `score(1) + 0`, `.toString()`, unary minus,
+member and index reads, and `??` / `||` fallbacks. Value-preserving wrappers
+(`await`, parentheses, non-null `!`, `as T`, `satisfies T`, a receiver chain,
+type arguments, one-argument `Array.from` / `JSON.stringify`) are read through
+before the context is judged. When the owner appears more than once, one
+value-bearing occurrence keeps the reading
+(`typeof price === 'function' ? price(150) : 0` is judged by `price(150)`). A
+local initialized from a collapsing projection (`const ok = score(1) > 0`) is no
+owner alias for the one-hop credit, also when the initializer names a token of
+the changed line (`const ok = score(total) > 0` while `total + 1` becomes
+`total + 2`); the initializer is read to its statement end across lines and
+brackets, and one that cannot be closed keeps the prior reading. An alias has
+no changed-line context, so the two context-dependent projections keep their
+prior reading there: its `.length` is judged as a length the edit moves, and a
+boolean coercion (`const ok = !score(1)`) as one over a boolean value. Same-length literal swaps read through any other path are
+the #17980 literal-collapse judgment.
+
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`
 or `||` chain, added or dropped (`ArrayBuffer.isView(p) && !(p instanceof

@@ -13079,7 +13079,8 @@ fn ts_fieldconstruction_multi_value_change_untouched_field_through_plain_chain_d
 
 /// #14928 controls: the same plain-chain shapes that read EITHER changed
 /// field, or receive the whole object, keep `exposed`; a compound base
-/// (`??`, a comparison, a ternary) is not a projection and keeps its credit.
+/// (`??`, a ternary arm) is not a projection and keeps its credit. A
+/// comparison base reads weak under #18185 instead.
 #[test]
 fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays_exposed()
 -> Result<(), String> {
@@ -13094,16 +13095,28 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
             "f()! ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
         ),
-        // A comparison and a ternary over an UNTOUCHED field: the base is
-        // compound, so the guard does not apply.
-        ("limit < f().timeout", "toBe(true)"),
+        // A ternary arm over an UNTOUCHED field: the base is compound, so the
+        // sibling-field guard does not apply.
         ("cond ? f().timeout : 0", "toBe(30)"),
-        ("limit < f() > (bounds).minimum", "toBe(true)"),
     ] {
         let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
         assert!(
             matches!(class, ExposureClass::Exposed),
             "`{subject}` must stay exposed, got {class:?}"
+        );
+    }
+    // #18185: an exact assertion on an ordering comparison over the owner
+    // (`limit < f().timeout`) collapses the old and new results to one
+    // boolean, so it reads weak by that rule; the sibling-field guard still
+    // does not own it. These rows were `exposed` controls for that guard.
+    for (subject, matcher) in [
+        ("limit < f().timeout", "toBe(true)"),
+        ("limit < f() > (bounds).minimum", "toBe(true)"),
+    ] {
+        let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
+        assert!(
+            matches!(class, ExposureClass::WeaklyExposed),
+            "`{subject}` is a comparison and must read weak (#18185), got {class:?}"
         );
     }
     Ok(())

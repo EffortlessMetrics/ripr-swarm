@@ -1,0 +1,15 @@
+# Registers the exact-assertion lossy-actual guard (#18185) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/exact_actual_guard.rs::whitelisted_value_forms_are_not_lossy",
+  "crates/ripr/src/analysis/language/typescript/exact_actual_guard.rs::lossy_projections_around_the_owner_are_lossy",
+  "crates/ripr/tests/typescript_exact_lossy_actual.rs::a_lossy_projection_of_the_owner_call_reads_weak",
+  "crates/ripr/tests/typescript_exact_lossy_actual.rs::the_owner_value_itself_keeps_exact_credit",
+]
+fixtures = [
+  "fixtures/ts_exact_lossy_actual",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/exact_actual_guard.rs::exact_actual_is_lossy_around_owner",
+]

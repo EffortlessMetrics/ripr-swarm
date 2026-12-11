@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A TypeScript `node:assert` / `expect` exact assertion whose actual reads the owner call only through a collapsing projection (`assert.strictEqual(score(1) > 0, true)`, `Math.sign(score(1))`, `String(score(1)).length`, `typeof`, `!`, `%`, a ternary condition, `.includes(...)`) no longer reads `exposed`, including through a one-hop alias. Lossless projections (`String(score(1))`, `score(1) === 3`, `score(1) * 10`), member and index reads keep their reading (#18185).
