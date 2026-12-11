@@ -932,13 +932,13 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();
     if trimmed.starts_with(['(', ')', ',', ';', '}', ']', ':']) {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     if trimmed
         .strip_prefix("as")
         .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_whitespace()))
     {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     let path_start = source[..at]
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
@@ -964,6 +964,63 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
         .len();
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
+}
+
+/// Whether byte `at` of `source` sits on a whole-line comment that rustdoc
+/// never compiles (#19141): a plain `//` comment, or a `///` / `//!` doc line
+/// outside a code block. Only a fenced block (a ``` fence opened earlier in
+/// the same run of doc lines; any `~~~` or longer fence there keeps the
+/// naming) and an indented block (four spaces
+/// or a tab after the marker's separating space) are doctests; a mention in
+/// doc prose (`/// See `kb()` for details`) runs nothing.
+///
+/// Fail closed: a trailing comment after code, a block comment, a string and
+/// any line this does not recognise answer `false`, so the mention keeps
+/// counting as a naming. The line is read by its text alone, so a line of a
+/// multi-line string literal that itself starts with `//` reads as a comment
+/// too; such a line is a comment in the source the string holds.
+fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
+    let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = source[at..]
+        .find('\n')
+        .map_or(source.len(), |newline| at + newline);
+    let Some(text) = doc_line_text(&source[line_start..line_end]) else {
+        // Not a doc line: inert only when it is a plain `//` comment line.
+        return source[line_start..line_end].trim_start().starts_with("//");
+    };
+    let indented = text.strip_prefix(' ').unwrap_or(text);
+    if indented.starts_with("    ") || indented.starts_with('\t') {
+        return false;
+    }
+    // Walk the doc lines above: an odd number of fence lines means the
+    // mention is inside an open fenced block.
+    let mut fences = 0usize;
+    for line in source[..line_start].lines().rev() {
+        let Some(text) = doc_line_text(line) else {
+            break;
+        };
+        let text = text.trim_start();
+        // A tilde fence or a longer backtick fence can hold a ``` line as
+        // content, which would break the parity; keep the naming then.
+        if text.starts_with("~~~") || text.starts_with("````") {
+            return false;
+        }
+        if text.starts_with("```") {
+            fences += 1;
+        }
+    }
+    fences % 2 == 0
+}
+
+/// The text after the `///` or `//!` marker when `line` is a doc-comment
+/// line (`////` is a plain comment).
+fn doc_line_text(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    if let Some(text) = line.strip_prefix("//!") {
+        return Some(text);
+    }
+    line.strip_prefix("///")
+        .filter(|text| !text.starts_with('/'))
 }
 
 /// One source's identifier tallies for [`UnseenReachNames`]: how often it

@@ -365,7 +365,12 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335). A test whose name or file matches
+  `strongly_gripped` from them (#5335). For a free function, a mention on a
+  plain `//` comment line or in doc-comment prose outside a fenced or
+  indented code block names nothing that can run, and a primitive-type
+  spelling in a type position (`-> f32`) does not name a function called
+  `f32`; a doctest, a string, a block comment and any value-position use
+  still count (#19141). A test whose name or file matches
   the owner keeps that proximity relation even when it also captures a call
   to a wrapper seam's converted callee: the callee call runs the callee, not
   the wrapper, so it must not lift a proximity test onto the callee-only

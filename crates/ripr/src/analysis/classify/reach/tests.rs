@@ -1275,7 +1275,7 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
     ));
     assert!(verdict(&format!("{free}use bytesize::kb as k;\n"), true));
     assert!(verdict(
-        &format!("{free}//! let n = bytesize::kb(4u64);\n"),
+        &format!("{free}//! ```\n//! let n = bytesize::kb(4u64);\n//! ```\n"),
         true
     ));
     // Review findings: a function named by string path (serde attributes)
@@ -1289,7 +1289,9 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
         true
     ));
     assert!(verdict(
-        &format!("{free}/// use bytesize::kb as k;\n/// assert_eq!(k(4), 4000);\n"),
+        &format!(
+            "{free}/// ```\n/// use bytesize::kb as k;\n/// assert_eq!(k(4), 4000);\n/// ```\n"
+        ),
         true
     ));
     // A quoted unit label in a call argument is not a path reference.
@@ -1308,6 +1310,97 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
         &format!("{free}fn t() {{ assert_eq!(ByteSize::kb(4), ByteSize(4000)); }}\n"),
         false
     ));
+}
+
+/// #19141: a comment line rustdoc never compiles is no unseen caller of a
+/// free function, and a primitive-type spelling in a type position is not a
+/// naming of a free function with that name. Every shape that can run or
+/// name the function keeps reach undecided.
+#[test]
+fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() {
+    let verdict = |name: &str, source: &str| {
+        let mut owner = function(name);
+        owner.item.has_body = true;
+        owner.item.container = FunctionContainer::Free;
+        let start = source.find(&format!("fn {name}")).unwrap_or(0);
+        let end = start + source[start..].find('}').map_or(0, |close| close + 1);
+        owner.body = source[start..end].into();
+        let index = RustIndex::from_owned(OwnedRustIndex {
+            files: BTreeMap::from([(
+                PathBuf::from("src/lib.rs"),
+                FileFacts {
+                    path: PathBuf::from("src/lib.rs"),
+                    source: source.into(),
+                    ..FileFacts::default()
+                },
+            )]),
+            functions: vec![owner.clone()],
+            ..Default::default()
+        });
+        let single = owner_may_be_reached_unseen(&owner, &index);
+        let batch = UnseenReachNames::build(&index).may_reach_unseen(&owner);
+        assert_eq!(single, batch, "{source}");
+        single
+    };
+    let kb = "pub fn kb(n: u64) -> u64 { n * 1000 }\n";
+    let inert = [
+        "// See the comment in kb() for more details.\n",
+        "    // kb(4) is the old spelling\n",
+        "//// kb(4)\n",
+        "/// Function `kb()` is a little simpler.\n",
+        "//! Prefer [`kb()`] over this.\n",
+        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` is prose again.\n",
+    ];
+    for comment in inert {
+        assert!(!verdict("kb", &format!("{kb}{comment}")), "{comment}");
+    }
+    let may_run = [
+        // A fenced or indented doc block is a doctest.
+        "/// ```\n/// assert_eq!(kb(4), 4000);\n/// ```\n",
+        "//! ```rust\n//! kb(4);\n",
+        "///     kb(4);\n",
+        "///\tkb(4);\n",
+        // Fences this rule does not pair keep the naming.
+        "/// ~~~\n/// kb(4);\n/// ~~~\n/// `kb()`\n",
+        "/// ````\n/// ```\n/// kb(4);\n",
+        // A trailing comment, a block comment and a one-line string are
+        // left as they were.
+        "fn t() {} // kb(4)\n",
+        "/* kb(4) */\n",
+        "/*\n * kb(4)\n */\n",
+        "const S: &str = \"// kb(4)\";\n",
+    ];
+    for source in may_run {
+        assert!(verdict("kb", &format!("{kb}{source}")), "{source}");
+    }
+
+    let f32_fn = "pub fn f32() -> f32 { with_rng(|r| r.f32()) }\n";
+    let type_positions = [
+        "",
+        "pub fn g(x: f32, y: &f32) -> f32 { x as f32 + *y }\n",
+        "struct S { a: f32, b: Vec<f32>, c: [f32; 2] }\n",
+        "fn t(r: R) { let x: f32 = r.f32(); let y = <f32>::from(1u8); let z = f32::MAX; }\n",
+        "/// Returns an f32, or panics.\n",
+    ];
+    for source in type_positions {
+        assert!(!verdict("f32", &format!("{f32_fn}{source}")), "{source}");
+    }
+    let value_positions = [
+        "fn t() { let x = f32(); }\n",
+        "fn t() { let x = fastrand::f32(); }\n",
+        "fn t() { let v = (0..4).map(|_| 0).map(f32); }\n",
+        "fn t() { apply(1, f32); }\n",
+        "use fastrand::{f32, f64};\n",
+        "use fastrand::f32 as random;\n",
+        "fn t() { let make = f32; make(); }\n",
+        "fn t() { let x = f32::<u8>(); }\n",
+    ];
+    for source in value_positions {
+        assert!(verdict("f32", &format!("{f32_fn}{source}")), "{source}");
+    }
+    // The type-position rule is for primitive spellings only: any other free
+    // function keeps every bare mention.
+    assert!(verdict("kb", &format!("{kb}fn t(x: kb) {{}}\n")));
 }
 
 /// #10160: a name inside the owner's own body is no unseen caller (the body

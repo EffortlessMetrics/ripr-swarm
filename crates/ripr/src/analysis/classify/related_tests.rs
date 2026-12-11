@@ -9756,7 +9756,37 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
                     && !PRIMITIVE_TYPE_QUALIFIERS.contains(&qualifier)
             });
         }
+        // A function named like a primitive type (`fn f32()`) shares its
+        // spelling with every `-> f32`, `x: f32` and `as f32` (#19141).
+        if PRIMITIVE_TYPE_QUALIFIERS.contains(&name) {
+            return primitive_name_in_value_position(text, before, after);
+        }
         true
+    }
+}
+
+/// Whether an unqualified primitive-type spelling (`f32`) whose preceding
+/// text ends at `before` (whitespace skipped) and which ends at `after` sits
+/// where an expression or an import can stand, so it may name a same-named
+/// free function: a call (`f32()`, turbofish included), an argument or list
+/// member (`map(f32)`, `(a, f32)`), a `use` group member (`{f32, f64}`) or a
+/// whole initializer (`= f32;`). A type position (`-> f32`, `x: f32`,
+/// `as f32`, `Vec<f32>`, `&f32`) is not one. A tuple or `fn(f32)` type reads
+/// as an argument and keeps the naming, which only keeps reach undecided.
+fn primitive_name_in_value_position(text: &str, before: usize, after: usize) -> bool {
+    if call_paren_follows(text, after) {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let prev = before.checked_sub(1).and_then(|at| bytes.get(at)).copied();
+    let next = bytes
+        .get(after..)
+        .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
+        .copied();
+    match (prev, next) {
+        (Some(b'(' | b',' | b'{'), Some(b')' | b',' | b'}')) => true,
+        (Some(b'='), Some(b';')) => true,
+        _ => false,
     }
 }
 
