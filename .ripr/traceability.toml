@@ -15935,6 +15935,8 @@ tests = [
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::sibling_library_overlap_reads_the_selected_manifest_epoch",
   "crates/ripr/src/analysis/language/rust/tests.rs::binary_macro_boundaries_preserve_credit_with_withheld_binary",
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::binary_macro_boundaries_read_the_selected_manifest_epoch",
+  "crates/ripr/src/analysis/facts/member_crates/tests.rs::declared_test_bench_and_example_paths_are_macro_boundaries",
+  "crates/ripr/tests/rust_macro_crate_scope.rs::declared_integration_test_wrapper_keeps_library_unit_test_credit",
   "crates/ripr/src/analysis/classify/owner_pin/tests/shared_target_context.rs::binary_macro_boundaries_route_withheld_sources",
   "crates/ripr/tests/matches_eligibility.rs::matches_return_and_error_assertions_require_execution_context",
   "crates/ripr/tests/matches_eligibility.rs::equality_outcomes_are_the_current_source_baseline",

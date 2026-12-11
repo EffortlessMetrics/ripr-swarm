@@ -3340,7 +3340,11 @@ method, stays free and keeps the parsed reading.
   assertion retains credit despite a local bare-name shadow. Every approved execution
   context must be a binary root, read from the selected manifest epoch:
   ordinary binary layouts or a literal `[[bin]] path`, including paths outside
-  `src/`. A file also declared as any discovered package's library root,
+  `src/`. Integration test, bench and example roots qualify the same way,
+  whether automatic discovery or a literal `[[test]]`, `[[bench]]` or
+  `[[example]]` `path` makes them roots: ripgrep turns `autotests` off and
+  declares `tests/tests.rs`, so `rgtest!` in its module `tests/feature.rs`
+  stays in that crate (#5940). A file also declared as any discovered package's library root,
   including a sibling package's `../` target path, does not qualify. The bounded
   manifest inventory and library paths use the selected source epoch; an
   incomplete inventory cannot establish binary-only ownership. The
