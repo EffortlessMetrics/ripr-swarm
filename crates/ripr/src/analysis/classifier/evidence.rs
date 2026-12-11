@@ -1819,6 +1819,19 @@ impl ClassifiedProbeEvidence {
                             .assertion_pins_other_function(owner, test, assertion, &text)
                     })
                 },
+                assertion_reads_other_receiver_method: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let text = assertion_text_with_local_initializers(
+                            context.index,
+                            test,
+                            &assertion.text,
+                            owner,
+                        );
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
+                    })
+                },
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
                         owner_reach
@@ -2948,13 +2961,24 @@ impl ClassifiedProbeEvidence {
             .iter()
             .any(|(test, _)| crate::analysis::extract::has_saturated_line(test.calls.iter()));
 
-        // A file or module link can hide a real call through an entry point.
-        // Report only that reach was not established for this assertion-free row.
+        // A file, module or name-token link can hide a real call through an
+        // entry point. Report only that reach was not established for this
+        // assertion-free row (#18012): `has no assertion` would name a test
+        // that never reaches the owner as the one to inspect, beside reach
+        // text saying no test is seen calling it. Later NoAssertion-keyed
+        // passes (refusal_miss forwarded callback, oracles unread assertion
+        // macro) intentionally skip these rows, matching SameTestFile and
+        // SameModule.
         for test in &mut related_tests {
             if test.miss == Some(RelatedTestMiss::NoAssertion)
                 && matches!(
                     test.relation_reason,
-                    Some(RelationReason::SameTestFile | RelationReason::SameModule)
+                    Some(
+                        RelationReason::SameTestFile
+                            | RelationReason::SameModule
+                            | RelationReason::OwnerNamedTest
+                            | RelationReason::WeakTokenSubstring
+                    )
                 )
                 && !implicit_dispatch_tests.contains(&(test.file.clone(), test.name.clone()))
             {

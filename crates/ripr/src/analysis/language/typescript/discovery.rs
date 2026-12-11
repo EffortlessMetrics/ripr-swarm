@@ -402,7 +402,12 @@ fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> boo
         let Some(text) = super::read_source_text(&full) else {
             return true;
         };
-        literal_reaches_alias(&text, file, &needle, &alias_parts)
+        literal_reaches_alias(
+            &super::bounded_read::normalize_crlf(text),
+            file,
+            &needle,
+            &alias_parts,
+        )
     })
 }
 

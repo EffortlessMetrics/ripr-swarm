@@ -25,7 +25,10 @@ workspace manifest or `.git` boundary (including a dangling or cyclic `.git`
 symlink). A config at the boundary still applies; a config above it does not.
 A package-only `Cargo.toml` does not stop
 the walk. `ripr` does not read global user config or hidden alternate config
-files. Environment variables are process-local tuning knobs and are documented
+files. `ripr.toml` is the only repository config file: a `[tool.ripr]` table in
+`pyproject.toml` or a `"ripr"` key in `package.json` is not read, and
+`ripr doctor` says so when it finds one and no `ripr.toml` exists. Move those
+settings into `ripr.toml`. Environment variables are process-local tuning knobs and are documented
 separately from repo policy.
 
 Implicit `check` and cache root selection also respect dangling or cyclic
@@ -125,6 +128,12 @@ nearest valid key when one is close (``did you mean `mode`?``).
 A value of the wrong type or outside the listed values fails and names the
 key; most value errors also give the line and the accepted values. Check a
 file with `ripr config validate`.
+
+When `languages.enabled` is set, a section for a language it does not list
+(`[languages.rust]`, `[languages.python]`, `[languages.typescript]`,
+`[typescript]`) has no effect. The file still loads, and `ripr config
+validate`, `ripr check` and `ripr doctor` print a warning that names the
+section: add the language to `languages.enabled`, or remove the section.
 
 Editors can validate and complete the file with the published JSON schema,
 [`schemas/config/ripr-toml.schema.json`](../schemas/config/ripr-toml.schema.json).
@@ -322,7 +331,7 @@ ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-m
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root to analyze. |
-| `--out PATH` | `target/ripr/pilot` under `--root` | Directory for `repo-exposure.{json,md}`, `agent-seam-packets.json`, and `pilot-summary.{json,md}`. |
+| `--out PATH` | `target/ripr/pilot` under `--root` | Directory for `repo-exposure.{json,md}`, `agent-seam-packets.json`, and `pilot-summary.{json,md}`. A relative `--out` resolves against the current directory, not `--root`; pilot's printed retry and drill-in commands name the resulting absolute path. |
 | `--mode MODE` | `ripr.toml` `analysis.mode`, otherwise `draft` | One of `instant`, `draft`, `fast`, `deep`, `ready`. |
 | `--max-seams N` | `5` | Maximum ranked seams shown in the pilot summary. Must be positive. |
 | `--timeout-ms MS` | `30000` | Maximum analysis budget in milliseconds before pilot writes a partial summary. When the default passes, the same run continues for up to 240000 more; an explicit value is a hard limit. |
@@ -1461,6 +1470,15 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 | --- | --- | --- | --- |
 | `generated_file_patterns` | array of strings | `[]` | Additional Rust generated-source globs. Built-in generated names and `gen/`, `generated/`, and `out/` directories below a `src` directory (such as `src/gen/` or `crates/api/src/generated/`) remain excluded unless their exact path is in `handwritten_files`. Files whose first five lines carry an `@generated`, rust-bindgen, or `Code generated ... DO NOT EDIT` comment, and `cargo vendor` crates (directories holding `.cargo-checksum.json`) remain excluded. Diff checks name files matching these patterns in a `requested_scope_excluded` scope note on a complete outcome; the built-in skips stay a partial `language_scope_unsupported` limitation. A pattern without `/` matches any filename; a pattern with `/` matches the repository-relative path. `*` matches within one path segment, `?` matches one character, and `**` matches zero or more path segments. Empty, duplicate, absolute, parent-traversing, drive-prefixed, and backslash-containing patterns are rejected. |
 | `handwritten_files` | array of exact paths | `[]` | Repository-relative `.rs` files to analyze despite a built-in generated filename or directory convention. Explicit `generated_file_patterns`, generator headers and vendor markers still exclude them. Leading `./`, internal `.` and repeated `/` are normalized; order is immaterial. Empty, duplicate after normalization, absolute, parent-traversing, drive-prefixed, backslash-containing, control-character, non-Rust and glob paths are rejected. |
+
+Files your `.gitattributes` marks `linguist-generated` or `linguist-vendored`
+(GitHub Linguist's attributes, the ones that collapse a file in a pull-request
+diff) are left out of diff checks in every language, with no ripr.toml setting.
+They are named in a `requested_scope_excluded` scope note on a complete outcome,
+like `generated_file_patterns`. `ripr check --committed` reads the attributes at
+`HEAD`; a worktree check reads the working tree's. To analyze a marked file,
+unset the attribute for it (`path/to/file -linguist-generated`). If Git cannot
+resolve attributes, every file stays analyzed.
 
 For example, a hand-written test of generated workflows can keep its filename:
 

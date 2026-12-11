@@ -876,7 +876,7 @@ pub(crate) fn ts_instance_class_facts(
                 .ok()
                 .flatten()
         })
-        .and_then(super::decode_source_bytes)
+        .and_then(super::decode_normalized_source_bytes)
     else {
         return facts;
     };
