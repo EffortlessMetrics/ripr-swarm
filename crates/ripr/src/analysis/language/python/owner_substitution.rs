@@ -17,6 +17,9 @@
 //!   `monkeypatch` fixture under another name, `MonkeyPatch.context()`)
 //!   whose arguments spell the owner's name as a string;
 //! - a store into `__dict__["<owner>"]`;
+//!   for a module function both forms need the same imported receiver as
+//!   the assignment (`setattr(item, "price", 3)` on a data object is no
+//!   substitution), or a dotted string target (`"shop.price"`);
 //! - `patch` imported under another name (`from unittest.mock import patch
 //!   as fake`) and called.
 //!
@@ -42,8 +45,8 @@ pub(super) fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> boo
     });
     let stores = !property
         && (assigns_owner_attribute(test, owner, body, name)
-            || setattr_names_owner(body, name)
-            || stores_owner_in_dict(body, name));
+            || setattr_names_owner(test, owner, body, name)
+            || stores_owner_in_dict(test, owner, body, name));
     stores || calls_patch_alias(test, body)
 }
 
@@ -79,19 +82,41 @@ fn assigns_owner_attribute(test: &PythonTest, owner: &PythonOwner, body: &str, n
         if !plain_chain || annotated {
             return false;
         }
-        // A method is replaced through any receiver; a free function only
-        // through a name the test imports.
-        if owner.owner_kind != Some(OwnerKind::Function) {
-            return true;
-        }
-        let root = receiver.split('.').next().unwrap_or_default();
-        test.imports.iter().any(|import| import.alias == root)
+        receiver_can_hold_owner(test, owner, receiver)
     })
+}
+
+/// A method is replaced through any receiver; a free function only through
+/// a name the test imports (`shop.price = ...`, `setattr(shop, "price", ...)`),
+/// since `item.price = 3` or `setattr(item, "price", 3)` on a data object is
+/// no substitution.
+fn receiver_can_hold_owner(test: &PythonTest, owner: &PythonOwner, receiver: &str) -> bool {
+    if owner.owner_kind != Some(OwnerKind::Function) {
+        return true;
+    }
+    let root: String = receiver
+        .trim_start()
+        .chars()
+        .take_while(|ch| is_identifier_char(*ch))
+        .collect();
+    !root.is_empty() && test.imports.iter().any(|import| import.alias == root)
+}
+
+/// The dotted name chain that ends just before `at` (`stats` in
+/// `stats.__setattr__(`), without the trailing dot.
+fn chain_before(body: &str, at: usize) -> &str {
+    let head = &body[..at];
+    let start = head
+        .rfind(|ch: char| !(is_identifier_char(ch) || ch == '.'))
+        .map_or(0, |index| {
+            index + head[index..].chars().next().map_or(1, char::len_utf8)
+        });
+    head[start..].trim_end_matches('.')
 }
 
 /// A `setattr(` or `__setattr__(` call whose argument text spells `"<name>"` or ends a dotted
 /// string target with `.<name>`.
-fn setattr_names_owner(body: &str, name: &str) -> bool {
+fn setattr_names_owner(test: &PythonTest, owner: &PythonOwner, body: &str, name: &str) -> bool {
     let mut hidden = PythonHiddenCode::new(body);
     // `setattr(` also ends `monkeypatch.setattr(`; the dunder is the same
     // store spelled as a method (`stats.__setattr__("make", stub)`).
@@ -110,20 +135,32 @@ fn setattr_names_owner(body: &str, name: &str) -> bool {
         let arguments = &body[arguments_start..];
         let end = arguments.find('\n').unwrap_or(arguments.len());
         let arguments = &arguments[..end];
+        // A dotted string target (`"shop.price"`) names the module itself.
+        // A bare `"price"` names an attribute of the object stored into: the
+        // first argument of `setattr(`, or the receiver of `__setattr__(`.
+        let dunder = body[..arguments_start].ends_with("__setattr__(");
+        let target = if dunder {
+            chain_before(body, at)
+        } else {
+            arguments
+        };
         ['"', '\''].iter().any(|quote| {
-            arguments.contains(&format!("{quote}{name}{quote}"))
-                || arguments.contains(&format!(".{name}{quote}"))
+            arguments.contains(&format!(".{name}{quote}"))
+                || (arguments.contains(&format!("{quote}{name}{quote}"))
+                    && receiver_can_hold_owner(test, owner, target))
         })
     })
 }
 
 /// `__dict__["<name>"] = ...`.
-fn stores_owner_in_dict(body: &str, name: &str) -> bool {
+fn stores_owner_in_dict(test: &PythonTest, owner: &PythonOwner, body: &str, name: &str) -> bool {
     ['"', '\''].iter().any(|quote| {
         let needle = format!("__dict__[{quote}{name}{quote}]");
         body.match_indices(&needle).any(|(at, _)| {
             let after = body[at + needle.len()..].trim_start_matches([' ', '\t']);
-            after.starts_with('=') && !after.starts_with("==")
+            after.starts_with('=')
+                && !after.starts_with("==")
+                && receiver_can_hold_owner(test, owner, chain_before(body, at))
         })
     })
 }

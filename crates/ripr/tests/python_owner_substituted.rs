@@ -143,6 +143,16 @@ fn a_body_that_replaces_the_owner_is_not_credited() -> Result<(), String> {
             "import m\n\n\ndef test_p():\n    old = m.price\n    m.price = lambda n: 6\n    try:\n        assert m.price(2) == 6\n    finally:\n        m.price = old\n",
         ),
         (
+            "module-setattr",
+            FUNCTION_DIFF,
+            "import m\n\n\ndef test_p():\n    old = m.price\n    setattr(m, \"price\", lambda n: 6)\n    try:\n        assert m.price(2) == 6\n    finally:\n        m.price = old\n",
+        ),
+        (
+            "module-dict-store",
+            FUNCTION_DIFF,
+            "import m\n\n\ndef test_p():\n    old = m.price\n    m.__dict__[\"price\"] = lambda n: 6\n    try:\n        assert m.price(2) == 6\n    finally:\n        m.price = old\n",
+        ),
+        (
             "renamed-patch",
             FUNCTION_DIFF,
             "from unittest.mock import patch as fake\n\nimport m\n\n\ndef test_p():\n    with fake(\"m.price\", return_value=6):\n        assert m.price(2) == 6\n",
@@ -179,6 +189,21 @@ fn a_body_that_leaves_the_owner_in_place_keeps_its_credit() -> Result<(), String
             "data-attribute-named-like-the-function",
             FUNCTION_DIFF,
             "from types import SimpleNamespace\n\nfrom m import price\n\n\ndef test_p():\n    item = SimpleNamespace()\n    item.price = 3\n    assert price(2) == 6\n",
+        ),
+        (
+            "setattr-on-a-data-object",
+            FUNCTION_DIFF,
+            "from types import SimpleNamespace\n\nfrom m import price\n\n\ndef test_p():\n    item = SimpleNamespace()\n    setattr(item, \"price\", 3)\n    assert price(2) == 6\n",
+        ),
+        (
+            "dunder-setattr-on-a-data-object",
+            FUNCTION_DIFF,
+            "from types import SimpleNamespace\n\nfrom m import price\n\n\ndef test_p():\n    item = SimpleNamespace()\n    item.__setattr__(\"price\", 3)\n    assert price(2) == 6\n",
+        ),
+        (
+            "dict-store-on-a-data-object",
+            FUNCTION_DIFF,
+            "from types import SimpleNamespace\n\nfrom m import price\n\n\ndef test_p():\n    item = SimpleNamespace()\n    item.__dict__[\"price\"] = 3\n    assert price(2) == 6\n",
         ),
         (
             "owner-name-compared-not-assigned",
