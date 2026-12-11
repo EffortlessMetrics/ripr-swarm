@@ -8664,6 +8664,7 @@ fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&st
     TwinIndependence {
         test: &test,
         owner: "add",
+        path: "items",
         read_line: body.lines().count() - 1,
         callee_bodies: &bodies,
         owner_fed: &owner_fed,
@@ -8974,4 +8975,37 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(!twin_numeric_literal("0..n"));
     assert!(!twin_numeric_literal("1.max"));
     assert!(!twin_numeric_literal("20abc"));
+}
+
+/// #18003 queue ejection: a twin whose compared field is wholly replaced
+/// after the owner ran (`clear` or an assignment at the declaration's own
+/// depth) is judged only by what follows, so it keeps credit; a rewrite in a
+/// nested block, or owner work after it, does not.
+#[test]
+fn a_field_rewritten_after_the_owner_is_judged_from_the_rewrite() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    d.items.push(20);"
+    ));
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear(); d.items.push(20);"
+    ));
+    assert!(ok("    let mut d = make_bag(20);\n    d.items = vec![20];"));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    if ready() { d.items.clear(); }\n    d.items.push(20);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items.clear();\n    d.add(20);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items = make_bag(20).items;"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items = c.items.clone();"
+    ));
+    // Owner work without a rewrite stays dependent.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.sort();"
+    ));
 }

@@ -824,6 +824,7 @@ fn field_collection_observer_confirms(
         let independence = TwinIndependence {
             test,
             owner: owner.name(),
+            path,
             read_line: assertion.line,
             callee_bodies,
             owner_fed: &owner_fed,
@@ -1103,6 +1104,8 @@ fn binding_built_through_owner(
 struct TwinIndependence<'a> {
     test: &'a TestSummary,
     owner: &'a str,
+    /// The compared field path (`items` in `d.items`).
+    path: &'a str,
     read_line: usize,
     /// Every same-crate function body with the given name (free or associated).
     callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
@@ -1447,6 +1450,17 @@ impl TwinIndependence<'_> {
         let Some(rhs) = rhs else {
             return false;
         };
+        // A later top-level `d.items.clear()` or `d.items = rhs` replaces the
+        // whole compared field, so only what follows it (and that `rhs`)
+        // decides: `d.add(20); d.items.clear(); d.items.push(20)` is
+        // independent of the owner.
+        let (live_at, rhs) = match (depth == 0)
+            .then(|| self.field_rewrite(window, live_at, binding))
+            .flatten()
+        {
+            Some((at, field_rhs)) => (at, field_rhs.unwrap_or_else(|| "Vec::new()".to_string())),
+            None => (live_at, rhs),
+        };
         let after_decl = &window[live_at..];
         let owner_call = format!("{binding}.{}(", self.owner);
         if after_decl.replace(' ', "").contains(&owner_call) {
@@ -1488,6 +1502,56 @@ impl TwinIndependence<'_> {
             return false;
         }
         self.rhs_independent(&rhs, depth)
+    }
+
+    /// The last statement after `live_at`, at the declaration's own block
+    /// depth, that replaces the whole compared field: `binding.path.clear()`
+    /// (no right-hand side) or `binding.path = rhs`. A rewrite inside a
+    /// nested block (`if`, a loop, a closure) may not run, so it is ignored.
+    fn field_rewrite(
+        &self,
+        window: &str,
+        live_at: usize,
+        binding: &str,
+    ) -> Option<(usize, Option<String>)> {
+        let depth_at = |at: usize| {
+            window[..at].chars().fold(0i64, |depth, ch| match ch {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            })
+        };
+        let decl_depth = depth_at(live_at);
+        let place = format!("{binding}.{}", self.path);
+        let mut found = None;
+        for (at, _) in window.match_indices(&place) {
+            if at <= live_at {
+                continue;
+            }
+            let before = window[..at].trim_end();
+            let after = &window[at + place.len()..];
+            if window[..at].chars().next_back().is_some_and(twin_ident)
+                || after.starts_with(twin_ident)
+                || !(before.is_empty() || before.ends_with([';', '{', '}']))
+                || depth_at(at) != decl_depth
+            {
+                continue;
+            }
+            let after = after.trim_start();
+            if let Some(rest) = after.strip_prefix(".clear()")
+                && rest.trim_start().starts_with(';')
+            {
+                found = Some((at, None));
+            } else if let Some(rhs) = after.strip_prefix('=')
+                && !rhs.starts_with(['=', '>'])
+            {
+                found = Some((
+                    at,
+                    Some(rhs.split(';').next().unwrap_or_default().to_string()),
+                ));
+            }
+        }
+        found
     }
 
     /// Every `&mut binding` in `text` must be an argument of a call to a
