@@ -36,7 +36,7 @@ fn withheld_static_limit_keeps_the_run_limited() -> Result<(), String> {
     Ok(())
 }
 
-fn policy_finding() -> Finding {
+pub(super) fn policy_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
