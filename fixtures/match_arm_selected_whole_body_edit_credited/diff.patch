@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@
+ 
+ pub fn score(kind: Kind, bonus: u32) -> u32 {
+     match kind {
+-        Kind::A => bonus + 10,
++        Kind::A => bonus + 11,
+         Kind::B => 5,
+     }
+ }
