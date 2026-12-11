@@ -150,6 +150,8 @@ mod check;
 mod check_budget;
 #[path = "commands/check_fanout.rs"]
 mod check_fanout;
+#[path = "commands/check_positional_scope.rs"]
+mod check_positional_scope;
 pub(super) use check::check;
 #[cfg(unix)]
 pub(super) use check::check_with_interrupt_flags;
@@ -285,7 +287,7 @@ pub(super) fn evidence_health(args: &[String]) -> Result<(), String> {
     // stream and only the quiet switches key the silencing.
     let progress = (!crate::cli::progress::progress_silenced(options.quiet, false)).then(|| {
         crate::cli::progress::CliProgressSink::for_stderr(
-            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            crate::cli::progress::stderr_interactive(),
             crate::cli::progress::ProgressPolicy::STANDARD,
         )
     });
@@ -2842,7 +2844,7 @@ pub(super) fn explain(args: &[String]) -> Result<(), String> {
     let machine_format = format == app::ExplainFormat::Agent;
     let progress = (!crate::cli::progress::progress_silenced(quiet, machine_format)).then(|| {
         crate::cli::progress::CliProgressSink::for_stderr(
-            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            crate::cli::progress::stderr_interactive(),
             crate::cli::progress::ProgressPolicy::STANDARD,
         )
     });
