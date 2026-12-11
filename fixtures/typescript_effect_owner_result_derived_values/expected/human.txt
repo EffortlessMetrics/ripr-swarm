@@ -21,7 +21,7 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: log.push("b");
   Missing check (1 of 2): changed value sinks to a non-escaping call effect (`"b"`); all strong assertions observe the owner return value, not this call effect; propagation unknown
-  No discriminating test identified: the retained rows do not identify an observer (10 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (10 matched).
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `log contains "b"`; no actionable repair packet is emitted until verify, receipt, and
     edit-boundary fields are available
