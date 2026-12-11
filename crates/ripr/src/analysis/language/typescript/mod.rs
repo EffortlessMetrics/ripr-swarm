@@ -102,6 +102,7 @@ mod enum_member_guard;
 mod error_payload_guard;
 mod exact_actual_guard;
 mod export_equals;
+mod export_value_alias;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;

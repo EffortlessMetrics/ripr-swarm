@@ -2539,7 +2539,7 @@ impl StatWitness {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?,
             len: metadata.len(),
-            ctime: metadata.ctime(),
+            ctime: observed_ctime_secs(metadata.ctime()),
             ctime_nsec: metadata.ctime_nsec(),
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -2562,6 +2562,25 @@ impl StatWitness {
         )
     }
 }
+
+/// The change time the witness compares. Production reads it unchanged; unit
+/// tests may add a per-thread skew so an inode-change-time movement is
+/// injected deterministically instead of depending on the filesystem's ctime
+/// granularity (#18023).
+#[cfg(all(unix, not(test)))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime
+}
+
+#[cfg(all(unix, test))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime.wrapping_add(ctime_skew_tests::current())
+}
+
+/// Test-only injection of a ctime movement into the stat witness, scoped to
+/// the calling thread and restored on drop.
+#[cfg(all(unix, test))]
+pub(crate) mod ctime_skew_tests;
 
 /// The stat-only signature itself. Compiled only where the ctime witness
 /// that makes it sound exists (issue #3848).
