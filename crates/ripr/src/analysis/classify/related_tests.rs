@@ -5384,7 +5384,7 @@ fn ident_continues(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric() || unicode_ident::is_xid_continue(ch)
 }
 
-fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
+pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
     let before_ok = start == 0
         || text
             .get(..start)
