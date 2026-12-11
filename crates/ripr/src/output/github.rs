@@ -3,7 +3,7 @@ use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::next_step::reconcile_next_step;
 use crate::output::path::CheckoutAnchor;
-use crate::output::perl_preview_card::perl_preview_card;
+use crate::output::perl_gap_record_projection::perl_preview_projection_for;
 use crate::output::preview_actionability::preview_actionability_for;
 use crate::output::python_repair_card::{
     python_finding_is_heuristic_only, python_repair_card, python_repair_route,
@@ -223,16 +223,7 @@ pub(crate) fn render_with_config_anchored(
                 }
             }
         }
-        // ADR-0019 §83-86 bespoke path (Campaign 31 item 6 formal scope-down):
-        // this `perl_preview_card` call is a bespoke renderer that violates
-        // ADR-0019's "no bespoke packet renderer" rule. It remains because the
-        // shared path (`perl_gap_record_for` → `validate_agent_gap_record_packet`)
-        // returns `None` for real Perl findings until perl-lsp-swarm Phase B.
-        // It is hard-pinned to advisory-only (`advisory_only_readiness()`); the
-        // regression test `perl_preview_card_advisory_only_readiness_never_flips_authority`
-        // proves no authority flag can flip true. Full decommissioning is the
-        // post-Phase-B PR.
-        if let Some(card) = perl_preview_card(finding) {
+        if let Some((card, _)) = perl_preview_projection_for(finding) {
             message.push_str(" Perl preview card: missing discriminator `");
             message.push_str(&card.missing_discriminator);
             message.push_str("`; add `");
@@ -806,7 +797,7 @@ fn carries_own_guidance(finding: &Finding) -> bool {
         || python_repair_card(finding).is_some()
         || python_no_action_annotation(finding).is_some()
         || typescript_preview_card(finding).is_some()
-        || perl_preview_card(finding).is_some()
+        || perl_preview_projection_for(finding).is_some()
 }
 
 /// Denominator for findings the annotation stream deliberately omits (#4393).

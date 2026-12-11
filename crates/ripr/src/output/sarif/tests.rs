@@ -1089,8 +1089,10 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     let sarif = parse_json(&rendered)?;
     let result = first_result(&sarif)?;
     let card = &result["properties"]["perl_preview_card"];
-    let shared = perl_preview_card_json(&output.findings[0])
-        .ok_or_else(|| "expected shared perl_preview_card_json projection".to_string())?;
+    let shared = crate::output::perl_gap_record_projection::perl_preview_projection_json(
+        &output.findings[0],
+    )
+    .ok_or_else(|| "expected shared Perl preview projection".to_string())?;
     assert_eq!(
         card, &shared,
         "SARIF must embed the same shared JSON projection as check JSON (#3225)"
@@ -1109,7 +1111,9 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["packet_id"], "perl-preview:gap-return");
     assert_eq!(
         card["canonical_gap_id"],

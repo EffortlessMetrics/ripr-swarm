@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind};
-use crate::output::perl_preview_card::tests::sample_perl_finding;
+use crate::output::perl_gap_record_projection::tests::complete_perl_finding as sample_perl_finding;
 use std::path::PathBuf;
 
 #[test]

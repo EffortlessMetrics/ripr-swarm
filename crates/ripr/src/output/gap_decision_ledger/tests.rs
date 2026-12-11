@@ -3173,74 +3173,18 @@ fn typescript_preview_fixture_ledger_carries_producer_currentness_and_outcome() 
 
 #[test]
 fn check_output_perl_preview_card_becomes_markdown_advisory_gap_record() -> Result<(), String> {
-    let payload = r#"{
-            "findings": [{
-                "id": "probe:lib_My_App_pm:8:perl_return",
-                "source_currentness": "candidate_current",
-                "canonical_gap_id": "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value",
-                "canonical_gap": {
-                    "file": "lib/My/App.pm",
-                    "owner": "perl:lib/My/App.pm::My::App::discount",
-                    "behavior_kind": "return_value"
-                },
-                "probe": {
-                    "file": "lib/My/App.pm",
-                    "line": 8,
-                    "family": "return_value"
-                },
-                "related_tests": [{
-                    "name": "discount_smoke",
-                    "file": "t/app.t",
-                    "line": 7
-                }],
-                "perl_preview_card": {
-                    "card_version": "perl_preview_card.v1",
-                    "source": "check_perl_preview",
-                    "language": "perl",
-                    "language_status": "preview",
-                    "authority_boundary": "preview_advisory_only",
-                    "surface_scope": "check_json_human_sarif_github_gap_ledger_markdown",
-                    "public_projection_ready": true,
-                    "public_repair_packet": false,
-                    "repair_packet_ready": false,
-                    "agent_packet_ready": false,
-                    "gate_candidate": false,
-                    "badge_candidate": false,
-                    "ripr_zero_candidate": false,
-                    "packet_id": "perl-preview:gap-return",
-                    "canonical_gap_id": "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value",
-                    "gap_state": "actionable",
-                    "changed_owner": "perl:lib/My/App.pm::My::App::discount",
-                    "evidence_class": "weakly_exposed",
-                    "repair_route": "add_exact_return_assertion",
-                    "current_test_evidence": "discount_smoke has a weak smoke oracle",
-                    "missing_discriminator": "return_value",
-                    "target_test_shape": "Test::More exact_return_assertion",
-                    "suggested_test_location": "t/app.t::discount_smoke",
-                    "suggested_assertion": "assert the exact returned `return_value` value",
-                    "verify": {
-                        "command": "prove t/app.t",
-                        "status": "preview_fact_only_not_delegated"
-                    },
-                    "receipt": {
-                        "command": null,
-                        "status": "preview_available_not_delegated"
-                    },
-                    "confidence": "medium",
-                    "raw_evidence_refs": [{
-                        "leg": "perl_change",
-                        "file": "lib/My/App.pm",
-                        "line": 8,
-                        "kind": "perl_change",
-                        "source_id": "change:lib/My/App.pm:8:return",
-                        "owner": "perl:lib/My/App.pm::My::App::discount"
-                    }],
-                    "stop_if": ["Stop if perl-lsp packet status changes."],
-                    "must_not_change": ["Do not edit Perl production code."],
-                    "limits": ["Perl preview evidence is advisory."]
-                }
-            }]
-        }"#;
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    assert!(card.get("gap_record").is_some());
+    let payload = serde_json::json!({
+        "findings": [{
+            "id": finding.id,
+            "source_currentness": "candidate_current",
+            "perl_preview_card": card,
+        }]
+    })
+    .to_string();
     let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
         root: ".".to_string(),
         generated_at: "test".to_string(),
@@ -3301,6 +3245,175 @@ fn check_output_perl_preview_card_becomes_markdown_advisory_gap_record() -> Resu
     assert!(!markdown.contains("Receipt:"));
     assert!(!markdown.contains("agent_packet"));
     assert!(!markdown.contains("pr_comment"));
+    Ok(())
+}
+
+#[test]
+fn embedded_perl_preview_gap_record_fails_closed_on_authority_promotion() -> Result<(), String> {
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let payload_for = |card: &Value| {
+        serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": card,
+            }]
+        })
+        .to_string()
+    };
+    let assert_rejected = |card: &Value, label: &str| -> Result<(), String> {
+        let records = gap_records_from_check_output_json(&payload_for(card))
+            .map_err(|error| format!("{label}: unexpected parse error: {error}"))?;
+        assert!(records.is_empty(), "{label}: promoted record was accepted");
+        Ok(())
+    };
+
+    let mut missing_record = card.clone();
+    missing_record
+        .as_object_mut()
+        .ok_or("card object missing")?
+        .remove("gap_record");
+    assert_rejected(&missing_record, "missing embedded record")?;
+
+    let mut delegated_receipt = card.clone();
+    delegated_receipt["receipt"]["command"] = Value::from("ripr receipt write");
+    assert_rejected(&delegated_receipt, "outer delegated receipt")?;
+
+    let mut nested_receipt = card.clone();
+    nested_receipt["gap_record"]["receipt_command"] = Value::from("ripr receipt write");
+    assert_rejected(&nested_receipt, "nested receipt command")?;
+
+    let mut agent_eligible = card.clone();
+    agent_eligible["gap_record"]["projection_eligibility"]["agent_packet"]["eligible"] =
+        Value::from(true);
+    assert_rejected(&agent_eligible, "agent packet eligibility")?;
+
+    let mut executed_verify = card.clone();
+    executed_verify["verify"]["status"] = Value::from("executed");
+    assert_rejected(&executed_verify, "executed verify status")?;
+
+    let mut mismatched_verify = card.clone();
+    mismatched_verify["verify"]["command"] = Value::from("prove t/other.t");
+    assert_rejected(&mismatched_verify, "outer/embedded verify mismatch")?;
+
+    let mut baseline_candidate = card.clone();
+    baseline_candidate["baseline_candidate"] = Value::from(true);
+    assert_rejected(&baseline_candidate, "baseline candidate")?;
+    Ok(())
+}
+
+/// #17236 review counterexample: the embedded record must hold the producer's
+/// complete redaction, not only the direct receipt/gate fields. Each mutation
+/// is applied to the typed record and re-serialized, so a rejection comes from
+/// the redaction check and not from a malformed shape failing to deserialize.
+#[test]
+fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() -> Result<(), String>
+{
+    fn route(record: &mut GapRecord) -> Result<&mut GapRepairRoute, String> {
+        record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "embedded record has no repair route".to_string())
+    }
+    type Mutation = fn(&mut GapRecord);
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let embedded: GapRecord = serde_json::from_value(
+        card.get("gap_record")
+            .cloned()
+            .ok_or("card carries no gap_record")?,
+    )
+    .map_err(|error| format!("embedded record does not deserialize: {error}"))?;
+    let records_for = |record: &GapRecord| -> Result<Vec<GapRecord>, String> {
+        let mut mutated = card.clone();
+        mutated["gap_record"] = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": mutated,
+            }]
+        })
+        .to_string();
+        gap_records_from_check_output_json(&payload).map_err(|error| error.to_string())
+    };
+
+    // Positive control: the unmodified typed round-trip is still accepted, so
+    // every rejection below is caused by its single mutation.
+    assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
+
+    let record_mutations: [(&str, Mutation); 11] = [
+        ("seam_id", |record| {
+            record.seam_id = Some("seam:smuggled".to_string());
+        }),
+        ("regeneration_commands", |record| {
+            record.regeneration_commands = vec!["echo smuggled regeneration".to_string()];
+        }),
+        ("source_currentness", |record| {
+            record.source_currentness = Some("candidate_current".to_string());
+        }),
+        ("command_specs", |record| {
+            record.command_specs = Some(GapRecordCommandSpecs::default());
+        }),
+        ("receipt", |record| {
+            record.receipt = Some(GapReceipt::default());
+        }),
+        ("safe_gate_predicate", |record| {
+            record.safe_gate_predicate = Some(SafeGatePredicate::default());
+        }),
+        ("typescript_package_root", |record| {
+            record.typescript_package_root = Some("web".to_string());
+        }),
+        ("verify_cwd", |record| {
+            record.verify_cwd = Some("nested".to_string());
+        }),
+        ("scope", |record| {
+            record.scope = "repo".to_string();
+        }),
+        ("extra eligible projection", |record| {
+            record.projection_eligibility.insert(
+                "github_check".to_string(),
+                ProjectionEligibility {
+                    eligible: true,
+                    reason: "smuggled".to_string(),
+                },
+            );
+        }),
+        ("missing ineligible projection", |record| {
+            record.projection_eligibility.remove("ripr_plus_count");
+        }),
+    ];
+    for (label, mutate) in record_mutations {
+        let mut mutated = embedded.clone();
+        mutate(&mut mutated);
+        assert_ne!(mutated, embedded, "{label}: mutation changed nothing");
+        assert!(
+            records_for(&mutated)?.is_empty(),
+            "{label}: smuggled record was accepted"
+        );
+    }
+
+    let mut inspect = embedded.clone();
+    route(&mut inspect)?.inspection_command = Some("echo smuggled inspect".to_string());
+    assert!(
+        records_for(&inspect)?.is_empty(),
+        "inspection_command: smuggled record was accepted"
+    );
+
+    let mut proposed = embedded.clone();
+    route(&mut proposed)?.proposed_target = Some(GapProposedRepairTarget {
+        proposal_kind: "new_test".to_string(),
+        file: "t/smuggled.t".to_string(),
+        owner: "My::App::discount".to_string(),
+        provenance: None,
+    });
+    assert!(
+        records_for(&proposed)?.is_empty(),
+        "proposed_target: smuggled record was accepted"
+    );
     Ok(())
 }
 

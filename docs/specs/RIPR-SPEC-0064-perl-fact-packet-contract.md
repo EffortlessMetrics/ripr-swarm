@@ -754,24 +754,31 @@ The first public projection is narrower than that private repair card:
 structured `findings[].perl_preview_card` in `ripr check --format json`, a
 matching human CLI advisory section, additive `properties.perl_preview_card` in
 diff-scoped SARIF, and compact GitHub annotation guidance rendered from the
-same card. `ripr reports gap-ledger --check-output <check.json>` may also
-derive a Markdown-only advisory Perl `GapRecord` from the same card so humans
-can see the next missing proof in the gap-ledger Markdown report. It must keep
+same shared `Finding`/`GapRecord` projection. The card carries a redacted
+advisory `gap_record`; `ripr reports gap-ledger --check-output <check.json>`
+rehydrates that producer-owned record so humans can see the next missing proof
+in the gap-ledger Markdown report without reconstructing Perl semantics. It must keep
 `card_version = "perl_preview_card.v1"`,
 `surface_scope = "check_json_human_sarif_github_gap_ledger_markdown"`,
 `language_status = "preview"`,
 `authority_boundary = "preview_advisory_only"`,
 `public_repair_packet = false`, `repair_packet_ready = false`,
 `agent_packet_ready = false`, `gate_candidate = false`,
-`badge_candidate = false`, and `ripr_zero_candidate = false`. It may echo the
-fact-packet verify command as `verify.command` with
-`verify.status = "fact_only_not_delegated"`, but it must render
-`receipt.command = null`, `receipt.status = "available_not_delegated"`, and
+`badge_candidate = false`, `baseline_candidate = false`,
+`ripr_zero_candidate = false`, and `ripr_plus_candidate = false`. It may echo
+the fact-packet verify command as `verify.command` with
+`verify.status = "preview_fact_only_not_delegated"`, but it must render
+`receipt.command = null`, `receipt.status = "preview_available_not_delegated"`, and
 must not expose receipt argv, allowed edit surfaces, forbidden files, PR, CI,
-LSP, or swarm routing. The derived gap-ledger record may set
+LSP, or swarm routing. The embedded gap-ledger record may set
 `projection_eligibility.markdown_advisory = true`; it must keep
 `agent_packet`, `pr_comment`, `gate_candidate`, `ripr_zero_count`, and
-`ripr_plus_count` ineligible and must not synthesize a receipt command.
+`ripr_plus_count` ineligible and must not synthesize a receipt command. The
+ledger rehydrates only a fully redacted record: it rejects an embedded record
+that carries a seam id, source currentness, typed command specs, receipt
+command, regeneration commands, receipt, safe gate predicate, inspection
+command, proposed repair target, TypeScript package root, verify cwd, or any
+projection entry beyond those six.
 
 ### Smoke-only ok evidence
 
