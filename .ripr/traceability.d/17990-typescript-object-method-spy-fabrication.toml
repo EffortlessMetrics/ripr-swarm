@@ -1,0 +1,22 @@
+# Registers the replaced object-literal method gate (#17990) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_object_method_replacement.rs::a_replaced_object_literal_method_is_not_credited",
+  "crates/ripr/tests/typescript_object_method_replacement.rs::calls_that_run_the_changed_method_stay_exposed",
+  "crates/ripr/tests/typescript_object_method_replacement.rs::a_sibling_test_that_runs_the_method_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/typescript_object_method_spy_fabricated",
+  "fixtures/typescript_object_method_spy_call_through_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/object_member_replacement.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_method_spy_fabricated",
+  "fixtures/typescript_object_method_spy_call_through_control",
+]
