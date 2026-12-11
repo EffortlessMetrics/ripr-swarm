@@ -22,3 +22,36 @@ fn generated_gitlab_ci_substitutes_every_placeholder() {
         "unsubstituted placeholder:\n{yaml}"
     );
 }
+
+/// The pin comment sits inside `before_script` at list indentation and is a
+/// complete sentence for both the released and fallback pins (#18051).
+#[test]
+fn generated_gitlab_ci_pin_comment_is_indented_and_complete() {
+    let released = generated_gitlab_ci_for_version("0.10.0");
+    assert!(
+        released.contains(
+            "    - mkdir -p target/ripr/pr target/ripr/review .ripr-ci-bin\n    # Pinned to the ripr that generated this pipeline.\n    - |\n      version=\"0.10.0\"\n"
+        ),
+        "released pin comment:\n{released}"
+    );
+
+    let latest = super::super::LATEST_RELEASED_VERSION;
+    let fallback = generated_gitlab_ci_for_version("9.9.9");
+    assert!(
+        fallback.contains(&format!(
+            "    - mkdir -p target/ripr/pr target/ripr/review .ripr-ci-bin\n    # Pinned to released ripr {latest}: this pipeline's generator, ripr 9.9.9, is unreleased.\n    - |\n      version=\"{latest}\"\n"
+        )),
+        "fallback pin comment:\n{fallback}"
+    );
+
+    for yaml in [&released, &fallback] {
+        assert!(
+            !yaml.contains("The steps below use"),
+            "GitHub-only comment fragment leaked:\n{yaml}"
+        );
+        assert!(
+            !yaml.lines().any(|line| line.starts_with("# Pinned")),
+            "pin comment lost its list indentation:\n{yaml}"
+        );
+    }
+}

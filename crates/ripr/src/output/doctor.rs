@@ -66,8 +66,24 @@ fn doctor_unborn_first_commit_route(root: &Path) -> String {
 /// they had just been given. The CLI path prints the same line for the same
 /// state, so both read it from here rather than keeping two copies of the
 /// text.
+///
+/// #17835: the line is built in two parts so the run's timing sits beside
+/// "failed", where it reads as how long the checks took. Appended to the end
+/// of the sentence it read as "its fix in 48ms". The tail names the problems
+/// in words first and the `!` mark second, so it still makes sense when a
+/// screen reader does not speak the mark.
+const DOCTOR_FAILED_HEAD: &str = "! doctor checks failed";
+const DOCTOR_FAILED_TAIL: &str = "; each problem above is on a `!` line with its fix";
+
+/// The closing line of a failing run, with `timing` (empty, or
+/// ` in 48ms (slowest: ...)`) placed after "failed".
+pub(crate) fn doctor_failed_line(timing: &str) -> String {
+    format!("{DOCTOR_FAILED_HEAD}{timing}{DOCTOR_FAILED_TAIL}")
+}
+
+#[cfg(test)]
 pub(crate) const DOCTOR_FAILED_LINE: &str =
-    "! doctor checks failed; each `!` line above names the check and its fix\n";
+    "! doctor checks failed; each problem above is on a `!` line with its fix\n";
 
 /// Name of the check doctor adds only when `ripr check` would refuse the
 /// default output location (#14114). Absent on a usable root, so a healthy
@@ -1410,7 +1426,10 @@ impl DoctorReport {
         }
         match self.status {
             DoctorStatus::Pass => out.push_str("✓ doctor checks passed\n"),
-            DoctorStatus::Fail => out.push_str(DOCTOR_FAILED_LINE),
+            DoctorStatus::Fail => {
+                out.push_str(&doctor_failed_line(""));
+                out.push('\n');
+            }
         }
         out
     }
@@ -1460,6 +1479,10 @@ impl DoctorReport {
 pub(crate) struct DoctorCoreEvaluation {
     pub(crate) report: DoctorReport,
     pub(crate) config: Result<RiprConfig, String>,
+    /// The `cargo_toml` locator found the manifest below the selected root
+    /// (a `rust/` or `safetensors/` crate), where the shallow language scan
+    /// does not look (#17341).
+    pub(crate) nested_cargo_manifest: bool,
 }
 
 /// How `--root` addresses the filesystem for doctor core checks.
@@ -1815,7 +1838,14 @@ pub(crate) fn rust_toolchain_scope(
     }
     let mut others: Vec<&'static str> = Vec::new();
     for language in detected.iter().chain(enabled) {
-        if *language != LanguageId::Rust && !others.contains(&language.as_str()) {
+        // The `typescript` entry enables a detected JavaScript project; it is
+        // not a second language in scope (#17787).
+        let covered_javascript = *language == LanguageId::TypeScript
+            && others.contains(&LanguageId::JavaScript.as_str());
+        if *language != LanguageId::Rust
+            && !covered_javascript
+            && !others.contains(&language.as_str())
+        {
             others.push(language.as_str());
         }
     }
@@ -2051,8 +2081,54 @@ enum CargoTomlFound {
 fn manifest_declares_workspace(manifest: &Path) -> bool {
     crate::bounded_input::read_metadata_toml(manifest)
         .ok()
-        .and_then(|contents| toml::from_str::<toml::Value>(&contents).ok())
-        .is_some_and(|document| document.get("workspace").is_some_and(toml::Value::is_table))
+        .is_some_and(|text| text_declares_workspace(&text))
+}
+
+fn text_declares_workspace(text: &str) -> bool {
+    toml::from_str::<toml::Value>(text)
+        .is_ok_and(|document| document.get("workspace").is_some_and(toml::Value::is_table))
+}
+
+/// Whether a nested manifest builds no crate root that `ripr check` analyzes
+/// as changed production code (#17341). A cargo-fuzz harness is the case
+/// that motivated it: `cargo fuzz init` writes a standalone `[workspace]`
+/// into `fuzz/Cargo.toml`, so the nested walk ranked it as the shallowest
+/// workspace and credited it over the crate it fuzzes, while check treats
+/// its `fuzz/fuzz_targets` roots as test-like surface (#11293).
+///
+/// The judgment is check's own: the manifest's crate roots (the Cargo layout
+/// `src/lib.rs` and `src/main.rs`, plus every declared target `path`) that
+/// exist on disk, classified by the source-role authority the diff loop seeds
+/// probes from (`seeds_diff_probes`). A manifest with no such root on disk
+/// (a virtual workspace, an unreadable manifest) is not judged here and keeps
+/// its ordinary rank.
+fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) -> bool {
+    let Some(manifest_dir) = manifest.parent() else {
+        return false;
+    };
+    let Ok(relative_dir) = manifest_dir.strip_prefix(root) else {
+        return false;
+    };
+    let mut crate_roots: Vec<PathBuf> = ["src/lib.rs", "src/main.rs"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(crate::analysis::declared_crate_root_paths_from_manifest(
+            text,
+            manifest_dir,
+        ))
+        .filter(|crate_root| manifest_dir.join(crate_root).is_file())
+        .map(|crate_root| relative_dir.join(crate_root))
+        .collect();
+    crate_roots.sort();
+    crate_roots.dedup();
+    if crate_roots.is_empty() {
+        return false;
+    }
+    let context =
+        crate::analysis::context_for_files(root, crate_roots.iter().map(PathBuf::as_path));
+    !crate_roots
+        .iter()
+        .any(|crate_root| crate::analysis::seeds_diff_probes(crate_root, &context))
 }
 
 /// Locate the Cargo.toml the `cargo_toml` check should credit.
@@ -2111,7 +2187,8 @@ fn ancestor_cargo_toml(root: &Path) -> Option<CargoTomlFound> {
 fn nested_cargo_toml(root: &Path) -> Option<CargoTomlFound> {
     let mut workspaces = Vec::new();
     let mut packages = Vec::new();
-    collect_nested_cargo_tomls(root, &mut workspaces, &mut packages);
+    let mut non_subject = Vec::new();
+    collect_nested_cargo_tomls(root, &mut workspaces, &mut packages, &mut non_subject);
     pick_shallowest_manifest(root, workspaces)
         .map(|manifest| CargoTomlFound::Nested {
             manifest,
@@ -2121,6 +2198,18 @@ fn nested_cargo_toml(root: &Path) -> Option<CargoTomlFound> {
             pick_shallowest_manifest(root, packages).map(|manifest| CargoTomlFound::Nested {
                 manifest,
                 workspace: false,
+            })
+        })
+        // A tree whose only manifests build no check subject (a lone fuzz
+        // harness) still holds Rust a Cargo build reads; credit it last
+        // rather than report no Cargo.toml.
+        .or_else(|| {
+            pick_shallowest_manifest(root, non_subject).map(|manifest| {
+                let workspace = manifest_declares_workspace(&manifest);
+                CargoTomlFound::Nested {
+                    manifest,
+                    workspace,
+                }
             })
         })
 }
@@ -2145,6 +2234,7 @@ fn collect_nested_cargo_tomls(
     root: &Path,
     workspaces: &mut Vec<PathBuf>,
     packages: &mut Vec<PathBuf>,
+    non_subject: &mut Vec<PathBuf>,
 ) {
     let mut current = vec![root.to_path_buf()];
     let mut depth = 0;
@@ -2190,7 +2280,15 @@ fn collect_nested_cargo_tomls(
                 }
                 if file_type.is_file() && path.file_name().is_some_and(|name| name == "Cargo.toml")
                 {
-                    if manifest_declares_workspace(&path) {
+                    let text = crate::bounded_input::read_metadata_toml(&path).ok();
+                    if text
+                        .as_deref()
+                        .is_some_and(|text| manifest_builds_no_check_subject(root, &path, text))
+                    {
+                        // Such a manifest never stops the walk: the crate a
+                        // fuzz harness fuzzes may sit at this depth or deeper.
+                        non_subject.push(path);
+                    } else if text.as_deref().is_some_and(text_declares_workspace) {
                         workspaces.push(path);
                     } else {
                         packages.push(path);
@@ -2324,6 +2422,7 @@ fn evaluate_doctor_core_with_probe_for_detection(
     let located_started = std::time::Instant::now();
     let located = locate_cargo_toml(root);
     let located_elapsed = located_started.elapsed();
+    let nested_cargo_manifest = matches!(located, Some(CargoTomlFound::Nested { .. }));
     let config_human: Result<RiprConfig, String> = match &config {
         Ok(loaded) => Ok(loaded.clone()),
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
@@ -2481,8 +2580,8 @@ fn evaluate_doctor_core_with_probe_for_detection(
         record_output_location_refusal(&mut report, refusal);
     }
     match &config {
-        Ok(config) if !config.deprecation_warnings.is_empty() => {
-            report.add_advisory_check("config", config.deprecation_warnings.join("; "))
+        Ok(config) if !config.load_warnings.is_empty() => {
+            report.add_advisory_check("config", config.load_warnings.join("; "))
         }
         Ok(config) => report.add_check(
             "config",
@@ -2556,6 +2655,7 @@ fn evaluate_doctor_core_with_probe_for_detection(
     DoctorCoreEvaluation {
         report,
         config: config_human,
+        nested_cargo_manifest,
     }
 }
 

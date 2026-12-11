@@ -4802,54 +4802,63 @@ suite('Extension Smoke', () => {
         status: 'stale',
         actionKind: 'refresh_evidence',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Refresh stale evidence before acting'
       },
       {
         status: 'missing_required_artifact',
         actionKind: 'generate_missing_artifact',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Generate the missing first-action input'
       },
       {
         status: 'unchanged_after_attempt',
         actionKind: 'revise_focused_test',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Revise the focused test'
       },
       {
         status: 'baseline_only',
         actionKind: 'acknowledge_baseline',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Acknowledge baseline debt'
       },
       {
         status: 'already_improved',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Static evidence already improved'
       },
       {
         status: 'no_actionable_seam',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'No actionable seam'
       },
       {
         status: 'waived',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Waived by existing review state'
       },
       {
         status: 'suppressed',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Suppressed by repo policy'
       },
       {
         status: 'acknowledged',
         actionKind: 'acknowledge_baseline',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Acknowledged for this review'
       },
     ];
@@ -4866,7 +4875,7 @@ suite('Extension Smoke', () => {
         await context.controller.start();
 
         assert.ok(context.status.text.includes(entry.icon), `${entry.status} should use ${entry.icon}`);
-        assert.ok(context.status.text.includes('ripr: first action'));
+        assert.ok(context.status.text.endsWith(entry.words), `${entry.status} should read ${entry.words}`);
         assert.ok(String(context.status.tooltip).includes(`Status: ${entry.status}`));
         assert.ok(String(context.status.tooltip).includes(`Action: ${entry.actionKind}`));
         assert.ok(String(context.status.tooltip).includes(entry.title));

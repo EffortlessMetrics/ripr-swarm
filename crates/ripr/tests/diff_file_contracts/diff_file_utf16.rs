@@ -238,3 +238,114 @@ fn utf16_that_cannot_be_decoded_exactly_is_refused_by_name() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #17739: input that holds no diff text must be refused with a next step,
+/// never reported as a complete run over an empty scope. A bare UTF-16 mark
+/// decodes to an empty diff; bytes that are not UTF-8 and carry no mark
+/// decode to text with no diff line.
+#[test]
+fn input_with_no_decodable_diff_is_refused_not_reported_complete() -> Result<(), String> {
+    let root = write_workspace()?;
+    let _guard = FixtureGuard { root: root.clone() };
+
+    // `(name, bytes, from_stdin, refused_before_analysis, needle)`. A read
+    // failure writes the refusal document (`status: refused`, no
+    // `analysis_outcome`); input that reads but holds no diff writes the
+    // unsupported-input document with `analysis_complete: false`.
+    let cases: [(&str, &[u8], bool, bool, &str); 8] = [
+        (
+            "bom-le.diff",
+            &[0xFF, 0xFE],
+            false,
+            true,
+            "only a UTF-16 byte-order mark",
+        ),
+        (
+            "bom-be.diff",
+            &[0xFE, 0xFF],
+            false,
+            true,
+            "only a UTF-16 byte-order mark",
+        ),
+        (
+            "bom-le on stdin",
+            &[0xFF, 0xFE],
+            true,
+            true,
+            "only a UTF-16 byte-order mark",
+        ),
+        (
+            // Bytes FF FF FF: not UTF-8 and not a UTF-16 mark.
+            "invalid-utf8-bytes.diff",
+            &[0xFF, 0xFF, 0xFF],
+            false,
+            false,
+            "valid unified diff",
+        ),
+        (
+            // Invalid UTF-8 on a body line, not in a file header: lossy
+            // decoding keeps the header, so the text is a diff with no hunk.
+            "invalid-utf8-body-line.diff",
+            b"diff --git a/x b/x\n\xff\n",
+            false,
+            false,
+            "valid unified diff",
+        ),
+        (
+            // The raw non-UTF-8 header path: refused with the quotePath step.
+            "raw-non-utf8-header.diff",
+            b"diff --git a/\xff b/\xff\n",
+            false,
+            true,
+            "core.quotePath=true",
+        ),
+        (
+            "not-a-diff.diff",
+            b"hello\n",
+            false,
+            false,
+            "valid unified diff",
+        ),
+        (
+            "utf16-no-bom.diff",
+            b"d\0i\0f\0f\0 \0-\0-\0g\0i\0t\0 \0a\0/\0x\0 \0b\0/\0x\0\n\0",
+            false,
+            false,
+            "valid unified diff",
+        ),
+    ];
+    for (name, diff, from_stdin, refused_before_analysis, needle) in cases {
+        let output = run_check(&root, name, diff, from_stdin)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let said = format!("{stdout}\n{stderr}");
+        if output.status.code() != Some(2) {
+            return Err(format!(
+                "{name}: expected exit 2, got {:?}\n{said}",
+                output.status
+            ));
+        }
+        if !said.contains(needle) {
+            return Err(format!("{name}: refusal does not say {needle:?}\n{said}"));
+        }
+        let document: serde_json::Value = serde_json::from_str(stdout.trim())
+            .map_err(|error| format!("{name}: stdout is not JSON: {error}\n{said}"))?;
+        let complete = document
+            .pointer("/analysis_outcome/analysis_complete")
+            .and_then(serde_json::Value::as_bool);
+        let status = document.get("status").and_then(serde_json::Value::as_str);
+        if refused_before_analysis {
+            if status != Some("refused") || complete.is_some() {
+                return Err(format!(
+                    "{name}: expected a refusal document with no analysis outcome, \
+                     got status {status:?}, analysis_complete {complete:?}\n{said}"
+                ));
+            }
+        } else if complete != Some(false) {
+            return Err(format!(
+                "{name}: analysis_complete is {complete:?}, expected false\n{said}"
+            ));
+        }
+    }
+    Ok(())
+}

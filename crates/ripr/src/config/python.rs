@@ -19,6 +19,21 @@ pub(crate) const PYTHON_PROJECT_MARKERS: &[&str] = &[
 ];
 pub(crate) const PYTHON_SOURCE_DIR_MARKERS: &[&str] = &["src", "tests"];
 
+/// Files whose pytest settings decide which tests pytest collects
+/// (`testpaths`, `python_files`, `addopts --ignore`, ...): the inifile
+/// candidates the Python collection pass reads in every directory of a test
+/// file's chain. An edit to one can move a finding with no source change, so
+/// the editor server refreshes on it (#18067).
+pub(crate) const PYTEST_CONFIG_FILE_NAMES: &[&str] = &[
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+];
+
 /// Directory components excluded from Python discovery, by family (#3672):
 ///
 /// - repository and tooling state: `.git`, `target`, `node_modules`,

@@ -256,6 +256,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         &root,
         detected,
         &core_evaluation.config,
+        core_evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     check_doctor_cancelled()?;
@@ -372,6 +373,7 @@ fn doctor_json(
         root,
         detected,
         &evaluation.config,
+        evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     check_doctor_cancelled()?;
@@ -429,6 +431,7 @@ impl DoctorEnvironment {
         root: &Path,
         detected: &[LanguageId],
         config: &Result<RiprConfig, String>,
+        nested_cargo_manifest: bool,
         language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
@@ -469,7 +472,7 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    detected,
+                    &listed_languages(detected, nested_cargo_manifest),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -486,6 +489,23 @@ impl DoctorEnvironment {
             cache_partial,
         }
     }
+}
+
+/// The languages the detected-languages line and JSON list: the shallow
+/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// the root and the scan named another language (#17341). `ripr check`
+/// analyzes that nested Rust under the default enablement, so a line naming
+/// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
+/// contradicts itself. An empty scan keeps its own line (#15195), which names
+/// the configured languages instead. Only the listing changes: scope, probes
+/// and tips keep reading the shallow scan.
+fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+    let mut listed = detected.to_vec();
+    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+        // Rust first, matching `detect_languages` order.
+        listed.insert(0, LanguageId::Rust);
+    }
+    listed
 }
 
 /// `auto_defaulted` is true when no `ripr.toml` was loaded, so the enabled list
@@ -630,6 +650,23 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
         .as_ref()
         .map(|config| config.languages().enabled().to_vec())
         .unwrap_or_default()
+}
+
+/// Names a project file whose ripr settings ripr never reads, so the user is
+/// told why their config is ignored. ripr reads `ripr.toml` only.
+fn ignored_config_source(root: &Path) -> Option<&'static str> {
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    if pyproject.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
+    }) {
+        return Some("pyproject.toml [tool.ripr]");
+    }
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let has_key = serde_json::from_str::<serde_json::Value>(&package)
+        .ok()
+        .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
+    has_key.then_some("package.json \"ripr\" key")
 }
 
 fn check_named<'a>(
@@ -855,7 +892,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Ok(loaded) = config {
-        for warning in &loaded.deprecation_warnings {
+        for warning in &loaded.load_warnings {
             lines.push(compact_tilde_line(warning));
         }
     }
@@ -977,7 +1014,17 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                         defaults.lsp_seam_diagnostics
                     ));
                 }
-                None => workspace.push("Config: not found; using built-in defaults".to_string()),
+                None => {
+                    workspace.push("Config: not found; using built-in defaults".to_string());
+                    if let Some(source) = ignored_config_source(root) {
+                        lines.push(format!(
+                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+                        ));
+                        lines.push(format!(
+                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+                        ));
+                    }
+                }
             }
         } else {
             lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
@@ -1214,10 +1261,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
     if passed {
         lines.push(format!("✓ doctor checks passed{timing}"));
     } else {
-        lines.push(format!(
-            "{}{timing}",
-            output::doctor::DOCTOR_FAILED_LINE.trim_end_matches('\n')
-        ));
+        lines.push(output::doctor::doctor_failed_line(&timing));
     }
 
     if verbose {

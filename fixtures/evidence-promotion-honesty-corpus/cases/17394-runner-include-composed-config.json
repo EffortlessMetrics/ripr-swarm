@@ -1,0 +1,23 @@
+{
+  "id": "typescript_runner_include_composed_config",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_runner_include_composed_config",
+  "vector": "a_composed_runner_config_does_not_name_test_files",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}
