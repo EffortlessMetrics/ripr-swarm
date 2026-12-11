@@ -6673,6 +6673,57 @@ impl OwnerReturnPin {
         }
     }
 
+    /// #19142: `helper(owner(1, 2))` compared with a literal, where `helper`
+    /// is one uniquely resolved same-file free integer function the closed
+    /// subset reads. Returns the inner owner call with its shape and the
+    /// owner-level value the literal stands for, so every gate below reads
+    /// the pin as the bare call. Only a plain-tail integer owner whose two
+    /// versions the closed reader runs qualifies, and only where the helper
+    /// tells the two versions' values apart (see
+    /// `ClosedChange::through_helper_value`). Anything else is `None`.
+    fn helper_wrapped_pin<'a>(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        operands: [&'a str; 2],
+    ) -> Option<(CallShape<'a>, &'a str, String)> {
+        let closed = self.closed_owner.as_ref()?;
+        if !(matches!(self.call, PinCall::Bare)
+            && matches!(self.path, ReturnPathGate::Any)
+            && self.returns_integer
+            && !self.awaited
+            && (test.start_line..=test.end_line).contains(&assertion.line))
+        {
+            return None;
+        }
+        [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+            let operand = operands[at].trim();
+            let name_end = operand.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))?;
+            let helper_name = &operand[..name_end];
+            let inner = operand[name_end..]
+                .strip_prefix('(')?
+                .strip_suffix(')')?
+                .trim();
+            if helper_name.is_empty()
+                || helper_name == self.name
+                || helper_name.starts_with(|ch: char| ch.is_ascii_digit())
+            {
+                return None;
+            }
+            let shape = self.awaited_call_shape(None, inner, &self.name)?;
+            if !matches!(shape, CallShape::Bare) {
+                return None;
+            }
+            let helper = unique_same_file_integer_helper(test, helper_name, index, syntax)?;
+            let reader = super::owner_value::ClosedOwner::read(&helper.body, helper_name)?;
+            let owner_expected =
+                closed.through_helper_value(&self.name, inner, &reader, operands[other])?;
+            Some((shape, inner, owner_expected))
+        })
+    }
+
     pub(in crate::analysis) fn admits(
         &self,
         test: &TestSummary,
@@ -6950,6 +7001,7 @@ impl OwnerReturnPin {
         }
         probe.selected.set(substituted.is_some());
         let substituted_expected;
+        let helper_expected: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -7168,6 +7220,7 @@ impl OwnerReturnPin {
                     _ => None,
                 }
             });
+            let helper_wrapped = self.helper_wrapped_pin(test, assertion, index, syntax, operands);
             match (
                 self.awaited_call_shape(poll_context, operands[0], &self.name),
                 self.awaited_call_shape(poll_context, operands[1], &self.name),
@@ -7186,6 +7239,15 @@ impl OwnerReturnPin {
                     };
                     unwrapped = true;
                     pair
+                }
+                // #19142: `helper(owner(..))` through one same-file integer
+                // helper, read as the bare call's owner-level value.
+                (None, None, None) if helper_wrapped.is_some() => {
+                    let Some((call, inner, owner_expected)) = helper_wrapped else {
+                        return false;
+                    };
+                    helper_expected = owner_expected;
+                    (call, helper_expected.as_str(), Some(inner))
                 }
                 // #6974: `let result = owner(..); assert_eq!(result, 7);`.
                 // Only a test that names the owner outside this assertion
@@ -13849,6 +13911,78 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         index,
         syntax,
     )
+}
+
+/// #19142: the one function named `name` in the workspace, when it is a
+/// plain free integer `fn` of the test's own file that a bare call from the
+/// test provably reaches: no same-named rival anywhere, no attribute beyond
+/// inert ones (a `cfg` pair may hide another body), a fixed-width integer
+/// return, a file that leaves integer type names unbound, and a test body
+/// that mentions the name only as a bare call (no binding, path or method).
+fn unique_same_file_integer_helper<'a>(
+    test: &TestSummary,
+    name: &str,
+    index: &'a RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> Option<&'a FunctionSummary> {
+    const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+    const INERT: [&str; 6] = ["inline", "must_use", "allow", "warn", "deny", "doc"];
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name);
+    let (Some(helper), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    if helper.file != test.file
+        || helper.item.container != FunctionContainer::Free
+        || !helper.item.has_body
+        || !declared_return_type(&helper.body)
+            .is_some_and(|returned| FIXED_WIDTH.contains(&returned.as_str()))
+        || !owner_file_keeps_integer_names(helper, index)
+        || !same_file_free_helper_call_reaches_owner(test, helper, None, index, syntax)
+    {
+        return None;
+    }
+    // The helper sits in the test's own inline module, so no import or glob
+    // decides which `name` the call reaches.
+    let nesting = |file: &std::path::Path, item: &str, line: usize| {
+        syntax
+            .item_nesting(index, file, item, line)
+            .map(|nesting| nesting.modules)
+    };
+    if nesting(&helper.file, name, helper.start_line)
+        .is_none_or(|modules| Some(modules) != nesting(&test.file, &test.name, test.start_line))
+    {
+        return None;
+    }
+    // Attributes on the `fn` line or directly above it.
+    let source = &index.files().get(&helper.file)?.source;
+    let lines: Vec<&str> = source.lines().collect();
+    let at = helper.start_line.checked_sub(1)?;
+    let mut attributes = Vec::new();
+    if lines.get(at)?.trim_start().starts_with("#[") {
+        attributes.push(lines[at]);
+    }
+    for line in lines[..at].iter().rev() {
+        if !line.trim_start().starts_with("#[") {
+            break;
+        }
+        attributes.push(line);
+    }
+    if attributes.iter().any(|line| {
+        let name = line.trim_start().trim_start_matches("#[");
+        !INERT.iter().any(|inert| starts_with_word(name, inert))
+    }) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(&test.body);
+    let bare_calls_only = whole_word_offsets(&masked, name).into_iter().all(|offset| {
+        masked[offset + name.len()..].starts_with('(')
+            && !masked[..offset].trim_end().ends_with(['.', ':', '|'])
+            && !masked[..offset].trim_end().ends_with("fn")
+    });
+    bare_calls_only.then_some(helper)
 }
 
 /// Whether the file declares a type alias `type name`.

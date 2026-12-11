@@ -700,6 +700,53 @@ impl ClosedChange {
         after != before && (pinned == after || pinned == before)
     }
 
+    /// #19142: the owner-level value an exact pin of `expected` on
+    /// `helper(call)` stands for. Both versions run on the call's literal
+    /// arguments to plain integers, the one-parameter `helper` runs on each
+    /// to plain integers that differ, and `expected` is one of those two
+    /// helper results, so the assertion passes on one version and fails on
+    /// the other. The answer is the owner value whose helper result is
+    /// `expected`. `None` is "no evidence": anything outside the subset, an
+    /// `Ok`/`Some`/`Err` result, or a helper that maps both versions to one
+    /// value (`x / 100`, `x % 4`, a constant).
+    pub(super) fn through_helper_value(
+        &self,
+        name: &str,
+        call: &str,
+        helper: &ClosedOwner,
+        expected: &str,
+    ) -> Option<String> {
+        let arguments = call_arguments(call, name)?;
+        let Outcome::Plain(after) = self.after.run(&arguments)? else {
+            return None;
+        };
+        let Outcome::Plain(before) = self.before.run(&arguments)? else {
+            return None;
+        };
+        if helper.parameters.len() != 1 {
+            return None;
+        }
+        let Outcome::Plain(helped_after) = helper.run(&[after])? else {
+            return None;
+        };
+        let Outcome::Plain(helped_before) = helper.run(&[before])? else {
+            return None;
+        };
+        let Outcome::Plain(pinned) = literal_outcome(expected)? else {
+            return None;
+        };
+        if helped_after == helped_before {
+            return None;
+        }
+        if pinned == helped_after {
+            Some(after.to_string())
+        } else if pinned == helped_before {
+            Some(before.to_string())
+        } else {
+            None
+        }
+    }
+
     /// Whether `expected` is a value neither version provably returns for
     /// `call`. `false` is "no evidence", or a version agrees with the pin.
     pub(super) fn provably_unpinned(&self, name: &str, call: &str, expected: &str) -> bool {

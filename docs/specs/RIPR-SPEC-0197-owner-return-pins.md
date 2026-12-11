@@ -4597,3 +4597,46 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+## Through a same-file integer helper (#19142)
+
+`assert_eq!(inc(weight(4)), 13)` beside `fn inc(x: i32) -> i32 { x + 1 }`
+is red on the old `input * 2` and green on the new `input * 3`, but the owner
+pin reads a bare owner call, so the helper used to leave the finding
+`weakly_exposed` (`observation_unconfirmed`). The pin now reads one helper
+around the bare owner call under the same typed closed subset as the
+neither-version check (#12716), and only when every condition holds; each
+unmet condition keeps today's reading:
+
+1. The probe is a plain-tail integer owner called by its bare name and both
+   of its versions are read by the closed subset (`ClosedChange`).
+2. The assertion is the test's own `assert_eq!`, one operand is exactly
+   `helper(owner(<decimal literals>))` and the other a plain literal, in
+   either order.
+3. `helper` is the only function of that name in the workspace; it is a free
+   `fn` with a body in the test's own file and inline module; it carries no
+   attribute beyond `inline`, `must_use`, `allow`, `warn`, `deny`, `doc` (a
+   `cfg` pair may hide another body); its return type is one of `u8`..`u64`,
+   `i8`..`i64`; the file binds no integer type name and glob-imports nothing
+   but its parent (`type u32 = u8;` changes the width); the shared same-file
+   call identity settles the bare call on it; and the test body mentions the
+   name only as bare calls (no binding, closure, nested `fn`, path or method).
+4. The closed subset reads the helper itself: one integer parameter, guards
+   and an integer tail, no call, loop, panic or method, and no overflow or
+   division by zero on either input.
+5. The helper maps the two versions' owner values to two different plain
+   integers, and the literal is one of them, so the assertion passes on one
+   version and fails on the other. The bare call is credited on either
+   version's value in the same way (`assert_eq!(weight(4), 8)` and `12` both
+   read `exposed`); the helper reading mirrors that and adds the difference
+   requirement, since a helper can collapse the versions (`x / 100`, `x % 4`,
+   a constant, `weight(0)` at an absorbing input).
+
+The literal is then restated as the owner-level value that produces it, and
+every bare-call gate (identity, shadowing, imports, expected-operand and
+self-comparison refusals, the neither-version check) runs on that pin
+unchanged. A helper the subset cannot read, a second helper level
+(`inc(inc(weight(4)))`), a two-argument helper, `weight(4).inc()`,
+`assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
+glob and a helper another module imports by name all keep `weakly_exposed`.
+The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
