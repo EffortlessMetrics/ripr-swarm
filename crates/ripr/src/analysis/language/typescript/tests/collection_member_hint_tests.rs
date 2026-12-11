@@ -328,6 +328,16 @@ const TWO_MEMBER_SENTENCE: &str = " No indexed source spells the changed members
 /// `"throws"`, with the given test file and a second production file
 /// holding `other_source`.
 fn member_finding(label: &str, test: &str, other_source: &str) -> Result<Finding, String> {
+    member_finding_in(label, test, other_source, |_| Ok(()))
+}
+
+/// [`member_finding`], with `arrange` adding to the workspace before the run.
+fn member_finding_in(
+    label: &str,
+    test: &str,
+    other_source: &str,
+    arrange: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     let new_row = "  \"throws\",";
     ts_write_file(
@@ -337,6 +347,7 @@ fn member_finding(label: &str, test: &str, other_source: &str) -> Result<Finding
     ts_write_file(&root.join("src/names.ts"), &names_source(new_row))?;
     ts_write_file(&root.join("test/names.test.ts"), test)?;
     ts_write_file(&root.join("src/words.ts"), other_source)?;
+    arrange(&root)?;
     let diff = format!(
         "diff --git a/src/names.ts b/src/names.ts\n--- a/src/names.ts\n+++ b/src/names.ts\n@@ -2,3 +2,3 @@\n   \"break\",\n-  \"throw\",\n+{new_row}\n   \"yield\",\n"
     );
@@ -410,5 +421,44 @@ fn the_finding_names_the_member_and_keeps_its_class() -> Result<(), String> {
             "{label}: the hint only extends the line"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_cut_short_or_link_skipping_walk_is_not_complete() {
+    assert!(ts_workspace_walk_is_complete(false, 0));
+    assert!(!ts_workspace_walk_is_complete(true, 0));
+    assert!(!ts_workspace_walk_is_complete(false, 1));
+}
+
+/// A test behind a symlinked directory is not indexed, so the run cannot say
+/// that no source spells the member.
+#[cfg(unix)]
+#[test]
+fn a_skipped_link_turns_the_hint_off() -> Result<(), String> {
+    let outside = ts_unique_tempdir("member-hint-link-target")?;
+    ts_write_file(
+        &outside.join("more.test.ts"),
+        "const word = \"throw\";\nconst next = \"throws\";\n",
+    )?;
+    let finding = member_finding_in(
+        "member-hint-linked",
+        &test_source("break"),
+        UNRELATED_WORDS,
+        |root| {
+            std::os::unix::fs::symlink(&outside, root.join("linked")).map_err(|err| err.to_string())
+        },
+    );
+    let _ = std::fs::remove_dir_all(&outside);
+    let finding = finding?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No indexed source spells")),
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }

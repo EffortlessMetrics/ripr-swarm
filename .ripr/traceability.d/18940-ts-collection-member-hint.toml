@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_skipped_link_turns_the_hint_off",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_member_no_other_source_spells_is_named",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_member_a_test_spells_is_not_named",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::an_unread_shape_names_nothing",
@@ -10,4 +11,5 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_member_spelled_in_its_own_file_outside_the_collection_is_not_named",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::removed_members_are_bounded_per_owner",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::the_finding_names_the_member_and_keeps_its_class",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_cut_short_or_link_skipping_walk_is_not_complete",
 ]

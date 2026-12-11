@@ -684,6 +684,8 @@ impl TypeScriptAdapter {
             handwritten,
             excluded_file_patterns,
         );
+        let workspace_walk_complete =
+            ts_workspace_walk_is_complete(workspace_scan.truncated, workspace_scan.skipped_links);
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
             // #11767: a cut-short walk may never reach a file the diff itself
@@ -760,8 +762,9 @@ impl TypeScriptAdapter {
             read_failures.push(TypeScriptReadFailure { file, error });
         }
         // #18940: a member can be said to be spelled nowhere only when
-        // every source was read.
-        let workspace_read_complete = read_limits.is_empty() && read_failures.is_empty();
+        // the walk reached every source and every source was read.
+        let workspace_read_complete =
+            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
