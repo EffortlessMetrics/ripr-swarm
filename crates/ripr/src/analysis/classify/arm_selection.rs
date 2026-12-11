@@ -260,10 +260,10 @@ fn owner_local_bindings(masked_body: &str) -> Vec<String> {
             continue;
         }
         let before = masked_body[..index].trim_end();
-        if before.ends_with(['(', ',', '=']) || before.ends_with("move") {
-            if let Some(len) = masked_body[index + 1..].find('|') {
-                patterns.push(&masked_body[index + 1..index + 1 + len]);
-            }
+        if (before.ends_with(['(', ',', '=']) || before.ends_with("move"))
+            && let Some(len) = masked_body[index + 1..].find('|')
+        {
+            patterns.push(&masked_body[index + 1..index + 1 + len]);
         }
     }
     patterns
