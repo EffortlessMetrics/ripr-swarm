@@ -34,7 +34,7 @@ fn values() -> Vec<domain::ValueFact> {
 fn receipt(file: &str) -> OriginReceipt {
     OriginReceipt {
         probe: probe(),
-        values: values(),
+        values: ValuesDigest::of(&values()),
         files: vec![Some(file.into()), None],
     }
 }
@@ -76,6 +76,32 @@ fn changed_payload_order_or_full_probe_invalidates_receipt() {
     let mut p = probe();
     p.expression.push('!');
     assert!(lookup(&ctx, &p, &values()).is_none());
+}
+#[test]
+fn every_value_field_and_field_boundary_is_bound() {
+    // The receipt keeps a digest, not a copy (#18035): each field, and where
+    // one field ends and the next begins, must still change the identity.
+    let ctx = context(vec![receipt("tests/a.py")]);
+    assert!(lookup(&ctx, &probe(), &values()).is_some());
+    let edits: [fn(&mut domain::ValueFact); 4] = [
+        |fact| fact.line += 1,
+        |fact| fact.value.push('0'),
+        |fact| fact.context = ValueContext::AssertionArgument,
+        // Move one byte across the text/value boundary: same concatenation.
+        |fact| {
+            let moved = fact.text.pop().unwrap_or_default();
+            fact.value.insert(0, moved);
+        },
+    ];
+    for edit in edits {
+        let mut v = values();
+        edit(&mut v[1]);
+        assert!(lookup(&ctx, &probe(), &v).is_none());
+    }
+    let mut longer = values();
+    longer.push(values()[0].clone());
+    assert!(lookup(&ctx, &probe(), &longer).is_none());
+    assert!(lookup(&ctx, &probe(), &values()[..1]).is_none());
 }
 #[test]
 fn malformed_occurrence_count_and_same_location_probe_collision_fail_closed() {

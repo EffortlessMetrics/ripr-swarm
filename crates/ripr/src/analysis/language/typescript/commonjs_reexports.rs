@@ -315,17 +315,38 @@ pub(super) fn commonjs_reexports(
 /// Positive re-export facts alone cannot rule out another key. For absence,
 /// recognize a closed module body: an inert class declaration followed by
 /// one write of the class, or of a plain object whose values are that class.
-/// Any additional statement, computed key, decorator or class initializer
-/// could run code during module evaluation.
+/// Function declarations around them are inert too: a declaration only
+/// binds its name, and nothing at module scope calls it. Any other
+/// additional statement, computed key, decorator or class initializer could
+/// run code during module evaluation.
 fn plain_class_export(body: &[Statement<'_>]) -> bool {
+    let rest: Vec<&Statement<'_>> = body
+        .iter()
+        .filter(|statement| !matches!(statement, Statement::FunctionDeclaration(_)))
+        .collect();
     let [
         Statement::ClassDeclaration(class),
         Statement::ExpressionStatement(write),
-    ] = body
+    ] = rest.as_slice()
     else {
         return false;
     };
     let Some(id) = &class.id else { return false };
+    // A declared function named like the CommonJS wrapper bindings or the
+    // class rebinds what the export write reads, so the body is not closed.
+    let inert_functions = body.iter().all(|statement| match statement {
+        Statement::FunctionDeclaration(function) => {
+            !function.declare
+                && function.id.as_ref().is_some_and(|name| {
+                    !matches!(name.name.as_str(), "exports" | "module" | "require")
+                        && name.name != id.name
+                })
+        }
+        _ => true,
+    });
+    if !inert_functions {
+        return false;
+    }
     if class.declare
         || class.super_class.is_some()
         || !class.decorators.is_empty()
