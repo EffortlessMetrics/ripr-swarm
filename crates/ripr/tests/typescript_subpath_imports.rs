@@ -96,11 +96,19 @@ fn expect_unrelated(json: &str, label: &str) -> Result<(), String> {
     if !json.contains("\"language\": \"typescript\"") {
         return Err(format!("{label}: typescript adapter must have run: {json}"));
     }
-    if !json.contains("\"classification\": \"no_static_path\"")
-        || !json.contains("\"related_tests_total\": 0")
-    {
+    if !json.contains("\"related_tests_total\": 0") {
         return Err(format!(
-            "{label}: the `#` import must stay unresolved: {json}"
+            "{label}: the `#` import must not credit a related test: {json}"
+        ));
+    }
+    // #16971: a name-matched but unresolved non-relative import is `static_unknown`
+    // with `typescript_path_alias_unresolved`, not `no_static_path`; both mean
+    // the adapter did not relate the importing test to the changed owner.
+    let unresolved = json.contains("\"classification\": \"no_static_path\"")
+        || json.contains("\"classification\": \"static_unknown\"");
+    if !unresolved {
+        return Err(format!(
+            "{label}: the `#` import must stay unresolved (no_static_path or static_unknown): {json}"
         ));
     }
     Ok(())

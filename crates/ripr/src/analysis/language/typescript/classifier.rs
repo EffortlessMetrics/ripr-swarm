@@ -11520,8 +11520,14 @@ fn classify_resolved_owner_once(
     // before the post-ladder rules; any later one is the rule 8 mock cause.
     let ladder_entry_unknown =
         matches!(verdict.class, ExposureClass::StaticUnknown) && reach_only_through_module_entry;
-    let ladder_unresolved_unknown =
-        matches!(verdict.class, ExposureClass::StaticUnknown) && !ladder_entry_unknown;
+    // #16971: empty reach with a named alias gap is unmodeled import reach, not
+    // an unresolved assertion callback inside a related test.
+    let alias_gap_unknown = matches!(verdict.class, ExposureClass::StaticUnknown)
+        && alias_gap.is_some()
+        && related.is_empty();
+    let ladder_unresolved_unknown = matches!(verdict.class, ExposureClass::StaticUnknown)
+        && !ladder_entry_unknown
+        && !alias_gap_unknown;
     // Same unknown arm, different cause: the registration, not an assertion
     // callback, is what static analysis cannot resolve (#10438, #10501).
     let private_member_unknown = ladder_unresolved_unknown && is_private_member_owner(owner);
@@ -11748,8 +11754,6 @@ fn classify_resolved_owner_once(
         mut missing,
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
-    let alias_gap_unknown =
-        matches!(class, ExposureClass::StaticUnknown) && alias_gap.is_some() && related.is_empty();
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
         && !alias_gap_unknown
         && !ladder_unresolved_unknown
@@ -12117,13 +12121,13 @@ fn classify_resolved_owner_once(
         ExposureClass::StaticUnknown if conditional_registration_unknown => {
             "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
-        ExposureClass::StaticUnknown if ladder_unresolved_unknown => {
-            "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
-        }
         ExposureClass::StaticUnknown
             if alias_gap_unknown && let Some(gap) = alias_gap.as_ref() =>
         {
             gap.static_unknown_recommendation()
+        }
+        ExposureClass::StaticUnknown if ladder_unresolved_unknown => {
+            "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
         ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
         _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
