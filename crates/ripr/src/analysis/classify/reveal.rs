@@ -2659,9 +2659,8 @@ fn analyze_related_assertions(
     let override_owner = override_owner.map(|owner| owner.with_setters(&override_setters));
     // #18866: the operand positions a changed tuple-struct constructor of
     // the owner's own type moved (`Size(n * 1024, n + 1)` moves `1` only).
-    let tuple_operands = override_owner.and_then(|owner| {
-        super::tuple_operand_read::changed_tuple_operands(probe, owner.impl_type())
-    });
+    let tuple_operands = override_owner
+        .and_then(|owner| tuple_operand_read::changed_tuple_operands(probe, owner.impl_type()));
     // RIPR-SPEC-0228: a field-path collection write (`self.log.push(..)`) is
     // observed by a read of that field, never by a shared name alone.
     let field_write = field_collection_write_path(&probe.expression);
@@ -3368,7 +3367,7 @@ fn analyze_related_assertions(
                     .as_ref()
                     .zip(match_context.owner_callee)
                     .is_some_and(|(operands, owner)| {
-                        super::tuple_operand_read::reads_only_unchanged_operands(
+                        tuple_operand_read::reads_only_unchanged_operands(
                             &assertion.text,
                             owner,
                             operands,
@@ -4227,6 +4226,8 @@ mod cap_contract;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+mod tuple_operand_read;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with

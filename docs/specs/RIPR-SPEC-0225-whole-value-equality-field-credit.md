@@ -630,7 +630,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_field_construction_match_operand_shadow`. The two closure
   controls pass an owner result directly or through a custom default.
 - Decision 12: the unit tests in
-  `crates/ripr/src/analysis/classify/tuple_operand_read/tests.rs`; fixture
+  `crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs`; fixture
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
@@ -659,7 +659,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   (`observes_returned_element_field`), consumed in
   `crates/ripr/src/analysis/classifier/evidence.rs` where it clears the
   `FieldValue` missing discriminator next to reveal's owner-pin credit.
-- `crates/ripr/src/analysis/classify/tuple_operand_read.rs`: decision 12,
+- `crates/ripr/src/analysis/classify/reveal/tuple_operand_read.rs`: decision 12,
   consumed by the token-confirmation narrowing in
   `crates/ripr/src/analysis/classify/reveal.rs`.
 

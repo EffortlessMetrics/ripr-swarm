@@ -16,7 +16,7 @@
 //! read of a changed operand, the result compared whole or passed on) keeps
 //! today's reading.
 
-use super::owner_value_sink::{macro_arguments, parse_expression};
+use crate::analysis::classify::owner_value_sink::{macro_arguments, parse_expression};
 use crate::analysis::extract::assertion_oracle_text;
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{AstNode, ast, ast::HasArgList};
