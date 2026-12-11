@@ -1,0 +1,24 @@
+{
+  "id": "javascript_prototype_method_typeof_control",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_prototype_method_typeof_control",
+  "vector": "typeof_read_of_a_prototype_method_does_not_observe_its_result",
+  "control": "must_stay_no_static_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}
