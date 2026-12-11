@@ -47,7 +47,7 @@ pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attri
 // #16977: the MCP empty-scope hint names a deletion-only diff through the
 // same wording owner as the stderr disclosure.
 pub(crate) use diff_intake_disclosure::{
-    deletion_only_scope_sentence, deletion_only_scope_sentence_for,
+    deleted_files_scope_fact, deletion_only_scope_sentence, deletion_only_scope_sentence_for,
 };
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
