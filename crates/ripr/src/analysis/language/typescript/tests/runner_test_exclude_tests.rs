@@ -2,8 +2,8 @@
 //! production code; any doubt keeps it a test.
 
 use super::super::runner_test_exclude::{
-    jest_excluded_name_only_tests, looks_like_test_source, pattern_may_match_for_test,
-    widen_for_test,
+    is_name_only_runtime_test_file, jest_excluded_name_only_tests, looks_like_test_source,
+    pattern_may_match_for_test, widen_for_test,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -245,6 +245,63 @@ fn no_config_or_an_unbounded_config_excludes_nothing() -> Result<(), String> {
         assert!(out.is_empty(), "case {index}: {out:?}");
     }
     Ok(())
+}
+
+#[test]
+fn a_dashed_cli_override_is_refused_too() -> Result<(), String> {
+    // Jest's CLI takes `--test-match` as `--testMatch` (and so on), and a
+    // CLI option overrides the config, so both spellings are refused.
+    for script in [
+        "jest --test-match '**/*.js'",
+        "jest --test-match='**/*.js'",
+        "jest --test-regex 'js$'",
+        "jest --test-regex='js$'",
+        "jest --root-dir src",
+        "jest --root-dir=src",
+    ] {
+        let manifest = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        let out = excluded(&[
+            (
+                "jest.config.js",
+                "module.exports = {testMatch: ['**/__tests__/**/*.js']}",
+            ),
+            ("package.json", manifest.as_str()),
+            ("src/scripts/test.js", SCRIPT),
+        ])?;
+        assert!(out.is_empty(), "{script}: {out:?}");
+    }
+    // Control: the same config with a plain `jest` script excludes it.
+    let out = excluded(&[
+        (
+            "jest.config.js",
+            "module.exports = {testMatch: ['**/__tests__/**/*.js']}",
+        ),
+        ("package.json", r#"{"scripts":{"test":"jest"}}"#),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert_eq!(out.len(), 1, "{out:?}");
+    Ok(())
+}
+
+#[test]
+fn a_type_test_is_not_a_name_only_runtime_test() {
+    // A `tsd`/`--typecheck` file cannot be reclassified by Jest config, so
+    // it must not carry the limitation whose recovery names `testMatch`.
+    assert!(!is_name_only_runtime_test_file(Path::new(
+        "src/index.test-d.ts"
+    )));
+    assert!(!is_name_only_runtime_test_file(Path::new(
+        "src/index.spec-d.ts"
+    )));
+    assert!(is_name_only_runtime_test_file(Path::new(
+        "src/scripts/test.js"
+    )));
+    assert!(is_name_only_runtime_test_file(Path::new(
+        "src/index.test.ts"
+    )));
+    assert!(!is_name_only_runtime_test_file(Path::new(
+        "src/__tests__/a.js"
+    )));
 }
 
 #[test]

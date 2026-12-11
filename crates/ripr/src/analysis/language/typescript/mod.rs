@@ -1362,7 +1362,7 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
-                if discovery::is_name_only_test_file(&changed.path)
+                if runner_test_exclude::is_name_only_runtime_test_file(&changed.path)
                     && source_by_normalized
                         .get(&normalized_path(&changed.path))
                         .is_some_and(|source| !runner_test_exclude::looks_like_test_source(source))

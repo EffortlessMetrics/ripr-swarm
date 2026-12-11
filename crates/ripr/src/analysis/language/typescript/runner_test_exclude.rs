@@ -67,12 +67,15 @@ const JEST_CONFIG_EXTENSIONS: [&str; 7] = ["js", "ts", "mjs", "cjs", "mts", "cts
 /// Config keys whose presence means this reader cannot bound the run.
 const REFUSED_KEYS: [&str; 4] = ["testRegex", "projects", "preset", "rootDir"];
 /// Jest CLI flags that change which files are tests.
-const REFUSED_FLAGS: [&str; 6] = [
+const REFUSED_FLAGS: [&str; 9] = [
     "--config",
     "--testMatch",
+    "--test-match",
     "--testRegex",
+    "--test-regex",
     "--projects",
     "--rootDir",
+    "--root-dir",
     "--roots",
 ];
 /// Jest's default `testMatch`.
@@ -151,7 +154,7 @@ pub(crate) fn jest_excluded_name_only_tests(
 ) -> BTreeSet<String> {
     let candidates: Vec<&PathBuf> = workspace_files
         .iter()
-        .filter(|file| is_name_only_test_file(file) && !is_type_test_file(file))
+        .filter(|file| is_name_only_runtime_test_file(file))
         .filter(|file| {
             sources
                 .get(*file)
@@ -254,6 +257,14 @@ fn call_at(source: &str, name: &str) -> bool {
         let rest = rest.trim_start();
         rest.starts_with('(') || (hopped && rest.starts_with('`'))
     })
+}
+
+/// A file the conventions read as a runtime test by its name alone: not a
+/// directory-convention test and not a type test. Only these can be
+/// reclassified by a Jest config, so only these may carry the name-only
+/// limitation whose recovery points at `testMatch`.
+pub(crate) fn is_name_only_runtime_test_file(file: &Path) -> bool {
+    is_name_only_test_file(file) && !is_type_test_file(file)
 }
 
 /// A `tsd`/`vitest --typecheck` type test (`*.test-d.ts`). Its assertions
