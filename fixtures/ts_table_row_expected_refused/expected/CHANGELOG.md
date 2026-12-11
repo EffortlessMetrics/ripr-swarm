@@ -198,10 +198,11 @@ Updated:
 ## Pending — ts_table_row_expected_refused (18)
 
 Reason:
-RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+RIPR-SPEC-0147: a scope ripr does not analyze by design, where nothing failed, carries recovery verify_separately instead of inspect_failure (#17623)
 
 Command:
 `cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

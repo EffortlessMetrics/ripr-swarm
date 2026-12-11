@@ -166,11 +166,11 @@ Updated:
 ## Pending — typescript_mock_count_arguments (14)
 
 Reason:
-RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+RIPR-SPEC-0243: an all-literal array is a fixed expected value for node:assert deepEqual (#17780)
 
 Command:
 `cargo xtask goldens bless typescript_mock_count_arguments --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
-- `expected/human-full.txt`

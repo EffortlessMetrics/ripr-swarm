@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
+  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand
   File: src/dispatch.ts:2
   Language: typescript
   Language status: preview
@@ -37,7 +37,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast probe:src_dispatch.ts:typescript_preview:dd0f8848
   ripr context --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast --at probe:src_dispatch.ts:typescript_preview:dd0f8848
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); a test change cannot clear that limit, so check the changed code by hand instead of adding a test (`ripr check --format human-full` prints the Static limitation guidance)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
