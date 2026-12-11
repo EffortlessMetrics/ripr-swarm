@@ -974,8 +974,9 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
 /// plain comment, attribute and blank line up to the nearest code line, the
 /// lines rustdoc joins into one doc block; a ``` or `~~~` anywhere in a line
 /// of it (leading, in a list item, in a blockquote or in a `#[doc = ..]`
-/// attribute) keeps the naming, closed or not, and so does a run that ends
-/// at the tail of a multi-line attribute or of a block comment.
+/// attribute) keeps the naming, closed or not. A code line bounds the run
+/// only when it ends in `;`, `}`, `{` or `,`; any other line (the tail of a
+/// multi-line attribute or of a block comment) keeps the naming too.
 ///
 /// Fail closed: a trailing comment after code, a block comment, a string and
 /// any line this does not recognise answer `false`, so the mention keeps
@@ -1005,9 +1006,12 @@ fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
             }
             continue;
         }
-        // The tail of a multi-line attribute or of a block comment: the
-        // run may go on above it, unread.
-        return !(trimmed.ends_with(']') || trimmed.ends_with("*/"));
+        // Only a line that closes or continues an item (`;`, `}`, `{`, `,`
+        // before any trailing comment) bounds the run. Anything else may be
+        // the tail of a multi-line attribute or of a block comment
+        // (`)] // note`, `*/`), with the run going on above it, unread.
+        let code = trimmed.split("//").next().unwrap_or(trimmed).trim_end();
+        return code.ends_with([';', '}', '{', ',']);
     }
     true
 }

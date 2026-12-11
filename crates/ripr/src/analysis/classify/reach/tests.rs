@@ -1377,6 +1377,8 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "#[cfg_attr(all(), doc = \"```\")]\n/// kb(4);\n/// ```\n",
         "/// ```\n#[cfg_attr(\n    feature = \"x\",\n    doc = \"hi\"\n)]\n/// kb(4);\n/// ```\n",
         "/** ```\n */\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[cfg_attr(\n    docsrs,\n    doc(cfg(feature = \"std\"))\n)] // only std\n/// kb(4);\n/// ```\n",
+        "/** ```\n */ // x\n/// kb(4);\n/// ```\n",
         "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` stays a naming.\n",
         // A trailing comment, a block comment and a one-line string are
         // left as they were.
