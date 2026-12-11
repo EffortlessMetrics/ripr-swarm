@@ -88,13 +88,14 @@ impl ExpectedHint {
 /// two constant texts that differ only in literal spelling compare equal. A
 /// token is a run of identifier characters that starts with a digit and is
 /// not part of a longer identifier; one `parse_integer` cannot read stays as
-/// written. String literal contents are copied as written: digits inside
-/// quotes are content, not integers, so `"0x78"` and `"120"` stay different
-/// while `(0x78, "same")` equals `(120, "same")`. Text this scan cannot
-/// delimit safely (a char literal or lifetime, a raw string, an unterminated
-/// string) is not normalized at all and compares only exactly.
-fn integer_spellings_normalized(text: &str) -> Option<String> {
-    if text.contains('\'') || text.contains("r\"") || text.contains("r#") {
+/// written. String and char literal contents are copied as written: digits
+/// inside quotes are content, not integers, so `"0x78"` and `"120"` stay
+/// different while `(0x78, "same")` equals `(120, "same")` and `(0x78, 'a')`
+/// equals `(120, 'a')`. A lifetime's apostrophe is copied alone. Text this
+/// scan cannot delimit safely (a raw string, an unterminated literal) is not
+/// normalized at all and compares only exactly.
+pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
+    if text.contains("r\"") || text.contains("r#") {
         return None;
     }
     let mut out = String::with_capacity(text.len());
@@ -116,6 +117,36 @@ fn integer_spellings_normalized(text: &str) -> Option<String> {
             if !closed {
                 return None;
             }
+            previous_is_ident = false;
+            continue;
+        }
+        if ch == '\'' {
+            out.push(ch);
+            let mut ahead = text[start + ch.len_utf8()..].chars();
+            let first = ahead.next();
+            if first == Some('\\') {
+                // Escaped char literal: copy through the closing quote.
+                let mut closed = false;
+                chars.next();
+                out.push('\\');
+                out.push(chars.next()?.1);
+                for (_, inner) in chars.by_ref() {
+                    out.push(inner);
+                    if inner == '\'' {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return None;
+                }
+            } else if first.is_some() && ahead.next() == Some('\'') {
+                // Plain char literal `'x'`: copy it whole.
+                out.push(chars.next()?.1);
+                out.push(chars.next()?.1);
+            }
+            // Otherwise a lifetime: its name starts with a letter, which the
+            // identifier rule below copies as written.
             previous_is_ident = false;
             continue;
         }
