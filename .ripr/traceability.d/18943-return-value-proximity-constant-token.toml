@@ -6,6 +6,8 @@ tests = [
   "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_assertion_naming_a_shared_constant_is_not_exposed",
   "crates/ripr/tests/return_value_proximity_constant_token.rs::a_caller_that_asserts_the_owner_result_stays_exposed",
   "crates/ripr/tests/return_value_proximity_constant_token.rs::a_direct_caller_comparing_with_the_constant_keeps_its_credit",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_test_reaching_the_owner_through_a_helper_keeps_its_credit",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_helper_that_does_not_reach_the_owner_confirms_nothing",
 ]
 fixtures = [
   "fixtures/return_value_proximity_constant_token",

@@ -1453,10 +1453,15 @@ a constant spelled in lower case keeps today's reading (fail-open limit). The
 rule uses the same opaque-macro allowances as the proximity strength rule
 (#7763, #9167) and leaves shared-variant probes to their own gate (#6297,
 #7063). Owner-call pins are untouched: they need a call of the owner, which a
-proximity-only test does not make. When no related test reaches the owner by a
-call, the established reading is unchanged: the withholding needs another
-related test that reaches the owner by a call, and with only the proximity test
-related the established reading stands (a documented limit). A qualified
+proximity-only test does not make. A proximity-only test that names a call
+path to the owner keeps its confirmation: it calls an indexed function with a
+name path to the owner (a same-file helper or wrapper, as in
+`assert_eq!(capped(30), LIMIT)` where `capped` calls the owner), or the name
+walk is blind to the path (implicit trait dispatch, a `macro_rules!` body
+naming the owner, or a chain past the transitive depth). An unindexed
+lower-case call (`units.len()`) is not such a path, and neither is an indexed
+helper with no name path to the owner. When no related test reaches the owner
+by a call, the established reading is unchanged (a documented limit). A qualified
 spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
 a type name (`Size`) is not constant-like and is not covered.
 

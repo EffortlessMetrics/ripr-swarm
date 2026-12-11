@@ -165,6 +165,67 @@ fn a_direct_caller_comparing_with_the_constant_keeps_its_credit() -> Result<(), 
     }
 }
 
+/// A same-file test that runs the owner through an indexed helper or wrapper
+/// has a named call path to it, so its assertion on the helper's result keeps
+/// the constant-token confirmation (#18943 review). `direct` calls the owner
+/// and asserts nothing, so the withholding's other conditions all hold.
+#[test]
+fn a_same_file_test_reaching_the_owner_through_a_helper_keeps_its_credit() -> Result<(), String> {
+    let cases = [
+        // One hop: `capped` calls the owner.
+        "fn capped(x: u32) -> u32 {\n    clamp(x)\n}\n",
+        // Two hops: `entry` calls `capped`, which calls the owner.
+        "fn capped(x: u32) -> u32 {\n    clamp(x)\n}\n\nfn entry(x: u32) -> u32 {\n    capped(x)\n}\n",
+    ];
+    for helpers in cases {
+        let call = if helpers.contains("fn entry") {
+            "entry"
+        } else {
+            "capped"
+        };
+        let finding = clamp_finding(helpers, &format!("assert_eq!({call}(30), LIMIT);"))?;
+        if classification(&finding) != "exposed" {
+            return Err(format!(
+                "a helper-reaching assertion lost its credit ({}): {finding}",
+                classification(&finding)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The discriminating negative for the helper allowance: an indexed helper
+/// with no name path to the owner is not a call path, so the same constant
+/// assertion beside it still cannot read `exposed`.
+#[test]
+fn a_same_file_helper_that_does_not_reach_the_owner_confirms_nothing() -> Result<(), String> {
+    let cases = [
+        "assert_eq!(doubled(5), LIMIT);",
+        "let units = [1u32, 2];\n        assert_eq!(doubled(units.len() as u32) + 6, LIMIT);",
+    ];
+    for body in cases {
+        let finding = clamp_finding("fn doubled(x: u32) -> u32 {\n    x * 2\n}\n", body)?;
+        if classification(&finding) == "exposed" {
+            return Err(format!(
+                "a helper that never runs the owner confirmed it ({}): {body}",
+                related_oracle(&finding)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A crate whose changed owner `clamp` returns `x.min(LIMIT)`, with `helpers`
+/// beside it, a `direct` test that calls the owner and asserts nothing, and a
+/// `beside` test with body `body`. The diff changes the owner's line 4.
+fn clamp_finding(helpers: &str, body: &str) -> Result<Value, String> {
+    let lib = format!(
+        "pub const LIMIT: u32 = 10;\n\npub fn clamp(x: u32) -> u32 {{\n    x.min(LIMIT)\n}}\n\n{helpers}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn direct() {{\n        let _ = clamp(30);\n    }}\n\n    #[test]\n    fn beside() {{\n        {body}\n    }}\n}}\n"
+    );
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4,1 +4,1 @@\n-    x.max(LIMIT)\n+    x.min(LIMIT)\n";
+    return_value_finding_in(&lib, diff)
+}
+
 /// The predicate probe on `self.0 >= MIB` reaches the same confirmation gate
 /// but cannot read `exposed` here: its infection stage needs a test input that
 /// matches the changed boundary, and a constant boundary is never matched

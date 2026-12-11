@@ -88,6 +88,13 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (#6297). One that cannot, by any name path, does not confirm a match
     /// arm while another related test reaches the owner.
     pub(in crate::analysis) proximity_may_reach_owner: &'a dyn Fn(&TestSummary) -> bool,
+    /// #18943: whether a test related only by file or module calls the
+    /// owner or an indexed function with a name path to it (a same-file
+    /// helper or wrapper), or the name walk is blind to the path. Narrower
+    /// than `proximity_may_reach_owner`: an unindexed lower-case call
+    /// (`units.len()`) does not count. Such a test keeps its constant-token
+    /// confirmation.
+    pub(in crate::analysis) proximity_calls_owner_reaching: &'a dyn Fn(&TestSummary) -> bool,
     /// #11552: whether the assertion's own calls tie it to a different indexed
     /// function (`tb.reduce(2500)` for a changed arm of `consume`) and to no
     /// function that can reach the owner. A shared enum variant named in such
@@ -240,6 +247,7 @@ fn reveal_evidence_closed_constant(
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             closed_constant_call,
             owner_parameters: &[],
@@ -294,6 +302,7 @@ fn reveal_evidence_with_exit(
             assertion_admitted: &|_, _| true,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
@@ -368,6 +377,7 @@ fn reveal_evidence_proximity_reach_pinning(
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
@@ -2784,7 +2794,11 @@ fn analyze_related_assertions(
             && !names_shared_variant
             && is_proximity_only(*reason)
             && !reaching_test_has_opaque_macro
-            && !invokes_opaque_macro(&test.body);
+            && !invokes_opaque_macro(&test.body)
+            // A same-file helper or wrapper with a name path to the owner
+            // runs it: `assert_eq!(helper(&Size(MIB)), true)` keeps its
+            // confirmation (#18943 review).
+            && !(return_admission.proximity_calls_owner_reaching)(test);
         // #6297: a match arm's variant (`Unit::Fortnight`) names an enum value
         // that every function handling the enum shares, so unlike a
         // return-value token it does not tie an assertion to the owner (the
