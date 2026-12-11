@@ -123,7 +123,6 @@ fn a_lossy_projection_of_the_owner_call_reads_weak() -> Result<(), String> {
             ("strlen", "assert.strictEqual(String(score(1)).length, 1);"),
             ("modulo", "assert.strictEqual(score(1) % 2, 0);"),
             ("negation", "assert.strictEqual(!score(1), false);"),
-            ("index", "assert.strictEqual(String(score(1))[0], '2');"),
             (
                 "includes",
                 "assert.strictEqual([1, 2, 3].includes(score(1)), true);",
@@ -179,6 +178,14 @@ fn a_lossless_projection_keeps_exact_credit() -> Result<(), String> {
             ("times", "assert.strictEqual(score(1) * 10, 30);"),
             ("plus", "assert.strictEqual(score(1) + 0, 3);"),
             ("to-string", "assert.strictEqual(score(1).toString(), '3');"),
+            (
+                "char-index",
+                "assert.strictEqual(String(score(1))[0], '3');",
+            ),
+            (
+                "char-at",
+                "assert.strictEqual(String(score(1)).charAt(0), '3');",
+            ),
             (
                 "alias-eq",
                 "const ok = score(1) === 3; assert.strictEqual(ok, true);",
@@ -279,5 +286,31 @@ fn a_changed_field_read_keeps_exact_credit() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("expected exposed, got {class}"))
+    }
+}
+
+/// Review of #18797: the one-hop alias must stay refused when its initializer
+/// names a changed token of the changed line (`total` in `return total + 2`),
+/// which every `n + 1` row above leaves empty.
+#[test]
+fn a_collapsing_alias_naming_a_changed_token_reads_weak() -> Result<(), String> {
+    let weak = class_of_owner(
+        "alias-token",
+        "const total = 5;\n  const ok = score(total) > 0;\n  assert.strictEqual(ok, true);",
+        "total + 1",
+        "total + 2",
+    )?;
+    let control = class_of_owner(
+        "alias-token-value",
+        "const total = 5;\n  const v = score(total);\n  assert.strictEqual(v, 7);",
+        "total + 1",
+        "total + 2",
+    )?;
+    if weak == "weakly_exposed" && control == "exposed" {
+        Ok(())
+    } else {
+        Err(format!(
+            "collapsing alias: expected weakly_exposed, got {weak}; value alias: expected exposed, got {control}"
+        ))
     }
 }

@@ -9,10 +9,10 @@
 //! guard is a list of such collapsing projections: an ordering comparison,
 //! `%`, boolean coercion (`!`, a ternary condition, the left side of `&&`,
 //! `Boolean(...)`, a predicate such as `.includes(...)` or `Array.isArray`),
-//! `typeof`, `Math.sign`, and the length or a character of a stringified
-//! value. Everything else keeps the reading it had before this guard: a
-//! lossless projection (`String(f(1))`, `f(1) === 2`, `f(1) * 10`, a member
-//! or index read) still distinguishes the versions, and an expression with at
+//! `typeof`, `Math.sign`, and the length of a stringified value. Everything
+//! else keeps the reading it had before this guard: a lossless projection
+//! (`String(f(1))`, `String(f(1))[0]`, `f(1) === 2`, `f(1) * 10`, a member or
+//! index read) still distinguishes the versions, and an expression with at
 //! least one value-bearing occurrence of the owner (`typeof f === 'function'
 //! ? f(1) : 0`) is judged by that occurrence.
 
@@ -396,9 +396,9 @@ struct Collapsed;
 
 /// Widen the operand right over type arguments, calls, index reads, member
 /// reads and non-null `!`. `Err` when a postfix itself collapses the value:
-/// a predicate method call, `.length` / `.size` of a value whose length the
-/// edit may keep or of a stringified value, or a character of a stringified
-/// value.
+/// a predicate method call, or `.length` / `.size` of a value whose length the
+/// edit may keep or of a stringified value. A character of a stringified value
+/// (`String(f(1))[0]`) moves with the value and is no collapse.
 fn extend_postfix(
     code: &[u8],
     from: usize,
@@ -437,9 +437,6 @@ fn extend_postfix(
                 let Some(close) = matching_close(code, p) else {
                     return Ok(e);
                 };
-                if *stringified {
-                    return Err(Collapsed);
-                }
                 last_member = b"";
                 e = close + 1;
             }
