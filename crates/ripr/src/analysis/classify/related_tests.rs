@@ -9768,8 +9768,91 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
                     && !PRIMITIVE_TYPE_QUALIFIERS.contains(&qualifier)
             });
         }
+        // A function named like a primitive type (`fn f32()`) shares its
+        // spelling with every `-> f32`, `x: f32 =` and `as f32` (#19141).
+        if PRIMITIVE_TYPE_QUALIFIERS.contains(&name)
+            && primitive_name_in_type_position(text, before, after)
+        {
+            return false;
+        }
         true
     }
+}
+
+/// Whether an unqualified primitive-type spelling (`f32`) whose preceding
+/// text ends at `before` (whitespace skipped) and which ends at `after`
+/// stands where only a type can: a return type (`-> f32`), a cast target
+/// (`as f32`), an annotation closed by `=`, `;` or `)` (`x: f32 = ..`,
+/// `(x: f32)`), a generic argument (`Vec<f32>`, `<f32 as T>`, `Map<K, f32>`)
+/// or a path qualifier (`f32::MAX`), and no call paren follows it. A bare
+/// function item fits none of these in ordinary code, and a
+/// call (`x < f32()`, `1 << u8()`, `f32::<T>()`) is excluded first. A
+/// spelling with a comment directly before or after it and any turbofish
+/// keep the naming: the text can be raw source, where a comment hides a
+/// call paren (`a < f32 /* c */ ()`) or supplies a `->` that is not code.
+///
+/// Known limits: a macro that takes `name: f32` or `<f32>` tokens and calls
+/// the second one as a function, and a bare function item compared with a
+/// function pointer or after a cast (`p < f32`, `a < f32 as usize`), read
+/// as type positions.
+///
+/// Fail closed: every other position answers `false` and keeps the naming,
+/// including the ambiguous ones (`a: f32,` is a parameter or a struct
+/// literal field, `[f32; 2]` a type or an array of the function, `&f32` a
+/// reference type or a borrowed function).
+fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> bool {
+    // A call is a call wherever it stands: `x < f32()`, `1 << u8()`.
+    if call_paren_follows(text, after) {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let head = &bytes[..before.min(bytes.len())];
+    let next_at = bytes.get(after..).and_then(|rest| {
+        rest.iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .map(|offset| after + offset)
+    });
+    let next = next_at.and_then(|at| bytes.get(at)).copied();
+    // The text may be raw source, so a comment can sit on either side of the
+    // name. One after it can hide a call paren (`a < f32 /* c */ ()`), and
+    // the tail of a `//` line before it can end in `->`, `as` or `:`
+    // (`g( // ->\n f32 )`): keep the naming. A `*/` before the name matches
+    // no rule below.
+    if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
+        return false;
+    }
+    let head_line = head
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+        return false;
+    }
+    // `f32::` reads as a path through the type only when a plain segment
+    // follows (`f32::MAX`). A turbofish is a call however its brackets
+    // scan (`f32::<{ 1 > 0 }>()`, `f32::<u8> /* c */ ()`), and a comment
+    // after `::` may hide one.
+    let path_segment_follows = next_at.is_some_and(|at| {
+        bytes.get(at..at + 2) == Some(b"::")
+            && bytes
+                .get(at + 2..)
+                .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    });
+    if next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::")) && !path_segment_follows {
+        return false;
+    }
+    if head.ends_with(b"->") || head.ends_with(b"<") || next == Some(b'>') {
+        return true;
+    }
+    if ident_ending_at(text, before) == Some("as") {
+        return true;
+    }
+    if head.ends_with(b":") && !head.ends_with(b"::") {
+        return matches!(next, Some(b'=' | b';' | b')'));
+    }
+    // `f32::MAX`: a path through the type.
+    path_segment_follows
 }
 
 /// Whether `owner` is established as a module-level free function: the

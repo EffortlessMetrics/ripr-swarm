@@ -1275,7 +1275,7 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
     ));
     assert!(verdict(&format!("{free}use bytesize::kb as k;\n"), true));
     assert!(verdict(
-        &format!("{free}//! let n = bytesize::kb(4u64);\n"),
+        &format!("{free}//! ```\n//! let n = bytesize::kb(4u64);\n//! ```\n"),
         true
     ));
     // Review findings: a function named by string path (serde attributes)
@@ -1289,7 +1289,9 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
         true
     ));
     assert!(verdict(
-        &format!("{free}/// use bytesize::kb as k;\n/// assert_eq!(k(4), 4000);\n"),
+        &format!(
+            "{free}/// ```\n/// use bytesize::kb as k;\n/// assert_eq!(k(4), 4000);\n/// ```\n"
+        ),
         true
     ));
     // A quoted unit label in a call argument is not a path reference.
@@ -1308,6 +1310,185 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
         &format!("{free}fn t() {{ assert_eq!(ByteSize::kb(4), ByteSize(4000)); }}\n"),
         false
     ));
+}
+
+/// #19141: a comment line rustdoc never compiles is no unseen caller of a
+/// free function, and a primitive-type spelling in a type position is not a
+/// naming of a free function with that name. Every shape that can run or
+/// name the function keeps reach undecided.
+#[test]
+fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() {
+    let verdict = |name: &str, source: &str| {
+        let mut owner = function(name);
+        owner.item.has_body = true;
+        owner.item.container = FunctionContainer::Free;
+        let start = source.find(&format!("fn {name}")).unwrap_or(0);
+        let end = start + source[start..].find('}').map_or(0, |close| close + 1);
+        owner.body = source[start..end].into();
+        let index = RustIndex::from_owned(OwnedRustIndex {
+            files: BTreeMap::from([(
+                PathBuf::from("src/lib.rs"),
+                FileFacts {
+                    path: PathBuf::from("src/lib.rs"),
+                    source: source.into(),
+                    ..FileFacts::default()
+                },
+            )]),
+            functions: vec![owner.clone()],
+            ..Default::default()
+        });
+        let single = owner_may_be_reached_unseen(&owner, &index);
+        let batch = UnseenReachNames::build(&index).may_reach_unseen(&owner);
+        assert_eq!(single, batch, "{source}");
+        single
+    };
+    let kb = "pub fn kb(n: u64) -> u64 { n * 1000 }\n";
+    let inert = [
+        "// See the comment in kb() for more details.\n",
+        "    // kb(4) is the old spelling\n",
+        "//// kb(4)\n",
+        "/*\n// kb(4) inside a block comment\n*/\n",
+        "/** ```\n// kb(4);\nlet n = 4;\n``` */\n",
+        "/// Function `kb()` is a little simpler.\n",
+        "//! Prefer [`kb()`] over this.\n",
+        "/// > Quoted: `kb()`.\n",
+        "/// Intro.\n///\n/// - `kb()` in a list\n",
+        "/// See `crate::kb()` and [`self::kb`]: both are spans.\n",
+        // A backtick is not a Rust token, so the span is inert wherever the
+        // doc line sits: after a fence, inside one, indented.
+        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` is prose.\n",
+        "/// ```\n/// // old spelling: `kb()`\n/// let n = 4;\n/// ```\n",
+        "///     `kb()`\n",
+    ];
+    for comment in inert {
+        assert!(!verdict("kb", &format!("{kb}{comment}")), "{comment}");
+    }
+    let may_run = [
+        // A fenced or indented doc block is a doctest.
+        "/// ```\n/// assert_eq!(kb(4), 4000);\n/// ```\n",
+        "//! ```rust\n//! kb(4);\n",
+        "///     kb(4);\n",
+        "///\tkb(4);\n",
+        "///  \tkb(4);\n",
+        // Fenced calls in every dress: tilde and long fences, a fence in
+        // a blockquote or a list item, and a doc block that a plain
+        // comment, an attribute or a blank line interrupts.
+        "/// ~~~\n/// kb(4);\n/// ~~~\n/// `kb()`\n",
+        "/// ````\n/// ```\n/// kb(4);\n",
+        "/// > ```\n/// > kb(4);\n/// > ```\n",
+        "/// - ```\n///   kb(4);\n///   ```\n",
+        "/// ```\n// note\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[inline]\n/// kb(4);\n/// ```\n",
+        "/// ```\n\n/// kb(4);\n/// ```\n",
+        "#[doc = \"```\"]\n/// kb(4);\n",
+        "#[cfg_attr(all(), doc = \"```\")]\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[cfg_attr(\n    feature = \"x\",\n    doc = \"hi\"\n)]\n/// kb(4);\n/// ```\n",
+        "/** ```\n */\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[cfg_attr(\n    docsrs,\n    doc(cfg(feature = \"std\"))\n)] // only std\n/// kb(4);\n/// ```\n",
+        "/** ```\n */ // x\n/// kb(4);\n/// ```\n",
+        "pub fn a() {} /// ```\n/// kb(4);\n/// ```\n",
+        "pub const X: u8 = 1; /// ~~~\n/// kb(4);\n/// ~~~\n",
+        "pub mod m { //! ```\n//! kb(4);\n//! ```\n}\n",
+        // A doc-line mention with no backtick before it keeps the naming,
+        // prose or not: the doc block around it is not read. So do a
+        // double backtick and a span that does not open at the path.
+        "/// See kb() for details.\n",
+        "//! Prefer kb() over this.\n",
+        "/// Use ``kb()`` here.\n",
+        "/// `let n = kb();`\n",
+        // Doctests the earlier block scan missed (#19141 review): an
+        // indented block under a quote or list marker, outer docs joined
+        // to inner ones, a fence spelled by escapes or fed by a macro.
+        "/// >     use c::*; kb(4);\n",
+        "/// -     kb(4);\n",
+        "/// 1.     use c::*; kb(4);\n",
+        "/// ```\n/// use c::*;\npub mod m {\n    //! kb(4);\n    //! ```\n}\n",
+        "#[doc = \"\\x60\\x60\\x60\"]\n/// kb(4);\n",
+        "macro_rules! mk { ($doc:expr) => {\n #[doc = $doc]\n /// kb(4);\n pub fn d() {}\n }; }\n",
+        // A `//`-leading line that closes a block comment is code.
+        "fn t() { /* a\n// */ kb(4); }\n",
+        // So is one inside a block doc comment or a doc string, where it is
+        // doctest text: a block comment or a string of the doctest ends on
+        // it, or a `\` continuation glues its `//` to a `*`.
+        "/** ```\nuse c::*;\n/* c\n// */ kb(4);\n``` */\n",
+        "/*! ```\n/* /* c */\n// */ c::kb(4);\n``` */\n",
+        "/** ```\nlet _u = \"a\n// b\"; kb(4);\n``` */\n",
+        "#[doc = \"```\\nlet y = 6 /* *\\\n// kb(4);\\n```\"]\n",
+        "#[doc = \"```\n/* c\n// \\x2a/ kb(4);\n```\"]\n",
+        // A trailing comment, a block comment and a one-line string are
+        // left as they were.
+        "fn t() {} // kb(4)\n",
+        "/* kb(4) */\n",
+        "/*\n * kb(4)\n */\n",
+        "const S: &str = \"// kb(4)\";\n",
+    ];
+    for source in may_run {
+        assert!(verdict("kb", &format!("{kb}{source}")), "{source}");
+    }
+
+    let f32_fn = "pub fn f32() -> f32 { with_rng(|r| r.f32()) }\n";
+    let type_positions = [
+        "",
+        "pub fn g(x: f32) -> f32 { x as f32 }\n",
+        "const SCALE: f32 = 1.0;\nstruct S { b: Vec<f32>, m: Map<u8, f32> }\n",
+        "fn t(r: R) { let x: f32 = r.f32(); let y = <f32>::from(1u8); let z = f32::MAX; let w: f32; }\n",
+        "/// Returns an `f32`, or panics.\n",
+    ];
+    for source in type_positions {
+        assert!(!verdict("f32", &format!("{f32_fn}{source}")), "{source}");
+    }
+    // Every position an expression, an import or a string path can take,
+    // and every ambiguous one, keeps the naming.
+    let other_positions = [
+        "fn t() { let x = f32(); }\n",
+        "fn t() { let x = fastrand::f32(); }\n",
+        "fn t() { let x = f32::<u8>(); }\n",
+        // A call after `<`, `<<`, `as` or `:` is still a call.
+        "fn t(x: f32) -> bool { x < f32() }\n",
+        "fn t() { assert!(0.5<f32()); }\n",
+        "fn t() -> u64 { 1u64 << f32() }\n",
+        "fn t(a: usize) -> bool { a < f32 /* c */ () as usize }\n",
+        "fn t(a: usize) -> bool { a < f32 // c\n () as usize }\n",
+        "fn t() { f32 :: /* c */ <u8>(); }\n",
+        "fn t() { f32::<u8> /* c */ (); }\n",
+        "fn t() { f32::<u8>\n// c\n(); }\n",
+        "fn t() { f32::<u8 /* > */>(); }\n",
+        "fn t() { f32::<{ 1 > 0 }>(); }\n",
+        "fn t() -> bool { 1 < f32::<{ 1 > 0 }>() }\n",
+        "fn t() { f32::<{ '>' == '>' }>(); }\n",
+        "fn t() { g( // ->\n f32 ); }\n",
+        "fn t() { g( // x :\n f32 ); }\n",
+        "fn t() { g( // as\n f32 ); }\n",
+        "macro_rules! m { ($x:expr) => { $x < f32() }; }\n",
+        "fn t() { let s = S { cb: f32() }; g(s); }\n",
+        "fn t() { let v = (0..4).map(|_| 0).map(f32); }\n",
+        "fn t() { apply(1, f32); }\n",
+        "use fastrand::{f32, f64};\n",
+        "use fastrand::f32 as random;\n",
+        "use scratch::{f32 as g};\n",
+        "fn t() { let make = f32; make(); }\n",
+        "fn t() { let f = [f32, f32]; }\n",
+        "fn t() { let v = vec![f32]; }\n",
+        "fn t(c: u8) { let f = match c { 0 => f32, _ => f32 }; }\n",
+        "fn t() { let s = S { cb: f32 }; }\n",
+        "fn t() -> F { return f32; }\n",
+        "fn t() { ap(&f32); }\n",
+        "fn t() { let c = || f32; }\n",
+        "fn t() { let p = f32 as F; }\n",
+        "#[derive(D)] struct S { #[serde(default = \"f32\")] a: u64 }\n",
+        // Ambiguous with a struct literal field or an array of the function.
+        "fn g(a: f32, b: u8) {}\n",
+        "struct S { a: [f32; 2] }\n",
+        "fn g(a: &f32) {}\n",
+        // Doc prose without the backtick is not told from a doctest.
+        "/// Returns an f32, or panics.\n",
+    ];
+    for source in other_positions {
+        assert!(verdict("f32", &format!("{f32_fn}{source}")), "{source}");
+    }
+    // The type-position rule is for primitive spellings only: any other free
+    // function keeps every bare mention.
+    assert!(verdict("kb", &format!("{kb}fn t(x: kb) {{}}\n")));
 }
 
 /// #10160: a name inside the owner's own body is no unseen caller (the body
