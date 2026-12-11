@@ -220,13 +220,47 @@ pub(crate) fn table_loop_consts(
     }
     tables.retain(|table| {
         declared.iter().filter(|name| **name == table.name).count() == 1
-            && body_text
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                .filter(|word| *word == table.name)
-                .count()
-                == 2
+            && identifier_mentions(statements, &table.name) == 2
     });
     tables
+}
+
+/// Whether `word` occurs in the code of `text` (outside comments and strings)
+/// as a whole identifier.
+fn contains_code_word(text: &str, word: &str) -> bool {
+    let masked = super::tests_extract::mask_comments_and_strings_text(text);
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    masked.match_indices(word).any(|(at, _)| {
+        !masked[..at].chars().next_back().is_some_and(is_ident)
+            && !masked[at + word.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+    })
+}
+
+/// How many times the statements name `name` as a binding or a reference.
+/// A quoted word (`"no eval with rows"`) or a property key is not the table,
+/// so only syntax-tree identifiers count; a template interpolation
+/// (`${rows.pop()}`) is a reference and still counts (#12572).
+fn identifier_mentions(statements: &oxc_allocator::Vec<'_, Statement<'_>>, name: &str) -> usize {
+    struct Mentions<'n> {
+        name: &'n str,
+        count: usize,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Mentions<'_> {
+        fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.count += usize::from(it.name.as_str() == self.name);
+        }
+        fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.count += usize::from(it.name.as_str() == self.name);
+        }
+    }
+    let mut mentions = Mentions { name, count: 0 };
+    for stmt in statements {
+        oxc_ast_visit::Visit::visit_statement(&mut mentions, stmt);
+    }
+    mentions.count
 }
 
 /// The assertions of a `for (const [a, b] of <table const>)` loop read once
@@ -295,10 +329,17 @@ pub(crate) fn table_loop_assertions(
     let mut assertions = Vec::new();
     for row in &table.rows {
         let substituted = substitute_row(body, &params, row)?;
+        // A loop that awaits inside an async test only parses in an async
+        // wrapper; a body with no `await` keeps the plain one (#12572).
+        let wrapper = if contains_code_word(&substituted, "await") {
+            "async () =>"
+        } else {
+            "() =>"
+        };
         assertions.extend(reparse_row_assertions(
             text,
             block.span.start as usize,
-            &format!("() => {substituted}"),
+            &format!("{wrapper} {substituted}"),
             bindings,
             returns_to_runner,
         )?);

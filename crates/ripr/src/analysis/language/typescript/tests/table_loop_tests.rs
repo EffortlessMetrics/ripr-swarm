@@ -392,3 +392,22 @@ fn dynamic_code_in_the_test_body_keeps_the_loop_unresolved() {
         );
     }
 }
+
+/// The table must be named only by its declaration and the loop. A quoted
+/// word or property key spelled like it is not a use, but a template
+/// interpolation or a shorthand property is code that can reach the table.
+#[test]
+fn only_code_mentions_of_the_table_count_as_uses() {
+    for setup in [
+        "  const note = \"rows are fixed\";",
+        "  const shape = { rows: 2 };",
+    ] {
+        names_row_literals(&loop_test_with_setup(false, setup, ASSERT));
+    }
+    for setup in [
+        "  const note = `${rows.length = 0}`;",
+        "  const holder = { rows };",
+    ] {
+        keeps_loop_variable(&loop_test_with_setup(false, setup, ASSERT));
+    }
+}

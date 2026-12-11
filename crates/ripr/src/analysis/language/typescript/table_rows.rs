@@ -85,6 +85,24 @@ impl<'a> oxc_ast_visit::Visit<'a> for StatementListDynamicFinder {
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
         self.0 |= it.name.as_str() == "eval";
     }
+    /// A quoted or computed key in a destructuring pattern reads that
+    /// property like a computed member does: `const {"eval": run} =
+    /// globalThis` binds the same function as `globalThis["eval"]`.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.key);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_binding_pattern(self, &it.value);
+    }
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.name);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_assignment_target_maybe_default(self, &it.binding);
+    }
     fn visit_computed_member_expression(
         &mut self,
         it: &oxc_ast::ast::ComputedMemberExpression<'a>,
@@ -163,6 +181,24 @@ impl<'a> oxc_ast_visit::Visit<'a> for HiddenRouteFinder {
     }
     fn visit_with_statement(&mut self, _it: &oxc_ast::ast::WithStatement<'a>) {
         self.0 = true;
+    }
+    /// A quoted or computed key in a destructuring pattern reads that
+    /// property like a computed member does: `const {"eval": run} =
+    /// globalThis` binds the same function as `globalThis["eval"]`.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.key);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_binding_pattern(self, &it.value);
+    }
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.name);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_assignment_target_maybe_default(self, &it.binding);
     }
     /// `globalThis["eval"]` reaches the same route as `globalThis.eval`, and
     /// so does `globalThis["eval" + ""]`, so inside a computed member key

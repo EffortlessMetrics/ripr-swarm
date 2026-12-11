@@ -9,9 +9,20 @@ fn statement_list_guard_ignores_quoted_with_and_refuses_real_routes() {
         "eval(\"rows[0][0]=1\"); const rows = [[1, 2]];",
         "with ({}) { const rows = [[1, 2]]; }",
         "const \\u0078 = 1; const rows = [[1, 2]];",
+        // A quoted or computed destructuring key binds the same function as
+        // `globalThis["eval"]` (#12669 review).
+        "const {\"eval\": run} = globalThis; run(\"rows[0][0]=1\"); const rows = [[1, 2]];",
+        "const {[\"eval\"]: run} = globalThis; run(\"rows[0][0]=1\"); const rows = [[1, 2]];",
+        "let run; ({\"eval\": run} = globalThis); run(\"rows[0][0]=1\"); const rows = [[1, 2]];",
     ] {
         assert!(super::statement_list_has_dynamic_code(bad), "{bad}");
     }
+    // An ordinary quoted key is not a route.
+    let quoted_label = "const {\"label\": title} = meta; const rows = [[1, 2]];";
+    assert!(
+        !super::statement_list_has_dynamic_code(quoted_label),
+        "{quoted_label}"
+    );
 }
 
 #[test]
@@ -57,9 +68,13 @@ fn row_text_guard_refuses_hidden_mutation_routes_outside_quotes() {
         "test(\"x\", (t) => { expect(f(t.a, globalThis.eval(\"1\"))).toBe(t.out); })",
         "test(\"x\", (t) => { expect(f(t.a, this.x)).toBe(t.out); }) // with",
         "test(\"x\", function (t) { return arguments.length; })",
+        "(t) => { const {\"eval\": run} = globalThis; run(\"t.out=1\"); expect(f(t.a)).toBe(t.out); }",
+        "(t) => { const {\"Function\": F} = globalThis; F(\"return 1\")(); expect(f(t.a)).toBe(t.out); }",
     ] {
         assert!(!super::row_text_is_inert(bad), "{bad}");
     }
+    let quoted_label = "(t) => { const {\"label\": title} = t; expect(f(t.a)).toBe(t.out); }";
+    assert!(super::row_text_is_inert(quoted_label), "{quoted_label}");
 }
 
 use super::*;
