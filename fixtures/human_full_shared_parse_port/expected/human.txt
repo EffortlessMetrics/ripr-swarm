@@ -56,7 +56,7 @@ Hidden:
     - ./src/lib.rs:3 (weak, lower-priority candidate); kind: return_value; reason: No assertion was tied to the changed value
     - ./src/lib.rs (old line 3) (weak, base-side); kind: return_value; reason: same as above
     - ./src/lib.rs:4 (weak, lower-priority candidate); kind: error_path; reason: No exact error variant discriminator was detected
-    - ./src/lib.rs:4 (weak, lower-priority candidate); kind: match_arm; reason: No assertion was tied to the changed value
+    - ./src/lib.rs:4 (weak, lower-priority candidate); kind: match_arm; reason: Arm selection not established: the changed match arm's input is computed inside the owner, so ripr cannot tell which arm a test's inputs select. A related test already asserts an…
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

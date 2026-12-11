@@ -1327,6 +1327,18 @@ impl Finding {
             .filter(|test| test.is_contributing())
     }
 
+    /// The first contributing related test that calls the owner directly and
+    /// pins it with a strong oracle: positive evidence that an exact
+    /// assertion on the owner already exists (#15320). It says nothing about
+    /// which input the assertion supplies or which branch that input takes.
+    pub fn exact_owner_pin(&self) -> Option<&RelatedTest> {
+        self.oracle_related_tests().find(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+                && test.oracle_strength == crate::domain::OracleStrength::Strong
+                && test.oracle.is_some()
+        })
+    }
+
     /// Public count projection without changing retained evidence or selection.
     pub fn related_tests_total(&self) -> usize {
         self.related_tests_matched_total

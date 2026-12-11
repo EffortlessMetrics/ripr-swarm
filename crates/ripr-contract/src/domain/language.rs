@@ -650,6 +650,15 @@ pub enum StaticLimitKind {
     /// gap is withheld and the class is `static_unknown`; nothing is
     /// credited. See RIPR-SPEC-0240 (#13843).
     RustUnownedLiteralReaderUnresolved,
+    /// A changed Rust `match` arm's input is computed inside its owner (a
+    /// tuple of parsed values, an iterator's `next()`), not read from a
+    /// parameter or `self`, so ripr cannot tell which arm a test's inputs
+    /// select. A related test already pins the owner's result with an exact
+    /// direct-call assertion, so the gap is not a missing assertion. The
+    /// class stays `weakly_exposed`: this label names the unknown arm
+    /// selection, not a coverage claim, and no repair packet is offered.
+    /// See RIPR-SPEC-0229 / #15320.
+    RustComputedArmInput,
 }
 
 impl StaticLimitKind {
@@ -737,6 +746,7 @@ impl StaticLimitKind {
             StaticLimitKind::RustUnownedLiteralReaderUnresolved => {
                 "rust_unowned_literal_reader_unresolved"
             }
+            StaticLimitKind::RustComputedArmInput => "rust_computed_arm_input",
         }
     }
 
@@ -966,6 +976,13 @@ impl StaticLimitKind {
                  every function, and the related tests only share its file or a name token. \
                  ripr does not follow the text to the code that reads it, so it does not claim \
                  a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustComputedArmInput => {
+                "Arm selection not established: the changed match arm's input is computed inside \
+                 the owner, so ripr cannot tell which arm a test's inputs select. A related \
+                 test already asserts an exact value on the owner's result, so the missing piece \
+                 is the arm selection, not an assertion. This is a named limitation, not a \
+                 coverage claim."
             }
         }
     }

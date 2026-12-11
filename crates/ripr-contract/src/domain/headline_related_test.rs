@@ -124,6 +124,15 @@ impl Finding {
 
     /// Explain abstention without treating every matched row as retained.
     pub fn missing_related_test_headline(&self) -> String {
+        // #15320: the exact pin exists; what is unknown is the arm selection.
+        if self.static_limit_kind == Some(super::StaticLimitKind::RustComputedArmInput)
+            && self.exact_owner_pin().is_some()
+        {
+            return format!(
+                "A related test already asserts an exact value on the owner ({} matched); which arm its inputs select is not established.",
+                self.related_tests_total()
+            );
+        }
         let only_location_matches = !self.related_tests.is_empty()
             && self.related_tests.iter().all(|row| {
                 matches!(

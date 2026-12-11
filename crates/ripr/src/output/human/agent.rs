@@ -872,6 +872,33 @@ fn limited_record_projects_missing(finding: &Finding) -> bool {
         && !finding.activation.missing_discriminators.is_empty()
 }
 
+/// A `weakly_exposed` arm whose match input is computed inside its owner,
+/// beside an exact pin on the owner (#15320).
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
+/// #15320: when several current findings carry the computed-arm-input limit,
+/// the one terminal `stop=` must be true for each record rather than name the
+/// selected finding's owner as if it were the only one.
+fn shared_computed_arm_stop(selected: Option<&Finding>, output: &CheckOutput) -> Option<String> {
+    if !selected.is_some_and(is_computed_arm_input) {
+        return None;
+    }
+    let count = output
+        .findings
+        .iter()
+        .filter(|finding| {
+            is_computed_arm_input(finding) && !finding.source_currentness.is_base_side()
+        })
+        .count();
+    (count > 1).then(|| {
+        format!(
+            "stop={count} findings are changed arms whose input is computed inside their function, so ripr cannot tell statically which arm a test selects. For each, make sure one exact assertion uses inputs that take that arm (add one if none does) and check that it fails on the base revision; further tests will not change these static results; static advisory, not runtime proof"
+        )
+    })
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -895,17 +922,32 @@ fn render_limited_records(
     // finding carrying a concrete producer discriminator earns one. The rest
     // stay counted in `limits=` and reachable through the `next=` explain
     // drill-in, which still names the first limited finding.
+    // #15320: a computed-arm-input limit has no discriminator to project, but
+    // its record names the line `stop=` is about and the exact test that pins
+    // the owner. It is printed only when `stop=` is about that limit (the
+    // selected finding carries it): under another finding's `stop=` a
+    // `missing=-` record would be left unexplained.
+    // Both computed-arm `stop=` texts (one finding, several) say the input
+    // "is computed inside" its function; no other terminal line does.
+    let computed_arm_stop = terminal.contains("is computed inside");
     let records: Vec<&Finding> = limited
         .iter()
         .copied()
-        .filter(|finding| limited_record_projects_missing(finding))
+        .filter(|finding| {
+            limited_record_projects_missing(finding)
+                || (computed_arm_stop && is_computed_arm_input(finding))
+        })
         .collect();
     let mut tests: Vec<TestRef> = Vec::new();
     for finding in records.iter().take(MIN_GAP_LINES) {
-        let test_ref = finding
-            .headline_related_test()
-            .map(|test| intern_test(&mut tests, &output.root, test));
-        out.push_str(&gap_line(&output.root, finding, test_ref, true));
+        let computed = is_computed_arm_input(finding);
+        let test = if computed {
+            finding.exact_owner_pin()
+        } else {
+            finding.headline_related_test()
+        };
+        let test_ref = test.map(|test| intern_test(&mut tests, &output.root, test));
+        out.push_str(&gap_line(&output.root, finding, test_ref, !computed));
         out.push('\n');
         push_stage_rows(&mut out, finding);
         // #17795: the producer's suggested test and verify command, the
@@ -1123,7 +1165,9 @@ fn terminal_line(
             // shared human action (tests cannot close that limitation);
             // otherwise it names the documented co-located-test route. The
             // bounded records above carry the locations.
-            match triage.selected.and_then(unresolved_edge_stop) {
+            match shared_computed_arm_stop(triage.selected, output)
+                .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+            {
                 Some(stop) => format!("{stop}\n"),
                 None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
                     .to_string(),

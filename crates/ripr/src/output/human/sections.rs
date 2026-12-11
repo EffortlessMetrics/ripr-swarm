@@ -136,6 +136,15 @@ fn plain_delta(delta: &crate::domain::DeltaKind) -> &'static str {
     }
 }
 
+/// #15320: the digest's analyzer-limit value and `Why` hint for a changed arm
+/// whose match input is computed inside its owner.
+const COMPUTED_ARM_INPUT_LIMIT_LINE: &str = "which arm a test's inputs select is not established: the match input is computed inside the owner";
+const COMPUTED_ARM_INPUT_HINT: &str = "a related test already asserts an exact value on the owner, but ripr cannot tell which arm its inputs select";
+
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
 /// The digest label for the first missing entry: an observed advisory
 /// check, the analyzer naming what it could not bind, or a missing check.
 fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
@@ -151,6 +160,10 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
             .is_some_and(|limit| missing == limit.describe());
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
+    } else if is_computed_arm_input(finding) && finding.activation.missing_discriminators.is_empty()
+    {
+        // #15320: no assertion is missing; the arm selection is unknown.
+        "Analyzer limit"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
         || ((matches!(
             finding.class,
@@ -198,10 +211,14 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     let missing = missing
         .strip_prefix(MISSING_DISCRIMINATOR_VALUE_PREFIX)
         .unwrap_or(missing);
-    let missing = &super::evidence_lines::plain_default_missing_for(
-        finding,
-        &super::evidence_lines::plain_internal_wording(missing),
-    );
+    let missing = &if is_computed_arm_input(finding) && label == "Analyzer limit" {
+        COMPUTED_ARM_INPUT_LIMIT_LINE.to_string()
+    } else {
+        super::evidence_lines::plain_default_missing_for(
+            finding,
+            &super::evidence_lines::plain_internal_wording(missing),
+        )
+    };
     // #4320: the digest renders one entry while the exhaustive form's
     // Weakness section may carry several; disclose the window the same way
     // the evidence window below does, so the reader knows more
@@ -273,7 +290,9 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             label == "Analyzer limit" && restates_digest_fact(hint, value)
         })
     };
-    unresolved_fixture_hint(finding)
+    is_computed_arm_input(finding)
+        .then(|| COMPUTED_ARM_INPUT_HINT.to_string())
+        .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
