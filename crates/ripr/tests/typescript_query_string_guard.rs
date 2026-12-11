@@ -176,6 +176,19 @@ fn incomplete_or_disconnected_query_evidence_keeps_the_previous_verdict()
              .replace("q=term&n=1&n=2","q=7").replace("q: 'term', n: ['1','2']", "q: '7'"),
             "true",
         ),
+        // #18612 review: a receiver method the reader cannot see into may
+        // rewrite the backing field before its own read.
+        (
+            SOURCE.replace(
+                "  get parameters(): URLSearchParams {",
+                "  toString(): string {\n    this.entries = { o: { nested: true } };\n    return this.parameters.get('o') ?? '';\n  }\n  get parameters(): URLSearchParams {",
+            ),
+            STRING_CASE.replace(
+                "\n});",
+                "\n  expect(subject.toString()).toBe('{\"nested\":true}');\n});",
+            ),
+            "true",
+        ),
         (
             format!("import {{ URLSearchParams }} from './other';\n{SOURCE}"),
             STRING_CASE.to_owned(),

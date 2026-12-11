@@ -342,11 +342,8 @@ fn passive_value(expr: &Expression<'_>, receiver: &str, getter: &str, strings: &
                 || matches!(&member.object, Expression::StaticMemberExpression(base)
                     if !base.optional && base.property.name != getter && base.object.is_specific_id(receiver))
         }
-        Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
-            matches!(&call.callee, Expression::StaticMemberExpression(method) if !method.optional
-                && method.object.is_specific_id(receiver)
-                && matches!(method.property.name.as_str(), "toString" | "toJSON") && method.property.name != getter)
-        }
+        // A receiver method call is opaque: even `toString()` or `toJSON()`
+        // can be user code that rewrites the backing field (#18612 review).
         _ => false,
     }
 }
