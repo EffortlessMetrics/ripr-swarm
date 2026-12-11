@@ -312,6 +312,20 @@ Test discovery:
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
+- a Django project's own runner is `python manage.py test <label>` (#18098).
+  When the route would be `python -m unittest <label>`, the test module
+  imports `django`, and the directory the command runs from (the root, or a
+  nested project's directory) holds a `manage.py` whose code imports
+  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
+  command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. The
+  route is `medium`, never `high`, and gains
+  `suggested_verify_django_settings: manage_py`: the settings module's
+  imports and database are not established statically, and a project that
+  tests under another settings module needs `--settings`, which is left to
+  the user. A pytest route (pytest-django) is unchanged. The editor command
+  validator accepts `python manage.py test` with workspace-local labels
+  only; options and other management commands stay refused
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -490,7 +504,17 @@ same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
 neither. Repository scans record the same project-relative names and test-local module shadows as diff checks (they do not run the src-layout ambiguity or rival-definition passes, so a rival root's module is withheld there by the project-root gate alone), except that a capped or discovery-incomplete scan records no project-relative names, and a
 package `__init__.py` of the owner's own project that re-exports the owner is
 also known by its project-relative name (`from pkg import f` for
-`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). Bare file stems and arbitrary path suffixes never count as module
+`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). A dotted
+project-relative name of an installable project (`pyproject.toml`, `setup.py`
+or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
+other workspace file yields under any import root is the name the project is
+installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
+the owner from a test of any project, as a src-layout name does (#17534). A
+bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+test in a rival project that imports the owner's name from that project's own
+module of a shared name (`from common.util import norm` in `libs/b`, where
+`libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
+related test of the owner (#17534). Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
@@ -705,7 +729,7 @@ subcommand's `decorator_indirection` limit is lifted only while such a test
 exists; with none, the owner keeps the limit.
 An owner left `no_static_path` while a test that imports its module (or a
 package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
-class but replaces the generic "No Python test references" line with one
+class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
@@ -1602,7 +1626,11 @@ as `"a" "b"` is conservatively not one either).
 Otherwise it is the `<expected value>` placeholder
 (`return value == <expected value>`, `self.total == <expected value>`,
 `result.total == <expected value>`), and no concrete expected value is
-claimed. These facts are evidence only until a later
+claimed. A signature line names no equality boundary (#17857): a `def` or
+`async def` header, or a continuation line carrying the `->` return
+annotation arrow, compares nothing, so a changed default such as
+`fast: bool = True) -> None` yields no `True == None` discriminator and no
+boundary repair card. These facts are evidence only until a later
 repair-card contract supplies the test shape, verify command, receipt command,
 and edit boundaries. Heuristic-only links, no related-test paths, and static
 limits must not emit repair guidance. "Repair guidance" here means an
@@ -2701,6 +2729,25 @@ or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
 such as `sys.modules["math"]`) or a star import also refuses the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
-assigned to a local of the same name does not stand in for it. The finding carries an infection stop
+assigned to a local of the same name does not stand in for it. An assertion
+that the owner call on an empty literal list or tuple `is None` (or `== None`)
+may sit beside those pins in any of these tests: the empty input never enters
+the loop, so it cannot observe the changed comparison. A `None` pin on a
+non-empty input or an `is not None` check is outside the rule. The finding carries an infection stop
 reason and no repair suggestion. Other source and test shapes retain their
 existing behavior.
+
+## Unconfirmed No-Path Wording Amendment (2026-12-08, #2379)
+
+A `no_static_path` finding with no related Python test says what ripr could
+not find, not that no test exists. The Missing line reads "ripr found no
+Python test that references `owner(`; a test may still run it through a
+caller, class or fixture ripr does not trace. Check the existing tests before
+adding a pytest or unittest test that calls the changed owner." The triage
+safe action names the same state ("ripr found no Python test that reaches this
+code") and asks the user to check whether an existing test already runs the
+code before adding one. Class, routing and the fail-closed repair card are
+unchanged. Rationale: hosted mutation runs on real Python repositories killed
+132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
+having no discriminating test, so an instruction to add a test the user
+usually already has was the wrong default.

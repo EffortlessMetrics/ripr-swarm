@@ -1,5 +1,7 @@
 #[path = "default_cap_tests.rs"]
 mod default_cap;
+#[path = "moved_tree_store_tests.rs"]
+mod moved_tree_store;
 #[path = "second_stage_budget_tests.rs"]
 mod second_stage_budget;
 

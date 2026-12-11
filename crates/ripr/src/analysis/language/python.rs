@@ -321,6 +321,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -396,9 +397,10 @@ mod value_helpers;
 use discriminators::{
     first_python_keyword_argument, is_literal_python_model_field_value,
     is_python_constructor_callee, is_simple_python_model_field_value,
-    python_keyword_argument_parts, python_output_or_call_discriminator,
-    python_return_constructor_field_parts, python_return_dict_field_parts,
-    python_route_response_field_discriminator, split_python_constructor_call, top_level_equals,
+    python_boundary_discriminator, python_keyword_argument_parts,
+    python_output_or_call_discriminator, python_return_constructor_field_parts,
+    python_return_dict_field_parts, python_route_response_field_discriminator,
+    split_python_constructor_call, top_level_equals,
 };
 use discriminators::{
     first_python_string_literal, is_python_control_predicate_line, parse_attribute_assignment,
@@ -451,6 +453,8 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+/// The adapter's test-file authority, for partial-diff ordering (#17396).
+pub(in crate::analysis::language) use source_utils::is_test_file as is_python_test_file;
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
@@ -1166,7 +1170,7 @@ fn python_unlinked_owner_next_step(
         ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => "a focused assertion",
     };
     Some(format!(
-        "Python preview: no statically linked test calls `{}(`; add a test that calls the changed owner with {action}, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+        "Python preview: no statically linked test calls `{}(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with {action}, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
         owner.name
     ))
 }
@@ -2781,6 +2785,8 @@ mod trailing_comment_tests;
 #[cfg(test)]
 mod value_helper_tests;
 
+#[cfg(test)]
+mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
 #[cfg(test)]

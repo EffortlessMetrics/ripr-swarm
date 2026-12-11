@@ -1291,6 +1291,55 @@ impl BoundNames {
     }
 }
 
+/// Whether `node` may take over the `tracing` or `log` root (#16420).
+fn logging_root_rebound(node: &SyntaxNode) -> bool {
+    #[cfg(test)]
+    LOGGING_ROOT_CHECKS.with(|count| count.set(count.get() + 1));
+    LOGGING_CRATES
+        .iter()
+        .any(|krate| crate_namespace_rebound(node, krate))
+        || item_macro_names_root(node, LOGGING_CRATES)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOGGING_ROOT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test witness (#18222): how many nodes [`logging_root_rebound`] read.
+#[cfg(test)]
+pub(crate) fn take_logging_root_checks() -> usize {
+    LOGGING_ROOT_CHECKS.with(|count| count.replace(0))
+}
+
+/// Whether `root` is the crate name of a package in `packages` (its `-`
+/// read as `_`). Every `use` item of every per-name scan asks it (#18222),
+/// so it reads only the packages whose names start with the root's text
+/// before its first `_`: a matching package name must carry exactly those
+/// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
+/// per ask cost one allocation per package per `use` item per scan.
+fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+    // A normalized package name holds no `-`, so a root spelling one never
+    // matches.
+    if root.contains('-') {
+        return false;
+    }
+    let prefix = root.split('_').next().unwrap_or(root);
+    packages
+        .range::<str, _>((
+            std::ops::Bound::Included(prefix),
+            std::ops::Bound::Unbounded,
+        ))
+        .take_while(|package| package.starts_with(prefix))
+        .any(|package| {
+            package.len() == root.len()
+                && package
+                    .bytes()
+                    .zip(root.bytes())
+                    .all(|(have, want)| have == want || have == b'-' && want == b'_')
+        })
+}
+
 fn macro_binding_sites_in_tree(
     source: &str,
     packages: &BTreeSet<String>,
@@ -1343,15 +1392,14 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
+    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
     // crate, which no module can shadow; an `extern crate` alias still can.
     let drop_in_shadowed = |root: &str, external: bool| {
         let named = |name: ast::Name| name.text().trim_start_matches("r#") == root;
-        packages
-            .iter()
-            .any(|package| package.replace('-', "_") == root)
+        names_package(root)
             || binding_free.site_nodes.iter().cloned().any(|node| {
                 ast::Rename::cast(node.clone())
                     .and_then(|rename| rename.name())
@@ -1415,6 +1463,14 @@ fn macro_binding_sites_in_tree(
             && (external || !plain_import_names().contains(root))
             && drop_in_verified(root)
     };
+    // #18222: whether every out-of-line `mod` of this file resolves to an
+    // indexed file. Each private file-level foreign glob asks it, so it is
+    // answered once per scan from the collected modules instead of a walk of
+    // the whole tree per glob.
+    let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    let queries_logging = trusted
+        .iter()
+        .any(|name| LEVELED_LOGGING_MACROS.contains(name));
     for node in &binding_free.site_nodes {
         // `extern crate other as std;` at a crate root rebinds the name for
         // every file, so a standard-root glob elsewhere cannot be trusted.
@@ -1459,12 +1515,9 @@ fn macro_binding_sites_in_tree(
         // `log` may take over the root a bare logging import names, and so
         // may an item-position macro call whose tokens name either root
         // (`cfg_if! { if #[cfg(unix)] { use compat as tracing; } }`), since
-        // its expansion is not read.
-        if LOGGING_CRATES
-            .iter()
-            .any(|krate| crate_namespace_rebound(node, krate))
-            || item_macro_names_root(node, LOGGING_CRATES)
-        {
+        // its expansion is not read. Only a query naming a logging macro can
+        // report this site, so the others skip the per-node check (#18222).
+        if queries_logging && logging_root_rebound(node) {
             for name in trusted
                 .iter()
                 .copied()
@@ -1917,10 +1970,7 @@ fn macro_binding_sites_in_tree(
                 .next()
                 .unwrap_or("")
                 .trim();
-            let own = matches!(root, "crate" | "self" | "super")
-                || packages
-                    .iter()
-                    .any(|package| package.replace('-', "_") == root);
+            let own = matches!(root, "crate" | "self" | "super") || names_package(root);
             // #8388: a glob rooted at the standard crates (`use
             // core::simd::prelude::*`) names only items the standard library
             // defines, and its one `assert_eq!` is the standard macro, so it
@@ -1957,9 +2007,7 @@ fn macro_binding_sites_in_tree(
                     name.is_some_and(|name| name.text().trim_start_matches("r#") == root)
                 };
                 matches!(root, "std" | "core" | "alloc")
-                    && !packages
-                        .iter()
-                        .any(|package| package.replace('-', "_") == root)
+                    && !names_package(root)
                     && !list.syntax().children().any(|child| {
                         if child == *import.syntax() {
                             return false;
@@ -2030,24 +2078,29 @@ fn macro_binding_sites_in_tree(
                         // indexed file; one that does not may lead to a test
                         // the module edges cannot place beneath this file.
                         let confined = private
-                            && import
-                                .syntax()
-                                .ancestors()
-                                .last()
-                                .into_iter()
-                                .flat_map(|root| root.descendants())
-                                .filter_map(ast::Module::cast)
-                                .filter(|module| module.item_list().is_none())
-                                .all(|module| {
-                                    module.mod_token().zip(module.name()).is_some_and(
-                                        |(token, name)| {
-                                            let line = lines
-                                                .get_or_init(|| LineIndex::new(source))
-                                                .line(token.text_range().start());
-                                            module_resolved(line, &format!("mod {};", name.text()))
-                                        },
-                                    )
-                                });
+                            && *out_of_line_modules_resolved.get_or_init(|| {
+                                // `modules` holds every module of this
+                                // file's tree in the same preorder.
+                                binding_free
+                                    .modules
+                                    .iter()
+                                    .cloned()
+                                    .filter_map(ast::Module::cast)
+                                    .filter(|module| module.item_list().is_none())
+                                    .all(|module| {
+                                        module.mod_token().zip(module.name()).is_some_and(
+                                            |(token, name)| {
+                                                let line = lines
+                                                    .get_or_init(|| LineIndex::new(source))
+                                                    .line(token.text_range().start());
+                                                module_resolved(
+                                                    line,
+                                                    &format!("mod {};", name.text()),
+                                                )
+                                            },
+                                        )
+                                    })
+                            });
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()
@@ -3504,6 +3557,8 @@ struct BindingFreeFileIndex {
     use_names: BTreeSet<String>,
     rules: Vec<ast::MacroRules>,
     modules: Vec<SyntaxNode>,
+    /// Every macro call, in source order (a preorder walk), which
+    /// [`binding_free_local_wrapper`] relies on to bound its scan by offset.
     calls: Vec<ast::MacroCall>,
     /// Every node a binding-site scan can react to, in source order. The scan
     /// runs once per queried name set over the same tree, so it walks this
@@ -3519,7 +3574,18 @@ struct BindingFreeFileIndex {
     /// one definition, and its textual scope walks the whole enclosing
     /// module, so answering per call is quadratic in calls x module size.
     wrapper_definitions: std::cell::RefCell<BTreeMap<ra_ap_syntax::TextSize, WrapperDefinition>>,
+    /// For each wrapper name and trusted-name list, the indices into `calls`
+    /// (in source order) of the calls that are not an inert call of that
+    /// same wrapper: the only calls that can shadow it between its
+    /// definition and a call. Asking every call of a wrapper to re-read the
+    /// tokens of every call before it was quadratic in a file of many
+    /// wrapper calls (#11738).
+    wrapper_shadow_candidates: std::cell::RefCell<WrapperShadowCandidates>,
 }
+
+/// [`BindingFreeFileIndex::wrapper_shadow_candidates`], keyed by the
+/// wrapper name and the trusted names in the order the caller gave them.
+type WrapperShadowCandidates = BTreeMap<(String, Vec<String>), std::sync::Arc<Vec<usize>>>;
 
 /// What [`binding_free_local_wrapper`] needs from a `macro_rules!`
 /// definition, independent of the call and the trusted names.
@@ -3694,6 +3760,7 @@ impl BindingFreeFileIndex {
             call_nodes,
             passthrough: super::passthrough_item_macros::passthrough_invocation_starts(root),
             wrapper_definitions: std::cell::RefCell::default(),
+            wrapper_shadow_candidates: std::cell::RefCell::default(),
         }
     }
 }
@@ -3791,16 +3858,73 @@ fn binding_free_local_wrapper(
             ast::BlockExpr::can_cast(node.kind()) && !node.text_range().contains(call_start)
         })
     };
-    facts
-        .calls
+    let candidates = wrapper_shadow_candidates(facts, &name, trusted);
+    let first = candidates.partition_point(|&index| {
+        facts
+            .calls
+            .get(index)
+            .is_some_and(|other| other.syntax().text_range().start() < definition_end)
+    });
+    candidates
+        .get(first..)
+        .unwrap_or_default()
         .iter()
-        .filter(|other| between(other.syntax()) && !in_block(other))
-        .all(|other| {
-            bare_macro_name(other).is_some_and(|other_name| other_name == name)
-                && other
-                    .token_tree()
-                    .is_some_and(|tree| inert_tokens(&non_trivia_tokens(tree.syntax()), trusted))
-        })
+        .filter_map(|&index| facts.calls.get(index))
+        .take_while(|other| other.syntax().text_range().start() < call_start)
+        .all(|other| !between(other.syntax()) || in_block(other))
+}
+
+/// The indices into `facts.calls` of the calls that are not an inert call
+/// of the wrapper `name` under `trusted`, in source order, read once per
+/// file and query.
+fn wrapper_shadow_candidates(
+    facts: &BindingFreeFileIndex,
+    name: &str,
+    trusted: &[&str],
+) -> std::sync::Arc<Vec<usize>> {
+    #[cfg(test)]
+    WRAPPER_SHADOW_QUERIES.with(|count| count.set(count.get() + 1));
+    let key = (
+        name.to_string(),
+        trusted.iter().map(|name| (*name).to_string()).collect(),
+    );
+    if let Some(candidates) = facts.wrapper_shadow_candidates.borrow().get(&key) {
+        return std::sync::Arc::clone(candidates);
+    }
+    #[cfg(test)]
+    WRAPPER_SHADOW_SCANS.with(|count| count.set(count.get() + 1));
+    let candidates: std::sync::Arc<Vec<usize>> = std::sync::Arc::new(
+        facts
+            .calls
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| !inert_call_of(other, name, trusted))
+            .map(|(index, _)| index)
+            .collect(),
+    );
+    facts
+        .wrapper_shadow_candidates
+        .borrow_mut()
+        .insert(key, std::sync::Arc::clone(&candidates));
+    candidates
+}
+
+/// Whether `other` is a bare call of the wrapper `name` whose tokens are
+/// inert under `trusted`.
+fn inert_call_of(other: &ast::MacroCall, name: &str, trusted: &[&str]) -> bool {
+    bare_macro_name(other).is_some_and(|other_name| other_name == name)
+        && other
+            .token_tree()
+            .is_some_and(|tree| inert_tokens(&non_trivia_tokens(tree.syntax()), trusted))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only counts of [`wrapper_shadow_candidates`] asks and of the
+    /// token scans behind them, so a test can pin one scan per file and
+    /// query however many calls ask.
+    static WRAPPER_SHADOW_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WRAPPER_SHADOW_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the one local definition `call` names invokes, in its body, a
@@ -6628,6 +6752,9 @@ fn is_identifier(text: &str) -> bool {
 /// module, `#[rstest]` takes no arguments and appears once, every parameter
 /// is a plain binding marked `#[case]` or an unmarked fixture, and every row
 /// follows `#[rstest]` and holds one scalar literal per `#[case]` parameter.
+/// A string literal is also admitted for a `#[case]` parameter typed `&str`:
+/// rstest's magic conversion hands it over unchanged there (its `ViaIdent`
+/// impl), while for any other type it runs that type's `FromStr`.
 /// `#[values]` matrices, `#[future]`, other parameter attributes, timeouts
 /// and computed case values (which could call the owner) refuse.
 fn rstest_runs_body(
@@ -6669,24 +6796,31 @@ fn rstest_runs_body(
     match kind {
         RstestAttribute::Rstest => {
             matches!(attr.meta(), Some(ast::Meta::PathMeta(_)))
-                && (parameters == 0 || kinds.iter().any(|(_, kind)| *kind == RstestAttribute::Case))
+                && (parameters.is_empty()
+                    || kinds.iter().any(|(_, kind)| *kind == RstestAttribute::Case))
         }
         RstestAttribute::Case => {
             attr.syntax().text_range().start() > *rstest_at
-                && case_row_literals(attr, false) == Some(parameters)
+                && case_row_values(attr, false).is_some_and(|values| {
+                    values.len() == parameters.len()
+                        && values
+                            .iter()
+                            .zip(&parameters)
+                            .all(|(value, takes_str)| *value == CaseValue::Scalar || *takes_str)
+                })
         }
     }
 }
 
-/// The number of `#[case]` parameters when every parameter is a plain
-/// `ident: Type` binding that is either marked by exactly one `#[case]`
+/// One entry per `#[case]` parameter, `true` when its type is `&str`, when
+/// every parameter is a plain `ident: Type` binding that is either marked by exactly one `#[case]`
 /// attribute or carries no attribute at all; `None` otherwise. #6578: an
 /// unmarked parameter is a fixture, which rstest fills by calling the
 /// same-named `#[fixture]` function once before the body runs (a missing
 /// fixture does not compile). Any other parameter attribute (`#[values]`,
 /// `#[from]`, `#[with]`, `#[future]`, `#[files]`, `#[by_ref]`) changes how
 /// often or with what the body runs, so it refuses, as does a generic test.
-fn case_parameters(function: &ast::Fn) -> Option<usize> {
+fn case_parameters(function: &ast::Fn) -> Option<Vec<bool>> {
     // A generic test lets rstest infer a type parameter from a fixture, so
     // a parameter annotation may name a type parameter, not a type.
     if function.generic_param_list().is_some() || function.where_clause().is_some() {
@@ -6696,7 +6830,7 @@ fn case_parameters(function: &ast::Fn) -> Option<usize> {
     if list.self_param().is_some() {
         return None;
     }
-    let mut count = 0;
+    let mut cases = Vec::new();
     for param in list.params() {
         let ast::Pat::IdentPat(pat) = param.pat()? else {
             return None;
@@ -6722,17 +6856,46 @@ fn case_parameters(function: &ast::Fn) -> Option<usize> {
                     && matches!(case.meta(), Some(ast::Meta::PathMeta(_)))
                     && case.simple_name().as_deref() == Some("case") =>
             {
-                count += 1;
+                cases.push(param.ty().as_ref().is_some_and(is_shared_str_ref));
             }
             _ => return None,
         }
     }
-    Some(count)
+    Some(cases)
+}
+
+/// Whether `ty` is `&str` or `&'a str`: the one type rstest passes a string
+/// case literal to without calling `FromStr`.
+fn is_shared_str_ref(ty: &ast::Type) -> bool {
+    let ast::Type::RefType(reference) = ty else {
+        return false;
+    };
+    reference.mut_token().is_none()
+        && matches!(reference.ty(), Some(ast::Type::PathType(path)) if path.syntax().text() == "str")
+}
+
+/// A literal value in a case row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaseValue {
+    /// A non-string literal, `-literal`, `true` or `false`.
+    Scalar,
+    /// A plain (or raw) string literal.
+    Str,
 }
 
 /// The number of values in a case row when each is a non-string literal,
 /// `-literal`, `true` or `false`; `None` for anything else.
 fn case_row_literals(attr: &ast::Attr, arrow: bool) -> Option<usize> {
+    let values = case_row_values(attr, arrow)?;
+    values
+        .iter()
+        .all(|value| *value == CaseValue::Scalar)
+        .then_some(values.len())
+}
+
+/// The values of a case row when each is a non-string literal, `-literal`,
+/// `true`, `false` or a plain string literal; `None` for anything else.
+fn case_row_values(attr: &ast::Attr, arrow: bool) -> Option<Vec<CaseValue>> {
     let Some(ast::Meta::TokenTreeMeta(meta)) = attr.meta() else {
         return None;
     };
@@ -6779,10 +6942,11 @@ fn case_row_literals(attr: &ast::Attr, arrow: bool) -> Option<usize> {
         }
         None => inner,
     };
-    let mut count = 0;
+    let mut values = Vec::new();
     for value in inner.split(|token| token.text() == ",") {
-        // A string literal reaches the parameter through `FromStr`, which
-        // runs user code that may call the owner, so only scalar literals.
+        // A string literal reaches a non-`&str` parameter through `FromStr`,
+        // which runs user code that may call the owner, so the caller admits
+        // a `Str` value only where the parameter takes it unchanged.
         let scalar = |token: &ra_ap_syntax::SyntaxToken| {
             token.kind().is_literal()
                 && !matches!(
@@ -6793,16 +6957,16 @@ fn case_row_literals(attr: &ast::Attr, arrow: bool) -> Option<usize> {
                 )
         };
         let literal = match value {
-            [token] => scalar(token) || matches!(token.text(), "true" | "false"),
-            [minus, token] => minus.text() == "-" && scalar(token),
-            _ => false,
+            [token] if scalar(token) || matches!(token.text(), "true" | "false") => {
+                CaseValue::Scalar
+            }
+            [token] if token.kind() == ra_ap_syntax::SyntaxKind::STRING => CaseValue::Str,
+            [minus, token] if minus.text() == "-" && scalar(token) => CaseValue::Scalar,
+            _ => return None,
         };
-        if !literal {
-            return None;
-        }
-        count += 1;
+        values.push(literal);
     }
-    Some(count)
+    Some(values)
 }
 
 const SERIAL_TEST_LOCKS: &[&str] = &["serial", "parallel", "file_serial", "file_parallel"];
@@ -9400,3 +9564,6 @@ mod extern_crate_scan_tests;
 
 #[cfg(test)]
 mod literal_nested_expansion_tests;
+
+#[cfg(test)]
+mod scan_per_name_work_tests;

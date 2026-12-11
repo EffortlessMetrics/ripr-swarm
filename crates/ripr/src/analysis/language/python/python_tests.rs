@@ -1982,6 +1982,43 @@ fn decorator_argument_line_belongs_to_the_decorated_function() -> Result<(), Str
 }
 
 #[test]
+fn changed_line_owner_lookup_matches_divergent_spellings_of_the_same_file_only()
+-> Result<(), String> {
+    let source = "def flaky():\n    return 1\n";
+    let owners = extract_owners(Path::new("./src/svc.py"), source);
+    let mut other = extract_owners(Path::new("lib/svc.py"), source);
+    for owner in &mut other {
+        owner.name = "elsewhere".to_string();
+    }
+    let all: Vec<PythonOwner> = owners.into_iter().chain(other).collect();
+    // The same file under each spelling `normalized_path` folds together.
+    for spelling in [
+        "src/svc.py",
+        "./src/svc.py",
+        "src\\svc.py",
+        "././src/svc.py",
+    ] {
+        let owner = super::workspace::owner_for_changed_line(Path::new(spelling), 2, &all)
+            .ok_or_else(|| format!("no owner for `{spelling}`"))?;
+        if owner.name != "flaky" {
+            return Err(format!("`{spelling}` resolved to `{}`", owner.name));
+        }
+    }
+    // Same last segment, another directory: never folded together.
+    let elsewhere = super::workspace::owner_for_changed_line(Path::new("lib/svc.py"), 2, &all)
+        .ok_or_else(|| "no owner for lib/svc.py".to_string())?;
+    if elsewhere.name != "elsewhere" {
+        return Err(format!("lib/svc.py resolved to `{}`", elsewhere.name));
+    }
+    for unrelated in ["src/svc2.py", "svc.pyc", "src/other.py"] {
+        if super::workspace::owner_for_changed_line(Path::new(unrelated), 2, &all).is_some() {
+            return Err(format!("`{unrelated}` must not resolve to an owner"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn decorator_argument_edit_raises_decorator_indirection() -> Result<(), String> {
     let owners = extract_owners(
         Path::new("src/svc.py"),

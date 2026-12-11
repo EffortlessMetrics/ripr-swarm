@@ -86,7 +86,10 @@ A standalone edited binary rename admitted by the non-text limitation guard
 remains `unsupported_input`, even though rename metadata registered a changed
 path without text hunks. The existing deletion, submodule, artifact and
 prior-limitation guard conditions are unchanged. Pure rename-only input without
-content or mode changes retains complete `no_changed_lines`.
+content changes retains complete `no_changed_lines`. A diff whose only sections
+are file-mode changes changes no byte, so it is a complete empty scope
+(`no_scope`, exit 0), not `unsupported_input`; a binary section anywhere in the
+diff keeps the refusal (#17359).
 
 A `copy from`/`copy to` section is not a rename: its source stays in place,
 so every line of the destination is new code the patch does not carry. When
@@ -194,7 +197,11 @@ exposed. With no test-side action left, `stop=` states that the analysis is
 incomplete rather than claiming a clean result. Retained test-side gaps keep
 their detail and navigation as advisory evidence beneath the incomplete state;
 they do not acquire a contradictory completion or stop claim. Complete outcomes
-retain their existing triage behavior (#13138).
+retain their existing triage behavior (#13138). When the incomplete `stop=`
+leaves no other route, `next=` names the `ripr explain` drill-in for the same
+triage-selected finding that the human `Next:` and the JSON
+`canonical_next_action.stop.detail_route` name, so the agent format is not the
+one surface without a route on a partial run.
 
 A run that analyzed nothing because the diff held no analyzable source (for
 example docs-only; the empty-diff `no_scope` case is RIPR-SPEC-0083) never emits `done=` in the agent format and never prints the
@@ -322,6 +329,17 @@ projection does not analyze those regions.
   unsupported or partial input;
 - human and JSON output carry the same limitation kind and recovery route,
   and the producer's bounded detail when one is recorded (#14398);
+- a scope that ripr does not analyze by design, where nothing failed (a
+  changed file in a language without an adapter, verifier-only contract or
+  proof text, a changed proof harness, a TypeScript test under a condition
+  static analysis cannot evaluate), carries recovery `verify_separately`
+  ("check these changes another way"), not `inspect_failure`, which stays
+  for producer failures (#17623);
+- a changed file that is out of reach until the repository or diff input
+  changes (a Rust module no Cargo target compiles, an unresolvable
+  `#[path]`, a non-UTF-8 file name, a binary or Git LFS pointer source)
+  carries recovery `edit_source` ("edit the file or diff as described"),
+  whose detail names the edit (#17623);
 - gate and PR-evidence-summary consumers fail closed or disclose the same
   incomplete typed outcome rather than deriving a clean result from zero
   candidates;
