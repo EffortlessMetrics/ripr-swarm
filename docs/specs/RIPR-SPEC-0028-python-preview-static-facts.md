@@ -312,6 +312,20 @@ Test discovery:
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
+- a Django project's own runner is `python manage.py test <label>` (#18098).
+  When the route would be `python -m unittest <label>`, the test module
+  imports `django`, and the directory the command runs from (the root, or a
+  nested project's directory) holds a `manage.py` whose code imports
+  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
+  command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. The
+  route is `medium`, never `high`, and gains
+  `suggested_verify_django_settings: manage_py`: the settings module's
+  imports and database are not established statically, and a project that
+  tests under another settings module needs `--settings`, which is left to
+  the user. A pytest route (pytest-django) is unchanged. The editor command
+  validator accepts `python manage.py test` with workspace-local labels
+  only; options and other management commands stay refused
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -1612,7 +1626,11 @@ as `"a" "b"` is conservatively not one either).
 Otherwise it is the `<expected value>` placeholder
 (`return value == <expected value>`, `self.total == <expected value>`,
 `result.total == <expected value>`), and no concrete expected value is
-claimed. These facts are evidence only until a later
+claimed. A signature line names no equality boundary (#17857): a `def` or
+`async def` header, or a continuation line carrying the `->` return
+annotation arrow, compares nothing, so a changed default such as
+`fast: bool = True) -> None` yields no `True == None` discriminator and no
+boundary repair card. These facts are evidence only until a later
 repair-card contract supplies the test shape, verify command, receipt command,
 and edit boundaries. Heuristic-only links, no related-test paths, and static
 limits must not emit repair guidance. "Repair guidance" here means an

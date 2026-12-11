@@ -981,7 +981,7 @@ Updated:
 ## Pending — typescript_static_limit_taxonomy (46)
 
 Reason:
-RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+RIPR-SPEC-0122: TypeScript production-side static-limit wording (#17693)
 
 Command:
 `cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
