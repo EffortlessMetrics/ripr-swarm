@@ -94,6 +94,9 @@ fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
         "globals()[\"Version\"] = dict\n",
         "ver.Version = dict\n",
         "from os.path import *\n",
+        "class Other:\n    pass\n\n(Version := Other)\n",
+        "class Other:\n    pass\n\nif (Version := Other):\n    pass\n",
+        "class Other:\n    pass\n\n[(Version := Other) for _ in range(1)]\n",
     ];
     for prelude in rebindings {
         assert!(

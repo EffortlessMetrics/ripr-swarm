@@ -815,6 +815,10 @@ pub(super) fn with_module_rebinding(
     let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
     let module_constants = Arc::new(module_constants.to_vec());
     let mut rewritten_names = assigned_attribute_names(statements);
+    // A module-scope walrus (`(Stats := Other)`, also inside an `if` test or
+    // a comprehension) rebinds the module name; the scan cannot place a
+    // walrus by scope, so any target counts and a local one only declines.
+    rewritten_names.extend(walrus_target_names(source).into_iter().map(str::to_string));
     if dynamic {
         rewritten_names.extend(names_spelled_as_data(source));
     }
