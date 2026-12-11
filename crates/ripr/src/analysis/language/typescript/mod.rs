@@ -101,6 +101,7 @@ mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;
+mod export_value_alias;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
@@ -137,6 +138,7 @@ mod infection_shape_tests;
 mod inline_new_receiver;
 mod instance_class_guard;
 mod instance_factories;
+mod join_separator;
 mod jsx_render;
 #[cfg(test)]
 mod line_index_tests;
