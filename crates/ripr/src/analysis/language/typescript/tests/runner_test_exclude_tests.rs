@@ -411,6 +411,15 @@ fn test_shape_reading_is_broad() {
     assert!(looks_like_test_source(
         "import { render } from '@testing-library/react'"
     ));
+    // Other runners' namespaced registrations and assertion modules
+    // (a repo that mixes Deno or QUnit with Jest).
+    assert!(looks_like_test_source("Deno.test('x', () => {})"));
+    assert!(looks_like_test_source("QUnit.module('x', () => {})"));
+    assert!(looks_like_test_source("QUnit.test('x', (assert) => {})"));
+    assert!(looks_like_test_source(
+        "import { assertEquals } from 'jsr:@std/assert'"
+    ));
+    assert!(!looks_like_test_source("api.Deno.test(x)"));
     assert!(!looks_like_test_source(SCRIPT));
     // `RegExp#test` and a `latest(` call are not test calls.
     assert!(!looks_like_test_source("if (/x/.test(s)) latest(s)"));

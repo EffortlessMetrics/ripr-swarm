@@ -96,8 +96,12 @@ const TEST_CALL_NAMES: [&str; 13] = [
     "fdescribe",
     "expect",
 ];
+/// Namespaced registrations other runners use (`Deno.test(`,
+/// `QUnit.module(`): a file that mixes runners can carry a Jest-excluded
+/// test name and still be another runner's test.
+const NAMESPACED_TEST_CALLS: [&str; 4] = ["Deno.test", "QUnit.test", "QUnit.module", "Bun.test"];
 /// Module specifiers that mark a file as test code.
-const TEST_MODULES: [&str; 16] = [
+const TEST_MODULES: [&str; 17] = [
     "node:test",
     "tap",
     "tape",
@@ -114,9 +118,17 @@ const TEST_MODULES: [&str; 16] = [
     "node:assert/strict",
     "bun:test",
     "@jest/globals",
+    "qunit",
 ];
 /// Module specifier prefixes that mark a file as test code.
-const TEST_MODULE_PREFIXES: [&str; 3] = ["@testing-library/", "@playwright/test", "@vitest/"];
+const TEST_MODULE_PREFIXES: [&str; 6] = [
+    "@testing-library/",
+    "@playwright/test",
+    "@vitest/",
+    "@std/testing",
+    "@std/assert",
+    "jsr:@std/",
+];
 
 /// What the Jest configuration of one directory says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +206,9 @@ pub(crate) fn jest_excluded_name_only_tests(
 /// a test.
 pub(crate) fn looks_like_test_source(source: &str) -> bool {
     TEST_CALL_NAMES.iter().any(|name| call_at(source, name))
+        || NAMESPACED_TEST_CALLS
+            .iter()
+            .any(|name| call_at(source, name))
         || TEST_MODULES.iter().any(|module| {
             source.contains(&format!("'{module}'"))
                 || source.contains(&format!("\"{module}\""))
