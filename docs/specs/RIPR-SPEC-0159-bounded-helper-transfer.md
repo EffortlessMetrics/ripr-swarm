@@ -678,9 +678,32 @@ value rather than a reference pattern. The inherent method must take `&self`;
 the shared owner-pin prelude-method veto also applies. Visible imports must name
 unique unconditional data declarations in the owner's module, without competing
 declarations or imports. Source attributes must satisfy the shared source-item
-preservation rule (with the built-in `#[test]` admitted); unsupported attributes,
-including derives, remain outside this narrow route. Foreign, renamed (including
-`as _`), glob and unresolved imports, and local trait declarations, decline.
+preservation rule (with the built-in `#[test]` admitted) widened by the entry
+allow-list (#19134): an attribute that provably cannot add, remove, rename or
+replace an item is admitted wherever it sits, namely a derive whose every path
+is a std builtin (`Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`,
+`PartialOrd`, `Ord`, `Hash`, bare or `core::`/`std::` qualified),
+`non_exhaustive`, `track_caller`, `repr(..)`, `inline`, `cold`, `must_use` and
+`automatically_derived`. Custom derives, any unknown (proc-macro) attribute,
+`cfg`, a `cfg_attr` introducing anything outside that list, `path` or
+`macro_use` still decline. An ancestor `cfg_attr` of the declaration (for
+example `#![cfg_attr(docsrs, feature(doc_cfg))]` or
+`#![cfg_attr(not(feature = "std"), no_std)]`) declines only when it can gate or
+remap the item; a plain `cfg` ancestor declines. A sibling `extern crate NAME
+[as ALIAS];` declines only when the name it binds equals the entry type's, or
+when it is `#[macro_use]`. A test-file import is admitted beyond the owner's
+data types only when it cannot bind the entry type's name and cannot bring a
+trait carrying the entry method into scope: a non-glob import rooted at `std`,
+`core` or `alloc` (not rebound locally) of a module, function, constant, known std
+data type, or a listed std trait whose methods exclude the entry method
+(`Hash`, `Hasher`, `BuildHasher`, `Display`, `Debug`), with or without a
+non-`_` rename. Foreign imports, an import that binds the entry type's name
+(including by rename), `as _`, block-scoped imports, glob imports (even beside
+an explicit import of the type: the receiver is typed by value, so an imported
+trait method taking `self` would be probed before the inherent `&self` method),
+unresolved imports and local trait declarations decline. A feature-gated sibling
+module (`#[cfg(feature = "serde")] mod serde;`) still declines: the cfg
+authority does not establish a feature's state.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop

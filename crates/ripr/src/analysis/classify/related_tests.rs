@@ -1910,7 +1910,9 @@ fn find_related_tests_with_candidates<'a>(
             && test_in_owner_package
             && method_entry_hops.iter().any(|entry| {
                 method_entry_uses_plain_receiver(test, entry.caller, &entry.self_type, index)
-                    && entry.identity.binds_inherent_entry_type(test, index)
+                    && entry
+                        .identity
+                        .binds_inherent_entry_type(test, index, &entry.caller.name)
                     && (method_call_resolves_to_impl(
                         test,
                         &entry.caller.name,
@@ -7405,7 +7407,7 @@ fn helper_borne_call_resolves(
     // file's import to bind that name to the owner's own type (the #8999
     // method-entry authority).
     super::call_identity::inherent_entry_type_identity(index, owner)
-        .is_some_and(|identity| identity.binds_inherent_entry_type(test, index))
+        .is_some_and(|identity| identity.binds_inherent_entry_type(test, index, &owner.name))
 }
 
 /// A helper-name graph supplies candidates, never executable function identity.

@@ -727,3 +727,309 @@ fn an_associated_fn_that_does_not_return_the_type_stays_unrelated() -> Result<()
     }
     Ok(())
 }
+
+fn assert_related(repo: &TempRepo, label: &str) -> Result<(), String> {
+    let findings = repo.findings()?;
+    assert_eq!(
+        tests_by(&findings, RelationReason::HelperOwnerCall),
+        ["caret_matches_a_newer_version"],
+        "{label}: {findings:?}"
+    );
+    assert_no_exposed(&findings);
+    Ok(())
+}
+
+/// #19134 row 1: attributes that cannot add, remove, rename or replace items
+/// no longer refuse the entry route, wherever they sit.
+#[test]
+fn item_preserving_attributes_keep_the_entry_route() -> Result<(), String> {
+    let tests = api_tests(LITERAL_RECEIVER);
+    for (label, lib, tests) in [
+        (
+            "derive on the type",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[derive(Clone, Debug, PartialEq, Hash)]\npub struct VersionReq",
+            ),
+            tests.clone(),
+        ),
+        (
+            "qualified std derive",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[derive(std::clone::Clone, core::fmt::Debug)]\npub struct VersionReq",
+            ),
+            tests.clone(),
+        ),
+        (
+            "derive on a sibling item",
+            LIB.replace(
+                "pub struct Version ",
+                "#[derive(Clone, Copy)]\npub struct Version ",
+            ),
+            tests.clone(),
+        ),
+        (
+            "non_exhaustive",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[non_exhaustive]\npub struct VersionReq",
+            ),
+            tests.clone(),
+        ),
+        (
+            "repr, inline and must_use",
+            LIB.replace("pub struct VersionReq", "#[repr(C)]\npub struct VersionReq")
+                .replace(
+                    "    pub fn matches",
+                    "    #[inline]\n    #[must_use]\n    pub fn matches",
+                ),
+            tests.clone(),
+        ),
+        (
+            "track_caller on a test-file helper",
+            LIB.to_string(),
+            format!("{tests}\n#[track_caller]\nfn helper() {{}}\n"),
+        ),
+    ] {
+        assert_related(&TempRepo::create(&lib, &tests)?, label)?;
+    }
+    Ok(())
+}
+
+/// #19134 row 1 controls: a custom derive, a proc-macro attribute or a cfg on
+/// the type, the impl or the method can replace or drop the entry, so it stays
+/// unrelated.
+#[test]
+fn item_rewriting_attributes_keep_the_entry_unrelated() -> Result<(), String> {
+    for (label, lib) in [
+        (
+            "custom derive",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[derive(Serialize)]\npub struct VersionReq",
+            ),
+        ),
+        (
+            "builtin beside custom derive",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[derive(Clone, Serialize)]\npub struct VersionReq",
+            ),
+        ),
+        (
+            "unknown attribute on the type",
+            LIB.replace("pub struct VersionReq", "#[my_attr]\npub struct VersionReq"),
+        ),
+        (
+            "unknown attribute on the impl",
+            LIB.replace("impl VersionReq", "#[my_attr]\nimpl VersionReq"),
+        ),
+        (
+            "unknown attribute on the method",
+            LIB.replace("    pub fn matches", "    #[my_attr]\n    pub fn matches"),
+        ),
+        (
+            "cfg feature on the type",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[cfg(feature = \"x\")]\npub struct VersionReq",
+            ),
+        ),
+        (
+            "cfg feature on the impl",
+            LIB.replace(
+                "impl VersionReq",
+                "#[cfg(feature = \"x\")]\nimpl VersionReq",
+            ),
+        ),
+        (
+            "cfg_attr custom derive",
+            LIB.replace(
+                "pub struct VersionReq",
+                "#[cfg_attr(feature = \"x\", derive(Custom))]\npub struct VersionReq",
+            ),
+        ),
+        (
+            "cfg_attr path on a module",
+            format!("{LIB}\n#[cfg_attr(feature = \"x\", path = \"other.rs\")]\nmod other;\n"),
+        ),
+        (
+            "macro_rules item emitting the type",
+            format!("{LIB}\nmacro_rules! make {{ () => {{ pub struct VersionReq; }} }}\n"),
+        ),
+        (
+            "macro_rules item emitting the method",
+            format!("{LIB}\nmacro_rules! make {{ () => {{ pub fn matches() {{}} }} }}\n"),
+        ),
+    ] {
+        let repo = TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?;
+        let findings = repo.findings()?;
+        assert!(call_related(&findings).is_empty(), "{label}: {findings:?}");
+        assert_no_exposed(&findings);
+    }
+    Ok(())
+}
+
+/// #19134 row 2: a `cfg_attr` that only introduces inert attributes cannot gate
+/// the item away, and `extern crate` only competes for the name it binds.
+#[test]
+fn inert_crate_level_attributes_and_extern_crates_keep_the_entry_route() -> Result<(), String> {
+    for (label, lib) in [
+        (
+            "docsrs feature(doc_cfg)",
+            format!("#![cfg_attr(docsrs, feature(doc_cfg))]\n{LIB}"),
+        ),
+        (
+            "no_std unless std",
+            format!("#![cfg_attr(not(feature = \"std\"), no_std)]\n{LIB}"),
+        ),
+        ("extern crate alloc", format!("extern crate alloc;\n{LIB}")),
+        (
+            "extern crate with an alias",
+            format!("extern crate alloc as heap;\n{LIB}"),
+        ),
+    ] {
+        assert_related(
+            &TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?,
+            label,
+        )?;
+    }
+    Ok(())
+}
+
+/// #19134 row 2 controls.
+#[test]
+fn gating_crate_attributes_and_name_binding_extern_crates_stay_unrelated() -> Result<(), String> {
+    for (label, lib) in [
+        (
+            "plain crate cfg",
+            format!("#![cfg(feature = \"x\")]\n{LIB}"),
+        ),
+        (
+            "cfg_attr introducing a path remap",
+            format!("#![cfg_attr(feature = \"x\", path = \"o.rs\")]\n{LIB}"),
+        ),
+        (
+            "macro_use extern crate",
+            format!("#[macro_use]\nextern crate alloc;\n{LIB}"),
+        ),
+        (
+            "extern crate aliased to the type name",
+            format!("extern crate alloc as VersionReq;\n{LIB}"),
+        ),
+    ] {
+        let repo = TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?;
+        let findings = repo.findings()?;
+        assert!(call_related(&findings).is_empty(), "{label}: {findings:?}");
+        assert_no_exposed(&findings);
+    }
+    Ok(())
+}
+
+/// #19134 row 3: a test-file import that cannot bind the type's name or bring
+/// a trait carrying the entry method into scope leaves the route open.
+#[test]
+fn an_unrelated_std_import_keeps_the_entry_route() -> Result<(), String> {
+    for (label, extra) in [
+        ("collection", "use std::collections::HashMap;\n"),
+        (
+            "renamed collection",
+            "use std::collections::HashMap as Map;\n",
+        ),
+        ("module", "use std::fmt;\n"),
+        ("function", "use std::mem::swap;\n"),
+        (
+            "hash traits without the method",
+            "use std::hash::{Hash, Hasher};\n",
+        ),
+    ] {
+        let tests = format!("{extra}{}", api_tests(LITERAL_RECEIVER));
+        assert_related(&TempRepo::create(LIB, &tests)?, label)?;
+    }
+    // Twin of the `std::hash::Hash` control below: the same method name is
+    // related when nothing imports a trait that carries it.
+    let lib = LIB.replace("fn matches", "fn hash");
+    let tests = format!(
+        "use std::fmt;\n{}",
+        api_tests(&LITERAL_RECEIVER.replace(".matches(", ".hash("))
+    );
+    assert_related(
+        &TempRepo::create(&lib, &tests)?,
+        "hash method, no trait import",
+    )
+}
+
+/// #19134 row 3 controls: an import that rebinds the type's name, may bring a
+/// trait with the method, hides its binding, or is a glob stays unrelated. A
+/// glob is refused even beside an explicit import of the type: the receiver is
+/// typed by value, so an imported trait method taking `self` would be probed
+/// before the inherent `&self` method.
+#[test]
+fn imports_that_can_rebind_or_redirect_stay_unrelated() -> Result<(), String> {
+    let body = LITERAL_RECEIVER;
+    let lib_with_other = format!("{LIB}\npub struct Other;\n");
+    for (label, lib, tests) in [
+        (
+            "foreign import of the type name",
+            LIB.to_string(),
+            format!("use other_crate::VersionReq;\n{}", api_tests(body)),
+        ),
+        (
+            "renamed to the type name",
+            lib_with_other.clone(),
+            format!("use verreq::{{Comparator, Version, Other as VersionReq}};\n\n{body}"),
+        ),
+        (
+            "foreign trait",
+            LIB.to_string(),
+            format!("use other_crate::Matches;\n{}", api_tests(body)),
+        ),
+        (
+            "std trait that carries the method",
+            LIB.replace("fn matches", "fn hash"),
+            format!(
+                "use std::hash::Hash;\n{}",
+                api_tests(&body.replace(".matches(", ".hash("))
+            ),
+        ),
+        (
+            "unlisted std trait",
+            LIB.to_string(),
+            format!("use std::ops::Add;\n{}", api_tests(body)),
+        ),
+        (
+            "underscore import",
+            LIB.to_string(),
+            format!("use std::fmt::Debug as _;\n{}", api_tests(body)),
+        ),
+        (
+            "block-scoped import",
+            LIB.to_string(),
+            api_tests(&body.replace("let req", "use std::mem::swap;\n    let req")),
+        ),
+        (
+            "glob with no explicit import of the type",
+            LIB.to_string(),
+            format!("use verreq::*;\n\n{body}"),
+        ),
+        (
+            "glob beside an explicit import of the type",
+            LIB.to_string(),
+            format!("use verreq::*;\n{}", api_tests(body)),
+        ),
+        (
+            "glob plus a local type of the same name",
+            LIB.to_string(),
+            format!(
+                "use verreq::*;\nstruct VersionReq {{ comparators: Vec<Comparator> }}\n\n{body}"
+            ),
+        ),
+    ] {
+        let repo = TempRepo::create(&lib, &tests)?;
+        let findings = repo.findings()?;
+        assert!(call_related(&findings).is_empty(), "{label}: {findings:?}");
+        assert_no_exposed(&findings);
+    }
+    Ok(())
+}

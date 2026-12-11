@@ -2370,7 +2370,7 @@ fn entry_attributes_preserve_items(source: &ra_ap_syntax::SyntaxNode) -> bool {
                 .filter(|ch| !ch.is_whitespace())
                 .collect::<String>()
                 == "#[test]"
-                || crate::analysis::facts::cfg_predicates::attribute_preserves_source_items(&text)
+                || crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items(&text)
         })
 }
 
@@ -2378,23 +2378,44 @@ fn entry_attributes_preserve_items(source: &ra_ap_syntax::SyntaxNode) -> bool {
 /// rewriting attribute or another declaration/import can select a trait there.
 fn entry_data_declaration_is_unambiguous(node: &ra_ap_syntax::SyntaxNode) -> bool {
     use ra_ap_syntax::{AstNode, ast};
-    if !crate::analysis::syntax::supported_targeted_item_context(node)
+    if !crate::analysis::syntax::supported_entry_item_context(node)
         || node.ancestors().any(|ancestor| {
-            ancestor
-                .children()
-                .filter_map(ast::Attr::cast)
-                .any(|attr| matches!(attr.simple_name().as_deref(), Some("cfg" | "cfg_attr")))
+            ancestor.children().filter_map(ast::Attr::cast).any(|attr| {
+                match attr.simple_name().as_deref() {
+                    Some("cfg") => true,
+                    // #19134: a `cfg_attr` whose every introduced attribute is
+                    // item-preserving (`no_std`, `feature(..)`, `doc(..)`, lints,
+                    // builtin derives, ..) cannot gate the item away or rewrite it.
+                    Some("cfg_attr") => {
+                        !crate::analysis::facts::cfg_predicates::cfg_attr_cannot_gate_item(
+                            &attr.syntax().text().to_string(),
+                        )
+                    }
+                    _ => false,
+                }
+            })
         })
     {
         return false;
     }
-    data_declaration_name_is_unambiguous(node)
+    data_declaration_name_is_unambiguous_with(node, true)
 }
 
 /// Same-scope declaration/import authority only. Callers separately establish
 /// whether this item's attributes and enclosing context preserve its kind.
 pub(super) fn data_declaration_name_is_unambiguous(node: &ra_ap_syntax::SyntaxNode) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    data_declaration_name_is_unambiguous_with(node, false)
+}
+
+/// `extern_crates_by_name` (#19134): a sibling `extern crate NAME [as ALIAS];`
+/// only competes for the declaration's name when it binds that name, and a
+/// `#[macro_use]` one still refuses (it injects macros). Without it every
+/// sibling `extern crate` refuses.
+fn data_declaration_name_is_unambiguous_with(
+    node: &ra_ap_syntax::SyntaxNode,
+    extern_crates_by_name: bool,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
     let Some(name) = ast::AnyHasName::cast(node.clone()).and_then(|item| item.name()) else {
         return false;
     };
@@ -2414,8 +2435,27 @@ pub(super) fn data_declaration_name_is_unambiguous(node: &ra_ap_syntax::SyntaxNo
         return false;
     }
     scope.children().all(|item| {
-        if ast::ExternCrate::can_cast(item.kind()) {
-            return false;
+        if let Some(extern_crate) = ast::ExternCrate::cast(item.clone()) {
+            if !extern_crates_by_name {
+                return false;
+            }
+            let has_macro_use = extern_crate
+                .attrs()
+                .any(|attr| attr.simple_name().as_deref() == Some("macro_use"));
+            let bound = extern_crate
+                .rename()
+                .map(|rename| {
+                    rename
+                        .name()
+                        .map(|name| name.text().trim_start_matches("r#").to_string())
+                        .unwrap_or_else(|| "_".to_string())
+                })
+                .or_else(|| {
+                    extern_crate
+                        .name_ref()
+                        .map(|name| name.text().trim_start_matches("r#").to_string())
+                });
+            return !has_macro_use && bound.is_some_and(|bound| bound != spelling);
         }
         let Some(item) = ast::Use::cast(item) else {
             return true;
@@ -2442,8 +2482,108 @@ pub(super) fn data_declaration_name_is_unambiguous(node: &ra_ap_syntax::SyntaxNo
     })
 }
 
+/// An import rooted at `std`/`core`/`alloc` whose item cannot be a trait with
+/// a method named `method` (#19134): a lowercase item (module, function,
+/// macro), a constant, a known std data type, or a known std trait whose
+/// methods exclude `method`. A trait that is in scope with a by-value
+/// `self` method of the entry's name would run before the inherent `&self`
+/// method, so an unknown or unlisted CamelCase item is refused.
+fn std_import_cannot_redirect(path: &[String], scope: &NameScope, method: &str) -> bool {
+    let Some(root) = path.first().map(String::as_str) else {
+        return false;
+    };
+    if !matches!(root, "std" | "core" | "alloc")
+        || scope.defines.contains(root)
+        || scope.child_modules.contains(root)
+        || scope.block_binds(root)
+        || scope.imports_of(root).next().is_some()
+    {
+        return false;
+    }
+    let mut item = path;
+    while item.last().is_some_and(|last| last == "self") {
+        item = &item[..item.len() - 1];
+    }
+    let Some(last) = item.last().map(String::as_str) else {
+        return false;
+    };
+    if last == "*" || item.len() < 2 {
+        return false;
+    }
+    let first = last.chars().next().unwrap_or('_');
+    if first.is_lowercase() || first == '_' {
+        return true;
+    }
+    if last
+        .chars()
+        .all(|ch| ch.is_uppercase() || ch.is_ascii_digit() || ch == '_')
+        && last.len() > 1
+    {
+        return true;
+    }
+    const STD_DATA_TYPES: &[&str] = &[
+        "HashMap",
+        "HashSet",
+        "BTreeMap",
+        "BTreeSet",
+        "VecDeque",
+        "BinaryHeap",
+        "LinkedList",
+        "Rc",
+        "Arc",
+        "Weak",
+        "RefCell",
+        "Cell",
+        "Mutex",
+        "RwLock",
+        "OnceCell",
+        "OnceLock",
+        "Duration",
+        "Instant",
+        "SystemTime",
+        "PathBuf",
+        "Path",
+        "String",
+        "Vec",
+        "Box",
+        "Cow",
+        "PhantomData",
+        "Wrapping",
+        "Ordering",
+        "Option",
+        "Result",
+        "NonZeroU32",
+        "NonZeroU64",
+        "NonZeroUsize",
+        "DefaultHasher",
+        "RandomState",
+        "ParseIntError",
+        "ParseFloatError",
+        "Utf8Error",
+        "FromUtf8Error",
+        "Entry",
+        "Reverse",
+    ];
+    if STD_DATA_TYPES.contains(&last) {
+        return true;
+    }
+    let parent = item.get(item.len().wrapping_sub(2)).map(String::as_str);
+    match (parent, last) {
+        (Some("hash"), "Hash") => !matches!(method, "hash" | "hash_slice"),
+        (Some("hash"), "Hasher") => !(method == "finish" || method.starts_with("write")),
+        (Some("hash"), "BuildHasher") => !matches!(method, "build_hasher" | "hash_one"),
+        (Some("fmt"), "Display" | "Debug") => method != "fmt",
+        _ => false,
+    }
+}
+
 impl OwnerCallIdentity {
-    pub(super) fn binds_inherent_entry_type(&self, test: &TestSummary, index: &RustIndex) -> bool {
+    pub(super) fn binds_inherent_entry_type(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
         let Some(facts) = index.files().get(&test.file) else {
             return false;
@@ -2466,10 +2606,16 @@ impl OwnerCallIdentity {
         // in NameScopes but still put a trait in scope. Keep this new route
         // to explicit, unrenamed imports of directly declared data types in
         // the owner's module; unresolved trait/import dispatch grants no reach.
+        // #19134: an import that cannot bind the type's name and cannot bring a
+        // trait carrying the entry method into scope is also fine (below);
+        // `as _` stays refused because it hides which name is bound.
         if !entry_attributes_preserve_items(tree.syntax())
             || tree.syntax().descendants().any(|node| {
                 ast::Trait::can_cast(node.kind())
-                    || ast::UseTree::cast(node).is_some_and(|item| item.rename().is_some())
+                    || ast::UseTree::cast(node).is_some_and(|item| {
+                        item.rename()
+                            .is_some_and(|rename| rename.underscore_token().is_some())
+                    })
             })
         {
             return false;
@@ -2526,14 +2672,25 @@ impl OwnerCallIdentity {
                 .as_deref()
                 .map(|file| join(file, &scope.modules));
             for import in &scope.imports {
-                let UseBinding::Path(path) = &import.binding else {
+                let (UseBinding::Path(path) | UseBinding::Renamed(path)) = &import.binding else {
                     return false;
                 };
-                if use_target(path, base.as_deref(), scope, &context.crate_names)
-                    .is_none_or(|resolved| !data_types.contains(&resolved))
-                {
+                let resolves_to_data_type =
+                    use_target(path, base.as_deref(), scope, &context.crate_names)
+                        .is_some_and(|resolved| data_types.contains(&resolved));
+                if matches!(import.binding, UseBinding::Path(_)) && resolves_to_data_type {
+                    continue;
+                }
+                // #19134: any other import must provably leave the type's name
+                // and the entry method alone. A renamed data type may keep its
+                // rename (a data type carries no trait method).
+                if import.bound == self.name || import.conditional {
                     return false;
                 }
+                if resolves_to_data_type || std_import_cannot_redirect(path, scope, method) {
+                    continue;
+                }
+                return false;
             }
         }
         if context.crate_names.names.iter().any(|name| {

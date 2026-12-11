@@ -13767,6 +13767,8 @@ tests = [
   "crates/ripr/tests/helper_wrapper_reach.rs::qualified_hop_above_a_tested_method_keeps_the_lower_forwarder",
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::method_entry_checks_only_the_prefix_the_test_enters",
   "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs::tests",
+  "crates/ripr/src/analysis/facts/cfg_predicates/tests.rs::entry_attributes_accept_only_item_preserving_builtins",
+  "crates/ripr/src/analysis/facts/cfg_predicates/tests.rs::a_cfg_attr_ancestor_cannot_gate_an_item_only_when_it_introduces_inert_attributes",
   "crates/ripr/tests/one_hop_field_projection.rs",
   "crates/ripr/src/analysis/classify/helper_transfer/field_projection.rs::tests",
   "crates/ripr/tests/free_call_return_pin.rs::free_call_entry_that_shifts_the_owner_by_an_integer_literal_is_credited",
