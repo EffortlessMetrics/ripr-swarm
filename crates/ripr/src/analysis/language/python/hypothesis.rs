@@ -25,17 +25,33 @@ use std::collections::{BTreeMap, BTreeSet};
 /// literals in a `phases=` list (#10752).
 const STATIC_PHASE_NAMES: &[&str] = &["explicit", "reuse", "generate", "shrink", "target"];
 
-/// Hypothesis's own decorator spelled bare or through the module.
-fn is_hypothesis_decorator(name: &str, decorator: &str) -> bool {
-    name == decorator || name == format!("hypothesis.{decorator}")
+/// Hypothesis's own decorator spelled bare, through the module, or through
+/// an import alias (`from hypothesis import given as g`, `import hypothesis
+/// as h`; #17846).
+pub(super) fn is_hypothesis_decorator(
+    name: &str,
+    decorator: &str,
+    imports: &[PythonImport],
+) -> bool {
+    if name == decorator || name == format!("hypothesis.{decorator}") {
+        return true;
+    }
+    match name.split_once('.') {
+        Some((root, tail)) => tail == decorator && resolves_to_hypothesis_module(root, imports),
+        None => imports.iter().rev().any(|import| {
+            import.alias == name
+                && import.source_module == "hypothesis"
+                && import.imported == decorator
+        }),
+    }
 }
 
 /// The `@given(...)` call among a test's decorators.
-fn given_call(decorators: &[Expr]) -> Option<&ast::ExprCall> {
+fn given_call<'a>(decorators: &'a [Expr], imports: &[PythonImport]) -> Option<&'a ast::ExprCall> {
     decorators.iter().find_map(|decorator| match decorator {
         Expr::Call(call)
             if expr_full_name(&call.func)
-                .is_some_and(|name| is_hypothesis_decorator(&name, "given")) =>
+                .is_some_and(|name| is_hypothesis_decorator(&name, "given", imports)) =>
         {
             Some(call)
         }
@@ -69,8 +85,12 @@ fn given_positional_names(args: &ast::Arguments, given: &ast::ExprCall) -> Optio
 /// `@given`; when its strategies cannot be paired with parameters (a starred
 /// strategy, `**kwargs`), every parameter is treated as supplied so none is
 /// mistaken for a fixture.
-pub(super) fn given_parameter_names(args: &ast::Arguments, decorators: &[Expr]) -> Vec<String> {
-    let Some(given) = given_call(decorators) else {
+pub(super) fn given_parameter_names(
+    args: &ast::Arguments,
+    decorators: &[Expr],
+    imports: &[PythonImport],
+) -> Vec<String> {
+    let Some(given) = given_call(decorators, imports) else {
         return Vec::new();
     };
     let keyword_names = given
@@ -114,12 +134,7 @@ fn settings_phases(call: &ast::ExprCall) -> Result<Option<&Expr>, ()> {
 /// Hypothesis's `settings`, bare, through the module, or imported under an
 /// alias (`from hypothesis import settings as config`).
 fn is_settings_decorator(name: &str, imports: &[PythonImport]) -> bool {
-    is_hypothesis_decorator(name, "settings")
-        || imports.iter().rev().any(|import| {
-            import.alias == name
-                && import.source_module == "hypothesis"
-                && import.imported == "settings"
-        })
+    is_hypothesis_decorator(name, "settings", imports)
 }
 
 fn resolves_to_hypothesis_module(name: &str, imports: &[PythonImport]) -> bool {
@@ -217,7 +232,7 @@ pub(super) fn example_cases(
     decorators: &[Expr],
     definition_imports: &[PythonImport],
 ) -> Option<PythonParametrizeCases> {
-    given_call(decorators)?;
+    given_call(decorators, definition_imports)?;
     if !explicit_examples_enabled(decorators, definition_imports) {
         return None;
     }
@@ -227,8 +242,9 @@ pub(super) fn example_cases(
         .filter_map(|decorator| match decorator {
             Expr::Call(call)
                 if matches!(call.func.as_ref(), Expr::Name(_) | Expr::Attribute(_))
-                    && expr_full_name(&call.func)
-                        .is_some_and(|name| is_hypothesis_decorator(&name, "example")) =>
+                    && expr_full_name(&call.func).is_some_and(|name| {
+                        is_hypothesis_decorator(&name, "example", definition_imports)
+                    }) =>
             {
                 example_row(source, call, &positional)
             }

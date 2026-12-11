@@ -28,6 +28,8 @@ fn limitation_plain_labels_are_words_not_schema_tokens() {
         R::IncreaseConfiguredLimit.plain_label(),
         R::Retry.plain_label(),
         R::InspectFailure.plain_label(),
+        R::VerifySeparately.plain_label(),
+        R::EditSource.plain_label(),
         R::InspectUnindexedTests.plain_label(),
     ];
     for label in labels {
@@ -463,11 +465,13 @@ fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
         AnalysisRecoveryKind::DeclareHandwrittenFiles => "declare_handwritten_files",
         AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+        AnalysisRecoveryKind::VerifySeparately => "verify_separately",
+        AnalysisRecoveryKind::EditSource => "edit_source",
         AnalysisRecoveryKind::InspectUnindexedTests => "inspect_unindexed_tests",
     }
 }
 
-const RECOVERY_KIND_COUNT: usize = 11;
+const RECOVERY_KIND_COUNT: usize = 13;
 
 const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] = [
     AnalysisRecoveryKind::NarrowDiff,
@@ -480,6 +484,8 @@ const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] =
     AnalysisRecoveryKind::DeclareHandwrittenFiles,
     AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
     AnalysisRecoveryKind::RenameGeneratedMarkedSource,
+    AnalysisRecoveryKind::VerifySeparately,
+    AnalysisRecoveryKind::EditSource,
     AnalysisRecoveryKind::InspectUnindexedTests,
 ];
 
@@ -505,7 +511,9 @@ fn analysis_recovery_kind_ordinal(kind: AnalysisRecoveryKind) -> usize {
             const { listed_recovery_ordinal(8) }
         }
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => const { listed_recovery_ordinal(9) },
-        AnalysisRecoveryKind::InspectUnindexedTests => const { listed_recovery_ordinal(10) },
+        AnalysisRecoveryKind::VerifySeparately => const { listed_recovery_ordinal(10) },
+        AnalysisRecoveryKind::EditSource => const { listed_recovery_ordinal(11) },
+        AnalysisRecoveryKind::InspectUnindexedTests => const { listed_recovery_ordinal(12) },
     }
 }
 

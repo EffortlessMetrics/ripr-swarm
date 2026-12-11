@@ -251,7 +251,9 @@ fn field_update_precedes_read(
     let constructs = initializer.split_once('=').is_some_and(|(_, value)| {
         value
             .trim_start()
-            .starts_with(&format!("new {}(", change.class_name))
+            .strip_prefix(&format!("new {}", change.class_name))
+            .and_then(super::related_tests::skip_type_arguments)
+            .is_some_and(|rest| rest.starts_with('('))
     });
     if !constructs
         || !identifier_offsets(body, receiver)

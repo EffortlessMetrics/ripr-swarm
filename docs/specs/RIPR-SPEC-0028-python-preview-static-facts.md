@@ -490,7 +490,17 @@ same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
 neither. Repository scans record the same project-relative names and test-local module shadows as diff checks (they do not run the src-layout ambiguity or rival-definition passes, so a rival root's module is withheld there by the project-root gate alone), except that a capped or discovery-incomplete scan records no project-relative names, and a
 package `__init__.py` of the owner's own project that re-exports the owner is
 also known by its project-relative name (`from pkg import f` for
-`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). Bare file stems and arbitrary path suffixes never count as module
+`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). A dotted
+project-relative name of an installable project (`pyproject.toml`, `setup.py`
+or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
+other workspace file yields under any import root is the name the project is
+installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
+the owner from a test of any project, as a src-layout name does (#17534). A
+bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+test in a rival project that imports the owner's name from that project's own
+module of a shared name (`from common.util import norm` in `libs/b`, where
+`libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
+related test of the owner (#17534). Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
@@ -1602,7 +1612,11 @@ as `"a" "b"` is conservatively not one either).
 Otherwise it is the `<expected value>` placeholder
 (`return value == <expected value>`, `self.total == <expected value>`,
 `result.total == <expected value>`), and no concrete expected value is
-claimed. These facts are evidence only until a later
+claimed. A signature line names no equality boundary (#17857): a `def` or
+`async def` header, or a continuation line carrying the `->` return
+annotation arrow, compares nothing, so a changed default such as
+`fast: bool = True) -> None` yields no `True == None` discriminator and no
+boundary repair card. These facts are evidence only until a later
 repair-card contract supplies the test shape, verify command, receipt command,
 and edit boundaries. Heuristic-only links, no related-test paths, and static
 limits must not emit repair guidance. "Repair guidance" here means an

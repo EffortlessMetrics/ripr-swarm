@@ -1114,7 +1114,11 @@ module-qualified call or a result local that is an asserted operand
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
 delta; `direct` through the channel a changed write reaches (rule 17);
-else `orthogonal`. A free-function owner's identity, delta-token and
+else `orthogonal`. When the token delta is empty and the changed line is
+control flow, the delta falls back to the line's tokens without the plain name
+a function or method owner's line assigns (`code = 200 if ok else 503`): that
+name is the owner's local, which no test reads, so `response.code` in an
+assertion is another object's field (#17644). A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1155,7 +1159,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
-   `v = Cls(...)` then `v.m(`), through `changed_sink_token` as today, or
+   `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
+   construction of the class in the test, such as `expected = Cls(...)`,
+   leaves that binding intact, #17495), through `changed_sink_token` as
+   today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
@@ -1501,6 +1508,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     run without the old line (repo mode). `py-bands-spread-band` pins the
     `**` spread abstention: a dict constant is mutable and its keys are
     not read.
+    A bare `approx(<expected>)` (one non-spread argument) is read the same
+    way with pytest's default band, `rel=1e-6` and `abs=1e-12` (#17641):
+    an edit it absorbs is `weakly_exposed` and an edit it rejects is
+    `exposed`. Where the edit is outside the read shape, the bare form
+    abstains (`unsupported_syntax`) only when the changed line nudges a
+    numeric literal by a margin that band could absorb: a literal whose
+    relative or absolute change is at most `1e-3`, or an added or removed
+    literal of magnitude at most `1e-3` (`+ 1e-9`, `+ 0` to `+ 1e-9`,
+    `3.14159265` to `3.14159266`).
+    Any other edit keeps rule 12's exact-value reading, so example 7
+    (`+ 1` to `+ 2`) stays `exposed`. `python_approx_default_band_absorbs`
+    pins the false exposed this replaces.
 22. **A `caplog.text` membership check on a changed log call is
     evaluated where it is decidable, else abstains.** When the changed
     line is a logging call (`<receiver>.debug`, `.info`, `.warning`,
@@ -3012,8 +3031,11 @@ and the test is `tests/test_subject.py`, which imports each owner from
   (`a_method_called_on_a_fresh_plain_instance_is_read`,
   `a_method_whose_instance_may_differ_keeps_abstaining`), a replaced cache
   decorator or class dunder
-  (`a_replaced_cache_decorator_or_class_dunder_keeps_abstaining`) and the
-  async owner (`an_async_owner_keeps_abstaining`).
+  (`a_replaced_cache_decorator_or_class_dunder_keeps_abstaining`), the
+  async owner (`an_async_owner_keeps_abstaining`) and the bare `approx`
+  default band (`a_bare_approx_is_read_with_pytests_default_band`,
+  `an_unread_bare_approx_abstains_only_on_a_sub_tolerance_literal_nudge`,
+  `numeric_literals_skip_identifiers_and_read_exponents`; #17641).
 
 ## Numeric factor reorders
 
