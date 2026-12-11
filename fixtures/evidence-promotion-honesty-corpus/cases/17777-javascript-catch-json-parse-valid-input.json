@@ -1,0 +1,23 @@
+{
+  "id": "javascript_catch_json_parse_valid_input",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_catch_json_parse_valid_input",
+  "vector": "catch_arm_guarding_json_parse_of_valid_json_literals",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

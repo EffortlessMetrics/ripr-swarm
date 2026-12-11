@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   related test: test/format.test.ts:3 format
   oracle: exact_value (strong)
   suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
-  verify: npx --no-install jest test/format.test.ts
+  verify: npx --no-install jest --coverage=false test/format.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
