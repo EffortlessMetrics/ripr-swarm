@@ -183,7 +183,7 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
-<launch> jest <file>
+<launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
 node --test <file>
@@ -198,6 +198,11 @@ test's registration. Workspace readiness counts the file once when it finds
 a registered test with the same runner evidence. A quoted pattern such as
 `'a|b'` remains an argument to a single runner; an unquoted pipeline or
 command separator prevents the package-script file fallback (#17146).
+
+Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
+global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
+every test passes. That is the one runner option a producer emits, and the
+command validators accept it only directly after `jest`.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved

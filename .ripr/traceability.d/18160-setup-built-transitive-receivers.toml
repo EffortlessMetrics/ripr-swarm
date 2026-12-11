@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::setup_hook_construction_and_attribute_call_names_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::setup_hook_module_qualified_construction_names_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::setup_hook_same_named_other_module_class_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::setup_hook_pytest_does_not_run_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::setup_hook_attribute_rebound_in_body_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::submodule_receiver_construction_names_limitation",
+]

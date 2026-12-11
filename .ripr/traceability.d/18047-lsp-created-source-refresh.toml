@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0143"
+tests = [
+  "crates/ripr/src/lsp/watched_source_drift/tests.rs::created_source_file_drifts_when_the_analysis_would_read_it",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_creation_of_a_discriminating_test_refreshes",
+  "crates/ripr/src/lsp/watched_source_drift/tests.rs::pytest_config_files_drift_on_any_event_outside_excluded_directories",
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::editor_watcher_names_every_pytest_config_file_this_pass_reads",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_pytest_config_edit_refreshes",
+]

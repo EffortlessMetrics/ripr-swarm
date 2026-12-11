@@ -147,7 +147,11 @@ fn plain_test(body: &str) -> String {
 #[test]
 fn a_guarded_call_that_can_fail_by_itself_keeps_exposed() -> Result<(), String> {
     let parse = "export function load(s: string, fallback: number): number {\n  try {\n    return JSON.parse(s);\n  } catch {\n    return fallback + 1;\n  }\n}\n";
-    let test = format!("{HEAD}\nit(\"x\", () => {{\n  expect(load(\"7\", 0)).toBe(7);\n}});\n");
+    // A text the reader cannot read may be anything; #17777 reads only
+    // literal arguments (see `json_parse_given_only_valid_json_*` below).
+    let test = format!(
+        "{HEAD}\nconst seven = String(7);\n\nit(\"x\", () => {{\n  expect(load(seven, 0)).toBe(7);\n}});\n"
+    );
     let finding = edit_with_test("catch-json-parse", parse, 5, &test)?;
     assert_eq!(
         finding.class,
@@ -264,4 +268,158 @@ fn an_operator_on_the_call_result_keeps_exposed() -> Result<(), String> {
         finding.missing
     );
     Ok(())
+}
+
+const PARSE: &str = "export function load(s: string, fallback: number): number {\n  try {\n    return JSON.parse(s);\n  } catch {\n    return fallback + 1;\n  }\n}\n";
+
+fn parse_test(calls: &[&str]) -> String {
+    let mut test = String::from(HEAD);
+    for (index, call) in calls.iter().enumerate() {
+        test.push_str(&format!(
+            "\nit(\"parses {index}\", () => {{\n  expect({call}).toEqual({{ a: 1 }});\n}});\n"
+        ));
+    }
+    test
+}
+
+/// #17777: `JSON.parse` of a string throws only on text that is not JSON, so
+/// a catch arm guarding it never runs when every call passes valid JSON.
+#[test]
+fn json_parse_given_only_valid_json_leaves_the_catch_arm_unreached() -> Result<(), String> {
+    let test = parse_test(&["load('{\"a\":1}', 0)", "load(\"[1, 2]\", 0)"]);
+    let finding = edit_with_test("catch-json-valid", PARSE, 5, &test)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("runs only when `JSON.parse(s)` throws")),
+        "{:?}",
+        finding.missing
+    );
+    // No semicolons, an assignment in the try, a bare `catch` and a parameter
+    // read in the arm: the try is still read, and the bare `catch` binds
+    // nothing (secure-json-parse style).
+    let asi = "export function safeParse (text, fallback) {\n  let result\n  try {\n    result = JSON.parse(text)\n  } catch {\n    result = undefined\n  }\n  return result ?? fallback\n}\n";
+    let root = ts_unique_tempdir("catch-json-asi")?;
+    ts_write_file(
+        &root.join("src/load.js"),
+        &asi.replace("result = undefined", "result = null"),
+    )?;
+    ts_write_file(
+        &root.join("tests/load.test.js"),
+        "import test from 'node:test'\nimport assert from 'node:assert'\nimport { safeParse } from '../src/load.js'\n\ntest('parses valid json', () => {\n  assert.deepStrictEqual(safeParse('{\"a\":1}', 0), { a: 1 })\n})\n",
+    )?;
+    let line = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 6,
+        text: text.to_string(),
+        new_side_line: 6,
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[ChangedFile {
+            path: PathBuf::from("src/load.js"),
+            added_lines: vec![line("    result = null")],
+            removed_lines: vec![line("    result = undefined")],
+        }],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let class = result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 6)
+        .map(|finding| finding.class);
+    assert_eq!(class, Some(ExposureClass::WeaklyExposed));
+    Ok(())
+}
+
+#[test]
+fn json_parse_given_invalid_or_unreadable_text_keeps_exposed() -> Result<(), String> {
+    for (label, calls) in [
+        (
+            "catch-json-one-invalid",
+            vec!["load('{\"a\":1}', 0)", "load('{a:1}', 0)"],
+        ),
+        ("catch-json-escape", vec!["load('{\"a\":\\u0031}', 0)"]),
+        ("catch-json-template", vec!["load(`{\"a\":1}`, 0)"]),
+        ("catch-json-spread", vec!["load(...['{\"a\":1}', 0])"]),
+        ("catch-json-empty", vec!["load('', 0)"]),
+    ] {
+        let finding = edit_with_test(label, PARSE, 5, &parse_test(&calls))?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    // More guarded code than the one parse keeps the textual rule's refusal.
+    let two = "export function load(s: string, fallback: number): number {\n  try {\n    const v = JSON.parse(s);\n    return v.a;\n  } catch {\n    return fallback + 1;\n  }\n}\n";
+    let finding = edit_with_test(
+        "catch-json-two-statements",
+        two,
+        6,
+        &parse_test(&["load('{\"a\":1}', 0)"]),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn json_parse_catch_guard_reads_one_parse_of_a_parameter() {
+    use super::super::catch_arm_guard::{
+        argument_is_valid_json_literal, catch_arm_guarding_json_parse,
+    };
+    let params = vec!["s".to_string(), "fallback".to_string()];
+    let owner = |body: &str| {
+        format!(
+            "function load(s, fallback) {{\n  try {{\n    {body}\n  }} catch {{\n    return fallback;\n  }}\n}}\n"
+        )
+    };
+    for body in [
+        "return JSON.parse(s);",
+        "const v = JSON.parse(s)",
+        "result = JSON.parse(s);",
+    ] {
+        assert_eq!(
+            catch_arm_guarding_json_parse(&owner(body), 1, 5, "    return fallback;", &params),
+            Some("s".to_string()),
+            "{body}"
+        );
+    }
+    for body in [
+        "return JSON.parse(other);",
+        "return JSON.parse(s, reviver);",
+        "return JSON.parse(s.trim());",
+        "log(s); return JSON.parse(s);",
+        "return parse(s);",
+        "return JSON.parse(s) + 1;",
+    ] {
+        assert_eq!(
+            catch_arm_guarding_json_parse(&owner(body), 1, 5, "    return fallback;", &params),
+            None,
+            "{body}"
+        );
+    }
+    // Outside the catch arm.
+    assert_eq!(
+        catch_arm_guarding_json_parse(
+            &owner("return JSON.parse(s);"),
+            1,
+            3,
+            "    return JSON.parse(s);",
+            &params
+        ),
+        None
+    );
+    for valid in ["'{\"a\":1}'", "\"[1, 2]\"", "'7'", "'null'", "' true '"] {
+        assert!(argument_is_valid_json_literal(valid), "{valid}");
+    }
+    for invalid in [
+        "'{a:1}'",
+        "''",
+        "'{\"a\":\\u0031}'",
+        "`{}`",
+        "text",
+        "'{}' + x",
+        "'\"a'",
+    ] {
+        assert!(!argument_is_valid_json_literal(invalid), "{invalid}");
+    }
 }
