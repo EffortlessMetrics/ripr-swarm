@@ -2133,7 +2133,7 @@ mod tests {
             "ripr agent repair --seam-id 2377 --phase before",
             "ripr explain probe:src_lib.rs:predicate:9aa6fca0",
             "ripr explain repo-probe:src_lib.rs:predicate:9aa6fca0",
-            "a test such as discount_boundary_discriminator in tests/t.rs",
+            "a test such as discount_boundary_test in tests/t.rs",
             "Static exposure: weak (severity: warning)",
         ] {
             assert!(

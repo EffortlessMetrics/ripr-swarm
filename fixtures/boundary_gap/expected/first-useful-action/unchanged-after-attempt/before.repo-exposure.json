@@ -20,7 +20,7 @@
       "worktree": "dirty"
     },
     "canonicalization": "raw_json_placeholder_v1",
-    "content_sha256": "sha256:b6cca89f71a3c5f482b609428a3ac23313efc11af1eb681cfbfdf55589370ec2",
+    "content_sha256": "sha256:b8b79228e59a890fae75643a20e461dd64b0274b687ff08974314355b30600de",
     "kind": "repo_exposure",
     "producer": {
       "tool": "ripr",
@@ -200,7 +200,7 @@
             }
           ],
           "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/reports/agent-receipt.json",
-          "recommended_repair": "Add or strengthen `assert_eq!(discounted_total(100, 100), 90)` for `discount_threshold (equality boundary)` in `tests/pricing.rs` as `discounted_total_boundary_discriminator`.",
+          "recommended_repair": "Add or strengthen `assert_eq!(discounted_total(100, 100), 90)` for `discount_threshold (equality boundary)` in `tests/pricing.rs` as `discounted_total_boundary_test`.",
           "related_test": {
             "file": "tests/pricing.rs",
             "line": 4,
@@ -331,7 +331,7 @@
           "reason": "add a focused test with the missing discriminator next to the nearest related test",
           "recommended_test": {
             "file": "tests/pricing.rs",
-            "name": "discounted_total_boundary_discriminator",
+            "name": "discounted_total_boundary_test",
             "reason": "place the new targeted test next to the producer-owned related test"
           },
           "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json"

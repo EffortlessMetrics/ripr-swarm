@@ -773,7 +773,7 @@ Weak / missing evidence:
 
 ## Suggested test shape
 - file: `tests/pricing.rs`
-- name: `discounted_total_boundary_discriminator`
+- name: `discounted_total_boundary_test`
 - assertion shape: assert_eq!(discounted_total(/* discount_threshold (equality boundary) */), /* expected */)
 
 ## First useful action

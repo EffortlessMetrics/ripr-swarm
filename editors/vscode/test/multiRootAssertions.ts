@@ -49,7 +49,7 @@ export function assertContextPacket(value: unknown, expected: RootExpectation): 
   assert.deepStrictEqual(packet.forbidden_files, [expected.source]);
   const recommended = object(packet.recommended_test);
   assert.strictEqual(recommended.file, expected.relatedTest);
-  assert.strictEqual(recommended.name, `${expected.symbol}_boundary_discriminator`);
+  assert.strictEqual(recommended.name, `${expected.symbol}_boundary_test`);
   assert.ok(Array.isArray(packet.related_existing_tests));
   assert.deepStrictEqual(packet.related_existing_tests.map((test: unknown) => {
     const entry = object(test);

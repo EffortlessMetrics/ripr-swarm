@@ -65,7 +65,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
             offset: close,
         }
     );
-    assert_eq!(stub.test_name, "price_boundary_discriminator");
+    assert_eq!(stub.test_name, "price_boundary_test");
     assert_eq!(
         stub.derived_inputs,
         vec!["amount = 100".to_string(), "threshold = 100".to_string()]
@@ -74,7 +74,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
     // ripr: discriminate `amount >= threshold` in `price` (src/lib.rs:2).
     #[test]
     #[allow(unreachable_code)] // delete with the last todo!()
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
@@ -125,7 +125,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
     )?;
     let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
     assert!(!first.already_present);
-    assert_eq!(first.test_name, "price_boundary_discriminator");
+    assert_eq!(first.test_name, "price_boundary_test");
     // Simulate the first `--write`: the insertion is the stub text at the
     // placement offset.
     let close = PRICE.rfind('}').ok_or("module close brace")?;
@@ -145,7 +145,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
         "the byte-identical recompute must be detected as already present"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator",
+        second.test_name, "price_boundary_test",
         "no `_2` suffix for ripr's own earlier write"
     );
     Ok(())
@@ -165,7 +165,7 @@ fn same_named_but_different_test_still_suffixes() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         assert_eq!(price(100, 100), 90);
     }
 }
@@ -179,7 +179,7 @@ mod tests {
     )?;
     let stub =
         rust_test_stub(&seam, None, with_other_test, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
     assert!(
         !stub.already_present,
         "a genuinely different test with the same name is not an already-written stub"
@@ -204,7 +204,7 @@ mod tests {
         "the second run must find ripr's own `_2` write under the suffixed name, not suffix a `_3`"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator_2",
+        second.test_name, "price_boundary_test_2",
         "the already-written report names the test on disk"
     );
     // The library still renders the stub text; the no-edit guarantee is the
@@ -249,7 +249,7 @@ fn commented_stub_does_not_count_as_written_or_named() -> Result<(), String> {
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         assert_eq!(
-            stub.test_name, "price_boundary_discriminator",
+            stub.test_name, "price_boundary_test",
             "a commented-out stub does not occupy the base name: {embedded}"
         );
         assert!(
@@ -482,7 +482,7 @@ pub fn count(n: u8) -> Option<Vec<u8>> { if n > 2 { Some(vec![n]) } else { None 
 
 #[test]
 fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
-    let source = PRICE.replace("fn price_works()", "fn price_boundary_discriminator()");
+    let source = PRICE.replace("fn price_works()", "fn price_boundary_test()");
     let seam = seam_at(
         "src/lib.rs",
         &source,
@@ -491,7 +491,7 @@ fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
         boundary("amount == threshold"),
     )?;
     let stub = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
     Ok(())
 }
 
@@ -2057,7 +2057,7 @@ fn field_of_the_returned_struct_literal_asserts_the_whole_return_value() -> Resu
         field("minor: self.minor + 1"),
     )?;
     let stub = rust_test_stub(&seam, None, VERSION, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "next_minor_field_discriminator");
+    assert_eq!(stub.test_name, "next_minor_field_test");
     assert!(
         stub.text
             .contains("assert_eq!(subject.next_minor(), expected);"),

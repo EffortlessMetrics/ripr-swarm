@@ -5768,7 +5768,7 @@ suite('Extension Smoke', () => {
       '- src/pricing.rs:88',
       '',
       'Add a targeted test:',
-      '- Suggested name: discounted_total_boundary_discriminator'
+      '- Suggested name: discounted_total_boundary_test'
     ].join('\n');
 
     const context = createControllerTestContext({});

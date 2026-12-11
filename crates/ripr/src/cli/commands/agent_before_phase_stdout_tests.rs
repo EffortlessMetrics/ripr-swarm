@@ -11,7 +11,7 @@ const PACKET: &str = r#"{
       "line": 11,
       "changed_expression": "amount >= DISCOUNT_THRESHOLD",
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs"
       },
       "missing_discriminators": [
@@ -186,7 +186,7 @@ fn default_stdout_is_a_short_summary_of_the_same_packet() -> Result<(), String> 
         "Repair prepared for seam 0d196886bad1b124 at src/lib.rs:11 in src/lib.rs::discounted_total.",
         "  changed behavior: amount >= DISCOUNT_THRESHOLD",
         "  missing discriminator: DISCOUNT_THRESHOLD (equality boundary)",
-        "  add one new test function (suggested `discounted_total_boundary_discriminator`) to tests/pricing.rs; leave production code and existing tests unchanged",
+        "  add one new test function (suggested `discounted_total_boundary_test`) to tests/pricing.rs; leave production code and existing tests unchanged",
         "  assertion shape: assert_eq!(discounted_total(10_000), 9_000)",
         "  full repair packet (JSON): target/ripr/workflow/agent-packet.json; add --json to print it here",
     ] {
@@ -355,7 +355,7 @@ fn stdout_owns_the_start_result_only_for_a_human_scorable_readable_summary() -> 
     assert!(!owns_start_result(r#"{"packets": []}"#));
     assert!(!owns_start_result(&packet_with(
         "recommended_test",
-        serde_json::json!({ "name": "discounted_total_boundary_discriminator" }),
+        serde_json::json!({ "name": "discounted_total_boundary_test" }),
     )?));
     assert!(!owns_start_result(&packet_with(
         "seam_id",
@@ -431,7 +431,7 @@ fn cage_target_check_needs_a_first_packet_with_a_recommended_file() -> Result<()
     // No recommended file and no surface: nothing to compare.
     let no_file = packet_with(
         "recommended_test",
-        serde_json::json!({ "name": "discounted_total_boundary_discriminator" }),
+        serde_json::json!({ "name": "discounted_total_boundary_test" }),
     )?;
     assert!(!super::summary_target_is_the_cage_target(&no_file));
     Ok(())

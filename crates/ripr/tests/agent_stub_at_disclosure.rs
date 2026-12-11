@@ -547,9 +547,7 @@ fn second_write_reports_already_written_instead_of_a_duplicate() -> Result<(), S
     }
     let written = std::fs::read_to_string(root.join("src/lib.rs"))
         .map_err(|error| format!("read back the written file: {error}"))?;
-    let occurrences = written
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count();
+    let occurrences = written.matches("fn clamp_to_boundary_test(").count();
     if occurrences != 1 || written.contains("_2(") {
         return Err(format!(
             "the file must hold exactly one base-named stub, no `_2` duplicate:\n{written}"

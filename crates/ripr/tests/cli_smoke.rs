@@ -7506,7 +7506,7 @@ fn first_action_cli_writes_actionable_report() -> Result<(), Box<dyn std::error:
     );
     assert_eq!(
         json_pointer_str(&report, "/target/suggested_test_name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(&report, "/inputs/assistant_proof")?,
@@ -9683,7 +9683,7 @@ fn test_oracle_assistant_canonical_review_loop_fixture_pins_expected_surfaces()
     );
     assert_eq!(
         json_pointer_str(&agent_packet, "/top_seams/0/recommended_test/name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(

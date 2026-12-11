@@ -4,7 +4,7 @@ use crate::domain::{OracleKind, OracleStrength};
 /// The `ripr agent stub --write` template: the expected value is still a
 /// `todo!()`, so the assertion cannot fail for a wrong result (#14810).
 const STUB_BODY: &str = r#"
-fn price_boundary_discriminator() {
+fn price_boundary_test() {
     use super::*;
     let amount: u32 = 100;
     let threshold: u32 = 100;
@@ -40,7 +40,7 @@ fn a_message_word_that_matches_the_placeholder_keeps_its_credit() -> Result<(), 
     // #14810 round 3: the token scan must not read the assertion message.
     // `expected` here is a word in the message, not a read of the local.
     let body = r#"
-fn price_boundary_discriminator() {
+fn price_boundary_test() {
     use super::*;
     let expected: u32 = todo!("x");
     assert_eq!(price(10), 7, "expected total");

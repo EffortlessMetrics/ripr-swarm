@@ -2228,7 +2228,7 @@ fn same_line_match_arms_use_parser_spans_for_ambiguity() -> Result<(), String> {
             serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
         assert_eq!(ready["state"], "ready");
         assert_eq!(ready["owner"], "src/lib.rs::classify");
-        assert_eq!(ready["test_name"], "classify_match_arm_discriminator");
+        assert_eq!(ready["test_name"], "classify_match_arm_test");
         assert_eq!(ready["written"], false);
 
         std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
@@ -2288,7 +2288,7 @@ fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), S
         serde_json::from_slice(&predicate.stdout).map_err(|error| error.to_string())?;
     assert_eq!(document["state"], "ready");
     assert_eq!(document["owner"], "src/lib.rs::plain");
-    assert_eq!(document["test_name"], "plain_boundary_discriminator");
+    assert_eq!(document["test_name"], "plain_boundary_test");
     assert_eq!(document["written"], false);
 
     let refused = run_bounded(
@@ -2615,7 +2615,7 @@ fn kind_not_found_without_a_matching_family_suggests_no_other_seams() -> Result<
             serde_json::from_slice(&ready.stdout).map_err(|error| error.to_string())?;
         assert_eq!(document["state"], "ready");
         assert_eq!(document["owner"], "src/lib.rs::plain");
-        assert_eq!(document["test_name"], "plain_boundary_discriminator");
+        assert_eq!(document["test_name"], "plain_boundary_test");
         assert_eq!(document["written"], false);
     }
 

@@ -6300,7 +6300,7 @@ Consumers must not treat limited artifacts as canonical actionable counts.
             }
           ],
           "why": "add a focused test with the missing discriminator next to the nearest related test",
-          "recommended_repair": "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `input that hits the boundary: amount >= discount_threshold` in `tests/pricing_tests.rs` as `discounted_total_boundary_discriminator`.",
+          "recommended_repair": "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `input that hits the boundary: amount >= discount_threshold` in `tests/pricing_tests.rs` as `discounted_total_boundary_test`.",
           "repair_route": {
             "repair_kind": "add_boundary_assertion",
             "target_test_type": "boundary_discriminator",
@@ -6392,7 +6392,7 @@ Consumers must not treat limited artifacts as canonical actionable counts.
           "action": "write_targeted_test",
           "reason": "add a focused test with the missing discriminator next to the nearest related test",
           "recommended_test": {
-            "name": "discounted_total_boundary_discriminator",
+            "name": "discounted_total_boundary_test",
             "file": "tests/pricing_tests.rs",
             "reason": "place the new targeted test next to the nearest strong related test"
           },
@@ -7335,7 +7335,7 @@ runtime execution.
           "assertion_shape": "assert_eq!(price(/* boundary input where amount == threshold */), expected)"
         },
         "target_test_shape": "boundary_discriminator: assert_eq!(price(/* boundary input where amount == threshold */), expected)",
-        "recommended_repair": "Add or strengthen `assert_eq!(price(/* boundary input where amount == threshold */), expected)` for `input that hits the boundary: amount == threshold` in `tests/pricing.rs` as `price_boundary_discriminator`.",
+        "recommended_repair": "Add or strengthen `assert_eq!(price(/* boundary input where amount == threshold */), expected)` for `input that hits the boundary: amount == threshold` in `tests/pricing.rs` as `price_boundary_test`.",
         "why": "Related tests reach the seam but miss equality at the threshold.",
         "related_test_or_observer": {
           "file": "tests/pricing.rs",
@@ -7880,7 +7880,7 @@ otherwise it uses the category fallback route.
         "target_test_type": "boundary_discriminator",
         "assertion_shape": "assert_eq!(price(/* boundary input where amount == threshold */), expected)"
       },
-      "recommended_repair": "Add or strengthen `assert_eq!(price(/* boundary input where amount == threshold */), expected)` for `input that hits the boundary: amount == threshold` in `tests/pricing.rs` as `price_boundary_discriminator`.",
+      "recommended_repair": "Add or strengthen `assert_eq!(price(/* boundary input where amount == threshold */), expected)` for `input that hits the boundary: amount == threshold` in `tests/pricing.rs` as `price_boundary_test`.",
       "why": "Related tests reach the seam but miss equality at the threshold.",
       "related_test_or_observer": {
         "file": "tests/pricing.rs",
@@ -10928,7 +10928,7 @@ seam and adds optional handoff metadata for review:
 
 ```text
 ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id 67fc764ba37d77bd --json
-ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id 67fc764ba37d77bd --test discounted_total_boundary_discriminator --command "cargo test discounted_total_boundary_discriminator" --json --out target/ripr/reports/agent-receipt.json
+ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id 67fc764ba37d77bd --test discounted_total_boundary_test --command "cargo test discounted_total_boundary_test" --json --out target/ripr/reports/agent-receipt.json
 ```
 
 The command does not run analysis, mutation testing, SARIF policy, badge
@@ -11006,10 +11006,10 @@ JSON shape:
     ],
     "guidance_note": null
   },
-  "test_changed": "discounted_total_boundary_discriminator",
+  "test_changed": "discounted_total_boundary_test",
   "verification": {
     "status": "verification_not_run",
-    "commands_run": ["cargo test discounted_total_boundary_discriminator"],
+    "commands_run": ["cargo test discounted_total_boundary_test"],
     "non_claims": ["static_only_assurance"]
   },
   "summary": {
@@ -15290,7 +15290,7 @@ JSON shape:
   "target": {
     "file": "tests/pricing.rs",
     "related_test": "below_threshold_has_no_discount",
-    "suggested_test_name": "discounted_total_boundary_discriminator",
+    "suggested_test_name": "discounted_total_boundary_test",
     "suggested_assertion": "Assert the exact returned discount at the equality boundary."
   },
   "commands": {
@@ -18565,7 +18565,7 @@ schema bump.
       "current_grip": "weakly_gripped",
       "headline_eligible": true,
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs",
         "reason": "place the new targeted test next to the nearest strong related test"
       },
@@ -18575,7 +18575,7 @@ schema bump.
         "Do not edit production code; only the files in allowed_edit_surface may change.",
         "editing any file outside allowed_edit_surface fails the repair attempt terminally (allowed: tests/pricing.rs)"
       ],
-      "suggested_test_command": "cargo test discounted_total_boundary_discriminator",
+      "suggested_test_command": "cargo test discounted_total_boundary_test",
       "suggested_test_command_status": "runnable_after_the_suggested_test_exists",
       "nearest_strong_test_to_imitate": {
         "name": "below_threshold_has_no_discount",
@@ -18721,7 +18721,7 @@ schema bump.
           "action": "write_targeted_test",
           "reason": "add a focused test with the missing discriminator next to the nearest related test",
           "recommended_test": {
-            "name": "discounted_total_boundary_discriminator",
+            "name": "discounted_total_boundary_test",
             "file": "tests/pricing.rs",
             "reason": "place the new targeted test next to the nearest strong related test"
           },
@@ -19344,7 +19344,7 @@ The JSON shape uses schema `0.2`:
         "discriminate": "weak"
       },
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs",
         "reason": "place the new targeted test next to the nearest strong related test"
       },
@@ -19378,7 +19378,7 @@ The JSON shape uses schema `0.2`:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
@@ -19470,7 +19470,7 @@ Diff-scoped touched seam:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],

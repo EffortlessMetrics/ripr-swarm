@@ -14,7 +14,7 @@ const LIB_OLD: &str = "pub fn discount(total: u32) -> u32 {\n    if total > 100 
 const WEAK_TEST: &str = "use pricing::discount;\n\n#[test]\nfn big_orders_get_discount() {\n    assert_eq!(discount(200), 190);\n}\n";
 
 const BOUNDARY_TEST: &str =
-    "\n#[test]\nfn discount_boundary_discriminator() {\n    assert_eq!(discount(100), 90);\n}\n";
+    "\n#[test]\nfn discount_boundary_test() {\n    assert_eq!(discount(100), 90);\n}\n";
 
 /// The `[[test]]` target name. It differs from every fixture file stem, so a
 /// command that names it was read from the manifest, not from the file name.
@@ -134,7 +134,7 @@ impl Repo {
         if !screen.contains(&step) {
             return Err(format!("repair must say `{step}`:\n{screen}"));
         }
-        let run = format!("--test {TARGET_NAME} discount_boundary_discriminator");
+        let run = format!("--test {TARGET_NAME} discount_boundary_test");
         if !screen.contains(&run) {
             return Err(format!(
                 "repair must run the manifest's target `{run}`:\n{screen}"
@@ -249,9 +249,7 @@ fn stub_for_a_declared_test_target_lands_in_the_declared_file() -> Result<(), St
     if !stub.contains("use pricing::*;") {
         failures.push("the stub must import the library by its crate name");
     }
-    if !stub.contains(&format!(
-        "--test {TARGET_NAME} discount_boundary_discriminator"
-    )) {
+    if !stub.contains(&format!("--test {TARGET_NAME} discount_boundary_test")) {
         failures.push("the stub must run under the manifest's target name");
     }
     if stub.contains("src/lib.rs, but the repair packet admits only") {

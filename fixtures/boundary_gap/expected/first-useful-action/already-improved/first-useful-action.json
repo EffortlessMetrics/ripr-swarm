@@ -36,7 +36,7 @@
   "target": {
     "file": "tests/pricing.rs",
     "related_test": "tests/pricing.rs::below_threshold_has_no_discount",
-    "suggested_test_name": "discounted_total_boundary_discriminator",
+    "suggested_test_name": "discounted_total_boundary_test",
     "suggested_assertion": "Add a focused boundary test that exercises amount >= discount_threshold and assert the exact discounted_total output."
   },
   "commands": {
