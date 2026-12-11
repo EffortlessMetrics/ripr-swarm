@@ -65,6 +65,9 @@
 //! and closed over same-file callers. That over-approximates, which only
 //! keeps the existing verdict more often.
 
+mod receiver;
+mod row_projection;
+
 use super::PythonOwner;
 use super::effect_alignment::self_attribute_mutation;
 use super::module_constants::mentions_identifier;
@@ -218,6 +221,7 @@ pub(super) fn python_self_container_reader_gap(
         && mutator_of(old_line, &spelled) == Some("append");
     let mut seeded = false;
     let mut has_seeded_prefix = false;
+    let mut literal_instance_list = true;
     let mut readers = std::collections::BTreeSet::new();
     for (index, text) in lines.iter().enumerate() {
         if index == changed || !mentions_identifier(text, name) {
@@ -248,6 +252,9 @@ pub(super) fn python_self_container_reader_gap(
                 if seeded && (has_seeded_prefix || seeded_prefix) {
                     return None;
                 }
+                // A same-spelled constructor such as list() can return shared
+                // storage. Distinct receivers imply distinct literal lists only.
+                literal_instance_list &= seeded_prefix || seed_value(text, &spelled) == Some("[]");
                 has_seeded_prefix |= seeded_prefix;
                 seeded = true;
                 continue;
@@ -443,27 +450,50 @@ pub(super) fn python_self_container_reader_gap(
     // projection, inspect whether it consumes the return or discards it.
     // A discarded call could still raise or have effects through dispatch.
     let mut projections = BTreeSet::new();
+    let mut unestablished_row_readers = std::collections::BTreeMap::new();
     if !recorded.wide() && cardinality_preserving {
+        let row = (literal_instance_list && matches!(recorded, Recorded::SelfAttr(_)))
+            .then(|| row_projection::AppendedRow::between(old_line, new_line))
+            .flatten();
         let last = format!("return {spelled}[-1:]");
         let copy = format!("return {spelled}[:]");
+        let single_statement = |function: &PythonOwner| {
+            if !in_class(function) || !function.decorators.is_empty() {
+                return None;
+            }
+            let mut statements = body(function)
+                .map(|line| line.trim())
+                .filter(|line| !line.is_empty() && !line.starts_with('#'));
+            let statement = statements.next()?;
+            statements.next().is_none().then_some(statement)
+        };
         for reader in &value_readers {
-            if functions.iter().filter(|f| f.name == *reader).all(|f| {
-                let mut statements = body(f)
-                    .map(|line| line.trim())
-                    .filter(|line| !line.is_empty() && !line.starts_with('#'));
-                in_class(f)
-                    && f.decorators.is_empty()
-                    && statements
-                        .next()
-                        .is_some_and(|line| line == last || line == copy)
-                    && statements.next().is_none()
+            let mut definitions = functions.iter().copied().filter(|f| f.name == *reader);
+            if definitions.clone().all(|function| {
+                single_statement(function).is_some_and(|text| text == last || text == copy)
             }) {
                 projections.insert(*reader);
+            } else if let Some(function) = definitions.next()
+                && definitions.next().is_none()
+                && in_class(function)
+                && function.decorators.is_empty()
+                && let Some(slot) = row.as_ref().and_then(|row| {
+                    row.unestablished_slot(
+                        body(function)
+                            .map(|line| line.trim())
+                            .filter(|line| !line.is_empty() && !line.starts_with('#')),
+                        name,
+                    )
+                })
+            {
+                unestablished_row_readers.insert(*reader, slot);
             }
         }
     }
     let mut discarded = false;
     let mut prefix_pin = false;
+    let mut unestablished_slot = None;
+    let mut slice_limit = None;
     let mut size_only_mentioned: Vec<&str> = Vec::new();
     let mut eligible = related_candidates
         .iter()
@@ -491,17 +521,71 @@ pub(super) fn python_self_container_reader_gap(
         {
             return None;
         }
-        let mentioned: Vec<&str> = readers
+        for reader in readers
             .iter()
             .copied()
             .filter(|reader| mentions_identifier(&observed, reader))
-            .collect();
-        if !mentioned.is_empty() {
-            if !size_only_is_sound || !mentioned.iter().all(|reader| size_only.contains(reader)) {
+        {
+            if let Some(slot) = unestablished_row_readers.get(reader) {
+                unestablished_slot = Some((reader, *slot));
+            } else if literal_instance_list
+                && matches!(recorded, Recorded::SelfAttr(_))
+                && projections.contains(reader)
+                && let Some(limit) = receiver::slice_limit(test, owner, reader, owner_source)
+            {
+                slice_limit = Some((reader, limit));
+            } else if size_only_is_sound && size_only.contains(reader) {
+                size_only_mentioned.push(reader);
+            } else {
                 return None;
             }
-            size_only_mentioned.extend(mentioned);
         }
+    }
+    if let Some((reader, limit)) = slice_limit {
+        let (evidence, missing) = match limit {
+            receiver::SliceLimit::SeparateInstance => (
+                "static_limit unsupported_syntax: recorded container read on a different instance",
+                format!(
+                    "The related test calls `{reader}` on a separately constructed instance. Static evidence cannot establish that this read observes what `{}` records on its receiver.",
+                    owner.name
+                ),
+            ),
+            receiver::SliceLimit::ReadBeforeChange => (
+                "static_limit unsupported_syntax: recorded container read before the recording call",
+                format!(
+                    "The related test calls `{reader}` only before it calls `{}` on that instance. Static evidence cannot establish that a read observes what the call records.",
+                    owner.name
+                ),
+            ),
+            receiver::SliceLimit::NoElementComparison => (
+                "static_limit unsupported_syntax: list slice assertion lacks an independent value comparison",
+                format!(
+                    "The related test checks the list returned by `{reader}` without comparing its recorded elements to an independent expectation. Static analysis cannot establish that the assertion distinguishes the edited value."
+                ),
+            ),
+        };
+        return Some(ContainerObservation::Limited(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: evidence.into(),
+            missing,
+        }));
+    }
+    if let Some((reader, slot)) = unestablished_slot {
+        let missing = match slot {
+            row_projection::UnestablishedSlot::Unchanged(index) => format!(
+                "The possible reader `{reader}` selects element {index} of the latest row in `{spelled}`. That element has the same expression in both versions. Static analysis cannot establish that the test observes the edited element."
+            ),
+            row_projection::UnestablishedSlot::Unresolved => format!(
+                "The possible reader `{reader}` selects an element of `{spelled}`. Static analysis cannot resolve its index to an element changed by the append edit."
+            ),
+        };
+        return Some(ContainerObservation::Limited(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence:
+                "static_limit unsupported_syntax: changed appended row element not established"
+                    .into(),
+            missing,
+        }));
     }
     if has_seeded_prefix {
         // A nonempty seed only participates in the bounded first-element
@@ -1078,16 +1162,17 @@ fn is_dunder(name: &str) -> bool {
 /// `self._name = []`, `NAME = []` or the same with an annotation
 /// (`NAME: T = []`), with nothing after it but a comment.
 fn is_fresh_seed(line: &str, target: &str) -> bool {
-    let code = line.split('#').next().unwrap_or(line).trim();
-    let Some(rest) = code.strip_prefix(target) else {
-        return false;
-    };
-    let rest = rest.trim_start();
+    seed_value(line, target).is_some_and(|value| FRESH_SEEDS.contains(&value))
+}
+
+fn seed_value<'a>(line: &'a str, target: &str) -> Option<&'a str> {
+    let code = line.split('#').next()?.trim();
+    let rest = code.strip_prefix(target)?.trim_start();
     let value = match rest.strip_prefix(':') {
-        Some(annotated) => annotated.split_once('=').map(|(_, value)| value),
-        None => rest.strip_prefix('='),
+        Some(annotated) => annotated.split_once('=')?.1,
+        None => rest.strip_prefix('=')?,
     };
-    value.is_some_and(|value| FRESH_SEEDS.contains(&value.trim()))
+    Some(value.trim())
 }
 
 /// A single fresh list containing one decimal integer is definitely

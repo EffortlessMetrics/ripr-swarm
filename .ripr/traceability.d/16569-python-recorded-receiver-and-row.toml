@@ -1,0 +1,20 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/self_container_reader.rs",
+  "crates/ripr/src/analysis/language/python/self_container_reader/receiver.rs",
+  "crates/ripr/src/analysis/language/python/self_container_reader/row_projection.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/self_container_reader/receiver/tests.rs::checks_what_the_slice_assertion_compares",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::private_slice_assertion_must_observe_a_value",
+  "crates/ripr/src/analysis/language/python/self_container_reader/receiver/tests.rs::separates_only_disjoint_fresh_receivers",
+  "crates/ripr/src/analysis/language/python/self_container_reader/receiver/tests.rs::requires_a_recognized_constructor_with_fresh_allocation",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::private_reader_on_an_independent_clock_does_not_observe_the_modified_clock",
+  "crates/ripr/src/analysis/language/python/self_container_reader_tests.rs::appended_row_reader_distinguishes_only_a_changed_slot",
+]
+fixtures = [
+  "fixtures/python_recorded_container_reader_presence",
+  "fixtures/python_recorded_container_separate_receiver",
+  "fixtures/python_recorded_container_unchanged_row_slot",
+]

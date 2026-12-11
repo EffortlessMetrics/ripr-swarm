@@ -478,6 +478,23 @@ one changed raise only (#12952); the general class-only table row stays weak.
    also leaves discrimination unknown when the initializer assigns a list
    containing one integer. The analysis cannot establish that an appended
    value reaches the already occupied first position.
+   For a private list initialized from a list literal, a test that calls its
+   slice reader only on a separately constructed instance does not establish
+   an observation of the instance modified by the owner. The bounded
+   straight-line check returns `static_unknown` when no content read of an
+   instance follows that instance's own owner call: a read of another
+   instance, or a read placed before the call, does not observe the recorded
+   value. A direct assertion of
+   a slice's truthiness, identity against None, integer comparison on its
+   builtin length, or equality with the same slice reader on the same local
+   also leaves its changed contents unestablished. A compound or separate
+   content comparison can still establish a value read. For a fixed-width
+   list appended on both sides of an edit, a simple reader may select
+   one element of the latest row. Reading an element with the same expression
+   on both sides, or an index that cannot be resolved to a changed element,
+   also yields `static_unknown`. Negative indices and a local bound to a
+   literal index are resolved against the row width. An additional observed
+   reader of the changed value retains the existing verdict.
    The same exclusions apply when checking public or module container names
    in an oracle-eligible related test. Unrelated tests, foreign imports and
    fixture or hook checks retain their original visibility limits.
