@@ -153,7 +153,7 @@ fn class_binding_gains_member(text: &str, compact: &str, name: &str) -> bool {
 /// `rest` is the text after an identifier: `true` when a member chain
 /// (`.a`, `?.a`, `[...]`) opens there and the chain is the target of an
 /// assignment or an update (`=`, `+=`, `??=`, `++`, `--`; not `==` or `=>`).
-fn member_chain_is_assigned(rest: &str) -> bool {
+pub(super) fn member_chain_is_assigned(rest: &str) -> bool {
     let mut depth = 0usize;
     let mut saw_member = false;
     let mut end = rest.len();

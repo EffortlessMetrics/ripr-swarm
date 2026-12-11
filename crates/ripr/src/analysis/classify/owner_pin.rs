@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod beside_owner_type;
 mod call_term_fold;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -50,6 +51,7 @@ pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
 mod expected_binding;
+mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 mod helper_arguments;
@@ -59,6 +61,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod tuple_receiver;
 mod unseen_member;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -980,7 +983,28 @@ impl OwnerPinSyntax {
         if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
             return known.clone();
         }
-        let nesting = indexed_item_nesting(index, file, name, line, false);
+        let mut nesting = indexed_item_nesting(index, file, name, line, false);
+        // #17464: a gate every default `cargo test` build satisfies (the
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // compiles the function in, so no complementary item replaces it.
+        if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
+            && index.files().get(file).is_some_and(|facts| {
+                index
+                    .member_crates
+                    .features_possibly_enabled(file)
+                    .is_some_and(|enabled| {
+                        crate::analysis::diff::function_gates_provably(
+                            &facts.source,
+                            name,
+                            line,
+                            &enabled,
+                            true,
+                        )
+                    })
+            })
+        {
+            found.cfg_gated = false;
+        }
         self.path_memo
             .borrow_mut()
             .nesting
@@ -3588,6 +3612,12 @@ fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String
     if !target.starts_with(&canonical_root) {
         return None;
     }
+    // A FIFO named by `include!` would block `open` forever (#18168); an
+    // oversized fragment is refused before it is buffered.
+    let metadata = std::fs::metadata(&target).ok()?;
+    if !metadata.is_file() || metadata.len() > UNINDEXED_MEMBER_SOURCE_BYTES as u64 {
+        return None;
+    }
     let bytes = std::fs::read(&target).ok()?;
     if bytes.len() > UNINDEXED_MEMBER_SOURCE_BYTES {
         return None;
@@ -5186,7 +5216,7 @@ fn own_scope_manifests_defeat_names(
         return true;
     };
     let read = |directory: &str| {
-        std::fs::read_to_string(workspace.join(directory).join("Cargo.toml")).ok()
+        crate::bounded_input::read_metadata_toml(workspace.join(directory).join("Cargo.toml")).ok()
     };
     let renames = |text: &str| {
         text.match_indices("package").any(|(at, _)| {
@@ -5332,6 +5362,12 @@ enum ReceiverType {
 enum ReturnPathGate {
     /// The changed expression is the owner's only exit.
     Any,
+    /// #17345: the owner's whole body is one `.unwrap_or(..)` /
+    /// `.unwrap_or_default()` tail whose receiver holds the change. The
+    /// changed payload is returned only on the `Some` path, so each pinned
+    /// call must show it took that path: a literal pin that differs from the
+    /// fallback's value for the call's literal arguments.
+    FallbackReceiver(fallback_receiver::FallbackValue),
     /// #13037 Defect A: the changed exit (`return <lit>;` or the tail) is a
     /// whole decimal scalar literal and every other exit builds a different
     /// whole decimal scalar literal, so the changed exit is the owner's only
@@ -7524,6 +7560,20 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #17345: a fallback-tail pin holds only on a literal call whose pin
+        // shows it took the `Some` path.
+        if let ReturnPathGate::FallbackReceiver(fallback) = &self.path
+            && !(helper.is_none()
+                && substituted.is_none()
+                && !unwrapped
+                && matches!(self.call, PinCall::Bare)
+                && call_text
+                    .map(str::to_string)
+                    .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    .is_some_and(|call| fallback.pin_avoids_fallback(&self.name, &call, expected)))
+        {
+            return false;
+        }
         // #12808: a tuple-struct owner whose two versions return the same
         // value for the call's literal operands is invisible to the call.
         if helper.is_none()
@@ -8037,6 +8087,10 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // #17892: a test beside the type's declaration in the owner's file.
+        if self.associated_type_beside_owner(type_name, test, test_source, index, syntax) {
+            return true;
+        }
         // Only file-level imports reach a test at the file's top level.
         if syntax
             .item_nesting(index, &test.file, &test.name, test.start_line)
@@ -9081,6 +9135,7 @@ impl ReturnPathGate {
     fn admits(&self, expected: &str) -> bool {
         match self {
             Self::Any
+            | Self::FallbackReceiver(_)
             | Self::ReturnedClosure { .. }
             | Self::ShortCircuit(_)
             | Self::FixtureReceiver(_) => true,
@@ -10163,6 +10218,16 @@ fn return_path_gate_from(
         Some((body, before_body)) => changed_part_evaluates_conditionally(body, Some(before_body)),
         None => changed_part_evaluates_conditionally(expression, before),
     };
+    // #17345: an `.unwrap_or(..)` tail whose receiver holds the change is
+    // credited per call, where the pin must avoid the fallback's value.
+    if conditional
+        && early_exits == 0
+        && thread_pair.is_none()
+        && let Some(Some(tail_call)) = changed_part_reading(expression, before)
+        && let Some(fallback) = fallback_receiver::fallback_value(body, &tail_call)
+    {
+        return Some(ReturnPathGate::FallbackReceiver(fallback));
+    }
     if conditional {
         // RIPR-SPEC-0197 rule 3: a pure `&&`/`||` chain is the one
         // conditional tail a pin may observe, and only on a pinned call
@@ -10769,12 +10834,19 @@ pub(in crate::analysis) fn spawn_join_body(text: &str) -> Option<String> {
 /// rebind it, so each refuses. Without a paired old text, or when the tail
 /// does not parse as one expression, the whole tail is read as before.
 pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option<&str>) -> bool {
+    !matches!(changed_part_reading(changed, before), Some(None))
+}
+
+/// [`changed_part_evaluates_conditionally`]'s reading: `Some(None)` when
+/// the changed part runs on every input, `Some(Some(call))` when it does
+/// except that the whole tail is one `.unwrap_or(..)` /
+/// `.unwrap_or_default()` call reached from its receiver (#17345; see
+/// [`fallback_receiver`]), and `None` otherwise.
+fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<SyntaxNode>> {
     if !evaluates_conditionally(&mask_comments_and_strings(changed)) {
-        return false;
+        return Some(None);
     }
-    let Some(span) = super::changed_span::ChangedSpan::of(changed, before) else {
-        return true;
-    };
+    let span = super::changed_span::ChangedSpan::of(changed, before)?;
     // What the change removed may itself have been a closure, block, macro
     // or branch that gave the same value (`(|| 51)()` → `51`), so it must
     // be as plain as what replaced it. The removed text may start inside a
@@ -10787,7 +10859,7 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
             &["return", "break", "async", "unsafe", "const", "static"],
         )
     {
-        return true;
+        return None;
     }
     if evaluates_conditionally(&mask_comments_and_strings(
         &span.covering.text().to_string(),
@@ -10797,12 +10869,23 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
             || ast::Item::can_cast(node.kind())
             || is_short_circuit_or_assignment(&node)
     }) {
-        return true;
+        return None;
     }
-    !span
-        .enclosing()
-        .iter()
-        .all(|(ancestor, _)| evaluates_every_operand(ancestor))
+    let mut fallback = None;
+    for (ancestor, child) in span.enclosing() {
+        if evaluates_every_operand(&ancestor) {
+            continue;
+        }
+        if fallback.is_none()
+            && ancestor == span.tail
+            && fallback_receiver::receiver_passes_through_fallback(&ancestor, &child)
+        {
+            fallback = Some(ancestor);
+            continue;
+        }
+        return None;
+    }
+    Some(fallback)
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
@@ -13432,12 +13515,24 @@ fn word_after_as(rest: &str) -> &str {
     &rest[..rest.len() - body.len() + len]
 }
 
+/// Bytes of copied source text the rename memo may hold (#18035).
+const RENAME_MEMO_MAX_RESIDENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// The rename memo's resident source bytes as this thread's last lookup
+    /// saw them on entry.
+    static RENAME_MEMO_RESIDENT_PROBE: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Every word that follows an `as` inside a renaming item of `source`,
 /// computed once per distinct source text. A pilot asks `file_renames_to`
 /// for each (seam, test, type) triple; masking and scanning the whole test
 /// file each time dominated ripgrep's evidence stage. Content-keyed and verified against the stored text, so a
-/// changed file can never read a stale answer; bounded so a long-lived
-/// process cannot grow without limit. `None` if the lock is poisoned.
+/// changed file can never read a stale answer; bounded (2,048 entries and
+/// [`RENAME_MEMO_MAX_RESIDENT_BYTES`] of copied text) so a long-lived process
+/// cannot grow without limit. `None` if the lock is poisoned.
 fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // The full text is kept beside its answer and compared on a hit, so a
     // key collision can only miss, never hand one file another's renames
@@ -13446,12 +13541,24 @@ fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // whole file each time (SipHash over every byte) was a third of ripgrep's
     // evidence stage. Files that share a key sit side by side in one bucket.
     type Entry = (Arc<str>, Arc<BTreeSet<String>>);
-    static MEMO: std::sync::Mutex<BTreeMap<u64, Vec<Entry>>> =
-        std::sync::Mutex::new(BTreeMap::new());
+    // Buckets by key, plus the bytes of source text they hold.
+    static MEMO: std::sync::Mutex<(BTreeMap<u64, Vec<Entry>>, usize)> =
+        std::sync::Mutex::new((BTreeMap::new(), 0));
     const MAX_ENTRIES: usize = 2048;
+    // Each entry keeps a full copy of its text. An entry cap alone let the
+    // memo hold about 53 MB of copies at the peak of ripr-swarm's own check
+    // (#18035); bound the copied bytes too.
+    const MAX_RESIDENT_BYTES: usize = RENAME_MEMO_MAX_RESIDENT_BYTES;
     let key = source_sample_key(source);
+    #[cfg(test)]
+    RENAME_MEMO_RESIDENT_PROBE.with(|probe| {
+        if let Ok(memo) = MEMO.lock() {
+            probe.set(memo.1);
+        }
+    });
     if let Ok(memo) = MEMO.lock()
         && let Some((_, found)) = memo
+            .0
             .get(&key)
             .and_then(|bucket| bucket.iter().find(|(text, _)| &**text == source))
     {
@@ -13472,13 +13579,22 @@ fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
         .map(str::to_string)
         .collect();
     let renamed = Arc::new(renamed);
-    let mut memo = MEMO.lock().ok()?;
-    if memo.values().map(Vec::len).sum::<usize>() >= MAX_ENTRIES {
-        memo.clear();
+    // A text larger than the whole budget is answered but not kept.
+    if source.len() > MAX_RESIDENT_BYTES {
+        return Some(renamed);
     }
-    let bucket = memo.entry(key).or_default();
+    let mut memo = MEMO.lock().ok()?;
+    let (buckets, resident_bytes) = &mut *memo;
+    if buckets.values().map(Vec::len).sum::<usize>() >= MAX_ENTRIES
+        || *resident_bytes + source.len() > MAX_RESIDENT_BYTES
+    {
+        buckets.clear();
+        *resident_bytes = 0;
+    }
+    let bucket = buckets.entry(key).or_default();
     if !bucket.iter().any(|(text, _)| &**text == source) {
         bucket.push((Arc::from(source), Arc::clone(&renamed)));
+        *resident_bytes += source.len();
     }
     Some(renamed)
 }
@@ -14392,6 +14508,7 @@ fn other_definition_competes(
                 !method
                     && !associated
                     && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
+                    && !compiled_out_by_features(index, function)
             }
             _ if associated => true,
             _ => {
@@ -14441,6 +14558,28 @@ fn other_definition_competes(
                     None => false,
                     Some(body) => definition.has_self == method && !is_self_forward(body, name),
                 }
+            })
+    })
+}
+
+/// #17464: whether a `cfg` on `function` (or an item enclosing it) is
+/// provably off in a default `cargo test`, because no manifest in the tree
+/// may enable the feature it requires: the `cfg(feature = "x")` twin of a
+/// `cfg(not(feature = "x"))` owner. It is then no definition a call could
+/// reach. Unread features or source answer false (it still competes).
+fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+    index.files().get(&function.file).is_some_and(|facts| {
+        index
+            .member_crates
+            .features_possibly_enabled(&function.file)
+            .is_some_and(|enabled| {
+                crate::analysis::diff::function_gates_provably(
+                    &facts.source,
+                    &function.name,
+                    function.start_line,
+                    &enabled,
+                    false,
+                )
             })
     })
 }
@@ -14903,6 +15042,17 @@ fn test_receiver_type(
     syntax: &OwnerPinSyntax,
 ) -> Option<ReceiverType> {
     let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        // #17397: `let (s, _r) = bounded(1);` binds `s` by a tuple pattern.
+        if let Some(typed) = tuple_receiver::tuple_receiver_type(
+            test,
+            receiver,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        ) {
+            return Some(typed);
+        }
         let annotation = parameter_annotation(test, receiver)?;
         return named_or_slice(
             &annotation,
@@ -18455,12 +18605,15 @@ fn same_file_root_enum_variant_import(
 }
 
 fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
-    attr.path().is_some_and(|path| {
-        matches!(
-            path.syntax().text().to_string().as_str(),
-            "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
-        )
-    })
+    // `#[cfg(..)]` and `#[cfg_attr(..)]` parse as their own meta kinds with
+    // no path child, so the name comes from `simple_name` (#17892 review).
+    matches!(attr.simple_name().as_deref(), Some("cfg" | "cfg_attr"))
+        || attr.path().is_some_and(|path| {
+            matches!(
+                path.syntax().text().to_string().as_str(),
+                "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
+            )
+        })
 }
 
 fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {

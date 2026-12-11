@@ -61,6 +61,8 @@ crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs
 crates/ripr/src/cli/commands/agent_card.rs
 crates/ripr/src/cli/commands/agent_card_tests.rs
 crates/ripr/src/cli/commands/agent_dispatch.rs
+crates/ripr/src/cli/commands/agent_finish_verify_command.rs
+crates/ripr/src/cli/commands/agent_finish_verify_command_tests.rs
 crates/ripr/src/cli/commands/agent_gap_packet.rs
 crates/ripr/src/cli/commands/agent_gap_packet_tests.rs
 crates/ripr/src/cli/commands/agent_no_movement_code_tests.rs
@@ -93,6 +95,8 @@ crates/ripr/src/cli/commands/check_fanout_tests.rs
 crates/ripr/src/cli/commands/check_gap_ledger_legend_tests.rs
 crates/ripr/src/cli/commands/check_json_compact_tests.rs
 crates/ripr/src/cli/commands/check_member_selector_tests.rs
+crates/ripr/src/cli/commands/check_positional_scope.rs
+crates/ripr/src/cli/commands/check_positional_scope_tests.rs
 crates/ripr/src/cli/commands/check_route_budget_tests.rs
 crates/ripr/src/cli/commands/check_tests.rs
 crates/ripr/src/cli/commands/check_write_artifact_stripped_name_tests.rs
