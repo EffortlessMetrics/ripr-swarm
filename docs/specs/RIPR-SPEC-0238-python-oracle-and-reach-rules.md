@@ -1157,7 +1157,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495), through `changed_sink_token` as
+   leaves that binding intact, #17495; the class name must still be the
+   imported one: a test module that rebinds it after the import
+   (`Cls = Other`, a later `class Cls` or `def Cls`, a `global` write, a
+   star import, `mod.Cls = Other`, or a `globals()`/`setattr` write that
+   spells the name) binds no receiver, so the assertion is not credited
+   `direct` through this branch, #19072), through `changed_sink_token` as
    today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
