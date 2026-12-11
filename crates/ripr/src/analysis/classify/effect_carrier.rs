@@ -673,11 +673,84 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
 }
 
 /// Whether every type name in `ty` is a std collection, wrapper or
-/// primitive, so field methods and operators run no user code.
-fn std_only_type(ty: &str) -> bool {
+/// primitive, so field methods and operators run no user code. A name the
+/// workspace also defines or imports from a non-std path (`type Vec<T> = ..`,
+/// `use my::HashMap`, `struct Vec`) is not the std item (#18001).
+fn std_only_type(ty: &str, shadowed: &BTreeSet<String>) -> bool {
     ty.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
         .filter(|segment| !segment.is_empty())
-        .all(|segment| STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
+        .all(|segment| {
+            (STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
+                && !shadowed.contains(segment)
+        })
+}
+
+/// The std-looking names some workspace file declares (`type`, `struct`,
+/// `enum`, `union`, `trait`, `mod`) or imports through a non-std `use` path.
+/// Workspace-wide and unscoped on purpose: a same-named item anywhere may be
+/// the one the field type resolves to. `None` when a file is read by the
+/// lexical fallback, since its declarations cannot be trusted (fail closed).
+fn shadowed_std_names(index: &RustIndex) -> Option<BTreeSet<String>> {
+    let mut shadowed = BTreeSet::new();
+    for facts in index.files().values() {
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        let tokens = tokenize(&facts.data().source);
+        let is_std_like = |name: &str| STD_FIELD_TYPES.contains(&name) || STD_ROOTS.contains(&name);
+        let mut at = 0;
+        while at < tokens.len() {
+            match ident(&tokens, at) {
+                Some("type" | "struct" | "enum" | "union" | "trait" | "mod") => {
+                    if let Some(name) = ident(&tokens, at + 1).filter(|name| is_std_like(name)) {
+                        shadowed.insert(name.to_string());
+                    }
+                }
+                Some("use") => {
+                    let end = tokens[at..]
+                        .iter()
+                        .position(|token| *token == Tok::Punct(';'))
+                        .map_or(tokens.len(), |offset| at + offset);
+                    let statement = &tokens[at + 1..end];
+                    // Each imported path is judged by its own root, so a
+                    // root-level group (`use {std::x::Vec, my::HashMap};`)
+                    // cannot hide a non-std name behind a std first path.
+                    let grouped_root = statement.first() == Some(&Tok::Punct('{'));
+                    let mut root: Option<&str> = None;
+                    let mut depth = 0usize;
+                    let mut path_start = true;
+                    for token in statement {
+                        match token {
+                            Tok::Punct('{') => {
+                                depth += 1;
+                                if grouped_root && depth == 1 {
+                                    path_start = true;
+                                }
+                            }
+                            Tok::Punct('}') => depth = depth.saturating_sub(1),
+                            Tok::Punct(',') if grouped_root && depth == 1 => path_start = true,
+                            Tok::Punct(_) => {}
+                            Tok::Ident(name) => {
+                                if path_start {
+                                    root = Some(name.as_str());
+                                    path_start = false;
+                                }
+                                if is_std_like(name)
+                                    && !matches!(root, Some("std" | "core" | "alloc"))
+                                {
+                                    shadowed.insert(name.clone());
+                                }
+                            }
+                        }
+                    }
+                    at = end;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    Some(shadowed)
 }
 
 /// Run-local method lookups. Each table is built on first use.
@@ -685,6 +758,7 @@ pub(in crate::analysis) struct EffectMethods<'a> {
     index: &'a RustIndex,
     names: OnceLock<Arc<BTreeSet<String>>>,
     census: OnceLock<MethodCensus<'a>>,
+    shadowed: OnceLock<Option<Arc<BTreeSet<String>>>>,
     #[cfg(test)]
     visits: std::sync::atomic::AtomicUsize,
 }
@@ -695,6 +769,7 @@ impl<'a> EffectMethods<'a> {
             index,
             names: OnceLock::new(),
             census: OnceLock::new(),
+            shadowed: OnceLock::new(),
             #[cfg(test)]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -705,6 +780,16 @@ impl<'a> EffectMethods<'a> {
             return self.collect_names(index);
         }
         Arc::clone(self.names.get_or_init(|| self.collect_names(self.index)))
+    }
+
+    /// `None` when shadowing cannot be resolved for `index`.
+    fn shadowed_std_names(&self, index: &RustIndex) -> Option<Arc<BTreeSet<String>>> {
+        if !std::ptr::eq(self.index, index) {
+            return shadowed_std_names(index).map(Arc::new);
+        }
+        self.shadowed
+            .get_or_init(|| shadowed_std_names(self.index).map(Arc::new))
+            .clone()
     }
 
     fn for_type(&self, self_ty: &str) -> SelfTypeMethods<'_> {
@@ -860,10 +945,11 @@ impl<'a> EffectStateCarrier<'a> {
         // written field must be declared with std and primitive types only
         // (#7046 review).
         let field_types = self_type_field_types(self_ty, index)?;
+        let shadowed = effect_methods.shadowed_std_names(index)?;
         if !written_fields.iter().all(|field| {
             field_types
                 .get(field.as_str())
-                .is_some_and(|ty| std_only_type(ty))
+                .is_some_and(|ty| std_only_type(ty, &shadowed))
         }) {
             return None;
         }
