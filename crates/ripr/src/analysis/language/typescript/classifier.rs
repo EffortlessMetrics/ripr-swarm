@@ -12572,7 +12572,7 @@ fn ts_apply_post_ladder_rules(
     // only for an input on which it was the other value, so an exact
     // assertion on any other input passes on both versions (the ufo
     // `typeof value === "string" ? ... : ...` equivalent mutant). The same
-    // old-versus-new evaluation as #16969 (`ts_return_change_witnessed`) is the only witness. Every family
+    // old-versus-new evaluation as #16969 is the only witness. Every family
     // is read, not only value seams: the edit changes which code runs, so an
     // input on the other side is needed however the result is observed.
     if let Some(old) = context.old_line_text
