@@ -7,7 +7,10 @@ tests = [
   "crates/ripr/src/analysis/classify/reach/tests.rs::given_proximity_test_invoking_a_custom_macro_when_building_reach_evidence_then_reach_stays_weak",
   "crates/ripr/src/analysis/classify/reach/tests.rs::given_owner_named_and_token_relations_when_building_reach_evidence_then_omits_token_name",
   "crates/ripr/src/analysis/classify/reach/tests.rs::given_only_proximity_relations_for_an_owner_named_elsewhere_then_reach_stays_weak",
+  "crates/ripr/src/analysis/classify/reach/tests.rs::given_a_diff_added_name_token_test_when_building_reach_evidence_then_it_is_named_first",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::diff_touched_test_leads_a_list_with_no_established_relation",
 ]
 code = [
   "crates/ripr/src/analysis/classify/reach.rs::proximity_look_summary",
+  "crates/ripr/src/analysis/classify/reach.rs::reach_evidence_with_diff",
 ]

@@ -811,3 +811,43 @@ fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<
     assert!(committed.contains("rerun `ripr check`"), "{committed}");
     Ok(())
 }
+
+/// #17728: outside any Git repository the refusal names the missing
+/// repository. "Rerun `ripr check`" cannot help there, and the two fallback
+/// refusals keep that advice for a repository whose premise is unreadable.
+#[test]
+fn no_git_repository_refusal_names_the_repository_not_a_rerun() {
+    let advisory = RepairRouteRefusal::NoGitRepository.advisory("");
+    assert!(
+        advisory.starts_with(
+            "no repair start offered: this root is not inside a Git repository, and a repair \
+             start needs a committed base"
+        ),
+        "{advisory}"
+    );
+    // Committing the already-changed project leaves nothing to check, so the
+    // route puts the commit before the change.
+    assert!(
+        advisory.contains(
+            "commit the project without the change first (`git init`, then commit), make the \
+             change, then run `ripr check` there without `--diff`"
+        ),
+        "{advisory}"
+    );
+    assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
+    for fallback in [
+        RepairRouteRefusal::SeamRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        },
+        RepairRouteRefusal::GapRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        },
+    ] {
+        let advisory = fallback.advisory("");
+        assert!(advisory.contains("rerun `ripr check`"), "{advisory}");
+        assert!(
+            !advisory.contains("not inside a Git repository"),
+            "{advisory}"
+        );
+    }
+}

@@ -4,6 +4,15 @@ mod startup;
 
 use ripr::cli::{CLOSED_PIPE_MARKERS, CommandError, is_closed_stdout_error};
 
+/// The process allocator (#17862). glibc's malloc keeps freed memory in
+/// per-thread arenas, and ripr's rayon and parse-worker threads left a
+/// ripr-swarm self `check` holding ~2.2 GB resident for a ~1.4 GB live heap.
+/// mimalloc (v2) held 1.7 GB and ran the same check about 25% faster; v3 held
+/// more on small repositories. Only the binary sets it; library users keep
+/// their own allocator.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     // #9564: on Windows, end every descendant if this process is force-terminated.
     // Best effort; `OwnedProcess` still cleans up on every ordinary exit.

@@ -1512,6 +1512,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
+                | RepairRouteRefusal::NoGitRepository
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
                 | RepairRouteRefusal::PatchHasNoRevisions
         )
@@ -2332,8 +2333,8 @@ pub(crate) fn python_no_repair_packet_reason(finding: &Finding) -> Option<String
 fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static str) {
     if finding.class == ExposureClass::NoStaticPath {
         (
-            "no Python test reaches this code".to_string(),
-            "add a test that calls it by hand",
+            "ripr found no Python test that reaches this code".to_string(),
+            "check whether an existing test already runs it, and add one that calls it only if none does",
         )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.

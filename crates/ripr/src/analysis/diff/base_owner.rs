@@ -178,6 +178,17 @@ pub(crate) fn verified_base_owner(
 /// its attribute-free path (a `cfg` twin), when `modules` reports a gated
 /// or changed declaration on the owner file's module chain, or when any of
 /// that cannot be read (fail closed).
+///
+/// #17464: a `cfg` gate settled by the package's features does not swap the
+/// owner. `may_be_enabled` (asked only for a gated owner or one with twins)
+/// returns every feature a default `cargo test` may enable, or `None` when
+/// that is not established. With it, the owner is kept when every `cfg` on
+/// it, its enclosing items and its own inner attributes is provably on, and
+/// every twin carries a `cfg` there that is provably off (see
+/// [`crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off`]):
+/// the `cfg(not(feature = "x"))` twin of a `cfg(feature = "x")` function
+/// when nothing may enable `x`. Any `cfg_attr`, `test`, target or custom
+/// atom, or feature that may be on leaves the gate undecided (swapped).
 pub(crate) fn owner_may_be_swapped(
     new_source: &str,
     owner_file: &Path,
@@ -185,6 +196,7 @@ pub(crate) fn owner_may_be_swapped(
     name: &str,
     start_line: usize,
     end_line: usize,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> bool {
     let name = unraw(name);
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(new_source) else {
@@ -211,7 +223,70 @@ pub(crate) fn owner_may_be_swapped(
     let Some(bare) = bare_path(new_source, &function) else {
         return true;
     };
-    cfg_gated(&function) || !unique_under(new_source, &root, name, &bare)
+    if !cfg_gated(&function) && unique_under(new_source, &root, name, &bare) {
+        return false;
+    }
+    let Some(enabled) = may_be_enabled() else {
+        return true;
+    };
+    !gates_settle(function.syntax(), &enabled, true)
+        || named_functions(&root, name)
+            .filter(|twin| twin.syntax() != function.syntax())
+            .filter(|twin| bare_path(new_source, twin).as_deref() == Some(bare.as_slice()))
+            .any(|twin| !gates_settle(twin.syntax(), &enabled, false))
+}
+
+/// #17464: with `on` true, whether every `cfg` on the innermost function
+/// `name` spanning `line` of `source`, its enclosing items and its own inner
+/// attributes is provably on when only `enabled` features may be on (see
+/// [`owner_may_be_swapped`]): the function is compiled into the default
+/// test build, so no complementary `cfg` item takes its place. With `on`
+/// false, whether one of them is provably off: the function is compiled
+/// out, so it cannot compete with another of its name. An unparsable
+/// source, no such function, a `cfg_attr` (for `on`) or a gate the features
+/// do not settle answers false.
+pub(crate) fn function_gates_provably(
+    source: &str,
+    name: &str,
+    line: usize,
+    enabled: &BTreeSet<String>,
+    on: bool,
+) -> bool {
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    named_functions(&root, name)
+        .rfind(|function| {
+            node_lines(source, function.syntax())
+                .is_some_and(|(first, last)| first <= line && line <= last)
+        })
+        .is_some_and(|function| gates_settle(function.syntax(), enabled, on))
+}
+
+/// #17464: with `want` true, whether every `cfg`/`cfg_attr` [`cfg_gated_node`]
+/// reads for `node` is provably on when only `enabled` features may be on
+/// (vacuously true without one); with `want` false, whether one of them is
+/// provably off.
+fn gates_settle(node: &SyntaxNode, enabled: &BTreeSet<String>, want: bool) -> bool {
+    let mut values = node
+        .ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(is_cfg_attr)
+        .map(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
+                &attr.syntax().text().to_string(),
+                enabled,
+            )
+        });
+    if want {
+        values.all(|value| value == Some(true))
+    } else {
+        values.any(|value| value == Some(false))
+    }
 }
 
 fn named_functions<'a>(
@@ -1068,19 +1143,34 @@ impl ModuleDeclarations {
         // inner on its body) the diff touched: removing `#[cfg(..)]` from a
         // `mod api { pub use .. }` changes its unchanged re-export's gate
         // (#15035 round-7 review). Under a touched file attribute, every one.
+        //
+        // The items whose own attribute the diff touched are read once:
+        // asking each node's ancestors for a touched attribute child walked
+        // the file's top-level items for every node, quadratic in a file of
+        // many items (#11738).
+        let attr_touched_owners: std::collections::HashSet<SyntaxNode> = root
+            .descendants()
+            .filter(|node| {
+                #[cfg(test)]
+                ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                node.kind() == SyntaxKind::ATTR
+            })
+            .filter(|attr| {
+                let range = attr.text_range();
+                touches(usize::from(range.start()), usize::from(range.end()))
+            })
+            .filter_map(|attr| attr.parent())
+            .collect();
         let gates = OutsideGates::read(&root, file, |node| {
             let range = node.text_range();
             file_attrs_touched
                 || touches(usize::from(range.start()), usize::from(range.end()))
-                || node.ancestors().skip(1).any(|ancestor| {
-                    ancestor
-                        .children()
-                        .filter(|child| child.kind() == SyntaxKind::ATTR)
-                        .any(|attr| {
-                            let range = attr.text_range();
-                            touches(usize::from(range.start()), usize::from(range.end()))
-                        })
-                })
+                || (!attr_touched_owners.is_empty()
+                    && node.ancestors().skip(1).any(|ancestor| {
+                        #[cfg(test)]
+                        ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                        attr_touched_owners.contains(&ancestor)
+                    }))
         });
         self.changed.extend(gates.modules);
         self.changed_names.extend(gates.names);
@@ -2291,6 +2381,16 @@ fn has_cfg(node: &SyntaxNode) -> bool {
 
 fn is_cfg_attr(attr: &ast::Attr) -> bool {
     matches!(attr_name(attr).as_deref(), Some("cfg" | "cfg_attr"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only count of the nodes the touched-attribute gate in
+    /// [`ModuleDeclarations::note_touched`] inspects: each node read for a
+    /// touched attribute, and each ancestor asked about one. A test pins
+    /// that it grows linearly with the file (#11738); asking each ancestor's
+    /// children instead counts every top-level item once per node.
+    static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

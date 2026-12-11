@@ -78,6 +78,27 @@ pub(super) fn ensure_command_root(root: &Path, command_name: &str) -> Result<(),
         .map_err(|error| format!("{command_name}: {error}"))
 }
 
+/// [`ensure_command_root`] for a command with no report envelope of its own:
+/// under `--json` the refusal is also the shared `cli_refusal` document
+/// (`input_unusable`, the root as typed), so an agent reading stdout is not
+/// left with nothing (#15260 did this for `cache status`). Commands that
+/// write their own refusal envelope for a bad root (`check`, `diff`,
+/// `context`, `rerun`, `agent brief`, `agent packet`) keep the plain gate, or
+/// stdout would carry two documents.
+pub(super) fn ensure_command_root_noted(root: &Path, command_name: &str) -> Result<(), String> {
+    ensure_command_root(root, command_name).map_err(|message| note_root_unusable(root, &message))
+}
+
+/// The directory-only form of [`ensure_command_root_noted`].
+pub(super) fn ensure_command_root_dir_noted(root: &Path, command_name: &str) -> Result<(), String> {
+    ensure_command_root_dir(root, command_name)
+        .map_err(|message| note_root_unusable(root, &message))
+}
+
+fn note_root_unusable(root: &Path, message: &str) -> String {
+    crate::cli::usage_refusal::input_unusable(Some(&root.to_string_lossy()), message)
+}
+
 /// The directory-only part of [`ensure_command_root`] (#15249): refuse a
 /// missing or non-directory `--root` with the shared wording naming the command
 /// actually run. A read-only command uses this form so a hostile `target` link

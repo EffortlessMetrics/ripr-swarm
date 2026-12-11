@@ -21,13 +21,15 @@ shows through its diagnostics and commands, are in the
   ([#4647](https://github.com/EffortlessMetrics/ripr-swarm/issues/4647),
   advances [#2928](https://github.com/EffortlessMetrics/ripr-swarm/issues/2928)).
 
-- A Get Started walkthrough: trust the workspace, open a Rust file, check
+- A Get Started walkthrough: trust the workspace, open a supported source
+  file (Rust, Python, TypeScript or JavaScript; [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161)), check
   that the server started (runs `ripr: Diagnose Setup` and lists the fixes
   for a missing server), read ripr diagnostics and try a ripr code action
   ([#2066](https://github.com/EffortlessMetrics/ripr-swarm/issues/2066), [#13638](https://github.com/EffortlessMetrics/ripr-swarm/issues/13638)).
 - `ripr: Copy Repair Packet at Cursor` copies the repair packet for the
   diagnostic under the cursor ([#2603](https://github.com/EffortlessMetrics/ripr-swarm/issues/2603)).
-- Right-click menu entries for the main ripr actions, and default key
+- A ripr right-click submenu (Copy Repair Packet at Cursor, Show Status,
+  Show Main Analysis Limit; [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161)), and default key
   bindings in a focused editor: `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) shows
   status, `Ctrl+Alt+P` copies the top repair packet and `Ctrl+Alt+Shift+P`
   copies the packet at the cursor ([#2199](https://github.com/EffortlessMetrics/ripr-swarm/issues/2199), [#2603](https://github.com/EffortlessMetrics/ripr-swarm/issues/2603)).
@@ -53,8 +55,20 @@ shows through its diagnostics and commands, are in the
 - Agent-loop copy commands run from the Command Palette, without a ripr
   diagnostic to act on, explain how to reach them from a code action instead
   of a generic "not available" message ([#2152](https://github.com/EffortlessMetrics/ripr-swarm/issues/2152)).
+- The Command Palette shows nine primary commands (such as Show Status,
+  Diagnose Setup, Start or Continue Repair and Copy Repair Packet at Cursor).
+  About 20 copy and specialised commands, including the First PR, Copy Top
+  and repair-attempt commands, are hidden from it but stay registered, so
+  their key bindings, code actions and menus still work [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161).
 
 ### Fixed
+
+- Status bar: every state now has its own words. Three first-action states
+  all read `ripr: first action` and differed only by icon and background;
+  they now read `ripr: first action ready`, `ripr: first action needs
+  attention` and `ripr: no repair needed`. `ripr: circuit open` is now
+  `ripr: server stopped`, and the output line says automatic restarts are
+  paused ([#17835](https://github.com/EffortlessMetrics/ripr-swarm/issues/17835)).
 
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
@@ -159,6 +173,13 @@ shows through its diagnostics and commands, are in the
   ([#3191](https://github.com/EffortlessMetrics/ripr-swarm/issues/3191), [#4173](https://github.com/EffortlessMetrics/ripr-swarm/issues/4173)).
 - Copied agent-loop commands must equal the server's rendering, and
   first-PR, gap-queue and agent-loop redirects must stay inside the workspace ([#4222](https://github.com/EffortlessMetrics/ripr-swarm/issues/4222), [#4236](https://github.com/EffortlessMetrics/ripr-swarm/issues/4236), [#4272](https://github.com/EffortlessMetrics/ripr-swarm/issues/4272)).
+
+- A `limited` run whose analysis components all completed, so the limit
+  comes from a finding that names a static limit, now says that some changed
+  behavior is beyond what ripr can trace statically and points at
+  `ripr: Show Main Analysis Limit`. Before, it said findings may be missing
+  and asked for a retry, which gives the same result
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 
 ### Security
 

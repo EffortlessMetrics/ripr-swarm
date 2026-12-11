@@ -18,6 +18,7 @@ pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
 mod generated_rust_corpus;
+mod generator_header;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
@@ -84,12 +85,16 @@ mod sort;
 #[cfg(test)]
 mod source_role_corpus;
 pub(crate) mod stale_raised_type_pin;
+mod submodule_worktree_note;
 pub(crate) mod summary;
 mod sync_memo;
 mod syntax;
 mod test_changes;
 mod trybuild_fixtures;
 pub(crate) mod verus;
+/// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
+/// per-change test can budget parse work without judging wall time.
+pub(crate) mod work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -98,6 +103,7 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
+pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
     is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
@@ -106,11 +112,13 @@ pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+#[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
 /// owner for packet diff presentation, consumed by the product route and the
 /// xtask route alike. Neither route may rebuild its argv inline.
 pub use diff::load_pr_evidence_diff_range;
+pub(crate) use diff::no_work_tree_message;
 // The `ci-packet` capture through the same assembly (#9365).
 pub(crate) use diff::editor_root_remedies;
 pub(crate) use diff::load_ci_packet_diff_bytes;
@@ -246,6 +254,7 @@ pub(crate) use workspace::apply_module_graph_evidence;
 pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
+pub(crate) use workspace::declared_crate_root_paths_from_manifest;
 pub(crate) use workspace::is_declared_cargo_test_surface;
 pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;

@@ -1168,7 +1168,7 @@ fn bare_name_returned_tail(
     };
     let mut returned = Vec::new();
     returned_names(body.tail_expr()?, &mut returned);
-    let mut at_probe = returned.iter().filter(|path| {
+    let at_probe = returned.iter().filter(|path| {
         line_of(path.syntax()) == Some(probe.location.line)
             && path.path().is_some_and(|path| {
                 path.qualifier().is_none()
@@ -1178,21 +1178,51 @@ fn bare_name_returned_tail(
                         .is_some_and(|segment| segment.syntax().text() == name.as_str())
             })
     });
-    let found = at_probe.next()?;
-    if at_probe.next().is_some() {
-        return None;
-    }
-    if !owner_binding_visible_at(&function, &body, found.syntax(), &name)? {
-        return None;
-    }
+    let candidates: Vec<_> = at_probe.collect();
     let offset = probe.location.line.checked_sub(owner.start_line)?;
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
     let line = masked.lines().nth(offset)?;
-    if identifiers(line)
-        .filter(|(word, _, _)| *word == name)
-        .count()
-        != 1
-    {
+    // #17463: on a one-line tail `if` the new arm's name can repeat in the
+    // condition and the other arm (`if v > top { v } else { v }` after `{ top
+    // }` became `{ v }`). The producer then places the changed arm by its
+    // column (#15274), and only the returned name at that column is read.
+    let column_of = |node: &ra_ap_syntax::SyntaxNode| {
+        let start = usize::from(node.text_range().start());
+        let before = owner.body.get(..start)?;
+        let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+        Some(before.get(line_start..)?.chars().count() + 1)
+    };
+    let placed_arm = offset > 0
+        && probe.location.column > 1
+        && probe
+            .before
+            .as_deref()
+            .map(code)
+            .is_some_and(|before| before != name)
+        && inline_tail_if_has_arm(line, &name);
+    let found = if placed_arm {
+        let mut at_column = candidates
+            .iter()
+            .filter(|path| column_of(path.syntax()) == Some(probe.location.column));
+        let found = at_column.next()?;
+        if at_column.next().is_some() {
+            return None;
+        }
+        found
+    } else {
+        let [found] = candidates.as_slice() else {
+            return None;
+        };
+        if identifiers(line)
+            .filter(|(word, _, _)| *word == name)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        found
+    };
+    if !owner_binding_visible_at(&function, &body, found.syntax(), &name)? {
         return None;
     }
     Some(LocalTextFact {
