@@ -16,6 +16,10 @@ struct Owner {
     old_line: &'static str,
     new_line: &'static str,
     expression: &'static str,
+    /// Items placed after the owner at module level (a type alias).
+    trailer: &'static str,
+    /// Items placed at the top of the test module beside the test (a helper).
+    module_items: &'static str,
 }
 
 const INT: Owner = Owner {
@@ -23,6 +27,8 @@ const INT: Owner = Owner {
     old_line: "    input * 2",
     new_line: "    input * 3",
     expression: "input * 3",
+    trailer: "",
+    module_items: "",
 };
 
 const FLOAT: Owner = Owner {
@@ -30,12 +36,59 @@ const FLOAT: Owner = Owner {
     old_line: "    x * 2.0",
     new_line: "    x * 3.0",
     expression: "x * 3.0",
+    trailer: "",
+    module_items: "",
+};
+
+const ALIAS: Owner = Owner {
+    signature: "pub fn weight(input: N) -> N",
+    old_line: "    input * 2",
+    new_line: "    input * 3",
+    expression: "input * 3",
+    trailer: "pub type N = i32;",
+    module_items: "",
+};
+
+const STD_PRIMITIVE: Owner = Owner {
+    signature: "pub fn weight(input: std::primitive::i32) -> std::primitive::i32",
+    old_line: "    input * 2",
+    new_line: "    input * 3",
+    expression: "input * 3",
+    trailer: "",
+    module_items: "",
+};
+
+const CORE_PRIMITIVE: Owner = Owner {
+    signature: "pub fn weight(input: core::primitive::i32) -> core::primitive::i32",
+    old_line: "    input * 2",
+    new_line: "    input * 3",
+    expression: "input * 3",
+    trailer: "",
+    module_items: "",
+};
+
+const WITH_INC: Owner = Owner {
+    signature: "pub fn weight(input: i32) -> i32",
+    old_line: "    input * 2",
+    new_line: "    input * 3",
+    expression: "input * 3",
+    trailer: "",
+    module_items: "    use super::*;\n\n    fn inc(x: i32) -> i32 {\n        x + 1\n    }\n",
+};
+
+const BYTE_ALIAS: Owner = Owner {
+    signature: "pub fn weight(input: B) -> B",
+    old_line: "    input * 2",
+    new_line: "    input * 3",
+    expression: "input * 3",
+    trailer: "pub type B = u8;",
+    module_items: "",
 };
 
 fn library(owner: &Owner, test_body: &str) -> String {
     format!(
-        "{} {{\n{}\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn holds_weight() {{\n{test_body}\n    }}\n}}\n",
-        owner.signature, owner.new_line
+        "{} {{\n{}\n}}\n{}\n#[cfg(test)]\nmod tests {{\n{}    #[test]\n    fn holds_weight() {{\n{test_body}\n    }}\n}}\n",
+        owner.signature, owner.new_line, owner.trailer, owner.module_items
     )
 }
 
@@ -127,12 +180,12 @@ fn class_of_owner(owner: &Owner, test_body: &str) -> Result<ExposureClass, Strin
     Ok(finding.class.clone())
 }
 
-fn class_of(test_body: &str) -> Result<ExposureClass, String> {
-    class_of_owner(&INT, test_body)
+fn assert_class(test_body: &str, expected: ExposureClass) -> Result<(), String> {
+    assert_class_of(&INT, test_body, expected)
 }
 
-fn assert_class(test_body: &str, expected: ExposureClass) -> Result<(), String> {
-    let class = class_of(test_body)?;
+fn assert_class_of(owner: &Owner, test_body: &str, expected: ExposureClass) -> Result<(), String> {
+    let class = class_of_owner(owner, test_body)?;
     if class == expected {
         Ok(())
     } else {
@@ -311,4 +364,107 @@ fn case_b_float_separating_input_stays_exposed() -> Result<(), String> {
         "        assert_eq!(crate::weight(1.0), 3.0);",
         ExposureClass::Exposed,
     )
+}
+
+// ---- Withhold must never remove true credit (#19069 review) ----
+// Each row below is a test that fails on exactly one version of the owner, so
+// it is a true kill and must read `exposed`.
+
+const DISCARDED_OVERFLOW: &str =
+    "        let _u = crate::weight(1_000_000_000);\n        assert_eq!(crate::weight(0), 0);";
+const DISCARDED_STATEMENT_OVERFLOW: &str =
+    "        crate::weight(1_000_000_000);\n        assert_eq!(crate::weight(0), 0);";
+
+#[test]
+fn alias_return_discarded_overflow_stays_exposed() -> Result<(), String> {
+    // `type N = i32`: the fold has no width for `N`, so an overflow would look
+    // like a completed scalar; an unrecognized type refuses the skip.
+    assert_class_of(&ALIAS, DISCARDED_OVERFLOW, ExposureClass::Exposed)?;
+    assert_class_of(&ALIAS, DISCARDED_STATEMENT_OVERFLOW, ExposureClass::Exposed)
+}
+
+#[test]
+fn path_qualified_primitive_discarded_overflow_stays_exposed() -> Result<(), String> {
+    assert_class_of(&STD_PRIMITIVE, DISCARDED_OVERFLOW, ExposureClass::Exposed)?;
+    assert_class_of(&CORE_PRIMITIVE, DISCARDED_OVERFLOW, ExposureClass::Exposed)
+}
+
+#[test]
+fn byte_alias_discarded_overflow_stays_exposed() -> Result<(), String> {
+    assert_class_of(
+        &BYTE_ALIAS,
+        "        let _u = crate::weight(100);\n        assert_eq!(crate::weight(0), 0);",
+        ExposureClass::Exposed,
+    )?;
+    assert_class_of(
+        &BYTE_ALIAS,
+        "        crate::weight(100);\n        assert_eq!(crate::weight(0), 0);",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn alias_owner_discarded_non_overflowing_call_keeps_the_conservative_reading() -> Result<(), String>
+{
+    // Remaining false `exposed`: this test passes on both versions, but an
+    // alias-typed owner is not skipped (the fold cannot enforce its width), so
+    // the discarded call stays counted. Conservative: a false `exposed` is
+    // accepted here, lost true credit is not.
+    assert_class_of(
+        &ALIAS,
+        "        let _u = crate::weight(4);\n        assert_eq!(crate::weight(0), 0);",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn alias_owner_nested_absorbing_call_keeps_the_conservative_reading() -> Result<(), String> {
+    // Same conservative reading for the nested fold (remaining false exposed).
+    assert_class_of(
+        &ALIAS,
+        "        assert_eq!(crate::weight(crate::weight(0)), 0);",
+        ExposureClass::Exposed,
+    )
+}
+
+const USE_OWNER: &str = "        use crate::weight;\n";
+
+#[test]
+fn nested_argument_with_text_after_the_inner_call_stays_exposed() -> Result<(), String> {
+    for (pin, expected) in [
+        ("vec![weight(weight(0) + 1)][0]", 3),
+        ("vec![weight(weight(0) * 5 + 2)][0]", 6),
+        ("vec![weight(weight(0) - 4)][0]", -12),
+        ("vec![weight(weight(0) + weight(4))][0]", 36),
+        ("vec![weight(weight(weight(0) + 1))][0]", 9),
+        ("vec![weight(weight(0) as i32 + 4)][0]", 12),
+        ("vec![weight(weight(0).max(4))][0]", 12),
+        ("vec![crate::weight(crate::weight(0) + 1)][0]", 3),
+        ("weight(weight(0) + 1)", 3),
+    ] {
+        assert_class(
+            &format!("{USE_OWNER}        assert_eq!({pin}, {expected});"),
+            ExposureClass::Exposed,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapper_around_the_inner_call_is_not_transparent_in_a_nested_argument() -> Result<(), String> {
+    // `inc(x) = x + 1`: the outer call sees 1, so the new owner returns 3 and
+    // the old one 2. Each assertion fails on exactly one version.
+    for (call, expected) in [
+        ("weight(inc(weight(0)))", 3),
+        ("weight(inc(weight(0)))", 2),
+        ("vec![weight(inc(weight(0)))][0]", 3),
+        ("vec![weight(inc(weight(0)))][0]", 2),
+    ] {
+        assert_class_of(
+            &WITH_INC,
+            &format!("        assert_eq!({call}, {expected});"),
+            ExposureClass::Exposed,
+        )?;
+    }
+    Ok(())
 }
