@@ -28,11 +28,11 @@ pub(super) fn classify(
     old: &str,
     new: &str,
 ) -> Result<Finding, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| format!("system time: {err}"))?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-call-chain-{}-{nanos}", std::process::id()));
+    let dir = tempfile::Builder::new()
+        .prefix("ripr-call-chain-")
+        .tempdir()
+        .map_err(|err| format!("create temp dir: {err}"))?;
+    let root = dir.path().to_path_buf();
     for (path, text) in files {
         write_file(&root.join(path), text)?;
     }
@@ -66,9 +66,9 @@ pub(super) fn classify(
         }],
     }];
     let result = PythonAdapter.analyze_diff(&options, &OraclePolicy::default(), &changed);
-    let cleanup = std::fs::remove_dir_all(&root);
+    let cleanup = dir.close();
     let result = result?;
-    cleanup.map_err(|err| format!("remove_dir_all({}): {err}", root.display()))?;
+    cleanup.map_err(|err| format!("remove temp dir({}): {err}", root.display()))?;
     let [finding] = result.findings.as_slice() else {
         return Err(format!(
             "expected one finding, got {}",

@@ -526,9 +526,25 @@ pub(crate) fn render_human_triage(
                             .selected
                             .is_some_and(|finding| finding.static_limit_kind.is_some()) =>
                 {
-                    out.push_str(
-                        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
-                    );
+                    // #17693: a limit raised from the changed production code is
+                    // not resolved by a test change, so a rerun does not clear it.
+                    let production_side = triage.selected.is_some_and(|finding| {
+                        matches!(
+                            finding.language,
+                            Some(LanguageId::TypeScript | LanguageId::JavaScript)
+                        ) && finding
+                            .static_limit_kind
+                            .is_some_and(|kind| kind.is_production_side_in_typescript())
+                    });
+                    if production_side {
+                        out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n",
+                        );
+                    } else {
+                        out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
+                        );
+                    }
                 }
                 not_ready => match triage.selected {
                     Some(finding) if finding.language == Some(LanguageId::Python) => {
@@ -1512,6 +1528,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
+                | RepairRouteRefusal::NoGitRepository
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
                 | RepairRouteRefusal::PatchHasNoRevisions
         )
