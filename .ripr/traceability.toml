@@ -17024,11 +17024,15 @@ tests = [
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::subscript_kinds_map_to_item_dunders",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::builtin_and_statement_protocols",
   "crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_class_callees_follow_a_local_bound_to_the_receivers_class",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::staticmethod_reached_through_a_type_self_alias_names_limitation",
 ]
 fixtures = [
   "fixtures/python_transitive_reach_positive",
   "fixtures/python_transitive_reach_negative",
   "fixtures/python_dunder_truthiness_foreign_import",
+  "fixtures/python_staticmethod_type_self_alias_names_limitation",
+  "fixtures/python_staticmethod_type_of_argument_alias_control",
 ]
 code = [
   "crates/ripr-contract/src/domain/language.rs",
