@@ -506,7 +506,14 @@ static WORKTREE_ORIGIN_CACHE: std::sync::Mutex<Option<WorktreeOriginCache>> =
 /// its own root, because the suite runs the loader from many threads at once
 /// (#19232).
 #[cfg(test)]
-static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<Vec<((PathBuf, Option<String>), usize)>> =
+type WorktreeOriginCacheHit = (PathBuf, Option<String>);
+
+/// The verified serves recorded for each cache slot.
+#[cfg(test)]
+type WorktreeOriginCacheHits = Vec<(WorktreeOriginCacheHit, usize)>;
+
+#[cfg(test)]
+static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<WorktreeOriginCacheHits> =
     std::sync::Mutex::new(Vec::new());
 
 /// The verified serves recorded for one cache slot.
@@ -526,7 +533,7 @@ pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usi
 
 /// Record one verified serve for a cache slot.
 #[cfg(test)]
-fn record_worktree_origin_cache_hit(key: &(PathBuf, Option<String>)) {
+fn record_worktree_origin_cache_hit(key: &WorktreeOriginCacheHit) {
     if let Ok(mut hits) = WORKTREE_ORIGIN_CACHE_HITS.lock() {
         match hits.iter().position(|(slot, _)| slot == key) {
             Some(index) => hits[index].1 += 1,
