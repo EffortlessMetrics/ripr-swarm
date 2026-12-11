@@ -3369,6 +3369,14 @@ fn git(scratch: &Path, repo: &Path, args: &[&str]) -> Result<(), String> {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
+            // Since Git 2.47 a commit detaches `git maintenance run --auto`,
+            // which creates and deletes `.git/objects/maintenance.lock` after
+            // the commit returns. `fixture_files` snapshots `.git`, so keep
+            // fixture commits from leaving that running (#3742, #16575).
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args);
     let output = run_bounded(git, scratch, "git", Duration::from_secs(30))?;

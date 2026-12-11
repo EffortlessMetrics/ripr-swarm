@@ -822,6 +822,48 @@ fn a_comment_matched_by_key_is_never_taken_over_by_another_on_its_line() {
 }
 
 #[test]
+fn a_fork_plan_says_there_is_nothing_to_configure() {
+    // A fork's token cannot write whatever the base repository sets, so the
+    // plan must not tell its reader to configure write permissions.
+    let guidance = r#"{"comments":[
+            {"id":"a","gap_state":"actionable","dedupe_key":"ripr:a:src/a.rs:5","missing_discriminator":"90","placement":{"path":"src/a.rs","line":5}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let mut input = CommentPublishPlanInput {
+        root: ".".to_string(),
+        generated_at: "2026-05-10T12:00:00Z".to_string(),
+        mode: CommentMode::Inline,
+        max_inline_comments: 3,
+        pr_guidance_path: Some("comments.json".to_string()),
+        pr_guidance_json: Some(Ok(guidance.to_string())),
+        existing_comments_path: None,
+        existing_comments_json: None,
+        permission: CommentPermissionContext {
+            pull_request: Some(7),
+            event_name: Some("pull_request".to_string()),
+            head_repo: Some("someone/fork".to_string()),
+            base_repo: Some("o/r".to_string()),
+            token_available: true,
+            write_permission: true,
+        },
+    };
+    let markdown =
+        render_comment_publish_plan_markdown(&build_comment_publish_plan_report(input.clone()));
+    assert!(
+        markdown.contains("- nothing to configure: a pull request from a fork"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("configure safe"), "{markdown}");
+    assert!(!markdown.contains("pull-requests: write"), "{markdown}");
+
+    // The same plan without a usable token names the permission instead.
+    input.permission.head_repo = Some("o/r".to_string());
+    input.permission.write_permission = false;
+    let markdown = render_comment_publish_plan_markdown(&build_comment_publish_plan_report(input));
+    assert!(markdown.contains("`pull-requests: write`"), "{markdown}");
+    assert!(!markdown.contains("nothing to configure"), "{markdown}");
+}
+
+#[test]
 fn inline_comment_publish_plan_blocks_missing_dedupe_and_placement() -> Result<(), String> {
     let report = build_comment_publish_plan_report(CommentPublishPlanInput {
         root: ".".to_string(),
@@ -1150,13 +1192,16 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
     assert!(!existing_comment_matches_body(&missing_hash, "body"));
     assert_eq!(
         skipped_summary("suppressed", 2),
-        "2 suppressed recommendation remains visible"
+        "2 suppressed recommendations remain visible"
     );
     assert_eq!(
         skipped_summary("mode_off", 1),
         "inline comment planning is disabled"
     );
-    assert_eq!(skipped_summary("other", 4), "4 recommendation was skipped");
+    assert_eq!(
+        skipped_summary("other", 4),
+        "4 recommendations were skipped"
+    );
     assert_eq!(
         blocked_message_for_markdown("missing", &[]),
         "publishing is not safe"
