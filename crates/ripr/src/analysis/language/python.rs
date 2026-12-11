@@ -322,6 +322,7 @@ mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
 mod later_raise;
+mod line_index;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -2827,3 +2828,5 @@ mod verdict_corpus_tests;
 
 #[cfg(test)]
 mod doctest_gate_tests;
+#[cfg(test)]
+mod line_index_tests;
