@@ -5145,7 +5145,14 @@ Field contract:
   native JSON. The Shields projection never includes warnings.
 - `preview_skipped` — (v0.6) array of preview-language adapter names detected
   in the diff but not enabled; a non-empty list means the result is not a
-  clean Rust-grade result. Always present as an array (possibly empty).
+  clean Rust-grade result. Always present as an array (possibly empty). On
+  `repo-badge-json` / `repo-badge-shields` it names the diff-first preview
+  languages (`python`, `typescript`, `javascript`) present at the root, which
+  repo mode never analyzes (#18309). When no seam was analyzed and the root
+  holds no Rust source, the public projection is `limited` with `run_status`
+  `limited_diff_first_preview` and a `limited_reason` naming the language,
+  never a clean `0 actionable`; when the root holds Rust source the Rust
+  verdict stands and the list discloses the skipped languages.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is
@@ -6090,7 +6097,9 @@ other source or a limited run, so existing ledgers are byte-stable.
 ### Repo Exposure Summary JSON
 
 `ripr check --root . --format repo-exposure-summary-json` emits a bounded
-aggregate view over the same classified seam inventory. It does not include the
+aggregate view over the same complete classified report the repo badge reads
+(#18294), so `metrics.unsuppressed_exposure_gaps` equals the badge's
+`counts.unsuppressed_exposure_gaps` on one tree. It does not include the
 full `seams[]` array, per-seam `evidence_record`, `related_tests`,
 `observed_values`, or `missing_discriminators` payloads.
 
@@ -6206,7 +6215,12 @@ Field contract:
 - `metrics.raw_actionable_seam_records` - raw seam records whose canonical item
   is actionable and carries a repair route, verify command, and receipt command.
 - `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count.
-  This is the summary counterpart of the public repo badge basis.
+  This is the summary counterpart of the public repo badge basis: both read
+  the same complete classified report, so on one tree they and the unique
+  actionable canonical gaps of `repo-exposure-json` agree (#18294). A run whose
+  seam-evidence pass failed is refused rather than counted, and a seam-capped
+  run adds `limits.seam_limit` (below) so its partial count is not read as a
+  full scan.
 - `metrics.suppressed_exposure_gaps` - raw seam records classified as
   `suppressed`.
 - `metrics.grip_class` - all 11 `SeamGripClass` count buckets.
@@ -6224,6 +6238,10 @@ Field contract:
   The current limit is 25.
 - `limits.top_files_total` and `limits.top_files_truncated` - total file rows
   before truncation and whether the emitted list is capped.
+- `limits.seam_limit` - present only when the seam cap (`RIPR_REPO_EXPOSURE_SEAM_LIMIT`
+  or its default) left seams unanalyzed: `analyzed`, `total`, `limit_source`,
+  `complete: false` and a `repair_route`. Counts then cover only the analyzed
+  seams; the member is absent for a complete scan.
 - `top_files[]` - bounded file summaries sorted by actionable canonical gap
   count, then headline-eligible raw seams, raw seams, and file path. File-level
   `unsuppressed_exposure_gaps` counts unique actionable canonical gap IDs within

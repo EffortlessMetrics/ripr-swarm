@@ -28852,7 +28852,8 @@ fn check_mode_fast_alone_on_empty_range_names_compared_base_smoke() {
     // The empty range must be disclosed as nothing-changed, not as no-scope.
     assert!(
         stdout.contains("State: nothing in scope")
-            && stdout.contains("does NOT mean no behavior changed"),
+            && stdout.contains("the diff against the comparison base is empty")
+            && !stdout.contains("submodule pointer changes"),
         "empty range must disclose nothing-changed; got stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -30483,16 +30484,11 @@ fn check_committed_rejects_conflicting_diff_sources() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0112 (default base, clean): a bare `ripr check` on a clean
-/// worktree must not claim uncommitted edits were excluded, and keeps the
-/// no-scope disclosure for its empty committed diff.
-/// #4012: the disclosure on an established-but-empty default range names the
-/// compared base instead of the legacy "no analysis scope was provided" note —
-/// a scope WAS established (the default base was resolved and compared), so
-/// the legacy wording would be the dishonest claim #4012 repairs. The
-/// disclosure-only shape (no working-tree note) is what this test pins.
+/// A clean committed range names the compared base and the next edit. It
+/// needs neither the working-tree disclosure nor a skipped-file caveat
+/// (#4012, #17440).
 #[test]
-fn check_default_base_with_clean_worktree_keeps_no_scope_note_only() -> Result<(), String> {
+fn check_default_base_with_clean_worktree_names_the_empty_range() -> Result<(), String> {
     let root = unique_temp_workspace("unanalyzed-wt-default-base-clean");
     std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
     run_git(&root, &["init", "-b", "main"])?;
@@ -30524,9 +30520,11 @@ fn check_default_base_with_clean_worktree_keeps_no_scope_note_only() -> Result<(
             "clean tracked worktree must not disclose uncommitted edits; got:\n{stdout}"
         ));
     }
-    if !stdout.contains("does NOT mean no behavior changed") {
+    if !stdout.contains("the diff against the comparison base is empty")
+        || stdout.contains("submodule pointer changes")
+    {
         return Err(format!(
-            "empty default-base run must keep the no-scope disclosure (base-naming form per #4012); got:\n{stdout}"
+            "the clean default-base run must explain the empty diff without a skipped-file warning:\n{stdout}"
         ));
     }
     // Clean-install walk (0.11): on the base branch Start-here says the tree
