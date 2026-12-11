@@ -4267,7 +4267,7 @@ keys); do not take the next number.
   withdraws the credit unless one decides it.
 - #13726: `ts_collapsed_condition` in `dropped_operand_guard.rs` reads the
   collapsed condition; `ts_apply_post_ladder_rules` withdraws the credit for
-  every family unless `ts_dropped_operand_witnessed` finds a deciding call.
+  every family unless `ts_return_change_witnessed` finds a deciding call.
 - #13750: `unresolved_binding_may_be_owner_module` in `related_tests.rs` and
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
