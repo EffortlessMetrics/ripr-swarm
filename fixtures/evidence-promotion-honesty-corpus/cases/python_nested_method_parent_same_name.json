@@ -1,0 +1,28 @@
+{
+  "id": "python_nested_method_parent_same_name",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_nested_method_parent_same_name",
+  "vector": "bare_call_of_a_same_named_module_function_does_not_reach_a_nested_def_in_a_method",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/pkg/core.py::Box.render._name"
+    }
+  ]
+}
