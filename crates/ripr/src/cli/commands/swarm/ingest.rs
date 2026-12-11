@@ -1,4 +1,4 @@
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::output;
@@ -67,7 +67,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
 }
 
 pub(super) fn run(options: Options) -> Result<(), String> {
-    ensure_command_root(&options.root, "swarm ingest")?;
+    ensure_command_root_noted(&options.root, "swarm ingest")?;
     let root = options.root.canonicalize().map_err(|err| {
         format!(
             "canonicalize swarm ingest root {} failed: {err}",
