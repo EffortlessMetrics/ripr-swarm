@@ -54,6 +54,9 @@ mod admission_tests;
 mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
+mod assert_strict_equality;
+#[cfg(test)]
+mod assert_strict_equality_tests;
 #[cfg(test)]
 mod assertion_library_tests;
 mod assertion_selection;
@@ -262,6 +265,7 @@ pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };
 pub(crate) use annotation_only::*;
+pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
