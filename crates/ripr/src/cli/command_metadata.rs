@@ -209,7 +209,7 @@ fn required_exit_contract(id: &str) -> Option<CommandExitContract> {
         "cmd:check" | "cmd:diff" => Some(EXIT_ADVISORY_FINDINGS),
         // `gate check` composes review-comments with the same evaluator and
         // exit mapping (RIPR-SPEC-0435): a producer failure is config_error.
-        "cmd:gate.evaluate" | "cmd:gate.check" => Some(EXIT_GATE_EVALUATE),
+        "cmd:gate" | "cmd:gate.evaluate" | "cmd:gate.check" => Some(EXIT_GATE_EVALUATE),
         // The CI packet runs the gate as a required step: a blocked gate is
         // its only exit 3, every other required failure is 2.
         "cmd:reports.ci-packet" => Some(EXIT_GATE_EVALUATE),
@@ -642,25 +642,30 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:gate",
-        summary: "Show the gate command surface.",
+        summary: "Show gate help, or evaluate evidence when given evaluator flags.",
         task: "Adopt advisory CI",
         workflows: &["policy-gate"],
-        operation: CommandOperation::ReadOnly,
+        operation: CommandOperation::WritesArtifacts,
         cost: CommandCost::Small,
         effects: READS_ONLY,
-        primary_inputs: &[],
+        primary_inputs: &[
+            "PR guidance JSON (--pr-guidance) or gap ledger JSON (--gap-ledger) for evaluation",
+        ],
         outputs: CommandOutputs {
             default: None,
-            optional: &[],
+            optional: &[
+                "target/ripr/reports/gate-decision.json on evaluation (--out overrides)",
+                "target/ripr/reports/gate-decision.md on evaluation (follows --out unless --out-md overrides)",
+            ],
         },
         state_target: None,
         accepts_json_flag: JsonFlag::None,
-        writes_json_artifacts: false,
+        writes_json_artifacts: true,
         example: "ripr gate",
         next_routes: &["gate check", "gate evaluate", "baseline create"],
         stop_states: &[],
-        exit: EXIT_COMPLETED_OR_FAILED,
-        limitations: "prints the gate surface; evaluation lives in `ripr gate check` and `ripr gate evaluate`.",
+        exit: EXIT_GATE_EVALUATE,
+        limitations: "With no arguments, prints help without writing files. Evaluator flags run `ripr gate evaluate`, which defaults to visible-only mode and writes JSON and Markdown decision reports on a completed evaluation.",
         not_applicable_reason: None,
     },
     CommandMetadata {
@@ -1439,7 +1444,7 @@ const METADATA: &[CommandMetadata] = &[
         state_target: None,
         accepts_json_flag: JsonFlag::None,
         writes_json_artifacts: true,
-        example: "ripr start-here [same options as first-pr]",
+        example: "ripr start-here --root . --base BASE --head HEAD",
         next_routes: &["first-pr"],
         stop_states: &["--check fails when the composed bundle is stale"],
         exit: EXIT_COMPLETED_OR_FAILED,
@@ -1993,7 +1998,7 @@ const METADATA: &[CommandMetadata] = &[
         state_target: None,
         accepts_json_flag: JsonFlag::Json,
         writes_json_artifacts: false,
-        example: "ripr continue [--attempt ID] --root .",
+        example: "ripr continue --root .",
         next_routes: &["status", "receipt write"],
         stop_states: &[
             "a receipt-ready attempt reports already-complete and exits 0, with or without --attempt (the newest attempt when none is named); one that ended without a receipt refuses with exit 3 (stderr code attempt_ended_without_receipt, or attempt_completion_unconfirmed when no compliant receipt confirms it)",
@@ -2315,7 +2320,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:diff",
-        summary: "Analyze the diff between two revisions and write the JSON result to stdout.",
+        summary: "Print the same changed-code analysis as check as a smaller report; prefer check.",
         task: "Inspect one change",
         workflows: &["inspect-change"],
         operation: CommandOperation::ReadOnly,

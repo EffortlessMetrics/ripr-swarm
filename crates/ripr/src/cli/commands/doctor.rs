@@ -152,6 +152,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         &root,
         &detected,
         &core_evaluation.config,
+        core_evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     report.segments = environment.facts.segments.clone();
@@ -233,6 +234,7 @@ fn doctor_json(
         root,
         detected,
         &evaluation.config,
+        evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     report.apply_environment(environment.facts);
@@ -276,6 +278,7 @@ impl DoctorEnvironment {
         root: &Path,
         detected: &[LanguageId],
         config: &Result<RiprConfig, String>,
+        nested_cargo_manifest: bool,
         language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
@@ -315,7 +318,7 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    detected,
+                    &listed_languages(detected, nested_cargo_manifest),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -330,6 +333,23 @@ impl DoctorEnvironment {
             preview_enablement,
         }
     }
+}
+
+/// The languages the detected-languages line and JSON list: the shallow
+/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// the root and the scan named another language (#17341). `ripr check`
+/// analyzes that nested Rust under the default enablement, so a line naming
+/// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
+/// contradicts itself. An empty scan keeps its own line (#15195), which names
+/// the configured languages instead. Only the listing changes: scope, probes
+/// and tips keep reading the shallow scan.
+fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+    let mut listed = detected.to_vec();
+    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+        // Rust first, matching `detect_languages` order.
+        listed.insert(0, LanguageId::Rust);
+    }
+    listed
 }
 
 /// `auto_defaulted` is true when no `ripr.toml` was loaded, so the enabled list
@@ -1031,10 +1051,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
     if passed {
         lines.push(format!("✓ doctor checks passed{timing}"));
     } else {
-        lines.push(format!(
-            "{}{timing}",
-            output::doctor::DOCTOR_FAILED_LINE.trim_end_matches('\n')
-        ));
+        lines.push(output::doctor::doctor_failed_line(&timing));
     }
 
     if verbose {

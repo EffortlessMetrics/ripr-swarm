@@ -4002,7 +4002,7 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
     let rendered = render(&output);
     assert!(
-        rendered.contains("head: working tree (uncommitted changes on HEAD 1a2b3c4)\n"),
+        rendered.contains("head: working tree (HEAD 1a2b3c4 plus any uncommitted changes)\n"),
         "{rendered}"
     );
     assert!(
@@ -5005,7 +5005,7 @@ fn preview_limited_python_no_static_path_names_untested_code() {
         "{rendered}"
     );
     assert!(rendered.contains(
-        "  Safe next action: this Python preview finding has no repair card (no Python test reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test that calls it by hand, then rerun `ripr check`\n"
+        "  Safe next action: this Python preview finding has no repair card (ripr found no Python test that reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`\n"
     ), "{rendered}");
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
@@ -5083,7 +5083,7 @@ fn repo_scoped_python_no_static_path_keeps_test_gap_reason() {
     finding.mark_repo_scoped();
     let rendered = render(&single_finding_output(finding));
     assert!(
-        rendered.contains("no Python test reaches this code"),
+        rendered.contains("ripr found no Python test that reaches this code"),
         "{rendered}"
     );
     assert!(!rendered.contains("repo-mode findings have no repair routing"));
