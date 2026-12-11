@@ -24,8 +24,8 @@ use crate::cli::commands_agent_support::{
     validate_agent_verify_snapshot_path,
 };
 use crate::cli::commands_context::{
-    config_load_refusal, ensure_command_root, load_root_input_and_config, refuse_json_envelope,
-    refuse_json_envelope_checked,
+    config_load_refusal, ensure_command_root, ensure_command_root_noted,
+    load_root_input_and_config, refuse_json_envelope, refuse_json_envelope_checked,
 };
 use crate::config::{RiprConfig, load_for_root};
 use crate::core_error::CoreError;
@@ -426,7 +426,7 @@ struct AgentStartWritten {
 }
 
 fn write_agent_start(options: AgentStartOptions) -> Result<AgentStartWritten, CoreError> {
-    ensure_command_root(&options.root, "agent start")?;
+    ensure_command_root_noted(&options.root, "agent start")?;
     ensure_agent_start_out_contained(&options.root, &options.out_dir)?;
     let (input, config) = load_root_input_and_config(&options.root)?;
     let report = complete_agent_seam_inventory(&input.root, &config, "agent start")?;
@@ -1477,7 +1477,7 @@ fn run_agent_receipt_for_attempt(
         &mut crate::app::repair_attempt::FocusedEvaluationCustody,
     )>,
 ) -> Result<(), crate::app::repair_attempt::ReceiptBindingError> {
-    ensure_command_root(&options.root, "agent receipt")?;
+    ensure_command_root_noted(&options.root, "agent receipt")?;
 
     let verify_path = validate_agent_receipt_verify_path(&options.root, &options.verify_json)?;
     // Keep the bytes as written: the receipt's provenance hashes the file,
@@ -1689,7 +1689,7 @@ fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, St
 /// Shared with the task-first `ripr status` façade (#6305): both spellings
 /// build and render the same status services.
 pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<(), String> {
-    ensure_command_root(&options.root, "agent status")?;
+    ensure_command_root_noted(&options.root, "agent status")?;
 
     // The report inspects the fixed `target/ripr/workflow` and
     // `target/ripr/reports` artifact paths under `--root`, and its second
@@ -1802,7 +1802,7 @@ fn run_agent_attempt_status(options: &AgentStatusOptions, attempt: &str) -> Resu
 }
 
 fn run_agent_review_summary(options: AgentReviewSummaryOptions) -> Result<(), String> {
-    ensure_command_root(&options.root, "agent review-summary")?;
+    ensure_command_root_noted(&options.root, "agent review-summary")?;
 
     let report =
         app::agent_review_summary::build_agent_review_summary_report(&options.root, &options.root);
@@ -1907,7 +1907,7 @@ fn run_agent_repair_with_identity_ctx(
     // Keep the repository-wide lock until after the shared projections have
     // been resolved, not merely until the attempt manifest is committed.
     let _workflow_lock = if options.phase == AgentRepairPhase::After {
-        if let Err(error) = ensure_command_root(&options.root, "agent repair --phase after") {
+        if let Err(error) = ensure_command_root_noted(&options.root, "agent repair --phase after") {
             return (Err(CommandError::Failure(error)), false);
         }
         match crate::cli::lock_repair_workflow(&options.root) {
@@ -2811,7 +2811,7 @@ fn run_agent_repair_phase(
             let seam_id = seam_id.ok_or_else(|| {
                 "agent repair --phase before lost its parsed seam identity".to_string()
             })?;
-            ensure_command_root(&root, "agent repair --phase before")?;
+            ensure_command_root_noted(&root, "agent repair --phase before")?;
             let identity = identity.ok_or_else(|| {
                 "repair before requires its identity from the locked CLI publication driver"
                     .to_string()
@@ -3104,7 +3104,7 @@ fn run_agent_repair_phase(
             Ok(())
         }
         AgentRepairPhase::After => {
-            ensure_command_root(&root, "agent repair --phase after")?;
+            ensure_command_root_noted(&root, "agent repair --phase after")?;
             // Internal artifact paths are passed to consumers that resolve
             // relative paths against the root. Anchor the root once so a
             // caller's relative spelling is not applied a second time.
@@ -4698,6 +4698,12 @@ fn run_agent_repair_phase(
                 reported_run.as_ref(),
                 restart.as_deref(),
             ));
+            // #17731: repeat the packet's test command under the next step.
+            summary_lines.extend(super::agent_finish_verify_command::finish_line(
+                &root,
+                &receipt_path,
+                reported_run.is_some(),
+            ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
             // document; never both, so a terminal shows it once.
@@ -4716,7 +4722,7 @@ fn run_agent_repair_phase(
             Ok(())
         }
         AgentRepairPhase::Verify => {
-            ensure_command_root(&root, "agent repair --phase verify")?;
+            ensure_command_root_noted(&root, "agent repair --phase verify")?;
             let attempt_id = attempt_id.as_deref().ok_or_else(|| {
                 "agent repair --phase verify lost its parsed attempt identity".to_string()
             })?;
@@ -5547,7 +5553,7 @@ fn run_gap_bound_before_phase(
         GAP_BOUND_BEFORE_SNAPSHOT_FILE, GapStartLookup, gap_bound_start_command, lookup_gap_start,
     };
 
-    ensure_command_root(root, "agent repair --phase before")?;
+    ensure_command_root_noted(root, "agent repair --phase before")?;
     if !quiet {
         eprintln!(
             "{}",
@@ -5906,6 +5912,11 @@ fn recovered_focused_after_output(
         &receipt_path,
         reported_run.as_ref(),
         open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
+    ));
+    summary.extend(super::agent_finish_verify_command::finish_line(
+        root,
+        &receipt_path,
+        reported_run.is_some(),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,
