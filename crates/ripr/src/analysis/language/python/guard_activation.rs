@@ -821,8 +821,9 @@ fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     mask
 }
 
-/// Conditions of simple `if X:` statements in the changed line's own block
-/// that precede it and always leave the owner (`return`/`raise` as the last
+/// Conditions of simple `if X:` statements that precede the changed line in
+/// its own block, or precede the header of a block that encloses it, and
+/// always leave the owner (`return`/`raise` as the last
 /// body statement, no `elif`/`else` chain). The changed line runs only for
 /// inputs that fail every such condition. Anything the reader cannot place
 /// honestly yields no entry, which keeps the existing verdict.
@@ -841,7 +842,7 @@ fn early_exit_conditions(
     if owner.start_line == 0 || changed.trim().is_empty() {
         return Vec::new();
     }
-    let block_indent = leading_whitespace(changed);
+    let mut block_indent = leading_whitespace(changed);
     let in_string = lines_inside_triple_quotes(&lines);
     if in_string.get(changed_index).copied().unwrap_or(true) {
         return Vec::new();
@@ -859,8 +860,19 @@ fn early_exit_conditions(
         }
         let indent = leading_whitespace(raw);
         if indent < block_indent {
-            // Left the changed line's block; enclosing levels are not read.
-            break;
+            // The header of the enclosing block (#17965). An exit that
+            // precedes it in its own block leaves the owner before the
+            // header runs, so the walk continues one level out. A line that
+            // is not a block header (a wrapped statement's first line) cannot
+            // be placed, and the read stops there.
+            if !super::arm_activation::strip_comment(trimmed)
+                .trim_end()
+                .ends_with(':')
+            {
+                break;
+            }
+            block_indent = indent;
+            continue;
         }
         if indent > block_indent {
             continue;

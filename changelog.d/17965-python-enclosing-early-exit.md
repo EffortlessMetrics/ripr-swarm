@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit inside a guard no longer reads `exposed` when every observed test input leaves the function through an earlier `if X: return` that sits above that guard (`grade(95) == "A"` against `if n >= 90: return "A"` then `if n >= 50: return "C"`). Early exits are now read at every enclosing level, not only in the changed line's own block, and the finding names the input that would reach the edit (`not (n >= 90) and n >= 50`) (#17965).

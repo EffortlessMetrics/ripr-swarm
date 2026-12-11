@@ -65,6 +65,14 @@ bind:
   call that misses every exit, a non-terminating or nested-only `return`
   body, a chained `elif`/`else`, and unreadable guards keep the existing
   verdict.
+- Enclosing exits (#17965): the same early-exit reading applies one level
+  out at a time. An `if X:` exit that precedes the header of a block holding
+  the changed line (an `if`, a loop, a `try` clause, a nested `def`) leaves
+  the owner before that header runs, so a call that satisfies `X` never
+  reaches the line (`if n >= 90: return "A"` above `if n >= 50: return "C"`
+  under `grade(95)`). The walk stops at a less-indented line that is not a
+  block header, and it never reads an exit nested in another block, so a
+  `raise` inside a `try` body is not an exit for the code after that `try`.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -390,6 +398,12 @@ text is display only and never feeds a decision:
 - `analysis::language::python::arm_activation_tests` covers the unreached
   wildcard and literal arms, the controls that reach them, the fail-open
   patterns, and the `.get` default with its table-mutation fail-opens.
+
+- `analysis::language::python::enclosing_exit_tests` (#17965) covers an arm
+  behind an exit every input takes, the entering-input controls, an exit two
+  levels out, an exit before a loop or `try`, and the exits that do not
+  always leave. Fixtures `python_exit_above_guard_weakly_exposed` and
+  `python_exit_above_guard_entered_control` pin the pair end to end.
 
 - `analysis::language::python::handler_entry_tests` (#17965) covers the
   unentered handler and `else` clause, the entering-input controls, the

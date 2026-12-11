@@ -2157,12 +2157,14 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // #17965: `python_try_handler_unentered_weakly_exposed` adds one direct card: the
     // strong test reaches the owner, but no observed input enters the `except`
     // handler that holds the edit.
+    // #17965: `python_exit_above_guard_weakly_exposed` adds one direct card: every
+    // observed input takes the early exit above the guard that holds the edit.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (47, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

@@ -2640,6 +2640,8 @@ mod unreachable_assertion_tests;
 #[cfg(test)]
 mod arm_activation_tests;
 #[cfg(test)]
+mod enclosing_exit_tests;
+#[cfg(test)]
 mod handler_entry_tests;
 
 #[cfg(test)]
