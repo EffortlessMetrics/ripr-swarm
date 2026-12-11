@@ -682,7 +682,7 @@ fn arm_value_is_returned(raw: &RawMatch) -> bool {
     if let Some(arrow) = find_fat_arrow(arm_line) {
         // An arm that produces no value (it panics, or leaves a loop) is not
         // observed by an assertion on the owner's result: an ordinary gap. A
-        // block body is refused when a diverging macro appears anywhere in it.
+        // body is refused when a diverging form appears anywhere in it.
         let produced = raw.masked[raw.arm_offset + arrow + 2..].trim_start();
         let body = if produced.starts_with('{') {
             matching_close_brace(produced, 0).map_or(produced, |close| &produced[..=close])
@@ -698,13 +698,12 @@ fn arm_value_is_returned(raw: &RawMatch) -> bool {
             })
             || !whole_word_offsets(body, "exit").is_empty()
             || !whole_word_offsets(body, "abort").is_empty();
-        let first_word = body
-            .trim_start_matches('{')
-            .trim_start()
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .next()
-            .unwrap_or_default();
-        if diverges || matches!(first_word, "continue" | "break") {
+        // `continue`/`break` anywhere in the body, as with the macros above:
+        // one inside a loop nested in the arm is refused with it.
+        let leaves = ["continue", "break"]
+            .iter()
+            .any(|word| !whole_word_offsets(body, word).is_empty());
+        if diverges || leaves {
             return false;
         }
         let body = &arm_line[arrow + 2..];

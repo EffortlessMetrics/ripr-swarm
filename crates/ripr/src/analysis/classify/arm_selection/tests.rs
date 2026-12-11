@@ -2013,6 +2013,9 @@ fn computed_arm_input_refuses_an_arm_that_diverges() {
         "0 => { eprintln!(\"x\"); panic!(\"empty\") }",
         "0 => {\n            let m = 1;\n            std::unreachable!(\"{m}\")\n        }",
         "0 => std::process::exit(2),",
+        "0 => continue,",
+        "0 => { log(1); continue }",
+        "0 => {\n            log(1);\n            break;\n        }",
     ] {
         assert!(found(arm).is_none(), "{arm}");
     }
