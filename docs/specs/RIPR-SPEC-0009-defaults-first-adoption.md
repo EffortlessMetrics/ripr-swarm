@@ -1184,8 +1184,9 @@ Current implementation pieces:
 - `crates/ripr/src/output/mutation_calibration.rs` imports supplied
   cargo-mutants JSON, joins it to repo-exposure snapshots, and renders the
   public advisory calibration report.
-- `editors/vscode/package.json` exposes `ripr.check.mode` with the same
-  `draft` default as the CLI and LSP missing-config path.
+- `editors/vscode/package.json` exposes `ripr.check.mode` with an `inherit`
+  default that forwards nothing, so `ripr.toml` or the CLI and LSP
+  missing-config default (`draft`) applies (#15930).
 - `.github/workflows/publish-extension.yml` packages the version-normalized VSIX
   and waits for matching server assets before marketplace publishing.
 - `xtask/src/main.rs` currently owns repo-local mutation calibration, LSP

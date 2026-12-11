@@ -190,6 +190,7 @@
         "ripr.check.mode": {
           "type": "string",
           "enum": [
+            "inherit",
             "instant",
             "draft",
             "fast",
@@ -197,14 +198,15 @@
             "ready"
           ],
           "enumDescriptions": [
+            "Use ripr.toml: the analysis mode in ripr.toml, or draft when it sets none",
             "Instant: fastest, scopes to changed file only",
             "Draft: default developer mode, scopes to changed package",
             "Fast: currently equivalent to draft",
             "Deep: scopes to the entire workspace",
             "Ready: review-ready mode, deep scope with stricter evidence"
           ],
-          "default": "draft",
-          "description": "Preferred ripr check mode for editor-triggered analysis."
+          "default": "inherit",
+          "description": "Preferred ripr check mode for editor-triggered analysis. 'inherit' uses ripr.toml, or draft when ripr.toml sets none."
         },
         "ripr.baseRef": {
           "type": "string",
@@ -212,29 +214,67 @@
           "description": "Git base ref used by ripr editor diagnostics and context commands. Empty uses the repository's default branch, resolved like `ripr check`: origin/HEAD, then origin/main, origin/master, main, master. If none resolves, set this to the branch to compare against."
         },
         "ripr.includeUnchangedTests": {
-          "type": "boolean",
-          "default": true,
-          "description": "Also look at tests you have not changed when checking whether your changes are covered.",
+          "type": [
+            "string",
+            "boolean"
+          ],
+          "enum": [
+            "inherit",
+            true,
+            false
+          ],
+          "enumItemLabels": [
+            "inherit",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Use ripr.toml: include_unchanged_tests in ripr.toml, or on when it sets none",
+            "On: also look at tests you have not changed",
+            "Off: look only at tests you changed"
+          ],
+          "default": "inherit",
+          "description": "Also look at tests you have not changed when checking whether your changes are covered. 'inherit' uses ripr.toml, or on when ripr.toml sets none.",
           "scope": "resource"
         },
         "ripr.seamDiagnostics": {
-          "type": "boolean",
-          "default": true,
-          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed.",
+          "type": [
+            "string",
+            "boolean"
+          ],
+          "enum": [
+            "inherit",
+            true,
+            false
+          ],
+          "enumItemLabels": [
+            "inherit",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Use ripr.toml: seam_diagnostics in ripr.toml, or on when it sets none",
+            "On: also report gaps found elsewhere in the saved workspace",
+            "Off: report only gaps in the code you changed"
+          ],
+          "default": "inherit",
+          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. 'inherit' uses ripr.toml, or on when ripr.toml sets none.",
           "scope": "resource"
         },
         "ripr.diagnosticProfile": {
           "type": "string",
           "enum": [
+            "inherit",
             "actionable",
             "full"
           ],
           "enumDescriptions": [
+            "Use ripr.toml: diagnostic_profile in ripr.toml, or actionable when it sets none",
             "Actionable: show only findings that come with a specific suggested next step",
             "Full: show every finding, including extra detail for troubleshooting"
           ],
-          "default": "actionable",
-          "description": "How much ripr shows in the Problems panel. 'actionable' shows only findings with a specific suggested next step; 'full' shows everything, including extra detail for troubleshooting.",
+          "default": "inherit",
+          "description": "How much ripr shows in the Problems panel. 'actionable' shows only findings with a specific suggested next step; 'full' shows everything, including extra detail for troubleshooting. 'inherit' uses ripr.toml, or actionable when ripr.toml sets none.",
           "scope": "resource"
         },
         "ripr.gitTimeoutMs": {

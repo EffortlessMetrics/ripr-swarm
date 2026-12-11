@@ -70,6 +70,14 @@ shows through its diagnostics and commands, are in the
   `ripr: server stopped`, and the output line says automatic restarts are
   paused ([#17835](https://github.com/EffortlessMetrics/ripr-swarm/issues/17835)).
 
+- `ripr.check.mode`, `ripr.includeUnchangedTests`, `ripr.seamDiagnostics` and
+  `ripr.diagnosticProfile` default to `inherit`, which uses `ripr.toml`. The
+  Settings editor can now save every concrete choice, including `draft`, on,
+  and `actionable`. Before, it dropped a choice equal to the old default, so an
+  opposing `ripr.toml` value stayed in force while the setting showed the
+  user's choice. `true` and `false` in `settings.json` keep their meaning
+  ([#15930](https://github.com/EffortlessMetrics/ripr-swarm/issues/15930)).
+
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
   were validated against the POSIX single-quote form only and showed "No ripr

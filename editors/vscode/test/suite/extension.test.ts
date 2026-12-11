@@ -348,12 +348,50 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('defaults-first check mode is draft', () => {
+  test('ripr.toml-decided settings default to inherit, distinct from every concrete value', async () => {
+    // The Settings editor removes a selection equal to the manifest default.
+    // A concrete default (draft, true, actionable) therefore could not be
+    // held against an opposing ripr.toml value (#15930). The default must be
+    // `inherit`, and every concrete value must be a selectable choice.
     const config = vscode.workspace.getConfiguration('ripr');
-    assert.strictEqual(config.inspect('check.mode')?.defaultValue, 'draft');
-    assert.strictEqual(config.inspect('includeUnchangedTests')?.defaultValue, true);
-    assert.strictEqual(config.inspect('seamDiagnostics')?.defaultValue, true);
-    assert.strictEqual(config.inspect('diagnosticProfile')?.defaultValue, 'actionable');
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(__dirname, '..', '..', '..', 'package.json'), 'utf8')
+    ) as { contributes: { configuration: { properties: Record<string, { default: unknown; enum?: unknown[] }> } } };
+    const properties = manifest.contributes.configuration.properties;
+    const concrete: Record<string, unknown[]> = {
+      'check.mode': ['instant', 'draft', 'fast', 'deep', 'ready'],
+      includeUnchangedTests: [true, false],
+      seamDiagnostics: [true, false],
+      diagnosticProfile: ['actionable', 'full']
+    };
+    for (const [key, values] of Object.entries(concrete)) {
+      assert.strictEqual(config.inspect(key)?.defaultValue, 'inherit', key);
+      assert.deepStrictEqual(properties[`ripr.${key}`].enum, ['inherit', ...values], key);
+      for (const value of values) {
+        assert.notStrictEqual(value, config.inspect(key)?.defaultValue, `${key}=${String(value)}`);
+      }
+    }
+  });
+
+  test('inherit at the most specific layer leaves the key to ripr.toml', () => {
+    const layers = (inspected: Record<string, unknown>) =>
+      ({ inspect: () => ({ key: 'ripr.check.mode', defaultValue: 'inherit', ...inspected }) }) as unknown as vscode.WorkspaceConfiguration;
+    // The manifest default alone is not a user choice.
+    assert.strictEqual(explicitSetting<string>(layers({}), 'check.mode'), undefined);
+    // A concrete value equal to ripr's built-in default is still forwarded,
+    // so it holds against an opposing ripr.toml.
+    assert.strictEqual(explicitSetting<string>(layers({ workspaceValue: 'draft' }), 'check.mode'), 'draft');
+    assert.strictEqual(explicitSetting<boolean>(layers({ globalValue: true }), 'seamDiagnostics'), true);
+    // A folder that chooses inherit uses ripr.toml even under a broader value.
+    assert.strictEqual(
+      explicitSetting<string>(layers({ globalValue: 'deep', workspaceFolderValue: 'inherit' }), 'check.mode'),
+      undefined
+    );
+    // A broader inherit does not hide a narrower concrete choice.
+    assert.strictEqual(
+      explicitSetting<boolean>(layers({ globalValue: 'inherit', workspaceValue: false }), 'seamDiagnostics'),
+      false
+    );
   });
 
   test('forwards seam diagnostic settings through LSP initialization options', async () => {
@@ -463,7 +501,7 @@ suite('Extension Smoke', () => {
         .update('includeUnchangedTests', value, vscode.ConfigurationTarget.Workspace);
     try {
       await update(undefined);
-      assert.strictEqual(inspect()?.defaultValue, true);
+      assert.strictEqual(inspect()?.defaultValue, 'inherit');
       assert.strictEqual(getConfig(uri).includeUnchangedTests, inspect()?.globalValue);
       await update(false);
       assert.strictEqual(getConfig(uri).includeUnchangedTests, false);
@@ -476,6 +514,11 @@ suite('Extension Smoke', () => {
       assert.strictEqual(pulled().includeUnchangedTests, false);
       await update(true);
       assert.strictEqual(pulled().includeUnchangedTests, true);
+      // Choosing inherit in the Settings editor resets the key; written
+      // explicitly, it still sends nothing, so ripr.toml decides (#15930).
+      await update('inherit');
+      assert.strictEqual(getConfig(uri).includeUnchangedTests, undefined);
+      assert.strictEqual('includeUnchangedTests' in pulled(), false);
       await update(undefined);
       assert.strictEqual(pulled().includeUnchangedTests, inspect()?.globalValue);
       assert.strictEqual('includeUnchangedTests' in pulled(), inspect()?.globalValue !== undefined);
@@ -2236,7 +2279,7 @@ suite('Extension Smoke', () => {
       assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
       // The editor setting wins over ripr.toml, so the TOML route is
       // qualified, and no hover route is promised.
-      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is inherit or not set'), tooltip);
       assert.ok(!tooltip.includes('hover a changed line'), tooltip);
     } finally {
       await context.dispose();
