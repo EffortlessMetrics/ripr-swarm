@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/error_payload_tests.rs::substitution_free_template_payload_reads_as_its_string",
+  "crates/ripr/src/analysis/language/typescript/tests/error_payload_tests.rs::template_payload_with_substitution_or_escape_stays_broad",
+  "crates/ripr/src/analysis/language/typescript/tests/error_payload_tests.rs::deleted_throw_is_exposed_by_a_template_message_payload",
+  "fixtures/typescript_tothrow_template_message",
+  "fixtures/typescript_tothrow_template_substitution",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs",
+]
