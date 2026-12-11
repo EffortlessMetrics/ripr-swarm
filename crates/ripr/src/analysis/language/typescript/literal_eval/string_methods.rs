@@ -74,3 +74,25 @@ pub(super) fn probe_axis(value: &Val) -> Vec<Val> {
     }
     axis
 }
+
+/// Re-casing digits, punctuation, or the empty string never produces a
+/// letter. Try one mixed-case input without increasing the Cartesian grid.
+pub(super) fn case_probe_separates(
+    old: &Expression<'_>,
+    new: &Expression<'_>,
+    mut env: Env,
+) -> bool {
+    let mut changed = false;
+    for (_, value) in &mut env {
+        if let Val::Str(text) = value
+            && is_plain_ascii(text)
+            && !text.bytes().any(|byte| byte.is_ascii_alphabetic())
+        {
+            *text = "aB".to_owned();
+            changed = true;
+        }
+    }
+    changed
+        && matches!((evaluate(old, &env, 0), evaluate(new, &env, 0)),
+        (Some(a), Some(b)) if !super::same_value(&a, &b))
+}

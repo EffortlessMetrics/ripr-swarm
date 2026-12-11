@@ -1848,7 +1848,8 @@ the rule only withdraws credit and never adds any. The changed return must
 be at the owner's own function level (no earlier arrow, `function` or
 method head, since a nested parameter can shadow the owner's), the observed
 value may call nothing but the owner directly, and `0` versus `-0` counts
-as different values.
+as different values. An additional mixed-case probe can distinguish case conversions
+when the asserted printable ASCII inputs contain no letters (#18256).
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
