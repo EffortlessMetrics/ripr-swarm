@@ -1011,7 +1011,7 @@ impl Overrides<'_> {
                     true,
                 ) || trait_call_on_unit_value(masked, at, name, self.trait_name, ty)
                     || qualified_annotation_names(body, masked, at, ty, self.overriding, index)
-                    || call_on_override_value(masked, body, at, name, self.trait_name, ty, index)
+                    || call_on_override_value(masked, body, at, name, self, ty, index)
                     || crate::analysis::classify::owner_pin::receiver_parameter_is_type(
                         body, masked, at, ty,
                     )
@@ -1583,7 +1583,7 @@ fn call_on_override_value(
     test: &TestSummary,
     at: usize,
     name: &str,
-    trait_name: &str,
+    overrides: &Overrides<'_>,
     ty: &str,
     index: &RustIndex,
 ) -> bool {
@@ -1592,7 +1592,8 @@ fn call_on_override_value(
         text[..at - 1].trim_end()
     } else if at >= 2
         && text.get(at - 2..at) == Some("::")
-        && ident_ending_at(text, at - 2).is_some_and(|path| path == trait_name || path == ty)
+        && ident_ending_at(text, at - 2)
+            .is_some_and(|path| path == overrides.trait_name || path == ty)
     {
         let Some((start, end)) = first_argument_span(text, at + name.len()) else {
             return false;
@@ -1640,6 +1641,18 @@ fn call_on_override_value(
             break;
         }
     }
+    // Test-side aliases denote the override only in the test. The library
+    // declaration of a projected constant uses the impl's concrete name.
+    if overrides.overriding.iter().any(|original| original == ty)
+        && let Some((root, projection)) = projected_const_receiver(value)
+        && !mentions_let_of(scope_body, root)
+        && const_or_static_has_type(root, ty, Some((test, projection)), index)
+        && crate::analysis::syntax::fn_name_binding_count(scope_body, root) == Some(0)
+        && crate::analysis::syntax::fn_name_binding_count(scope_body, &format!("r#{root}"))
+            == Some(0)
+    {
+        return true;
+    }
     if variant_path_type(value)
         .is_some_and(|(path_ty, variant)| path_ty == ty && enum_lists_variant(ty, variant, index))
     {
@@ -1674,7 +1687,7 @@ fn call_on_override_value(
     (!qualified && enum_lists_variant(ty, bare, index) && glob_imports_type(ty, bare, test, index))
         // A const or static, bare or path-qualified (`SQ`, `shapes::SQ`,
         // `Square::ONE`).
-        || const_or_static_has_type(bare, ty, index)
+        || const_or_static_has_type(bare, ty, None, index)
 }
 
 /// Whether a glob of the items of `ty` (`use shapes::E::*;`, `use E::*;`)
@@ -1852,18 +1865,136 @@ fn mentions_let_of(body: &str, name: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
+enum ConstProjection {
+    Whole,
+    ArrayElement,
+    TupleField(usize),
+}
+
+/// A literal array index, numbered tuple field, or single-name block receiver.
+/// `value` also includes the text before a method receiver. Insist that the
+/// name begins an expression so a field, macro or struct literal cannot borrow
+/// the type of an unrelated constant with the same name.
+fn projected_const_receiver(value: &str) -> Option<(&str, ConstProjection)> {
+    let value = value.trim_end();
+    let (name, prefix, projection) = if value.ends_with('}') {
+        let open = matching_open(value.as_bytes(), value.len() - 1, b'{', b'}')?;
+        let name = value[open + 1..value.len() - 1].trim();
+        if ident_ending_at(name, name.len())? != name {
+            return None;
+        }
+        (name, &value[..open], ConstProjection::Whole)
+    } else {
+        let (root, projection) = if value.ends_with(']') {
+            let open = matching_open(value.as_bytes(), value.len() - 1, b'[', b']')?;
+            value[open + 1..value.len() - 1]
+                .trim()
+                .parse::<usize>()
+                .ok()?;
+            (&value[..open], ConstProjection::ArrayElement)
+        } else {
+            let (root, field) = value.rsplit_once('.')?;
+            (
+                root,
+                ConstProjection::TupleField(field.trim().parse().ok()?),
+            )
+        };
+        let root = root.trim_end();
+        let name = ident_ending_at(root, root.len())?;
+        (name, &root[..root.len() - name.len()], projection)
+    };
+    let prefix = prefix.trim_end();
+    (prefix.is_empty() || prefix.ends_with(['(', '[', '{', ',', ';', '=', '&']))
+        .then_some((name, projection))
+}
+
+/// Bind the projected root to this declaration. A visible rename such as
+/// `use shapes::OTHER as P` wins over the glob that brings a different `P`.
+fn test_reads_projected_const(
+    test: &TestSummary,
+    name: &str,
+    index: &RustIndex,
+    path: &std::path::Path,
+    item: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let scope = alias_declarations(test, index, &[name]);
+    let library = index.root_library_name.as_deref();
+    if scope.declarations.iter().any(|declaration| {
+        let alias = declaration.alias.trim_start_matches("r#");
+        declaration.in_scope && (alias == name || Some(alias) == library)
+    }) {
+        return false;
+    }
+    let local = path == test.file
+        && index.files().get(path).is_some_and(|file| {
+            let root = item.ancestors().last().unwrap_or_else(|| item.clone());
+            in_test_scope(&root, test_offset(&file.source, test), item)
+        });
+    let mut module = Vec::new();
+    if let Some(library) = library
+        && path.starts_with("src")
+        && test.file.starts_with("tests")
+        && !scope.local_modules.iter().any(|name| name == library)
+        && let Some(parts) = module_path_of(path, item)
+    {
+        module.push(library.to_owned());
+        module.extend(parts);
+    }
+    let mut named = false;
+    for import in &scope.imports {
+        if import.name.trim_start_matches("r#") == name {
+            if module.is_empty() || import.qualifier != module {
+                return false;
+            }
+            named = true;
+        }
+    }
+    local || named || (!module.is_empty() && scope.globs.iter().any(|glob| glob.path == module))
+}
+
 /// Whether some workspace `const` or `static` named `name` declares a type
 /// that may hold `ty` (`const SQ: Square`, `static SQ: shapes::Square`,
 /// `const SQ: &dyn Shape`).
-fn const_or_static_has_type(name: &str, ty: &str, index: &RustIndex) -> bool {
+fn const_or_static_has_type(
+    name: &str,
+    ty: &str,
+    projected: Option<(&TestSummary, ConstProjection)>,
+    index: &RustIndex,
+) -> bool {
     let names_ty =
-        |declared: Option<ast::Type>| declared.is_some_and(|declared| holds(&declared, ty));
+        |declared: Option<ast::Type>, path: &std::path::Path, item: &ra_ap_syntax::SyntaxNode| {
+            let Some((test, projection)) = projected else {
+                return declared.is_some_and(|declared| holds(&declared, ty));
+            };
+            let selected = match (projection, declared) {
+                (ConstProjection::Whole, declared) => declared,
+                (ConstProjection::ArrayElement, Some(ast::Type::ArrayType(array))) => array.ty(),
+                (ConstProjection::TupleField(field), Some(ast::Type::TupleType(tuple))) => {
+                    tuple.fields().nth(field)
+                }
+                _ => None,
+            };
+            // A symbol imported as `Square` or an erased `dyn Shape` does not
+            // identify Square's override. Require the exact local nominal type.
+            selected.is_some_and(|declared| declared.syntax().text() == ty)
+                && item.parent().is_some_and(|scope| {
+                    scope
+                        .children()
+                        .filter_map(ast::Adt::cast)
+                        .any(|adt| adt.name().is_some_and(|name| name.text() == ty))
+                })
+                && test_reads_projected_const(test, name, index, path, item)
+        };
+    let same_name = |candidate: &str| {
+        candidate == name || (projected.is_some() && candidate.strip_prefix("r#") == Some(name))
+    };
     // Every workspace const or static spelled `name`, by whether its type
     // may hold `ty`. ripr does not resolve which one a test names, so only
     // a single declaration decides: a namesake in another module proves
     // nothing about the test's scope, and the call keeps main's reading.
     let mut declarations = Vec::new();
-    for facts in index.files().values() {
+    for (path, facts) in index.files().iter() {
         if !facts.source.contains(name) {
             continue;
         }
@@ -1873,13 +2004,13 @@ fn const_or_static_has_type(name: &str, ty: &str, index: &RustIndex) -> bool {
         let root = parse.tree().syntax().clone();
         for node in root.descendants() {
             if let Some(item) = ast::Const::cast(node.clone()) {
-                if item.name().is_some_and(|n| n.text() == name) {
-                    declarations.push(names_ty(item.ty()));
+                if item.name().is_some_and(|n| same_name(n.text().as_ref())) {
+                    declarations.push(names_ty(item.ty(), path, item.syntax()));
                 }
             } else if let Some(item) = ast::Static::cast(node)
-                && item.name().is_some_and(|n| n.text() == name)
+                && item.name().is_some_and(|n| same_name(n.text().as_ref()))
             {
-                declarations.push(names_ty(item.ty()));
+                declarations.push(names_ty(item.ty(), path, item.syntax()));
             }
         }
     }
