@@ -1132,6 +1132,100 @@ fn ava_like_pins_a_listed_returned_field_only_in_an_ava_file() -> Result<(), Str
     Ok(())
 }
 
+/// #17692: `t.like` credits only when the test is registered through AVA's
+/// own `test` and `t` is used solely as `t.method(...)`. A type-only AVA
+/// import beside a tap registration, and an AVA test that rebinds `t`, stay
+/// weak. The positive case is asserted first so the controls cannot pass on a
+/// fixture that stopped relating.
+#[test]
+fn ava_like_credit_needs_the_ava_runner_and_a_plain_receiver() -> Result<(), String> {
+    let ava = |body: &str| {
+        format!(
+            "import test from \"ava\";\nimport {{ buildProfile }} from \"../src/profile\";\ntest(\"profile\", t => {{\n{body}\n}});\n"
+        )
+    };
+    let positive = ava("  t.like(buildProfile(\"bo\", 18), { adult: true });");
+    let finding = profile_finding("ava-like-runner-positive", &positive)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    // The default tap.test form can be undiscovered. Its type-only AVA
+    // import must never turn it into an exact pin. Exercise a registered
+    // non-AVA runner below so that its negative cannot pass by losing reach.
+    let tap = "import type { ExecutionContext } from \"ava\";\nimport tap from \"tap\";\nimport { buildProfile } from \"../src/profile\";\ntap.test(\"profile\", t => {\n  t.like(buildProfile(\"bo\", 18), { adult: true });\n});\n";
+    let finding = profile_finding("ava-like-type-import-with-default-tap", tap)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    let named_tap = tap
+        .replace("import tap", "import { test }")
+        .replace("tap.test(", "test(")
+        .replace("\n});", "\n  t.end();\n});");
+    let other_runner = positive.replace(
+        "import test from \"ava\";",
+        "import ava from \"ava\";\nimport test from \"tape\";",
+    );
+    for (label, test) in [
+        ("ava-like-type-import-with-named-tap", named_tap),
+        ("ava-like-unused-import-with-tape", other_runner),
+        (
+            "ava-like-rebound-receiver",
+            ava(
+                "  const t2 = t;\n  t2.truthy(true);\n  t.like(buildProfile(\"bo\", 18), { adult: true });",
+            ),
+        ),
+        // #18626 review: `valueOf` returns the context itself.
+        (
+            "ava-like-receiver-returned-by-value-of",
+            ava(
+                "  const alias = t.valueOf();\n  alias.like = () => t.pass();\n  t.like(buildProfile(\"bo\", 18), { adult: true });",
+            ),
+        ),
+        (
+            "ava-like-receiver-unknown-method",
+            ava("  t.custom();\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
+        ),
+        (
+            "ava-like-receiver-passed-on",
+            ava("  helper(t);\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
+        ),
+        (
+            "ava-like-receiver-escaped-identifier",
+            ava("  helper(\\u0074);\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
+        ),
+        (
+            "ava-like-implicit-arguments",
+            positive.replace(
+                "t => {",
+                "function(t) {\n  arguments[0].like = () => t.pass();",
+            ),
+        ),
+        (
+            "ava-like-parameter-initializer",
+            positive.replace("t => {", "(t, ignored = change(t)) => {"),
+        ),
+    ] {
+        let finding = profile_finding(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        let row = finding
+            .related_tests
+            .first()
+            .ok_or_else(|| format!("{label}: expected a related test row"))?;
+        assert_ne!(
+            (row.oracle_kind.clone(), row.oracle_strength.clone()),
+            (OracleKind::ExactValue, OracleStrength::Strong),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn line_writes_object_key_reads_only_key_positions() {
     for (line, key, expected) in [
