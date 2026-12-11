@@ -164,6 +164,32 @@ pub(crate) fn unresolved_boundary_operand(missing: &[String]) -> Option<String> 
     })
 }
 
+/// The related test whose assertion already calls the owner on the changed
+/// boundary but which static evidence cannot read as an exact check (#17344).
+/// The producer records it as `uncredited_boundary_assertion: <assertion>
+/// (<test>)` and withholds the repair card; the Safe next action then asks to
+/// run that test first instead of prescribing a new one, so it agrees with the
+/// Missing check. Shared with the gap ledger so the two wordings cannot drift.
+pub(crate) fn uncredited_boundary_test(evidence: &[String]) -> Option<String> {
+    evidence.iter().find_map(|line| {
+        let rest = line.strip_prefix("uncredited_boundary_assertion: ")?;
+        let (_, test) = rest.rsplit_once(" (")?;
+        let test = test.strip_suffix(')')?.trim();
+        (!test.is_empty()).then(|| test.to_string())
+    })
+}
+
+/// Reason and manual step for a Python finding whose card is withheld because
+/// an existing test already calls the owner on the changed boundary (#17344).
+pub(crate) fn uncredited_boundary_reason_and_step(test: &str) -> (String, &'static str) {
+    (
+        format!(
+            "`{test}` already calls the changed code on the changed boundary, but static evidence cannot read its assertion as an exact check"
+        ),
+        "run that test against the change first, and strengthen it by hand only if it still passes",
+    )
+}
+
 use super::sections::{one_line, render_finding_digest_with_config};
 
 pub(crate) struct HumanTriage<'a> {
@@ -2366,6 +2392,8 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")
+    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
+        uncredited_boundary_reason_and_step(&test)
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no

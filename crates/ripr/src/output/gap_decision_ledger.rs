@@ -2852,8 +2852,18 @@ fn gap_record_from_python_no_repair_card_finding(
     // the same extraction the human triage and the agent refusal use.
     let multi_comparison = crate::output::human::multi_comparison_predicate(&missing)
         .filter(|_| first_missing_discriminator_value(finding).is_none());
+    // #17344: an existing test already calls the owner on the changed
+    // boundary; ask to run it first, through the same wording as human triage.
+    let uncredited =
+        crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
+            .filter(|_| repo_reason.is_none())
+            .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
+    let mut manual_step = "add or strengthen a test by hand";
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
+    } else if let Some((reason, step)) = uncredited {
+        manual_step = step;
+        reason
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {
@@ -2866,7 +2876,7 @@ fn gap_record_from_python_no_repair_card_finding(
         "its test placement or related-test evidence is incomplete".to_string()
     };
     let detail = format!(
-        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );
     let behavior_kind = string_at(finding, &["canonical_gap", "behavior_kind"])
         .or_else(|| string_at(finding, &["probe", "family"]))
