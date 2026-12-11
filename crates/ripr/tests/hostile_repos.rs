@@ -3663,6 +3663,35 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
             ran.code, ran.stderr
         ));
     }
+
+    // The agent receipt reads the verify JSON the user names, and it hashes
+    // the bytes it reads, so it keeps the bytes-once reader. The reader it
+    // used admitted a FIFO, so the receipt blocked forever instead of
+    // answering. The same rule applies: the FIFO is refused before the read.
+    let verify = fifo("agent-verify.json")?;
+    let verify_arg = as_str(&verify)?;
+    let ran = ripr(
+        &root,
+        &[
+            "agent",
+            "receipt",
+            "--root",
+            ".",
+            "--verify-json",
+            verify_arg.as_str(),
+            "--seam-id",
+            "probe:src/lib.rs:1",
+            "--json",
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo agent receipt verify json")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO agent receipt verify JSON\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
     Ok(())
 }
 
