@@ -35,6 +35,7 @@ mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
 pub mod convergence;
+mod covered_by_reach;
 mod dispatch;
 mod dogfood;
 mod driver;
@@ -44,8 +45,10 @@ mod evidence_quality;
 mod first_run;
 mod fixture_contracts;
 mod fixture_expected_classes;
+mod fixture_traceability;
 mod generation_pins;
 mod kani_lane;
+mod parallel_build_dir;
 mod public_proof;
 mod publish_rehearsal;
 mod publish_stage;
@@ -140,6 +143,7 @@ mod schema_cut_replay;
 mod schema_producer_sweep;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
+mod verification_allocation_shadow;
 mod verification_contracts;
 mod verification_plan_corpus;
 mod verify_test_shards;
@@ -723,9 +727,31 @@ fn precommit_policy(
     // slow enumeration) must not hide the later checks, but it is never a pass:
     // the remaining checks run and the instrument failure is returned before
     // any passing report is published.
+    //
+    // #17438: hosted `ci-policy` runs the remaining gates before file policy.
+    // File policy's test-valued `covered_by` enumeration builds the `ripr` and
+    // xtask test binaries (about 11 minutes on a hosted runner), and every
+    // remaining gate is cheap. A merge-queue entry that breaks, say,
+    // check-architecture is then ejected before that build instead of after
+    // it, which also stops every composition queued behind it sooner. The same
+    // gates run on the same tree; only their order changes. A remaining-gate
+    // failure is returned at once, before file policy runs, so on this path a
+    // file-policy instrument failure is not also reported; both are failures.
+    let mut preflight_receipt = preflight_receipt;
+    let checked_first = if collect_all {
+        Some(precommit_policy_remaining(
+            collect_all,
+            preflight_receipt.take(),
+        )?)
+    } else {
+        None
+    };
     let mut deferred = None;
     check_file_policy_deferring(&mut deferred, coverage)?;
-    let remaining = precommit_policy_remaining(collect_all, preflight_receipt);
+    let remaining = match checked_first {
+        Some(()) => Ok(()),
+        None => precommit_policy_remaining(collect_all, preflight_receipt),
+    };
     finish_precommit_policy(deferred, remaining, collect_all)
 }
 
@@ -6811,12 +6837,19 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("next") => {
             println!("{}", next_spec_id(Path::new("."))?);
+            Ok(())
+        }
+        Some("fixture-links") => {
+            let [_, id] = args else {
+                return Err(SPECS_USAGE.to_string());
+            };
+            print!("{}", fixture_traceability::fragment(id)?);
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7734,11 +7767,7 @@ fn validate_fixture_spec_references(
             continue;
         }
         let text = read_text_lossy(&spec_path)?;
-        for line in text.lines() {
-            let Some(value) = line.strip_prefix("Spec:") else {
-                continue;
-            };
-            let spec_id = value.trim();
+        for spec_id in fixture_traceability::declared_specs(&text) {
             if !is_spec_id(spec_id) {
                 violations.push(format!(
                     "{} references invalid spec id `{spec_id}`",
@@ -15367,7 +15396,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 14] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 15] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15404,6 +15433,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // of the facade package; the layout authority stays `is_test_file`
         // and the module decides no role of its own.
         "crates/ripr/src/analysis/classify/facade_reach.rs",
+        // #17396: partial-diff selection orders a language tier's production
+        // files before its test files. It dispatches to each adapter's own
+        // test-file authority (Rust `path_may_hold_unindexed_rust_tests`,
+        // the TypeScript and Python `is_test_file`) and decides no role of
+        // its own; it only orders the budget walk.
+        "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
     ];
 
     let files = tracked_files()?;
@@ -22759,8 +22794,12 @@ fn local_context_line_findings(line: &str) -> Vec<(String, String)> {
     }
 
     let lower = line.to_ascii_lowercase();
+    // #17573: Codex's project config file is a product path that `ripr init
+    // --agents codex --mcp` writes, not Codex memory or session state. Mask
+    // only that exact path; any other Codex path on the line still matches.
+    let markers_scan = lower.replace(concat!(".", "codex/config.toml"), "");
     for (marker, marker_lower, problem) in local_context_marker_table() {
-        if lower.contains(marker_lower.as_str()) {
+        if markers_scan.contains(marker_lower.as_str()) {
             findings.insert((marker.clone(), problem.clone()));
         }
     }

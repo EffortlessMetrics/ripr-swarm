@@ -135,10 +135,12 @@ Routing rules:
 
 - `*.rs` → Rust adapter (always).
 - `*.ts`, `*.tsx`, `*.mts`, `*.cts` → TypeScript adapter (preview; auto-enabled by
-  project detection when no `ripr.toml` exists).
+  project detection when no `languages.enabled` list is configured).
 - `*.js`, `*.jsx`, `*.mjs`, `*.cjs` → TypeScript-family adapter with
-  JavaScript preview labels (preview, opt-in).
-- `*.py` → Python adapter (preview, opt-in).
+  JavaScript preview labels (preview; auto-enabled by project detection when no
+  `languages.enabled` list is configured).
+- `*.py` → Python adapter (preview; auto-enabled by project detection when no
+  `languages.enabled` list is configured and the binary includes `lang-python`).
 - Future, not yet routed: `*.jl` will route to a Julia adapter (preview,
   opt-in) once that adapter lands with a `lang-julia` feature (see
   RIPR-SPEC-0405). Until then `.jl` stays an unanalyzed source language
@@ -166,7 +168,8 @@ enabled = ["rust"]
 ```
 
 The default `enabled` value is `["rust"]`. Preview adapters do not run
-when absent from explicit `enabled`. When `ripr.toml` is missing, a
+when absent from explicit `enabled`. When no `enabled` list is configured
+(no `ripr.toml`, or a `ripr.toml` that tunes only other settings), a
 language-specific project detector may add a preview adapter for a recognized
 project root. Python project detection is the first such exception;
 TypeScript project detection follows it, selecting the TypeScript adapter
@@ -200,7 +203,8 @@ The VS Code extension uses `tsconfig.json`, `jsconfig.json`, `deno.json`, and
 `deno.jsonc` as workspace activation markers. See
 [editor activation](../EDITOR_EXTENSION.md#activation).
 
-An explicit `ripr.toml` is authoritative. For example, a Python-shaped
+An explicit `[languages] enabled` list is authoritative; a `ripr.toml` without
+one keeps detection. For example, a Python-shaped
 repository with `[languages] enabled = ["rust"]` must keep Python preview
 disabled.
 

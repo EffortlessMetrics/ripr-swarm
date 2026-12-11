@@ -6061,6 +6061,54 @@ fn loop_boundary_non_literal_elements_or_pins_keep_prior_class() -> Result<(), S
 }
 
 #[test]
+fn loop_boundary_empty_input_none_pin_beside_a_value_pin_is_infection_unknown() -> Result<(), String>
+{
+    // An empty input never enters the loop, so `owner([]) is None` cannot
+    // observe the changed comparison; beside a literal value pin the
+    // selector still reads unresolved, in one test or in two.
+    let source = "def largest(xs):\n    it = iter(xs)\n    try:\n        best = next(it)\n    except StopIteration:\n        return None\n    for x in it:\n        if x >= best:\n            best = x\n    return best\n";
+    for tests in [
+        "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n    assert largest([]) is None\n",
+        "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n\ndef test_empty():\n    assert largest(()) == None\n",
+    ] {
+        let finding = classify_edit_case(
+            source,
+            tests,
+            8,
+            "        if x > best:",
+            "        if x >= best:",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{tests}: {finding:?}"
+        );
+        assert!(finding.recommended_next_step.is_none(), "{finding:?}");
+    }
+    // A `None` pin on a non-empty input, or an `is not None` check, is
+    // outside the rule and keeps the prior class.
+    for body in [
+        "assert largest([1, 5, 3]) == 5\n    assert largest([None]) is None",
+        "assert largest([1, 5, 3]) == 5\n    assert largest([]) is not None",
+    ] {
+        let tests = format!("from src.subject import largest\n\ndef test_largest():\n    {body}\n");
+        let finding = classify_edit_case(
+            source,
+            &tests,
+            8,
+            "        if x > best:",
+            "        if x >= best:",
+        )?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{body}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn loop_boundary_issue_repro_with_annotations_is_infection_unknown() -> Result<(), String> {
     // #12954's own repro: a generic annotated signature over the iterator
     // selector. The annotations do not change the closed body.
@@ -7970,5 +8018,133 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
         "    if age > policy.max_age:",
     )?;
     assert_eq!(first.as_deref(), Some("test_plain"));
+    Ok(())
+}
+
+const SPLAT_LENGTH_OWNER: &str = "def pad(items):\n    items = list(items)\n    if len(items) == 3:\n        return 'pair'\n    return 'other'\n";
+
+fn classify_splat_length(source: &str, rows: &str, assertion: &str) -> Result<Finding, String> {
+    let module = format!(
+        "import pytest\nfrom src.subject import pad\n\n@pytest.mark.parametrize('args, expected', [{rows}])\ndef test_pad(args, expected):\n    {assertion}\n"
+    );
+    classify_splat_length_module(source, &module)
+}
+
+fn classify_splat_length_module(source: &str, module: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let (index, after) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(" == 3:"))
+        .ok_or("expected changed guard")?;
+    super::classify_change_with_context(
+        file,
+        index + 1,
+        after,
+        Some(&after.replace(" == 3:", " == 2:")),
+        &extract_owners(file, source),
+        &extract_tests(Path::new("tests/test_subject.py"), module),
+        super::PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "expected a finding for the changed sequence length".to_string())
+}
+
+#[test]
+fn parametrized_splat_length_requires_a_discriminating_return() -> Result<(), String> {
+    let exact = "assert pad(*args) == expected";
+    for (rows, assertion) in [
+        ("([[1, 2]], 'pair'), ([[1]], 'other')", exact),
+        (
+            "((('a', 'b', 'c'),), 'other')",
+            "assert expected == pad(*args)",
+        ),
+    ] {
+        let finding = classify_splat_length(SPLAT_LENGTH_OWNER, rows, assertion)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        assert_eq!(finding.ripr.reveal.discriminate.state, StageState::Yes);
+        assert!(finding.activation.missing_discriminators.is_empty());
+    }
+    for (source, rows, body) in [
+        (SPLAT_LENGTH_OWNER.to_owned(), "([[1]], 'other')", exact),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'neither')",
+            exact,
+        ),
+        (
+            SPLAT_LENGTH_OWNER.replace("'other'", "'pair'"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'pair')",
+            "pad(*args)\n    assert pad([1]) == 'other'",
+        ),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'other')",
+            "args[0].clear()\n    assert pad(*args) == expected",
+        ),
+        (
+            format!("{SPLAT_LENGTH_OWNER}    yield 'never reached'\n"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
+            format!("len = lambda seq: 1\n{SPLAT_LENGTH_OWNER}"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+    ] {
+        let finding = classify_splat_length(&source, rows, body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{source}\n{rows}\n{body}"
+        );
+    }
+    let uncertain = classify_splat_length(SPLAT_LENGTH_OWNER, "([range(3)], 'other')", exact)?;
+    assert_eq!(
+        uncertain.class,
+        ExposureClass::StaticUnknown,
+        "{uncertain:?}"
+    );
+    assert_eq!(
+        uncertain.static_limit_kind,
+        Some(StaticLimitKind::UnsupportedSyntax)
+    );
+    let named = classify_splat_length_module(
+        SPLAT_LENGTH_OWNER,
+        "import pytest
+from src.subject import pad
+ROWS = [([[1, 2]], 'pair')]
+@pytest.mark.parametrize('args, expected', ROWS)
+def test_pad(args, expected):
+    assert pad(*args) == expected
+",
+    )?;
+    assert_eq!(named.class, ExposureClass::StaticUnknown, "{named:?}");
+    Ok(())
+}
+
+#[test]
+fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Result<(), String> {
+    // A two-element input changes branches but both branches render "a and b".
+    // Three elements distinguish the two formats, even with opaque sibling rows.
+    let source = "def pad(items):\n    words = [str(x) for x in items]\n    if not words:\n        return ''\n    if len(words) == 1:\n        return words[0]\n    elif len(words) == 3:\n        return f'{words[0]} and {words[1]}'\n    else:\n        return ', '.join(words[:-1]) + f' and {words[-1]}'\n";
+    let exact = "assert pad(*args) == expected";
+    let same = classify_splat_length(source, "([['a','b']], 'a and b')", exact)?;
+    assert_eq!(same.class, ExposureClass::WeaklyExposed, "{same:?}");
+    let separated = classify_splat_length(
+        source,
+        "([range(3)], 'unknown'), ([[1,'b','c']], '1, b and c')",
+        exact,
+    )?;
+    assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
     Ok(())
 }

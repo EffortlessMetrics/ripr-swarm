@@ -214,7 +214,9 @@ direct-sink authority: a bare-identifier collection mutation such as
 Confirmation for that family requires the assertion's **primary observed
 subject** to be that same receiver, and to end there:
 
-- `assert_eq!(items, expected)` observes `items` and retains useful evidence.
+- `assert_eq!(items, expected)` observes the collection passed to the owner.
+  If the test rebinds or reassigns `items` between the call and the assertion,
+  the assertion reads the replacement and the push stays unverified (#18410).
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
@@ -426,13 +428,24 @@ reaches outside the object (one writing the field to a file), every
 whole-object equality in that test is admitted, because the observed field
 may now depend on the written one. Call order is not established, since the owner may be reached
 indirectly. A `&mut self` method that reads no written field (`inv.ship(..)`
-in the corpus case) does not admit: it cannot move the written state. A
-test that takes a `&mut` borrow of a binding (`restock(&mut inv)`,
-`let r = &mut inv;`) other than as an argument to a resolved non-reading
-method of the self type, that passes a binding by value or shared reference
-as a call argument (`publish(&inv)`, `audit.record(inv)`), or that reassigns a
-binding (`inv = restocked(inv);`), is admitted too, since a helper may call a
-reader or read the field itself.
+in the corpus case) does not admit: it cannot move the written state.
+
+A helper hand-off is judged at the read (#18405). In a straight-line test a
+call on an owner-typed local can feed a later helper. For a mutable loan,
+the simple same-file helper must transfer the written state through that
+parameter: it calls a mutating reader, or a read of the changed state guards a
+write. A shared or unresolved hand-off supplies no such link. A local
+initialized from such a read captures the state at its initializer. A helper
+result can carry the written state. Reassigning the receiver from a by-value
+helper requires the same state transfer and a direct return of that parameter.
+A fresh receiver or an identity function cannot link a later non-reading
+receipt to the changed state. A mutable alias must be passed on to a
+call. A resolved non-reading method of the self type cannot transfer the
+written field. Passing an unrelated argument, or handing off the receiver
+after an independent receipt was computed, supplies no evidence for that
+receipt. A generic helper hand-off alone does not establish an external file
+write. The separate rule for a resolved reader method that publishes state
+still applies.
 
 When any owner-side gate fails, the Part C reading stands: any whole-object
 equality confirms. Refusing the confirmation would turn `exposed` into an
@@ -870,6 +883,72 @@ the test would fail on a wrong one.
 Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
 and `crates/ripr/tests/predicate_owner_value_masked.rs` through
 `check_workspace` (every row of the issue's two tables).
+
+## A shared name beside a discarded owner value (#17327)
+
+A `return_value` probe is confirmed by a token match (Part A): an assertion
+that shares an identifier with the changed expression. The token can name an
+input of the owner instead of its result. For `Version::is_stable` changed to
+`self.major >= 1 && self.pre.is_empty()`, this test read `exposed` and the
+agent format reported `verify=complete_with_limits`, though it passes for
+either version:
+
+```rust
+let v = version("1.2.3");
+let _ = v.is_stable();      // the changed value is dropped
+assert_eq!(v.major, 1);     // `major` is the receiver's field
+```
+
+A local the test names `major` (`let major = 1; assert_eq!(major, 1);`) is the
+same coincidence.
+
+Rule, for `ProbeFamily::ReturnValue` in a test related by `direct_owner_call`
+whose body spells a call of the owner: a token match confirms observation
+only when the assertion's compared operands name a call of the owner or a
+local that may hold such a call's value where the assertion runs. An
+assertion with no such connection keeps its strength, but its shared name no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it.
+
+A call of the owner is `.owner(..)` on any receiver, a bare `owner(..)`, or a
+path call qualified by the owner's type, `Self` or a lowercase module segment
+(also with a turbofish). A local named like the owner (`let is_stable = 1;`)
+or a same-named function of another type (`Other::is_stable(v.major)`) is not.
+
+A local may hold the value when a store that starts before the assertion, or
+sits in a loop that also holds it, takes from a source naming an owner call
+or another such local: a `let` pattern from its initializer; an assignment's
+place root from its right side; a method call's receiver root and any `&mut`
+argument root from the call's arguments (`seen.push(v.is_stable())`,
+`record(&mut r, v.is_stable())`); a `for`, `if let`, `while let` or `match`
+pattern from its iterable or scrutinee; a closure parameter from the receiver
+and arguments of the call the closure is passed to. A store after the
+assertion (`assert_eq!(seen.len() as u64 + v.major, 1); seen.push(..)`) and a
+parameter of a closure nothing feeds do not count. A body the parser cannot
+read keeps today's reading; an assertion whose text the body does not hold
+exactly once is read with every store counted.
+
+The rule withdraws credit only where no data connection is visible. Whether a
+connected operand really carries the value (a mask or discard inside the
+assertion) is not judged here; for predicates that stays with the #14206
+rule above. A first draft used that rule's `Absent` reading and flipped the
+#5397 wildcard fixtures (`let value = score(1); assert!(matches!(value, 2));`),
+because a macro operand hides the `let` from it.
+
+Not covered, on purpose: a test that reaches the owner through a helper, an
+operator or a trait method it never names. There the owner's value is not in
+the test's hands, and an assertion on what the helper returns may carry it;
+the token reading is unchanged. The predicate family keeps its own masked-value
+rule (#14206) above.
+
+Static evidence only: a visible connection says the syntax may carry the
+value, not that the test would fail on a wrong one.
+
+Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
+`check_workspace`, and the honesty-corpus fixtures
+`fixtures/return_value_discarded_shared_field_name` (must stay
+`weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
+(must stay `exposed`).
 
 ## Repo-scope owner-value masking (#15071)
 

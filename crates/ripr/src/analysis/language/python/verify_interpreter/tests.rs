@@ -253,6 +253,35 @@ fn root_with_dot_venv_selects_its_interpreter_from_static_facts() -> std::io::Re
     Ok(())
 }
 
+#[test]
+fn windows_project_venv_caps_only_the_suggested_path_pytest_route() -> std::io::Result<()> {
+    for name in [".venv", "venv"] {
+        let root = TempRoot::new(&format!("windows-confidence-{name}"))?;
+        let bin = root.path().join(name).join("Scripts");
+        std::fs::create_dir_all(&bin)?;
+        let mut lines = evidence(&ROUTE);
+        PytestVerifyInterpreter::windows_at(root.path()).rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines, ROUTE);
+
+        std::fs::write(bin.join("python.exe"), "")?;
+        let decision = PytestVerifyInterpreter::windows_at(root.path());
+        let mut expected = evidence(&ROUTE);
+        expected[1] = format!("{CONFIDENCE}medium");
+        decision.rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines, expected);
+        lines[1] = format!("{CONFIDENCE}low");
+        decision.rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines[1], format!("{CONFIDENCE}low"));
+
+        let mut unittest = evidence(&ROUTE);
+        unittest[0] = format!("{SUGGESTED}python -m unittest tests.test_a");
+        let original = unittest.clone();
+        decision.rewrite_evidence(&mut unittest, &[]);
+        assert_eq!(unittest, original);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
@@ -263,4 +292,190 @@ fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
     PytestVerifyInterpreter::at(dir.path()).rewrite_evidence(&mut lines, &[]);
     assert_eq!(lines, ROUTE);
     Ok(())
+}
+
+/// #17400: which static facts configure Django settings for each runner.
+/// A Django test module with none of them gets `low` and a reason line; a
+/// module that never imports `django` is untouched.
+#[test]
+fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
+    const DJANGO: &str = "from django.test import TestCase\n\n\nclass T(TestCase):\n    def test_x(self):\n        pass\n";
+    const PYTEST: &str = "suggested_verify_command: python -m pytest tests/test_w.py::T::test_x";
+    const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], bool);
+    let cases: [Case; 10] = [
+        (
+            "unittest-bare",
+            UNITTEST,
+            &[("tests/test_w.py", DJANGO)],
+            true,
+        ),
+        ("pytest-bare", PYTEST, &[("tests/test_w.py", DJANGO)], true),
+        (
+            "not-django",
+            UNITTEST,
+            &[("tests/test_w.py", "import unittest\n")],
+            false,
+        ),
+        (
+            "module-setdefault",
+            UNITTEST,
+            &[(
+                "tests/test_w.py",
+                "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\nfrom django.test import TestCase\n",
+            )],
+            false,
+        ),
+        (
+            "package-init-configure",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "tests/__init__.py",
+                    "from django.conf import settings\nsettings.configure(DEBUG=True)\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "pytest-ini",
+            PYTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "pytest.ini",
+                    "[pytest]\nDJANGO_SETTINGS_MODULE = tests.settings\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "conftest-environ",
+            PYTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "tests/conftest.py",
+                    "import os\nos.environ[\"DJANGO_SETTINGS_MODULE\"] = \"tests.settings\"\n",
+                ),
+            ],
+            false,
+        ),
+        // unittest never reads pytest config or conftest files.
+        (
+            "unittest-ignores-pytest-config",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "pytest.ini",
+                    "[pytest]\nDJANGO_SETTINGS_MODULE = tests.settings\n",
+                ),
+                (
+                    "tests/conftest.py",
+                    "import os\nos.environ[\"DJANGO_SETTINGS_MODULE\"] = \"tests.settings\"\n",
+                ),
+            ],
+            true,
+        ),
+        // A comment or a tox setenv does not configure the printed command.
+        (
+            "conftest-comment",
+            PYTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "tests/conftest.py",
+                    "# DJANGO_SETTINGS_MODULE is set by tox\n",
+                ),
+                (
+                    "tox.ini",
+                    "[testenv]\nsetenv =\n    DJANGO_SETTINGS_MODULE = tests.settings\n",
+                ),
+            ],
+            true,
+        ),
+        // `django_settings.configure` is not `settings.configure(`.
+        (
+            "other-configure",
+            PYTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "tests/conftest.py",
+                    "logging.configure()\nsettings.configured\n",
+                ),
+            ],
+            true,
+        ),
+    ];
+    for (tag, command, files, capped) in cases {
+        let root = TempRoot::new(&format!("django-{tag}"))?;
+        for (file, text) in files {
+            let path = root.path().join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, text)?;
+        }
+        let mut lines = evidence(&[
+            command,
+            "suggested_verify_command_confidence: high",
+            "suggested_test_file: tests/test_w.py",
+        ]);
+        let test_file = project_test_file(&lines, None);
+        django_settings::cap_unconfigured_django(root.path(), test_file.as_deref(), &mut lines);
+        let expected = if capped {
+            evidence(&[
+                command,
+                "suggested_verify_command_confidence: low",
+                "suggested_verify_django_settings: unconfigured",
+                "suggested_test_file: tests/test_w.py",
+            ])
+        } else {
+            evidence(&[
+                command,
+                "suggested_verify_command_confidence: high",
+                "suggested_test_file: tests/test_w.py",
+            ])
+        };
+        assert_eq!(lines, expected, "{tag}");
+        // Idempotent: a second pass changes nothing.
+        django_settings::cap_unconfigured_django(root.path(), test_file.as_deref(), &mut lines);
+        assert_eq!(lines, expected, "{tag} (second pass)");
+    }
+    Ok(())
+}
+
+#[test]
+fn pytest_sections_name_django_settings_and_other_sections_do_not() {
+    for (text, named) in [
+        ("[pytest]\nDJANGO_SETTINGS_MODULE = tests.settings\n", true),
+        (
+            "[tool.pytest.ini_options]\nDJANGO_SETTINGS_MODULE = \"tests.settings\"\n",
+            true,
+        ),
+        ("[tool:pytest]\naddopts = --ds=tests.settings\n", true),
+        (
+            "[tool.pytest.ini_options]\naddopts = [\"--ds\", \"tests.settings\"]\n",
+            true,
+        ),
+        (
+            "[testenv]\nsetenv =\n    DJANGO_SETTINGS_MODULE = tests.settings\n",
+            false,
+        ),
+        (
+            "[pytest]\n# DJANGO_SETTINGS_MODULE = tests.settings\n",
+            false,
+        ),
+        ("[pytest]\naddopts = --dsx\n", false),
+        ("DJANGO_SETTINGS_MODULE = tests.settings\n", false),
+    ] {
+        assert_eq!(
+            django_settings::pytest_section_names_settings(text),
+            named,
+            "{text}"
+        );
+    }
 }

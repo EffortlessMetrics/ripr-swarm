@@ -665,26 +665,10 @@ fn return_value_reading(
 /// #15274: whether `returned` is one `if`/`else` (no `else if`) whose
 /// then-arm or else-arm block holds only `arm` as its value.
 pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
-    use crate::analysis::syntax::parse_clean_source_file;
     use ra_ap_syntax::{AstNode, ast};
 
-    let returned = returned.trim();
     let arm = arm.trim();
-    if !returned.starts_with("if ") || returned.contains('\n') || arm.is_empty() {
-        return false;
-    }
-    let Some(parse) = parse_clean_source_file(&format!("fn __ripr_tail() {{ {returned}\n}}"))
-    else {
-        return false;
-    };
-    let Some(ast::Expr::IfExpr(if_expr)) = parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .next()
-        .and_then(|function| function.body()?.tail_expr())
-    else {
+    let Some((if_expr, _)) = inline_tail_if(returned) else {
         return false;
     };
     let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
@@ -706,6 +690,57 @@ pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> 
     .into_iter()
     .flatten()
     .any(|value| value.trim() == arm)
+}
+
+/// Parse one standalone tail `if` or a whole single-line function whose body
+/// contains only that tail. The offset accounts for the synthetic wrapper.
+fn inline_tail_if(line: &str) -> Option<(ra_ap_syntax::ast::IfExpr, usize)> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, ast};
+
+    let line = line.trim();
+    if line.contains('\n') || !line.contains("else") {
+        return None;
+    }
+    let (parse, offset) = if line.starts_with("if ") {
+        const WRAPPER: &str = "fn __ripr_tail() { ";
+        (
+            parse_clean_source_file(&format!("{WRAPPER}{line}\n}}"))?,
+            WRAPPER.len(),
+        )
+    } else if line.contains("fn ") && line.contains("if ") {
+        (parse_clean_source_file(line)?, 0)
+    } else {
+        return None;
+    };
+    let root = parse.tree();
+    let mut items = root.syntax().children();
+    let function = items.next().and_then(ast::Fn::cast)?;
+    if items.next().is_some() {
+        return None;
+    }
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::IfExpr(expr) = list.tail_expr()? else {
+        return None;
+    };
+    Some((expr, offset))
+}
+
+/// A synthetic old line can be replaced with the actual old line only when
+/// their entire difference is inside the condition. This preserves both
+/// old arm values and the surrounding function signature.
+pub(super) fn inline_tail_if_condition_context(line: &str) -> Option<(&str, &str)> {
+    use ra_ap_syntax::AstNode;
+    let line = line.trim();
+    let (expr, offset) = inline_tail_if(line)?;
+    let range = expr.condition()?.syntax().text_range();
+    Some((
+        line.get(..usize::from(range.start()).checked_sub(offset)?)?,
+        line.get(usize::from(range.end()).checked_sub(offset)?..)?,
+    ))
 }
 
 /// Whether a comparison tail orders its operands (`<`, `<=`, `>`, `>=`). An
@@ -1168,7 +1203,7 @@ fn bare_name_returned_tail(
     };
     let mut returned = Vec::new();
     returned_names(body.tail_expr()?, &mut returned);
-    let mut at_probe = returned.iter().filter(|path| {
+    let at_probe = returned.iter().filter(|path| {
         line_of(path.syntax()) == Some(probe.location.line)
             && path.path().is_some_and(|path| {
                 path.qualifier().is_none()
@@ -1178,21 +1213,51 @@ fn bare_name_returned_tail(
                         .is_some_and(|segment| segment.syntax().text() == name.as_str())
             })
     });
-    let found = at_probe.next()?;
-    if at_probe.next().is_some() {
-        return None;
-    }
-    if !owner_binding_visible_at(&function, &body, found.syntax(), &name)? {
-        return None;
-    }
+    let candidates: Vec<_> = at_probe.collect();
     let offset = probe.location.line.checked_sub(owner.start_line)?;
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
     let line = masked.lines().nth(offset)?;
-    if identifiers(line)
-        .filter(|(word, _, _)| *word == name)
-        .count()
-        != 1
-    {
+    // #17463: on a one-line tail `if` the new arm's name can repeat in the
+    // condition and the other arm (`if v > top { v } else { v }` after `{ top
+    // }` became `{ v }`). The producer then places the changed arm by its
+    // column (#15274), and only the returned name at that column is read.
+    let column_of = |node: &ra_ap_syntax::SyntaxNode| {
+        let start = usize::from(node.text_range().start());
+        let before = owner.body.get(..start)?;
+        let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+        Some(before.get(line_start..)?.chars().count() + 1)
+    };
+    let placed_arm = offset > 0
+        && probe.location.column > 1
+        && probe
+            .before
+            .as_deref()
+            .map(code)
+            .is_some_and(|before| before != name)
+        && inline_tail_if_has_arm(line, &name);
+    let found = if placed_arm {
+        let mut at_column = candidates
+            .iter()
+            .filter(|path| column_of(path.syntax()) == Some(probe.location.column));
+        let found = at_column.next()?;
+        if at_column.next().is_some() {
+            return None;
+        }
+        found
+    } else {
+        let [found] = candidates.as_slice() else {
+            return None;
+        };
+        if identifiers(line)
+            .filter(|(word, _, _)| *word == name)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        found
+    };
+    if !owner_binding_visible_at(&function, &body, found.syntax(), &name)? {
         return None;
     }
     Some(LocalTextFact {
