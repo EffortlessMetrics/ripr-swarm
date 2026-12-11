@@ -1819,6 +1819,19 @@ impl ClassifiedProbeEvidence {
                             .assertion_pins_other_function(owner, test, assertion, &text)
                     })
                 },
+                assertion_reads_other_receiver_method: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let text = assertion_text_with_local_initializers(
+                            context.index,
+                            test,
+                            &assertion.text,
+                            owner,
+                        );
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
+                    })
+                },
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
                         owner_reach
