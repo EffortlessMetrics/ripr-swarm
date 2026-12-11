@@ -59,6 +59,7 @@ mod mask_pin;
 mod match_transfer;
 mod nested_record_read;
 mod operand_pin;
+mod other_receiver_method;
 mod out_parameter;
 mod owner_baseline;
 mod owner_pin;
@@ -108,7 +109,7 @@ pub(in crate::analysis) use arm_selection::{
     match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
-    BindingReturnFlow, evaluate_binding_return_flow, same_file_binding_helpers,
+    BindingReturnFlow, TupleFlowContext, evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
@@ -235,10 +236,10 @@ pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
-    concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,
-    field_assignment_target, owner_may_exit_before_line, retain_returned_ledger,
-    returned_ledger_witness, sole_pushed_buffer_at, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument,
+    concat_tail_witness, current_path_witness_with_operators, direct_collection_call_reaches_read,
+    direct_collection_mutation_receiver, field_assignment_target, owner_may_exit_before_line,
+    retain_returned_ledger, returned_ledger_witness, sole_pushed_buffer_at,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
     changes_constant_owner_tail, constant_tail_change_witness, constant_tail_witness,
@@ -252,7 +253,7 @@ pub(in crate::analysis) use reach::{
     is_trait_impl_method, names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
-    relation_establishes_reach,
+    reach_evidence_with_diff, relation_establishes_reach,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,

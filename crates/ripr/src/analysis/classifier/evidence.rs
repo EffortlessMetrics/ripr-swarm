@@ -20,7 +20,7 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence, returned_array_construction_plain, reveal_outcome,
+    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
     same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -282,11 +282,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence(&context.related_tests, context.owner_fn, || {
-            context
-                .owner_fn
-                .is_none_or(|owner| context.owner_may_be_reached_unseen(owner))
-        });
+        let reach = reach_evidence_with_diff(
+            &context.related_tests,
+            context.owner_fn,
+            context.diff_touched,
+            || {
+                context
+                    .owner_fn
+                    .is_none_or(|owner| context.owner_may_be_reached_unseen(owner))
+            },
+        );
         // A method of a foreign trait (`Display::fmt`, `Add::add`) runs
         // through formatting, operators and generic helpers that never spell
         // its name, so no related test is not a ruled-out path: reach is
@@ -688,6 +693,18 @@ impl ClassifiedProbeEvidence {
                 "matches",
             ],
         );
+        // #17347: an owner that casts its enum receiver is folded at each
+        // asserted variant's declared discriminant.
+        let receiver_discriminants = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .and_then(|owner| {
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverDiscriminants::beside_owner(
+                    &file.source,
+                    owner,
+                )
+            });
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -706,6 +723,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
             assertion_macros_rebound,
@@ -1109,11 +1127,16 @@ impl ClassifiedProbeEvidence {
         };
         let owner_return_pin = context
             .owner_fn
-            .and_then(|owner| OwnerReturnPin::establish(context.probe, owner, context.index))
-            // #14387: a guard-return pin reads the old owner as the new one
-            // with only the changed line swapped back, which holds only when
-            // the diff changes no other line of the owner.
-            .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
+            .and_then(|owner| {
+                let pin = OwnerReturnPin::establish(context.probe, owner, context.index)?;
+                // #14387: a closed guard-return pin needs the actual old owner.
+                // A single paired replacement reconstructs it from the diff.
+                pin.with_closed_guard_old_owner(
+                    context.owner_sole_change.as_deref(),
+                    owner,
+                    context.probe.location.line,
+                )
+            })
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.
                 let sole_change = context
@@ -1801,6 +1824,19 @@ impl ClassifiedProbeEvidence {
                             .assertion_pins_other_function(owner, test, assertion, &text)
                     })
                 },
+                assertion_reads_other_receiver_method: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let text = assertion_text_with_local_initializers(
+                            context.index,
+                            test,
+                            &assertion.text,
+                            owner,
+                        );
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
+                    })
+                },
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
                         owner_reach
@@ -2016,6 +2052,18 @@ impl ClassifiedProbeEvidence {
                     assertion,
                     context.index,
                 )
+            },
+            &|test, assertion, receiver| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::direct_collection_call_reaches_read(
+                        test,
+                        assertion,
+                        receiver,
+                        owner,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
             },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
@@ -2930,13 +2978,24 @@ impl ClassifiedProbeEvidence {
             .iter()
             .any(|(test, _)| crate::analysis::extract::has_saturated_line(test.calls.iter()));
 
-        // A file or module link can hide a real call through an entry point.
-        // Report only that reach was not established for this assertion-free row.
+        // A file, module or name-token link can hide a real call through an
+        // entry point. Report only that reach was not established for this
+        // assertion-free row (#18012): `has no assertion` would name a test
+        // that never reaches the owner as the one to inspect, beside reach
+        // text saying no test is seen calling it. Later NoAssertion-keyed
+        // passes (refusal_miss forwarded callback, oracles unread assertion
+        // macro) intentionally skip these rows, matching SameTestFile and
+        // SameModule.
         for test in &mut related_tests {
             if test.miss == Some(RelatedTestMiss::NoAssertion)
                 && matches!(
                     test.relation_reason,
-                    Some(RelationReason::SameTestFile | RelationReason::SameModule)
+                    Some(
+                        RelationReason::SameTestFile
+                            | RelationReason::SameModule
+                            | RelationReason::OwnerNamedTest
+                            | RelationReason::WeakTokenSubstring
+                    )
                 )
                 && !implicit_dispatch_tests.contains(&(test.file.clone(), test.name.clone()))
             {
@@ -3099,8 +3158,16 @@ impl ClassifiedProbeEvidence {
         self.reach = stage(
             StageState::Yes,
             format!(
-                "`{}` calls `{}`, which returns the changed binding `{}`: {}",
-                detail.test, detail.owner, detail.binding, call
+                "`{}` calls `{}`, which returns the changed binding `{}`{}: {}",
+                detail.test,
+                detail.owner,
+                detail.binding,
+                if detail.tuple_element {
+                    " as a tuple element"
+                } else {
+                    ""
+                },
+                call
             ),
         );
         self.infect = stage(

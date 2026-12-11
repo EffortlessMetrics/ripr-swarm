@@ -2573,6 +2573,7 @@ pub(super) fn limitation_is_file_parse_failure(
                 | crate::analysis_outcome::RUST_NESTING_BUDGET_RECOVERY
                 | crate::analysis_outcome::RUST_NOT_UTF8_RECOVERY
                 | crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY
+                | crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
         ),
         // The TypeScript/JavaScript producer's parse failure (#13371). Other
         // `language_scope_unsupported` limitations (a read refusal, a

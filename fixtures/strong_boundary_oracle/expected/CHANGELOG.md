@@ -608,3 +608,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — strong_boundary_oracle (32)
+
+Reason:
+RIPR-SPEC-0002: #17731 item 2, among equal related-test rows the headline names the row whose assertion supplies the changed boundary input
+
+Command:
+`cargo xtask goldens bless strong_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

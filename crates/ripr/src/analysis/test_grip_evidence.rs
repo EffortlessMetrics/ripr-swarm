@@ -40,10 +40,11 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
+    change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -407,6 +408,14 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
     ]
     .iter()
     .all(|stage| stage.summary == SEAM_EVIDENCE_INCOMPLETE)
+}
+
+/// Whether `evidence` was withdrawn because a file the pass read changed
+/// before the pass finished (#4292). Like the stand-in, that describes one
+/// run's filesystem timing, not the inputs a cache key names, so a result
+/// holding it is never stored or replayed as a later stable run's answer.
+pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
+    evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
 }
 
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
@@ -6262,23 +6271,27 @@ fn oracle_discriminates_seam_in_test(
     {
         return true;
     }
+    if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
+        let Some(owner) = owner else { return false };
+        if !collection_state_write_oracle_kind(&oracle.kind) {
+            return false;
+        }
+        let count_reads = seam.kind() == SeamKind::CallPresence;
+        let direct_read =
+            assertion_observes_direct_collection_for_probe(&oracle.text, receiver, count_reads)
+                && super::classify::direct_collection_call_reaches_read(
+                    test, oracle, receiver, owner, index, pin_syntax,
+                );
+        return direct_read
+            || assertion_observes_collection_argument(
+                receiver, owner, index, test, oracle, pin_syntax,
+            )
+            || (count_reads
+                && assertion_pins_pushed_collection_count(
+                    receiver, owner, index, test, oracle, pin_syntax,
+                ));
+    }
     oracle_discriminates_seam(seam, oracle)
-        || direct_collection_mutation_receiver(seam.expression())
-            .zip(owner)
-            .is_some_and(|(receiver, owner)| {
-                collection_state_write_oracle_kind(&oracle.kind)
-                    && (assertion_observes_collection_argument(
-                        receiver, owner, index, test, oracle, pin_syntax,
-                    )
-                        // #11402: a count read that pins the single push
-                        // notices a deleted push into the passed local, by
-                        // the same rule the diff-side deleted-call probe
-                        // reads; it never notices a changed pushed value.
-                        || (seam.kind() == SeamKind::CallPresence
-                            && assertion_pins_pushed_collection_count(
-                                receiver, owner, index, test, oracle, pin_syntax,
-                            )))
-            })
 }
 
 /// #14496: whether the branch gate withholds credit for this oracle. Shared by
@@ -6687,17 +6700,6 @@ fn positive_decimal(literal: &ra_ap_syntax::ast::Literal) -> bool {
 }
 
 fn oracle_discriminates_seam(seam: &RepoSeam, oracle: &super::facts::OracleFact) -> bool {
-    if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
-        // #6640: a pure count read (`.len()`, `.is_empty()`) notices a
-        // deleted push, not a changed pushed value, so it discriminates
-        // only the call-presence seam.
-        return collection_state_write_oracle_kind(&oracle.kind)
-            && assertion_observes_direct_collection_for_probe(
-                &oracle.text,
-                receiver,
-                seam.kind() == SeamKind::CallPresence,
-            );
-    }
     // #11111: a return-value seam whose changed expression constructs an exact
     // `Err(Type::Variant)` is the same behavior the error-variant seam over
     // that span grades, so an exact error-variant pin naming that variant

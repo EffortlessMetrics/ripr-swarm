@@ -1438,7 +1438,7 @@ export class RiprClientController {
     }
     this.output.appendLine(
       outcome === 'circuit_open'
-        ? 'ripr server stopped unexpectedly too many times; circuit is open.'
+        ? 'ripr server stopped unexpectedly too many times; automatic restarts are paused.'
         : 'ripr server stopped unexpectedly; scheduling bounded retry.'
     );
     this.paintCrashRecoveryStatus(outcome);
@@ -2479,7 +2479,10 @@ export class RiprClientController {
             ? status.retry_recovery.detail
             : undefined,
           components: status.components,
-          unavailableLanguages: status.unavailable_languages
+          unavailableLanguages: status.unavailable_languages,
+          withheldCount: typeof status.withheld_findings?.count === 'number'
+            ? status.withheld_findings.count
+            : undefined
         };
         this.lastCompletedStatus = statusForRunStatus(status.run_status, cleanInput);
         this.updateStatus(statusForRunStatus(status.run_status, {
@@ -3605,6 +3608,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisQueued':
     case 'analysisRunning':
     case 'analysisReady':
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'gapActionable':
@@ -3653,6 +3657,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'gapArtifactWarning':
     case 'noActionableSeams':
       return 'current saved-workspace status reported by server refresh';
+    case 'analysisFiltered':
+      return 'current saved-workspace status reported by server refresh; the diagnostic profile hides some findings';
     case 'noEnabledLanguages':
       return 'not projected; languages are disabled';
     case 'languageNotEnabled':
@@ -4242,6 +4248,15 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** Profile-withheld findings from the committed snapshot (#5276): present
+   * with a zero count when nothing is withheld, null without a snapshot. */
+  withheld_findings?: {
+    count?: number;
+    preview_count?: number;
+    gap_count?: number;
+    classes?: string[];
+    recovery_route?: string | null;
+  } | null;
 }
 
 /** One typed `unavailable_languages` row from `ripr/analysisStatus` (#8585, #2962). */
@@ -4473,6 +4488,8 @@ export function statusForRunStatus(
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    /** Canonical findings the diagnostic profile withheld (#5276). */
+    withheldCount?: number;
   } = {}
 ): RiprStatusState {
   const status = presentRunStatus(runStatus, input);
@@ -4498,6 +4515,7 @@ function presentRunStatus(
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    withheldCount?: number;
   }
 ): RiprStatusState {
   const dirty = input.dirtyRoutedDocuments ?? [];
@@ -4596,6 +4614,18 @@ function presentRunStatus(
       // re-runs the identical partition, and the server detail names the
       // raise + restart route that actually widens it.
       nextStep: composeLimitedNextStep(runStatus ?? '', limited.nextStep, recoveryStep, input.retryRecovery)
+    };
+  }
+  // A complete run whose actionable profile withheld findings must not
+  // read as "no findings": the persistent status names the hidden count
+  // and the full-profile route, distinct from zero findings, incomplete,
+  // failed and stale states.
+  if (runStatus === 'full' && (input.withheldCount ?? 0) > 0) {
+    return {
+      kind: 'analysisFiltered',
+      summary: `ripr analysis completed; ${input.withheldCount} finding(s) are hidden by the actionable diagnostic profile.`,
+      detail: input.detail,
+      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is not set.'
     };
   }
   return {
