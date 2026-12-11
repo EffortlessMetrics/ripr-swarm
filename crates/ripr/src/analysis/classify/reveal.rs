@@ -725,7 +725,10 @@ fn effect_observer_confirms(assertion: &OracleFact) -> bool {
 /// a side as a whole-object operand, but ripr does not follow the values a
 /// block builds, so it may run the owner out of sight and the equality cannot
 /// confirm an effect. A brace that follows an identifier or path
-/// (`Bag { items: .. }`, a struct literal) or a macro bang is not a block.
+/// (`Bag { items: .. }`, a struct literal) is not a block; a brace-delimited
+/// macro (`vec!{ .. }`) counts as one, since its body is not followed either.
+/// A braced closure body (`map(|x| { *x })`) also counts: an over-narrowing
+/// that never credits.
 fn compares_block_expression(assertion_text: &str) -> bool {
     super::propagation_witness::compared_sides(&mask_comments_and_strings(assertion_text))
         .iter()
@@ -739,7 +742,7 @@ fn side_holds_block_expression(side: &str) -> bool {
                 .trim_end()
                 .chars()
                 .next_back()
-                .is_none_or(|before| !(twin_ident(before) || before == '!'))
+                .is_none_or(|before| !twin_ident(before))
     });
     opens_block
         || twin_tokens(side).iter().any(|&(from, to)| {
