@@ -389,6 +389,69 @@ fn parser_oracles_for_function_uncached(
     Some(oracles)
 }
 
+/// The 1-based line spans (relative to `function_text`) of the statements a
+/// `cfg`/`cfg_attr` attribute gates inside the one function `function_text`
+/// holds (#17761). `Some(vec![])` means the function carries no such
+/// attribute. `None` means some `cfg` attribute is not a plain statement
+/// attribute (the function's own, a signature, inner, nested-item or
+/// tail-expression attribute) or the text does not parse cleanly, so the
+/// function may not be the one that compiles and a caller must fail closed.
+///
+/// A gated statement may not run, so a caller that credits the function's
+/// other statements must not count the facts on these lines.
+pub(crate) fn cfg_gated_statement_lines(function_text: &str) -> Option<Vec<(usize, usize)>> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body_range = function.body()?.syntax().text_range();
+    let line_index = LineIndex::new(function_text);
+    let mut spans = Vec::new();
+    for attribute in function.syntax().descendants().filter_map(ast::Attr::cast) {
+        let compact: String = attribute
+            .syntax()
+            .text()
+            .to_string()
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        if !(compact.starts_with("#[cfg") || compact.starts_with("#![cfg")) {
+            continue;
+        }
+        let parent = attribute.syntax().parent()?;
+        if !body_range.contains_range(attribute.syntax().text_range())
+            || ast::Item::can_cast(parent.kind())
+        {
+            return None;
+        }
+        let statement = parent
+            .ancestors()
+            .take_while(|node| node != function.syntax())
+            .find(|node| matches!(node.kind(), SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT))?;
+        // A gated early exit decides whether the ungated statements after it
+        // run, so the helper is refused rather than partly credited.
+        if statement.descendants().any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::RETURN_EXPR
+                    | SyntaxKind::TRY_EXPR
+                    | SyntaxKind::BREAK_EXPR
+                    | SyntaxKind::CONTINUE_EXPR
+            )
+        }) {
+            return None;
+        }
+        let range = statement.text_range();
+        spans.push((
+            line_index.line(range.start()),
+            line_index.line_for_range_end(range.end()),
+        ));
+    }
+    Some(spans)
+}
+
 /// Module scope of a file's functions, keyed by (fn-token line, name) as
 /// function and test facts record them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
