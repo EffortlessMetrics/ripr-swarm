@@ -14971,7 +14971,8 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
             return None;
         }
         // A file-level declaration, a global assignment or a stubbed global
-        // can make `structuredClone` keep symbol keys.
+        // can make `structuredClone` keep symbol keys, and a setup hook or
+        // file-level code can read the key outside every test body.
         if !clone_checked_files.contains(&&test.file) {
             let source = super::bounded_read::normalize_crlf(
                 String::from_utf8(
@@ -14983,7 +14984,9 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
                 )
                 .ok()?,
             );
-            if ts_file_may_rebind_structured_clone(&source) {
+            if ts_file_may_rebind_structured_clone(&source)
+                || ts_file_may_read_symbol_key(&source, &key)
+            {
                 return None;
             }
             clone_checked_files.push(&test.file);

@@ -335,11 +335,20 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   plain call: a file-level declaration, an assignment, a parameter, a member
   such as `globalThis.structuredClone`, or the name inside a string or
   comment (`vi.stubGlobal("structuredClone", ...)`) refuses, since any of
-  them can stand for a copy that keeps symbol keys.
+  them can stand for a copy that keeps symbol keys;
+- the test file's source does not name `key` and does not list symbol keys
+  (`getOwnPropertySymbols`, `ownKeys`), so no setup hook or file-level code
+  reads the property outside the test bodies.
 
-A replacement installed outside the test file (a setup file that stubs the
-global) is not read. The finding's next step names the clone and the key
-instead of asking for an input that flips a branch.
+Known limits, disclosed rather than read: a replacement of `structuredClone`
+installed outside the test file (a setup file that stubs the global) or
+through a computed name (`globalThis["structured" + "Clone"]`); and another
+function that reads `result[key]` and is tested through its own entry (a
+`peek(x)` that returns `parse(x)[key]`, asserted in a test that never calls
+`parse`). That test is not a related test of the changed owner, so the
+finding speaks only of the related assertions on the owner. The finding's
+next step names the clone and the key instead of asking for an input that
+flips a branch.
 
 Any other shape keeps the credit: a string or expression key, a property that
 continues on another line, one direct assertion on the owner among the clones

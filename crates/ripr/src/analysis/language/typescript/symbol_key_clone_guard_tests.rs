@@ -127,3 +127,19 @@ fn any_other_use_of_the_clone_name_in_the_test_file_refuses() {
         assert!(rebinds(refused), "{refused}");
     }
 }
+
+#[test]
+fn a_test_file_that_can_read_the_key_refuses() {
+    let reads = |source: &str| ts_file_may_read_symbol_key(source, "tag");
+    assert!(!reads(
+        "test('a', () => {\n  expect(structuredClone(parse(1))).toEqual({ tagged: 1 });\n});\n"
+    ));
+    for refused in [
+        "beforeEach(() => {\n  expect(parse(1)[tag]).toBe(false);\n});\n",
+        "const r0 = parse(1);\nif (r0[tag] !== false) throw new Error(\"bad\");\n",
+        "expect(Object.getOwnPropertySymbols(parse(1))).toEqual([]);\n",
+        "expect(Reflect.ownKeys(parse(1))).toEqual([]);\n",
+    ] {
+        assert!(reads(refused), "{refused}");
+    }
+}

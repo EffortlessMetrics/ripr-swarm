@@ -224,6 +224,18 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
     *first == '{' && *second == '{' && returns && *second_at < masked_lines[0].len()
 }
 
+/// `true` when the test file's source can read the symbol-keyed property
+/// outside the assertions the rule accounts for: it names `key` anywhere (a
+/// setup hook or file-level code reading `result[key]`), or lists an object's
+/// symbol keys (`Object.getOwnPropertySymbols`, `Reflect.ownKeys`). The name
+/// inside a string or comment also answers `true`.
+pub(crate) fn ts_file_may_read_symbol_key(test_file_source: &str, key: &str) -> bool {
+    !word_positions(test_file_source, key).is_empty()
+        || ["getOwnPropertySymbols", "ownKeys"]
+            .iter()
+            .any(|reader| test_file_source.contains(reader))
+}
+
 /// The argument of a whole `structuredClone(<argument>)` expression.
 pub(crate) fn ts_structured_clone_argument(observed: &str) -> Option<&str> {
     let inner = observed
