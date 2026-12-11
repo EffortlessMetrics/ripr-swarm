@@ -575,7 +575,9 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 /// A `.cargo/config` that can substitute a package without naming it in a
 /// way ripr resolves: a `paths` override, a `[patch]` or `[source]` table,
 /// an `include` of another config, or any mention of the crate. An
-/// unreadable or unparsable config fails closed too.
+/// unreadable or unparsable config fails closed too, and so does one that is
+/// not a regular file or exceeds the metadata TOML cap: a FIFO blocked the
+/// read and a link to `/dev/zero` grew it without bound (#17514).
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
     let hyphenated = krate.replace('_', "-");
     ["config.toml", "config"].iter().any(|name| {
