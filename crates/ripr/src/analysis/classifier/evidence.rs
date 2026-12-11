@@ -761,6 +761,38 @@ impl ClassifiedProbeEvidence {
             }
             _ => infect,
         };
+        // Pure additions and deletions retain their independent push-presence
+        // witness. A paired replacement needs both old and new payloads. An
+        // unplaced old side keeps the new contents endorsement unavailable.
+        let old_push = context.owner_sole_change.as_deref();
+        let paired_push = context.probe.family == ProbeFamily::SideEffect
+            && context.probe.after.is_some()
+            && (old_push.is_some()
+                || context.probe.before.is_some()
+                || context.owner_removes_unpaired);
+        // A literal comparison can observe the whole vector yet receive the
+        // same pushed value from both versions at every tested input (#17496).
+        let infect = if infect.state == StageState::Yes
+            && paired_push
+            && context.workspace_complete
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && crate::analysis::classify::pushed_payload_lacks_separating_input(
+                old_push,
+                &context.probe.expression,
+                owner,
+                context.index,
+                &test_summaries,
+                pin_syntax,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "No related call establishes a difference between the pushed payload and its baseline",
+            )
+        } else {
+            infect
+        };
         // #15272: a credited infection does not survive related tests that
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
@@ -1866,6 +1898,20 @@ impl ClassifiedProbeEvidence {
                     direct_collection_mutation_receiver(&context.probe.expression)
                         .zip(context.owner_fn)
                         .is_some_and(|(receiver, owner)| {
+                            // The call that separates the two payloads must itself
+                            // feed the contents assertion.
+                            if paired_push
+                                && crate::analysis::classify::pushed_payload_lacks_separating_input(
+                                    old_push,
+                                    &context.probe.expression,
+                                    owner,
+                                    context.index,
+                                    &[test],
+                                    pin_syntax,
+                                )
+                            {
+                                return false;
+                            }
                             assertion_observes_collection_argument(
                                 receiver,
                                 owner,
@@ -1873,6 +1919,7 @@ impl ClassifiedProbeEvidence {
                                 test,
                                 assertion,
                                 pin_syntax,
+                                Some(&crate::analysis::classify::VectorPushComparison::diff(context.probe, old_push, context.owner_removes_unpaired)),
                             )
                             // #11402: a count read that pins the single push
                             // into the passed local notices the deleted push,

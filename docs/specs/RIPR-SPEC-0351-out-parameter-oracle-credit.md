@@ -80,6 +80,39 @@ another test, a different or longer-named local, a `should_panic` test, an
 unresolved receiver) stays uncredited. The helper decides only that the
 assertion reads the call's out-parameter; it grants no strength or reach.
 
+### Free-function vector argument read by contents (#17496)
+
+A free function can append to an integer vector through a parameter whose
+name differs from the local passed by the test. An exact equality against an
+independent, nonempty literal vector observes the contents when the test
+starts with `Vec::new()` or `Vec::default()`, passes the local by mutable
+reference at the indexed `&mut Vec<integer>` parameter position in the
+next statement, then immediately compares it. The owner may make one or
+more unconditional pushes to that parameter. Each pushes a value that reaches
+the collection, so the comparison can notice a changed payload or a removed
+push. The function, the integer vector's equality, and both assertion and
+vector macros must resolve. A replacement binding, an intervening write, or
+a count-only read supplies no contents evidence.
+
+For a single-line paired payload replacement, the new contents witness reads both `push`
+arguments from Rust syntax. It compares integer literals and same-element-type
+immutable parameters using checked `+`, `-`, `*`, `/`, `%`, parentheses and unary minus
+at the actual test input. A same-module literal constant may supply an input.
+An arithmetic identity such as `x * 1` retains the existing neutral-rewrite
+control. Equal values on that call, unknown inputs, unsupported payloads and
+out-of-range intermediates withhold the new payload credit. A nonzero count
+read in another test cannot lend separation to a contents assertion. Adding or
+removing a push still changes the collection independently of its payload.
+
+When the exact expected vector has a known length or element that disagrees
+with both revisions, their distinct pushed values can establish infection
+without establishing discrimination. A check can distinguish the replacement
+when its whole ordered expectation can hold for either the old or the new
+push. A presence check can also distinguish an omitted push when that is the
+only variant matching the literal. Repository inventory compares the present
+source and the possible omission. A comparison against an empty literal keeps
+the existing count-only boundary.
+
 ### Free-function collection argument read by count (#11402)
 
 The rule above credits an exact assertion for a method owner. A plain free

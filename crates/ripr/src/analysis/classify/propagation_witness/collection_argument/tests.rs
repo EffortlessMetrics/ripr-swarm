@@ -21,7 +21,8 @@ fn field_argument_observer_retains_withheld_macro_authority() -> Result<(), Stri
         &index,
         test,
         assertion,
-        &OwnerPinSyntax::default()
+        &OwnerPinSyntax::default(),
+        None
     ));
     for name in ["assert_eq", "vec"] {
         let mut withheld = WithheldMacroBindings::default();
@@ -33,7 +34,9 @@ fn field_argument_observer_retains_withheld_macro_authority() -> Result<(), Stri
         );
         let syntax = OwnerPinSyntax::default().with_withheld(withheld);
         assert!(
-            !assertion_observes_collection_argument("v", owner, &index, test, assertion, &syntax),
+            !assertion_observes_collection_argument(
+                "v", owner, &index, test, assertion, &syntax, None
+            ),
             "a withheld {name} binding cannot be replaced by a fresh syntax authority"
         );
     }
@@ -107,7 +110,7 @@ fn assert_projection_case(
     );
     let before = COLLECTION_OWNER_PARSES.with(std::cell::Cell::get);
     assert_eq!(
-        assertion_observes_collection_argument("v", owner, &index, test, assertion, &syntax),
+        assertion_observes_collection_argument("v", owner, &index, test, assertion, &syntax, None),
         expected,
         "full observer: {assertion_text}"
     );
