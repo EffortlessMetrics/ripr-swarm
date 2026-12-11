@@ -392,7 +392,10 @@ fn computed_title_parts_become_wildcards() -> Result<(), String> {
     assert!(fixed.is_literal());
     assert!(fixed.matches("S retains the final transcript"));
     assert!(!fixed.matches("S retains the final transcript twice"));
-    assert!(title_pattern("S", "titleFor('x')").is_err());
+    let Err(reason) = title_pattern("S", "titleFor('x')") else {
+        return Err("a title built by a call must be refused".to_string());
+    };
+    assert!(reason.contains("not readable as text"), "{reason}");
     Ok(())
 }
 
