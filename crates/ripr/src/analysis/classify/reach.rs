@@ -971,8 +971,15 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
 /// Whether byte `at` of `source`, a mention the mask places outside code,
 /// sits on a whole-line comment where it cannot run (#19141):
 ///
-/// - on a plain `//` comment line (`////` included), always. rustdoc never
-///   reads such a line, and inside a doctest it is a comment of the doctest.
+/// - on a line that starts with a plain `//` (`////` included), when no
+///   `*/`, `"` or `\` stands between that `//` and the mention and the line
+///   above does not end in a `\`. The line may be a real line comment, or a line
+///   of a block doc comment or doc string, where it is doctest text. There a
+///   line starts in code, in a block comment or in a string: in code the
+///   `//` comments out the rest of the line, and the other two need a `*/`
+///   or a quote before the mention to end (`/* c\n// */ kb();`). In a doc
+///   string a `\` can spell either by escape, and a `\` line continuation
+///   would glue the `//` to other text.
 /// - on a `///` or `//!` doc line, only when one backtick opens the path the
 ///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
 ///   Rust token, so a name written directly after one is never code that
@@ -983,19 +990,27 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
 ///
 /// Fail closed: a doc-line mention with no backtick before it (prose such as
 /// `See kb() for details` as much as a doctest call), a double backtick, a
-/// trailing comment after code, a block comment and a string answer `false`,
-/// so the mention keeps counting as a naming. The line is read by its text
-/// alone, so a line of a multi-line string literal that itself starts with
-/// `//` reads as a comment too; such a line is a comment in the source the
-/// string holds.
+/// trailing comment after code, a block-comment line and a string line that
+/// do not start with `//` answer `false`, so the mention keeps counting as a
+/// naming. The line is read by its text alone, so a `//` line of a string
+/// literal is read as Rust even when something that is not Rust consumes
+/// the string.
 fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
     let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
     let line_end = source[at..]
         .find('\n')
         .map_or(source.len(), |newline| at + newline);
     if doc_line_text(&source[line_start..line_end]).is_none() {
-        // Not a doc line: inert only when it is a plain `//` comment line.
-        return source[line_start..line_end].trim_start().starts_with("//");
+        // Not a doc line: inert only when it is a plain `//` comment line
+        // that nothing before the mention can turn back into code.
+        let before = &source[line_start..at];
+        let continued = source[..line_start]
+            .trim_end_matches(['\n', '\r'])
+            .ends_with('\\');
+        return before.trim_start().starts_with("//")
+            && !before.contains("*/")
+            && !before.contains(['"', '\\'])
+            && !continued;
     }
     let before_path = source[line_start..at]
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');

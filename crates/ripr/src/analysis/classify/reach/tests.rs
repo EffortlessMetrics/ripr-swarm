@@ -1347,6 +1347,8 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "// See the comment in kb() for more details.\n",
         "    // kb(4) is the old spelling\n",
         "//// kb(4)\n",
+        "/*\n// kb(4) inside a block comment\n*/\n",
+        "/** ```\n// kb(4);\nlet n = 4;\n``` */\n",
         "/// Function `kb()` is a little simpler.\n",
         "//! Prefer [`kb()`] over this.\n",
         "/// > Quoted: `kb()`.\n",
@@ -1405,6 +1407,14 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "macro_rules! mk { ($doc:expr) => {\n #[doc = $doc]\n /// kb(4);\n pub fn d() {}\n }; }\n",
         // A `//`-leading line that closes a block comment is code.
         "fn t() { /* a\n// */ kb(4); }\n",
+        // So is one inside a block doc comment or a doc string, where it is
+        // doctest text: a block comment or a string of the doctest ends on
+        // it, or a `\` continuation glues its `//` to a `*`.
+        "/** ```\nuse c::*;\n/* c\n// */ kb(4);\n``` */\n",
+        "/*! ```\n/* /* c */\n// */ c::kb(4);\n``` */\n",
+        "/** ```\nlet _u = \"a\n// b\"; kb(4);\n``` */\n",
+        "#[doc = \"```\\nlet y = 6 /* *\\\n// kb(4);\\n```\"]\n",
+        "#[doc = \"```\n/* c\n// \\x2a/ kb(4);\n```\"]\n",
         // A trailing comment, a block comment and a one-line string are
         // left as they were.
         "fn t() {} // kb(4)\n",
