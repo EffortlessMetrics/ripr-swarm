@@ -120,8 +120,8 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
 /// `true` when the module declares `ident` exactly once, at column zero, as
 /// `const ident = Symbol(...)` or `Symbol.for(...)` (optionally exported), the
 /// call being the whole initializer (`Symbol.for("a").toString()` is a string
-/// key), and never imports, redeclares or rebinds it, nor declares or imports
-/// `Symbol` itself.
+/// key), and never imports, redeclares or rebinds it, nor mentions `Symbol`
+/// anywhere else (a declaration, an import on any line, an assignment).
 pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -149,7 +149,13 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
         }
         declarations
     };
-    if binds_name("Symbol") != 0 || binds_name(ident) != 1 {
+    // `Symbol` may appear once, as the callee of the declaration checked
+    // below: any other mention (a multi-line import, a destructured
+    // `require`, `globalThis.Symbol = ...`) could give it another meaning.
+    if binds_name("Symbol") != 0
+        || binds_name(ident) != 1
+        || word_positions(&masked, "Symbol").len() != 1
+    {
         return false;
     }
     // An import line naming the identifier can bind it too.

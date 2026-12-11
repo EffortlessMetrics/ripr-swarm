@@ -86,6 +86,10 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
         "const tag = Symbol(\"a\").description;\n",
         "const tag = Symbol(\"a\") || make();\n",
         "const tag = Symbol;\n",
+        "import {\n  Symbol,\n} from \"./keys\";\nconst tag = Symbol(\"a\");\n",
+        "const { Symbol } = require(\"./keys\");\nconst tag = Symbol(\"a\");\n",
+        "globalThis.Symbol = make;\nconst tag = Symbol(\"a\");\n",
+        "const tag = Symbol(\"a\");\nconst other = Symbol(\"b\");\n",
         "declare const tag: unique symbol;\n",
         "const other = Symbol(\"a\");\n",
     ] {

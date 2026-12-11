@@ -15113,7 +15113,11 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         }
         // Every oracle-bearing test must observe the owner through a clone,
         // and no owner call or mention may sit outside such an assertion.
+        // Every assertion of the test must be one of those: an assertion on
+        // another callee could reach the owner under a spelling the relation
+        // does not name (`export { parse as direct }` in another file).
         if accounted == 0
+            || test.assertions.len() != accounted
             || ts_owner_calls_in(&test.body_text, &names, &receivers) != accounted
             || ts_owner_mentions_in(&ts_mask_literals_and_comments(&test.body_text), &names)
                 != accounted

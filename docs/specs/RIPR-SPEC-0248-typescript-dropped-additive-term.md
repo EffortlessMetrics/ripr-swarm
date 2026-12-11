@@ -334,13 +334,16 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
 - the owner's module declares `key` exactly once, at column zero, as `const key
   = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
   (`Symbol.for("a").toString()` is a string key), with no import or other
-  binding of `key` and no declaration or import of `Symbol`;
+  binding of `key` and no other mention of `Symbol` in the module (a
+  declaration, an import on any line, an assignment);
 - every oracle-bearing related test calls the owner directly or through an
   import, and every assertion naming the owner observes it as
   `structuredClone(<whole owner call>)`, with every owner call in the test body
   inside such an assertion, `structuredClone` neither imported nor declared
-  in the test, and the owner imported under one spelling only (`import {
-  parse, parse as direct }` refuses);
+  in the test, the owner imported under one spelling only (`import {
+  parse, parse as direct }` refuses), and no other assertion in the test: an
+  assertion on another callee could reach the owner under a name re-exported
+  from another file;
 - the test file's source spells `structuredClone` only as the callee of a
   plain call: a file-level declaration, an assignment, a parameter, a member
   such as `globalThis.structuredClone`, or the name inside a string or
