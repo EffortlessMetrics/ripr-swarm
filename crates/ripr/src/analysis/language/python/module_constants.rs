@@ -675,7 +675,10 @@ impl PythonTestRebinding {
         self.unenumerable_bindings
             || self.module_rebinds(name)
             || self.rewritten_names.iter().any(|written| written == name)
-            || self.foreign_attributes.iter().any(|written| written == name)
+            || self
+                .foreign_attributes
+                .iter()
+                .any(|written| written == name)
     }
 
     /// Whether the test file may assign attribute `name` on another module,

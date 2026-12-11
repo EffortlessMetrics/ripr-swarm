@@ -1869,7 +1869,7 @@ golden fixtures/python_raises_bare_owner_outside_body_no_credit/expected human-f
 golden fixtures/python_range_discriminating_input/expected human-full.txt human.txt
 golden fixtures/python_ranking_noise_control/expected human.txt
 golden fixtures/python_rebound_constant_boundary_limit/expected human.txt
-golden fixtures/python_rebound_owner_class_receiver/expected human.txt
+golden fixtures/python_rebound_owner_class_receiver/expected human-full.txt human.txt
 golden fixtures/python_related_test_name_similarity/expected human.txt
 golden fixtures/python_return_comparison_boundary/expected human-full.txt human.txt
 golden fixtures/python_return_value_shape/expected human.txt
