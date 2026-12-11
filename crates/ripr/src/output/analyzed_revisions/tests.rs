@@ -71,7 +71,7 @@ fn labels_name_ref_short_commits_and_the_head_source() {
     assert_eq!(head_label(&revisions(false)), "HEAD 5d6e7f8");
     assert_eq!(
         head_label(&revisions(true)),
-        "working tree (uncommitted changes on HEAD 5d6e7f8)"
+        "working tree (HEAD 5d6e7f8 plus any uncommitted changes)"
     );
     assert_eq!(head_source(&revisions(false)), "commit");
     assert_eq!(head_source(&revisions(true)), "working_tree");
@@ -93,6 +93,6 @@ fn labels_disclose_a_distinct_merge_base_and_unresolved_commits() {
     assert_eq!(base_label(&unresolved), "main (commit unresolved)");
     assert_eq!(
         head_label(&unresolved),
-        "working tree (uncommitted changes; HEAD commit unresolved)"
+        "working tree (HEAD commit unresolved, plus any uncommitted changes)"
     );
 }

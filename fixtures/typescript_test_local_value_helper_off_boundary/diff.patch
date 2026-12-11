@@ -1,0 +1,8 @@
+diff --git a/src/text.ts b/src/text.ts
+--- a/src/text.ts
++++ b/src/text.ts
+@@ -1,3 +1,3 @@
+ export function badgeText(n: number): string {
+-  return n > 9 ? "9+" : String(n);
++  return n > 9 ? "10+" : String(n);
+ }
