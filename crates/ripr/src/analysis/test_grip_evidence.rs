@@ -6528,13 +6528,14 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &Rus
     // #17711 review: a `let` binds a name inside the chain, and that binding
     // can shadow a parameter or a module `const` the panic walk reads by
     // name (`if let Some(LIMIT) = WRAP { LIMIT / 2 > 1 }`, a nested block's
-    // `{ let LIMIT = Loud; LIMIT == 1 }`). The walk resolves no bindings, so
-    // a chain that holds any `let` is refused.
-    if branch
-        .syntax()
-        .descendants()
-        .any(|node| ast::LetExpr::can_cast(node.kind()) || ast::LetStmt::can_cast(node.kind()))
-    {
+    // `{ let LIMIT = Loud; LIMIT == 1 }`). A block-local item (`const`,
+    // `static`, `use`, `fn`, ...) shadows the same way (#17757 review). The
+    // walk resolves no bindings, so a chain that holds any of them is refused.
+    if branch.syntax().descendants().any(|node| {
+        ast::LetExpr::can_cast(node.kind())
+            || ast::LetStmt::can_cast(node.kind())
+            || ast::Item::can_cast(node.kind())
+    }) {
         return false;
     }
     let value_block = |block: Option<ast::BlockExpr>| {

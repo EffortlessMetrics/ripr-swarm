@@ -85,7 +85,7 @@ const IF_CALLING_BRANCH: (&str, &str) = (
 /// #17066 review: branches whose value can panic when the mutant selects
 /// them. A masked assertion still goes red on such a mutant, so these keep
 /// their strong grip. Each pairs the owner with its changed condition.
-const PANICKING_BRANCHES: [(&str, &str); 14] = [
+const PANICKING_BRANCHES: [(&str, &str); 17] = [
     (
         "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
         "i < 10",
@@ -152,6 +152,21 @@ const PANICKING_BRANCHES: [(&str, &str); 14] = [
     // a nested block's `let` shadows the file's `u32` `LIMIT`.
     (
         "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { let LIMIT = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17757 review: a nested block's `const` or `static` item shadows the
+    // file's `u32` `LIMIT` like a `let` does.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { const LIMIT: Loud = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { static LIMIT: Loud = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // a nested block's `const` shadows the `u32` parameter (read weak since #17276).
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { const qty: Loud = Loud; qty == 1 } } else { false }\n}\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
         "qty > 10",
     ),
 ];
