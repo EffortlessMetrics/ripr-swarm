@@ -384,7 +384,15 @@ test.sequential("serial", () => {
     assert_eq!(tests[0].local_name, "focused");
     assert_eq!(tests[1].local_name, "parallel");
     assert_eq!(tests[2].local_name, "serial");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -491,7 +499,15 @@ describe.concurrent.each([[1], [2]])("parallel %i", () => {
     assert_eq!(tests[0].describe_names, vec!["amount %i".to_string()]);
     assert_eq!(tests[1].name, "parallel %i adds");
     assert_eq!(tests[1].describe_names, vec!["parallel %i".to_string()]);
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -559,7 +575,15 @@ describe.sequential.concurrent("mixed suite flags", () => {
     assert_eq!(tests[1].local_name, "repeated concurrent");
     assert_eq!(tests[2].local_name, "mixed execution flags");
     assert_eq!(tests[3].name, "mixed suite flags nested active");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -732,7 +756,15 @@ suite("totals", function () {
             "totals focused normalizes",
         ]
     );
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 /// `node:test` / Vitest options objects sit between the title and the
