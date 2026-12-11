@@ -46,8 +46,8 @@
 //!   `tests/*.rs` helper cannot rewrite a named public-API limitation
 //!   witness or a harness `.contains()` oracle. The one exception is
 //!   reach-only credit (#19010, [`reach_only_credit`]): the receiver-method
-//!   calls (`req.matches(v)`) on the line of a plain `assert!` /
-//!   `assert_ne!` / `debug_assert!` are lent together with that assertion
+//!   calls (`req.matches(v)`) inside the checked operands of a plain
+//!   `assert!` / `assert_ne!` are lent together with that assertion
 //!   capped to a weak relational check; the helper's free calls and every
 //!   other oracle stay refused. A `Production`
 //!   function in a production file, including a `src/tests/` module
@@ -757,7 +757,8 @@ fn role_admitted_assertions(
 ///
 /// - only the receiver-method calls (`recv.name(..)`, the name never a free
 ///   or path call on that line) that sit on the line of a plain `assert!`,
-///   `assert_ne!` or `debug_assert!` of the helper, never the helper's other
+///   or `assert_ne!` of the helper and inside the operands it checks (its
+///   condition or compared values, never a message argument), never the helper's other
 ///   calls (`assert!(gate(x))` lends nothing);
 /// - those assertions, with any exact kind and strength capped to a weak
 ///   relational check, so a lent assertion never ranks above what the same
@@ -785,6 +786,8 @@ fn reach_only_credit(
                 && plain.iter().any(|assertion| {
                     let last = assertion.line + assertion.text.lines().count().saturating_sub(1);
                     (assertion.line..=last).contains(&call.line)
+                        && plain_assert_checked_operands(&assertion.text)
+                            .is_some_and(|operands| mentions_method_call(&operands, &call.name))
                 })
         })
         .cloned()
@@ -815,6 +818,65 @@ fn reach_only_credit(
         })
         .collect();
     Some((capped, calls))
+}
+
+/// The masked operand text a plain `assert!` (its condition) or `assert_ne!`
+/// (its two compared values) actually checks, without the message arguments.
+/// `None` when the macro's argument list cannot be read, which lends nothing.
+///
+/// A lent call must sit here: `assert!(v > 0, "{}", req.matches(v))` only
+/// formats the call into its message, and a statement sharing the assertion's
+/// line is not observed by it either.
+fn plain_assert_checked_operands(assertion_text: &str) -> Option<String> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(assertion_text);
+    let trimmed = masked.trim_start();
+    let checked = if trimmed.starts_with("assert_ne!") {
+        2usize
+    } else if trimmed.starts_with("assert!") {
+        1usize
+    } else {
+        return None;
+    };
+    let open = trimmed.find('!')? + 1;
+    let rest = trimmed[open..].trim_start();
+    let mut chars = rest.char_indices();
+    let (_, opener) = chars.next()?;
+    if !matches!(opener, '(' | '[' | '{') {
+        return None;
+    }
+    let mut depth = 1usize;
+    let mut operands = 0usize;
+    for (at, ch) in chars {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (operands + 1 >= checked).then(|| rest[1..at].to_string());
+                }
+            }
+            ',' if depth == 1 => {
+                operands += 1;
+                if operands == checked {
+                    return Some(rest[1..at].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `masked` holds a whole-word method call `.name(`.
+fn mentions_method_call(masked: &str, name: &str) -> bool {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    masked.match_indices(name).any(|(at, _)| {
+        let before = masked[..at].trim_end();
+        let after = &masked[at + name.len()..];
+        before.ends_with('.')
+            && !after.chars().next().is_some_and(is_word)
+            && after.trim_start().starts_with('(')
+    })
 }
 
 /// Whether every whole-word mention of `name` on `line` is a method call on
@@ -861,10 +923,10 @@ fn only_receiver_call_mentions(line: &str, name: &str) -> bool {
     mentions > 0
 }
 
-/// A parser-backed `assert!`, `assert_ne!` or `debug_assert!` macro oracle.
+/// A parser-backed `assert!` or `assert_ne!` macro oracle.
 fn is_plain_assert_oracle(oracle: &OracleFact) -> bool {
     let text = oracle.text.trim_start();
-    ["assert!", "assert_ne!", "debug_assert!"]
+    ["assert!", "assert_ne!"]
         .iter()
         .any(|name| text.starts_with(name))
 }

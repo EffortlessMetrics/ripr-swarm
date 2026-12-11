@@ -629,16 +629,22 @@ u32) { assert!(req.matches(v), "no {}", v) }`, then the public method
 `Req::matches` and private free functions below it, read `no_static_path`
 with the `rust_integration_public_api_path_unresolved` limitation. Three
 independent causes are closed, all reach-only and all fail-closed. The
-relation is the one the same call written in the test body gets; nothing
-becomes `exposed` or `weakly_exposed` from this change alone.
+relation is the one the same call written in the test body gets. A lent
+plain assertion is capped to a weak relational check, so the helper route
+alone never yields `exposed`. A receiver typed in the test body as exactly
+the method's own type (cause 3) reads what it would read if no other type
+shared the method name, which can be `weakly_exposed` under an exact
+assertion on a forwarded result.
 
 1. **Reach-only helper credit** (`facts/test_helpers.rs`,
    `reach_only_credit`). An integration-target `Production` helper whose
-   assertions are plain `assert!`, `assert_ne!` or `debug_assert!` lent
+   assertions are plain `assert!` or `assert_ne!` lent
    nothing, because only `assert_eq!` is copied from such a helper
    (RIPR-SPEC-0114 and RIPR-SPEC-0155 keep the named limitation witness and
    the harness `.contains()` oracle from being rewritten). Now the
-   receiver-method calls on the line of such an assertion (`ident.name(..)`
+   receiver-method calls inside the operands such an assertion checks (its
+   condition or compared values, never a message argument or another
+   statement on its line; `ident.name(..)`
    with a plain-identifier receiver, every mention of the name on the line a
    method call) are lent to the calling test with the helper's own line,
    together with those assertions with any exact kind and strength capped to

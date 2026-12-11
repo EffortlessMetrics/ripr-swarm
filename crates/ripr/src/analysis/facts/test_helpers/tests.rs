@@ -472,6 +472,26 @@ fn integration_target_plain_assert_helper_refuses_every_non_receiver_shape()
             "    check(&Req { v: 1 }, 2);\n",
         ),
         (
+            "call only in the assertion message",
+            "fn check(req: &Req, v: u32) {\n    assert!(v > 0, \"{}\", req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call only in an assert_ne message",
+            "fn check(req: &Req, v: u32) {\n    assert_ne!(v, 0, \"{}\", req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call in another statement on the assertion line",
+            "fn check(req: &Req, v: u32) {\n    assert!(v > 0); let _b = req.matches(v);\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "debug_assert helper",
+            "fn check(req: &Req, v: u32) {\n    debug_assert!(req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
             "cfg-gated helper",
             "#[cfg(any())]\nfn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
             "    check(&Req { v: 1 }, 2);\n",
