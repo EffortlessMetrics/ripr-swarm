@@ -2898,6 +2898,21 @@ fn classify_change_for_owner_inner<'a>(
         has_oracle_eligible_relation,
         &missing_discriminators,
     );
+    // #17853: when a strong related call already places the changed boundary,
+    // another boundary case is not what is missing; the finding stays weak
+    // because static evidence cannot tie that test's assertion to the owner.
+    let recommended = match (&class, missing_discriminators.first(), &boundary) {
+        (ExposureClass::WeaklyExposed, Some(missing), Some(evidence))
+            if matches!(evidence.activation, BoundaryActivation::Observed)
+                && evidence.discriminator.as_deref() == Some(missing.value.as_str()) =>
+        {
+            Some(format!(
+                "Python preview: a related test already calls `{}` with `{}`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case.",
+                owner.name, missing.value
+            ))
+        }
+        _ => recommended,
+    };
     // The value presentation (#13587) applies only to the plain no-card case.
     // A repair card requires a missing discriminator and keys its wording on
     // the family, so a finding with one keeps the analysis family: a message
