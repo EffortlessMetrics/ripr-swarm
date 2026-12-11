@@ -1162,7 +1162,10 @@ JSON, badge, LSP, or context fields. Preview-card `surface_scope` values record
 which public advisory surfaces are currently wired.
 
 `ripr check --format github` emits GitHub Actions workflow-command text rather
-than JSON. For Python preview findings, that message may append either an
+than JSON. A finding annotation's title is the class title SARIF rules use,
+followed by the class token, for example
+`title=Changed behavior may not be caught by the current tests (ripr weakly_exposed)`;
+scripts that select findings by class match the `(ripr <class>)` suffix. For Python preview findings, that message may append either an
 eligible repair-card summary or a no-action/static-limit summary. For Perl
 preview findings with strict fact-packet evidence, it may append a compact
 `perl_preview_card.v1` advisory summary with missing discriminator, suggested

@@ -96,7 +96,14 @@ pub(crate) fn render_with_config_anchored(
             Some(SameLine::Keeps { count, other_gaps }) => (*count, other_gaps.as_slice()),
             None => (0, &[][..]),
         };
-        let title = format!("ripr {}", finding.class.as_str());
+        // #17913: lead with the plain-words class title SARIF already shows
+        // in the Security tab, so a first-time reader sees what the finding
+        // means; `(ripr <class>)` stays as the suffix scripts can match.
+        let title = format!(
+            "{} (ripr {})",
+            crate::output::sarif::finding_class_title(&finding.class),
+            finding.class.as_str()
+        );
         let reconciled = reconcile_next_step(finding);
         let mut message = if reconciled.is_empty() {
             "Static RIPR exposure finding".to_string()

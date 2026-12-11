@@ -37,8 +37,10 @@ summary test pin this split.
 The same producer finding retains its class, canonical identity and contract
 confidence on JSON, SARIF, LSP and context-packet projections. MCP's gap list
 retains canonical identity, class and language; its detail document also names
-the original finding ID. GitHub annotation titles retain class and messages
-retain the canonical gap ID when one exists. Annotation text does not carry a
+the original finding ID. GitHub annotation titles lead with the same
+plain-words class title SARIF rules carry and retain the class as a
+`(ripr <class>)` suffix (#17913); messages retain the canonical gap ID when
+one exists. Annotation text does not carry a
 structured finding ID or language field. Context packets identify the probe
 and optional canonical gap rather than supplying a separate finding ID.
 

@@ -483,7 +483,7 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 } else {
                     "notice"
                 };
-                let title = format!("title=ripr {}::", finding.class.as_str());
+                let title = format!("(ripr {})::", finding.class.as_str());
                 let annotations: Vec<_> = github
                     .lines()
                     .filter(|line| line.contains(&title))
