@@ -549,8 +549,22 @@ pub(crate) fn mask_rust_comments_and_strings(text: &str) -> String {
     mask_memo::masked(text, scan_rust_comments_and_strings)
 }
 
+/// `text` with only its Rust comments blanked: string and char literals
+/// are skipped over (a `//` inside one is not a comment) but kept
+/// verbatim, every byte offset and newline kept. Pairs with
+/// [`mask_rust_comments_and_strings`] when a scan must find punctuation on
+/// the fully masked text but read code, literals included, back (#18009).
+pub(crate) fn mask_rust_comments(text: &str) -> String {
+    scan_rust_comments(text, false)
+}
+
 /// The uncached masking pass behind [`mask_rust_comments_and_strings`].
 fn scan_rust_comments_and_strings(text: &str) -> String {
+    scan_rust_comments(text, true)
+}
+
+/// Blank comments, and string and char literals too when `blank_literals`.
+fn scan_rust_comments(text: &str, blank_literals: bool) -> String {
     let bytes = text.as_bytes();
     let mut masked = bytes.to_vec();
     let mut index = 0usize;
@@ -591,7 +605,9 @@ fn scan_rust_comments_and_strings(text: &str) -> String {
         }
 
         if let Some(end) = rust_raw_string_literal_end(bytes, index) {
-            mask_non_newline_bytes(&mut masked, index, end);
+            if blank_literals {
+                mask_non_newline_bytes(&mut masked, index, end);
+            }
             index = end;
             continue;
         }
@@ -603,7 +619,9 @@ fn scan_rust_comments_and_strings(text: &str) -> String {
             if let Some(end) = crate::analysis::extract::mask::char_literal_close(bytes, index)
                 .map(|close| close + 1)
             {
-                mask_non_newline_bytes(&mut masked, index, end);
+                if blank_literals {
+                    mask_non_newline_bytes(&mut masked, index, end);
+                }
                 index = end;
             } else {
                 index = index.saturating_add(1);
@@ -613,7 +631,9 @@ fn scan_rust_comments_and_strings(text: &str) -> String {
 
         if bytes[index] == b'"' {
             let end = rust_string_literal_end(bytes, index);
-            mask_non_newline_bytes(&mut masked, index, end);
+            if blank_literals {
+                mask_non_newline_bytes(&mut masked, index, end);
+            }
             index = end;
             continue;
         }
