@@ -94,10 +94,21 @@ profile fields.
   event refreshes when the active HEAD name or commit or the effective analysis
   base changes, or when that identity cannot be read. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same
-  registration carries a change watcher for analyzed source files and a
+  registration carries a create and change watcher for analyzed source files and a
   delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
   the bytes the committed snapshot consumed (deleted, renamed away, or
-  rewritten outside the editor) schedules one diagnostics refresh. For a
+  rewritten outside the editor) schedules one diagnostics refresh. A source
+  file created outside the editor that the analysis would read schedules one
+  refresh too, because a new test can supply the discriminator a committed gap
+  reports missing (#18047); a creation over a consumed path is compared like a
+  change, and directories, links and files under dependency or build
+  directories schedule none. The pytest configuration files the Python
+  collection pass reads (`pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`) are watched for
+  creation and change in the same registration, and any event for one outside
+  dependency and environment directories schedules one refresh, open in the
+  editor or not: its `testpaths` or `python_files` decide which tests count
+  (#18067). For a
   Rust source the snapshot recorded as consumed, an event for unchanged
   bytes schedules none. Python, TypeScript, JavaScript and Perl sources
   have no recorded bytes to compare, so a Changed event for one its
@@ -311,7 +322,9 @@ and never the raw capability document or the client name.
   events refresh diagnostics over the wire.
 - `crates/ripr/src/lsp/watched_source_drift.rs::tests`
   — a rewritten or deleted committed source drifts, while unchanged bytes,
-  open documents, created files and paths outside the root do not; a related
+  open documents and paths outside the root do not; a created source the
+  analysis reads drifts, a created directory or build-output file does not
+  (#18047); a related
   test with no captured bytes and a deleted folder covering committed files
   drift too (#14099). A rewritten Python, TypeScript, JavaScript or Perl
   source drifts without carrying diagnostics, except under dependency and
@@ -324,6 +337,18 @@ and never the raw capability document or the client name.
   — a declared-handwritten script source in an excluded directory drifts
   and one matched by a configured exclusion glob does not; undeclared
   neighbors keep the built-in answer.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests::pytest_config_files_drift_on_any_event_outside_excluded_directories`
+  — every pytest configuration file drifts on change, creation and a
+  confirmed deletion, open or not; one under `.venv`, `node_modules` or
+  `target`, and an unread name, do not (#18067).
+- `crates/ripr/src/analysis/language/python/collection_config_tests.rs::editor_watcher_names_every_pytest_config_file_this_pass_reads`
+  — the watcher list and the collection pass name the same files.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_pytest_config_edit_refreshes`
+  — the real server refreshes on a `pyproject.toml` `testpaths` edit alone
+  and then serves the findings a fresh server serves (#18067).
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_creation_of_a_discriminating_test_refreshes`
+  — the real server refreshes on a creation event alone for a new boundary
+  test and then serves the findings a fresh server serves (#18047).
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_declared_handwritten_source_refreshes`
   — the real server refreshes a declared-handwritten TypeScript source
   under `dist/` on the watched-file event alone and then serves the
