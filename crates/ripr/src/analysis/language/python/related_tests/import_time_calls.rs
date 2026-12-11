@@ -20,11 +20,13 @@
 
 use rustpython_parser::ast::{Expr, Stmt};
 
-use super::PythonOwner;
+use super::super::PythonOwner;
 
 /// Sorted, de-duplicated names of the top-level `def` functions that a later
 /// statement directly in `statements` (a module body) calls by bare name.
-pub(super) fn import_time_called_functions(statements: &[Stmt]) -> Vec<String> {
+pub(in crate::analysis::language::python) fn import_time_called_functions(
+    statements: &[Stmt],
+) -> Vec<String> {
     let mut names: Vec<String> = statements
         .iter()
         .enumerate()

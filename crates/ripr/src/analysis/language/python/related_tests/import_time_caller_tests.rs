@@ -3,8 +3,8 @@
 //! call is reached by a test that imports its module through another owner,
 //! with reach-only evidence that never earns an oracle or `exposed`.
 
-use super::owners_tests::{extract_owners, extract_tests};
-use super::*;
+use super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::*;
 use std::path::Path;
 
 const HELPER_BODY: &str = "PLURALS = []\n\n\ndef _irregular(singular, plural):\n    PLURALS.insert(0, (singular, plural))\n\n\ndef pluralize(word):\n    for key, value in PLURALS:\n        if word == key:\n            return value\n    return word + 's'\n";
@@ -165,7 +165,7 @@ fn given_a_test_that_calls_a_same_named_function_of_another_module_then_no_relat
     let rival = "def pluralize(word):\n    return word + 'z'\n";
     let mut owners = extract_owners(Path::new("src/mini.py"), &source);
     owners.extend(extract_owners(Path::new("src/other.py"), rival));
-    super::related_tests::apply_rival_definition_modules(&mut owners);
+    super::apply_rival_definition_modules(&mut owners);
     let classify = |tests_source: &str| {
         let tests = extract_tests(Path::new("tests/test_mini.py"), tests_source);
         assert_eq!(tests.len(), 1, "fixture must parse exactly one test");

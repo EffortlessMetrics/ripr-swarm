@@ -19,10 +19,13 @@ mod bound_receiver_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod import_time_caller_tests;
+#[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
+pub(super) mod import_time_calls;
 mod project_names;
 mod route_response;
 mod route_response_bindings;
@@ -583,7 +586,7 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
             (module_function_callers(owner, owners), true)
         };
     let import_time_callers = if dunder_module_helper {
-        super::import_time_calls::import_time_callers(owner, owners, &callers)
+        import_time_calls::import_time_callers(owner, owners, &callers)
     } else {
         Vec::new()
     };
