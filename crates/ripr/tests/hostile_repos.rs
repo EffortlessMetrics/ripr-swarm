@@ -3479,15 +3479,17 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
         plant_fifo(&path)?;
         Ok(path)
     };
-    let as_str = |path: &Path| -> Result<&str, String> {
+    let as_str = |path: &Path| -> Result<String, String> {
         path.to_str()
+            .map(str::to_owned)
             .ok_or_else(|| format!("{} is not UTF-8", path.display()))
     };
 
     let policy = fifo("policy.toml")?;
+    let policy_arg = as_str(&policy)?;
     let ran = ripr(
         &root,
-        &["check", "--suppression-policy", as_str(&policy)?],
+        &["check", "--suppression-policy", policy_arg.as_str()],
         &[],
     )?;
     assert_no_panic(&ran, "fifo suppression policy")?;
@@ -3499,9 +3501,10 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
     }
 
     let comments = fifo("comments.json")?;
+    let comments_arg = as_str(&comments)?;
     let ran = ripr(
         &root,
-        &["annotations", "--comments", as_str(&comments)?],
+        &["annotations", "--comments", comments_arg.as_str()],
         &[],
     )?;
     assert_no_panic(&ran, "fifo comments packet")?;
@@ -3513,9 +3516,10 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
     }
 
     let out = fifo("annotations.txt")?;
+    let out_arg = as_str(&out)?;
     let ran = ripr(
         &root,
-        &["annotations", "--out", as_str(&out)?, "--check"],
+        &["annotations", "--out", out_arg.as_str(), "--check"],
         &[],
     )?;
     assert_no_panic(&ran, "fifo annotations output")?;
