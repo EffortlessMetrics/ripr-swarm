@@ -11,7 +11,7 @@
 //! These are static-evidence suggestions. None claims that the suggested test
 //! exists, would pass, or would change the classification.
 
-use super::{StaticLimitKind, StopReason};
+use super::{LanguageId, StaticLimitKind, StopReason};
 
 impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
@@ -234,6 +234,58 @@ impl StaticLimitKind {
                  rendered help output; ripr does not follow a string literal outside every \
                  function to the code that reads it. Add a test only if none compares it."
             }
+        }
+    }
+}
+
+impl StaticLimitKind {
+    /// True when the TypeScript/JavaScript adapter raises this kind from the
+    /// changed production line or the owner's own decorator, so no change to a
+    /// test can clear it (#17693).
+    pub fn is_production_side_in_typescript(&self) -> bool {
+        matches!(
+            self,
+            StaticLimitKind::DynamicDispatch
+                | StaticLimitKind::Metaprogramming
+                | StaticLimitKind::MissingImportGraph
+                | StaticLimitKind::DecoratorIndirection
+        )
+    }
+
+    /// [`Self::next_step`] for the finding's language. A TypeScript or
+    /// JavaScript finding whose limit comes from production code gets a step
+    /// that says a test cannot close it; every other pairing keeps the shared
+    /// wording.
+    pub fn next_step_for_language(&self, language: Option<LanguageId>) -> &'static str {
+        if !matches!(
+            language,
+            Some(LanguageId::TypeScript | LanguageId::JavaScript)
+        ) {
+            return self.next_step();
+        }
+        match self {
+            StaticLimitKind::DynamicDispatch => {
+                "Check by hand that a test pins the dispatched result for the key this change \
+                 selects, or confirm it with real mutation testing; a test cannot clear this \
+                 limit, because it comes from the changed line's computed call."
+            }
+            StaticLimitKind::Metaprogramming => {
+                "Check by hand that a test asserts on the behavior this line creates, or \
+                 confirm it with real mutation testing; a test cannot clear this limit, \
+                 because it comes from the changed line's Proxy, Reflect or property-definition \
+                 code."
+            }
+            StaticLimitKind::MissingImportGraph => {
+                "Check by hand that a test asserts on the effect of that call, or confirm it \
+                 with real mutation testing; a test cannot clear this limit, because it comes \
+                 from an import the changed production line calls."
+            }
+            StaticLimitKind::DecoratorIndirection => {
+                "Check by hand that a test asserts on the decorated result, or confirm it \
+                 with real mutation testing; a test cannot clear this limit, because it comes \
+                 from a decorator on the changed owner."
+            }
+            _ => self.next_step(),
         }
     }
 }
