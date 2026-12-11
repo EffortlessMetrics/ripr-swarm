@@ -98,6 +98,13 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// stands for its single immutable initializer (#12056).
     pub(in crate::analysis) assertion_pins_other_function:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #17875: whether every call of the owner's name in this assertion (and
+    /// in the single initializer of each local it reads) is a method call on
+    /// a value of another workspace type with its own method of that name
+    /// (`OwnerReach::assertion_reads_other_receiver_method`). The assertion
+    /// then reads that method's result, not the owner's.
+    pub(in crate::analysis) assertion_reads_other_receiver_method:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #15476: whether the spelled function path, called in this assertion, is
     /// a free function whose result is a pure function of its primitive
     /// arguments (`TransitiveReachIndex::assertion_calls_closed_constant`).
@@ -241,6 +248,7 @@ fn reveal_evidence_closed_constant(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -295,6 +303,7 @@ fn reveal_evidence_with_exit(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -369,6 +378,7 @@ fn reveal_evidence_proximity_reach_pinning(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner,
             assertion_pins_other_function,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -3093,6 +3103,12 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #17875: the owner's name on a value of another type is that
+            // type's method. Its result says nothing about the owner, so the
+            // shared name neither matches nor confirms.
+            let matched = matched
+                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+            has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).
