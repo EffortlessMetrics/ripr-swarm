@@ -20,7 +20,7 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence, returned_array_construction_plain, reveal_outcome,
+    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
     same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -282,11 +282,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence(&context.related_tests, context.owner_fn, || {
-            context
-                .owner_fn
-                .is_none_or(|owner| context.owner_may_be_reached_unseen(owner))
-        });
+        let reach = reach_evidence_with_diff(
+            &context.related_tests,
+            context.owner_fn,
+            context.diff_touched,
+            || {
+                context
+                    .owner_fn
+                    .is_none_or(|owner| context.owner_may_be_reached_unseen(owner))
+            },
+        );
         // A method of a foreign trait (`Display::fmt`, `Add::add`) runs
         // through formatting, operators and generic helpers that never spell
         // its name, so no related test is not a ruled-out path: reach is
@@ -688,6 +693,18 @@ impl ClassifiedProbeEvidence {
                 "matches",
             ],
         );
+        // #17347: an owner that casts its enum receiver is folded at each
+        // asserted variant's declared discriminant.
+        let receiver_discriminants = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .and_then(|owner| {
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverDiscriminants::beside_owner(
+                    &file.source,
+                    owner,
+                )
+            });
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -706,6 +723,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
             assertion_macros_rebound,
@@ -3099,8 +3117,16 @@ impl ClassifiedProbeEvidence {
         self.reach = stage(
             StageState::Yes,
             format!(
-                "`{}` calls `{}`, which returns the changed binding `{}`: {}",
-                detail.test, detail.owner, detail.binding, call
+                "`{}` calls `{}`, which returns the changed binding `{}`{}: {}",
+                detail.test,
+                detail.owner,
+                detail.binding,
+                if detail.tuple_element {
+                    " as a tuple element"
+                } else {
+                    ""
+                },
+                call
             ),
         );
         self.infect = stage(

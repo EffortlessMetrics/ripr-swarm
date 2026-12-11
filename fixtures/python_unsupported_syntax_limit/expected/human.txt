@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: static limitation `unsupported_syntax` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: an analysis limit (syntax ripr does not model) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/mapper.py:2
   Language: python
   Language status: preview
@@ -20,19 +20,19 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return lambda value: value + 2
-  Analyzer limit: Static limit `unsupported_syntax`: the changed line uses a Python syntax shape this preview adapter does not model precisely yet
+  Analyzer limit: syntax ripr does not model; the changed line uses a Python syntax shape this preview adapter does not model precisely yet
   Related test: tests/test_mapper.py:4 test_make_mapper_adds_two
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `make_mapper`
-    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
+    - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_unsupported_syntax_limit/input --diff <cwd>/fixtures/python_unsupported_syntax_limit/diff.patch --mode fast probe:src_mapper.py:python_preview:ebfdf92c
   ripr context --root <cwd>/fixtures/python_unsupported_syntax_limit/input --diff <cwd>/fixtures/python_unsupported_syntax_limit/diff.patch --mode fast --at probe:src_mapper.py:python_preview:ebfdf92c
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `unsupported_syntax`); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: syntax ripr does not model); follow the Safe next action above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

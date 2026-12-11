@@ -4568,6 +4568,21 @@ impl Backend {
         )
     }
 
+    /// The no-evidence hover, or none when it would only repeat the generic
+    /// "ripr estimates static RIPR exposure" pointer (#17338). That pointer
+    /// says nothing about the position, and an editor shows it under every
+    /// other hover (rust-analyzer's included) on every line of every file.
+    /// Hovers that carry a fact (paused evidence, an unanalyzed file, no
+    /// changed lines, an empty scope, analysis in progress) are kept.
+    fn informative_hover_without_evidence(&self, uri: &Uri) -> Option<Hover> {
+        let hover = self.hover_without_evidence(uri);
+        let generic = hover_response_without_evidence(
+            NoEvidenceState::Analyzed,
+            &self.configured_language_labels(),
+        );
+        (hover != generic).then_some(hover)
+    }
+
     /// The observed cause behind a `no_analyzed_saved_content` quarantine
     /// (#11452), read from the file, the committed snapshot and the latest
     /// attempt state.
@@ -7641,9 +7656,11 @@ impl LanguageServer for Backend {
             self.verbose_params_bytes(&params),
         )
         .await;
-        let result = Ok(Some(self.hover_for_position(&params).unwrap_or_else(
-            || self.hover_without_evidence(&params.text_document_position_params.text_document.uri),
-        )));
+        let result = Ok(self.hover_for_position(&params).or_else(|| {
+            self.informative_hover_without_evidence(
+                &params.text_document_position_params.text_document.uri,
+            )
+        }));
         self.trace_response("textDocument/hover", &result).await;
         result
     }
@@ -8932,12 +8949,7 @@ const LIST_ACTIONABLE_HIDDEN_MAX: usize = 50;
 /// "analysis complete, nothing to do" apart from "a finding exists but the
 /// profile withholds it".
 fn finding_is_withheld_unknown(finding: &crate::domain::Finding) -> bool {
-    matches!(
-        finding.class,
-        crate::domain::ExposureClass::StaticUnknown
-            | crate::domain::ExposureClass::InfectionUnknown
-            | crate::domain::ExposureClass::PropagationUnknown
-    ) && finding.is_candidate_actionable()
+    super::diagnostics::finding_is_withheld_unknown(finding)
 }
 
 /// The `diagnostic_profile = "full"` recovery route named wherever profile
@@ -9693,7 +9705,9 @@ fn unavailable_language_availability_input(
         AutoDetectionPolicy, ConfiguredIntent, LanguageAvailabilityInput,
     };
     let repo = config.map(|value| value.repo_config());
-    let auto_defaulted = repo.is_none_or(|value| value.source_path().is_none());
+    // Detection also runs for a ripr.toml without a `languages.enabled` list.
+    let auto_defaulted =
+        repo.is_none_or(|value| !crate::config::languages_enabled_is_explicit(value));
     let enabled = repo.map(|value| {
         value
             .languages()

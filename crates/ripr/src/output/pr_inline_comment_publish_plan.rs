@@ -291,9 +291,22 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.summary_only = summary_only.len();
     report.summary.suppressed = suppressed.len();
 
+    // Keys this run's guidance names. An existing comment with one of them is
+    // matched by key and never taken over by the line fallback below.
+    let guidance_keys = comments
+        .iter()
+        .filter_map(|item| string_field(item, "dedupe_key"))
+        .collect::<BTreeSet<_>>();
     let mut matched_existing = BTreeSet::new();
     for item in comments {
-        add_comment_item_plan(&input, item, &existing, &mut matched_existing, &mut report);
+        add_comment_item_plan(
+            &input,
+            item,
+            &existing,
+            &guidance_keys,
+            &mut matched_existing,
+            &mut report,
+        );
     }
     for item in summary_only {
         report.skipped.push(PlanSkipped {
@@ -438,7 +451,11 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
     ));
     out.push_str(&format!("- skipped: {}\n", report.summary.skipped));
     out.push_str(&format!("- blocked: {}\n", report.summary.blocked));
-    out.push_str("- default: inline comments are off\n\n");
+    // #17809: under `Mode: inline` the default line read as a contradiction.
+    if report.mode != CommentMode::Inline {
+        out.push_str("- default: inline comments are off\n");
+    }
+    out.push('\n');
 
     if !report.operations.is_empty() {
         out.push_str("Planned operations:\n");
@@ -653,6 +670,7 @@ fn add_comment_item_plan(
     input: &CommentPublishPlanInput,
     item: &Value,
     existing: &BTreeMap<String, ExistingComment>,
+    guidance_keys: &BTreeSet<String>,
     matched_existing: &mut BTreeSet<String>,
     report: &mut CommentPublishPlanReport,
 ) {
@@ -720,9 +738,11 @@ fn add_comment_item_plan(
     }
 
     let body = comment_body(item);
-    let existing_comment = existing.get(&dedupe_key);
-    if existing_comment.is_some() {
-        matched_existing.insert(dedupe_key.clone());
+    let existing_comment = existing.get(&dedupe_key).or_else(|| {
+        existing_comment_at_same_line(existing, guidance_keys, matched_existing, &placement)
+    });
+    if let Some(existing_comment) = existing_comment {
+        matched_existing.insert(existing_comment.dedupe_key.clone());
     }
     if projected_published_body_bytes(&body, &dedupe_key) > PUBLISHED_BODY_BYTE_CEILING {
         // Kept out of the batched review so it cannot fail the request for
@@ -758,6 +778,33 @@ fn add_comment_item_plan(
         skip_reason: None,
         blocked_reason: None,
     });
+}
+
+/// An existing RIPR comment that GitHub still shows on the line a new
+/// recommendation targets, under a key this run no longer produces.
+///
+/// The dedupe key carries the seam's line, so a push that only moves the code
+/// (a line inserted above it) changes the key while GitHub moves the old
+/// comment along with the code. Matching by key alone would post a second,
+/// identical comment on that line and leave the first one as stale. Taking
+/// the old comment over turns that into an `update` that rewrites its body
+/// and marker. An outdated comment (GitHub could not follow its line), a
+/// comment another recommendation matches by key, and one already taken are
+/// never used.
+fn existing_comment_at_same_line<'a>(
+    existing: &'a BTreeMap<String, ExistingComment>,
+    guidance_keys: &BTreeSet<String>,
+    matched_existing: &BTreeSet<String>,
+    placement: &PlanPlacement,
+) -> Option<&'a ExistingComment> {
+    existing.values().find(|comment| {
+        !comment.outdated
+            && comment.placement.path == placement.path
+            && comment.placement.line == placement.line
+            && comment.placement.side == placement.side
+            && !guidance_keys.contains(&comment.dedupe_key)
+            && !matched_existing.contains(&comment.dedupe_key)
+    })
 }
 
 /// Upper bound, in UTF-8 bytes, of the body the generated workflow publishes

@@ -194,3 +194,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dunder_truthiness_cross_file_generated (17)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_cross_file_generated --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

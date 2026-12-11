@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/shipping.test.ts`, add a focused assertion for the missing check `amount == 5000`, shaped like `expect(shipping(5000)).toBe(expected)`; run `npx --no-install jest tests/shipping.test.ts`, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/shipping.test.ts`, add a focused assertion for the missing check `amount == 5000`, shaped like `expect(shipping(5000)).toBe(expected)`; run `npx --no-install jest --coverage=false tests/shipping.test.ts`, then rerun `ripr check`
   File: src/shipping.ts:2
   Language: typescript
   Language status: preview

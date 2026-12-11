@@ -5851,77 +5851,95 @@ fn missing_field_value_discriminator(
                 || pushed_literal_observed(test, assertion)
                 || assigned_field_observed(test, assertion)
                 // #6578: `assert_matches!(owner(..), Err(E::V { f: 0 }))`
-                // pins the constructed variant field by a literal pattern.
+                // pins the constructed variant field by a literal pattern;
+                // #17428: `assert_eq!(owner(..), Err(E::V { f: 0 }))` pins
+                // it by an exact equality on the whole wrapped value.
                 || owner_fn.is_some_and(|owner| {
-                    // A `#[should_panic]` test passes when the pattern fails.
-                    !test
+                    // A `#[should_panic]` test passes when the assertion fails.
+                    if test
                         .attrs
                         .iter()
                         .map(String::as_str)
                         .chain(std::iter::once(test.body.as_str()))
                         .any(|text| text.contains("should_panic"))
-                        && super::variant_field_pattern::pattern_pins_constructed_field(
-                        &super::variant_field_pattern::ConstructedField {
-                            owner_body: &owner.body,
-                            owner_start_line: owner.start_line,
-                            owner_name: &owner.name,
-                            probe_line: probe.location.line,
-                            probe_expression: &probe.expression,
-                        },
-                        &test.body,
-                        &assertion.text,
-                        &|qualifier| {
-                            match super::call_identity::shared_owner_call_identity(index, owner) {
-                                Some(identity) => {
-                                    identity.resolve_call(test, index, qualifier)
-                                        == super::call_identity::CallTarget::Owner
-                                }
-                                // No identity: only a bare or crate-relative
-                                // call the test file does not import from
-                                // another crate, and only when no other
-                                // production function shares the owner's
-                                // name (the identity is also absent for
-                                // layouts it cannot classify);
-                                // `other::owner(..)` may name a foreign
-                                // namesake.
-                                None => {
-                                    qualifier.iter().all(|segment| {
-                                        matches!(segment.as_str(), "crate" | "self" | "super")
-                                    }) && !index.files().get(&test.file).is_some_and(|facts| {
-                                        let source = &facts.data().source;
-                                        super::reveal::file_imports_foreign_callee_name(
+                    {
+                        return false;
+                    }
+                    let changed = super::variant_field_pattern::ConstructedField {
+                        owner_body: &owner.body,
+                        owner_start_line: owner.start_line,
+                        owner_name: &owner.name,
+                        probe_line: probe.location.line,
+                        probe_expression: &probe.expression,
+                    };
+                    let names_owner = |qualifier: &[String]| {
+                        match super::call_identity::shared_owner_call_identity(index, owner) {
+                            Some(identity) => {
+                                identity.resolve_call(test, index, qualifier)
+                                    == super::call_identity::CallTarget::Owner
+                            }
+                            // No identity: only a bare or crate-relative
+                            // call the test file does not import from
+                            // another crate, and only when no other
+                            // production function shares the owner's
+                            // name (the identity is also absent for
+                            // layouts it cannot classify);
+                            // `other::owner(..)` may name a foreign
+                            // namesake.
+                            None => {
+                                qualifier.iter().all(|segment| {
+                                    matches!(segment.as_str(), "crate" | "self" | "super")
+                                }) && !index.files().get(&test.file).is_some_and(|facts| {
+                                    let source = &facts.data().source;
+                                    super::reveal::file_imports_foreign_callee_name(
+                                        source,
+                                        &owner.name,
+                                        &index.package_names,
+                                    ) || (qualifier.is_empty()
+                                        && super::reveal::file_foreign_glob_defeats_bare_callee_name(
                                             source,
                                             &owner.name,
                                             &index.package_names,
-                                        ) || (qualifier.is_empty()
-                                            && super::reveal::file_foreign_glob_defeats_bare_callee_name(
-                                                source,
-                                                &owner.name,
-                                                &index.package_names,
-                                            ))
-                                    }) && index
-                                        .functions()
-                                        .iter()
-                                        .filter(|function| {
-                                            function.name == owner.name
-                                                && !function.source_role.is_evidence_role()
-                                        })
-                                        .count()
-                                        == 1
-                                }
+                                        ))
+                                }) && index
+                                    .functions()
+                                    .iter()
+                                    .filter(|function| {
+                                        function.name == owner.name
+                                            && !function.source_role.is_evidence_role()
+                                    })
+                                    .count()
+                                    == 1
                             }
-                        },
-                        &|last| {
-                            *variant_heads
-                                .borrow_mut()
-                                .entry(last.to_string())
-                                .or_insert_with(|| {
-                                    super::variant_field_pattern::production_literal_heads(
-                                        index, last,
-                                    )
-                                })
-                        },
-                    )
+                        }
+                    };
+                    let heads = |last: &str| {
+                        *variant_heads
+                            .borrow_mut()
+                            .entry(last.to_string())
+                            .or_insert_with(|| {
+                                super::variant_field_pattern::production_literal_heads(index, last)
+                            })
+                    };
+                    super::variant_field_pattern::pattern_pins_constructed_field(
+                        &changed,
+                        &test.body,
+                        &assertion.text,
+                        &names_owner,
+                        &heads,
+                    ) || probe.before.as_deref().is_some_and(|before| {
+                        super::variant_field_pattern::equality_pins_constructed_field(
+                            &super::variant_field_pattern::ChangedInitializer {
+                                field: &changed,
+                                before,
+                            },
+                            &test.body,
+                            &assertion.text,
+                            &names_owner,
+                            &heads,
+                            &|path| !super::custom_eq::pushed_element_may_compare_leniently(path, index),
+                        )
+                    })
                 })
         })
     });

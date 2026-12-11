@@ -984,12 +984,12 @@ pub(crate) fn render_human_triage(
             };
             let mut row = String::new();
             row.push_str(&format!(
-                "    - {}:{} ({}{}); kind: {}; reason: {}\n",
+                "    - {}{} ({}{}); kind: {}; reason: {}\n",
                 crate::output::path::human_location_text(
                     &output.root,
                     &finding.probe.location.file
                 ),
-                finding.probe.location.line,
+                hidden_row_line_text(finding),
                 finding.class.plain_label_with_stage(),
                 currentness,
                 super::evidence_lines::plain_probe_family(&finding.probe.family),
@@ -1108,7 +1108,10 @@ fn hidden_rows(omitted: &[&Finding]) -> Vec<Vec<usize>> {
     for (index, finding) in omitted.iter().enumerate() {
         // An owner-less finding has no function to group by: unrelated
         // probes across a file would read as one contiguous region.
-        if offers_test_stub(finding) || finding.probe.owner.is_none() {
+        // #17421: a finding on a removed line is named by its old line, so
+        // it never joins a row whose span is built from head anchors.
+        if offers_test_stub(finding) || finding.probe.owner.is_none() || finding.base_line.is_some()
+        {
             rows.push(vec![index]);
             continue;
         }
@@ -1509,6 +1512,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
+                | RepairRouteRefusal::NoGitRepository
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
                 | RepairRouteRefusal::PatchHasNoRevisions
         )
@@ -1938,6 +1942,17 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
     }
 }
 
+/// #17421: the line part of a single `Hidden:` row. A finding on a removed
+/// line names its old-file line the way the `Removed code` rows do
+/// (#15335), because the head anchor points at code that was never removed;
+/// every other finding keeps `:line`.
+fn hidden_row_line_text(finding: &Finding) -> String {
+    match finding.base_line {
+        Some(old) => format!(" (old line {old})"),
+        None => format!(":{}", finding.probe.location.line),
+    }
+}
+
 /// #7643: the per-bullet currentness label, mirroring the categories the
 /// count line names: base-deleted or moved evidence is base-side, an
 /// unresolved subject is not established as either category, and the
@@ -2307,7 +2322,10 @@ pub(crate) fn python_no_repair_packet_reason(finding: &Finding) -> Option<String
         return None;
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
-        return Some(format!("static limitation `{}`", kind.as_str()));
+        return Some(format!(
+            "analysis limit: {}",
+            super::evidence_lines::plain_static_limit(kind.as_str())
+        ));
     }
     Some(python_no_repair_card_reason_and_step(finding).0)
 }
@@ -2315,8 +2333,8 @@ pub(crate) fn python_no_repair_packet_reason(finding: &Finding) -> Option<String
 fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static str) {
     if finding.class == ExposureClass::NoStaticPath {
         (
-            "no Python test reaches this code".to_string(),
-            "add a test that calls it by hand",
+            "ripr found no Python test that reaches this code".to_string(),
+            "check whether an existing test already runs it, and add one that calls it only if none does",
         )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
@@ -2386,8 +2404,8 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
         return format!(
-            "  Safe next action: static limitation `{}` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
-            kind.as_str()
+            "  Safe next action: an analysis limit ({}) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
+            super::evidence_lines::plain_static_limit(kind.as_str())
         );
     }
     let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);

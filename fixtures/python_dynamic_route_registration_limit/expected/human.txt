@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: static limitation `decorator_indirection` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: an analysis limit (a decorator or framework wrapper in between) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: app/checkout.py:19
   Language: python
   Language status: preview
@@ -20,20 +20,20 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return {"detail": "coupon expired"}
-  Analyzer limit: Static limit `dynamic_route_registration`: owner `checkout` uses dynamic route
-    registration `api.post`; syntax-first preview evidence cannot safely match client calls to a
-    concrete route path
+  Analyzer limit: route registered at run time; owner `checkout` uses dynamic route registration
+    `api.post`; syntax-first preview evidence cannot safely match client calls to a concrete route
+    path
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `checkout`
-    - infection unknown: Static limit `decorator_indirection` prevents a safe Python infection claim
+    - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
     - 7 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dynamic_route_registration_limit/input --diff <cwd>/fixtures/python_dynamic_route_registration_limit/diff.patch --mode fast probe:app_checkout.py:python_preview:v1-35ebabec
   ripr context --root <cwd>/fixtures/python_dynamic_route_registration_limit/input --diff <cwd>/fixtures/python_dynamic_route_registration_limit/diff.patch --mode fast --at probe:app_checkout.py:python_preview:v1-35ebabec
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `decorator_indirection`); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: a decorator or framework wrapper in between); follow the Safe next action above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
