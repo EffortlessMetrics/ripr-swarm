@@ -364,3 +364,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_rewritten_local_whole_result (30)
+
+Reason:
+RIPR-SPEC-0250: #17553 a toMatchObject listing the changed field on a rewritten local now names typescript_match_object_listed_field_unresolved; the packet was already withheld, only the stated reason changes
+
+Command:
+`cargo xtask goldens bless typescript_rewritten_local_whole_result --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
