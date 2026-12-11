@@ -11363,6 +11363,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         missing,
+        next_step: None,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -11588,6 +11589,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         mut missing,
+        next_step: post_ladder_next_step,
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
@@ -11905,6 +11907,10 @@ fn classify_resolved_owner_once(
             limit.kind.as_str(),
             limit.repair_route
         )
+    } else if let Some(step) =
+        post_ladder_next_step.filter(|_| matches!(class, ExposureClass::WeaklyExposed))
+    {
+        step
     } else {
         match &class {
         ExposureClass::Exposed => {
@@ -12287,6 +12293,9 @@ struct TsLadderVerdict {
     observe_state: StageState,
     discriminate_state: StageState,
     missing: Vec<String>,
+    /// A post-ladder rule's own next step, used when no static limit names
+    /// one; `None` keeps the shared selection.
+    next_step: Option<String>,
 }
 
 /// What the post-ladder rules read besides the verdict.
@@ -12569,6 +12578,23 @@ fn ts_apply_post_ladder_rules(
             change.parameter,
             change.neutral
         )];
+        return;
+    }
+    if matches!(
+        context.probe_shape.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && let Some(key) = ts_clone_hides_symbol_key(context)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` edits the value of the symbol-keyed property `[{key}]`, and every related assertion observes `{}` through `structuredClone(...)`, which does not copy symbol-keyed properties, so no related assertion can see that value. Assert the result without cloning it, or read `result[{key}]` directly.",
+            context.owner.name, context.owner.name
+        )];
+        verdict.next_step = Some(format!(
+            "TypeScript preview advisory: the related test compares a `structuredClone(...)` copy of the result, which leaves out the symbol-keyed property `[{key}]`; assert the uncloned result of `{}` or read `[{key}]` from it with an exact-value assertion. No actionable repair packet is emitted.",
+            context.owner.name
+        ));
         return;
     }
     if matches!(
@@ -15030,6 +15056,161 @@ fn ts_neutral_operand_hides(
         }
     }
     seen
+}
+
+/// RIPR-SPEC-0248 rule 5: the symbol key of the changed `[key]: value,`
+/// property when the owner returns it in a top-level object literal, the
+/// module declares `key` as a `Symbol`, and every related assertion that names
+/// the owner observes it only as `structuredClone(owner(...))`. `None` keeps
+/// the credit for any other shape.
+fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String> {
+    let owner = context.owner;
+    let key = ts_symbol_key_property(context.line_text)?;
+    if ts_symbol_key_property(context.old_line_text?).as_deref() != Some(key.as_str()) {
+        return None;
+    }
+    let lines = owner_source_lines(owner, context.workspace_root)?;
+    let changed = context.line.checked_sub(owner.start_line)?;
+    if lines.get(changed)?.trim() != context.line_text.trim()
+        || !ts_owner_returns_symbol_key(&lines, changed, &key)
+    {
+        return None;
+    }
+    let module = super::bounded_read::normalize_crlf(
+        String::from_utf8(
+            crate::analysis::committed_source::read_source_bytes(
+                context.workspace_root?,
+                &owner.file,
+            )
+            .ok()??,
+        )
+        .ok()?,
+    );
+    if !ts_module_symbol_const(&module, &key) {
+        return None;
+    }
+    let mut observed_through_clone = false;
+    // Per test file: its source, the owner spellings its related tests use
+    // and the clone assertions accounted for in it.
+    let mut clone_checked_files: Vec<(&PathBuf, String, Vec<&str>, usize)> = Vec::new();
+    for candidate in context
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let test = candidate.test;
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+                | TypeScriptRelationKind::ReExportChainFollowed
+        ) || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+            || local_identifier_declared_in_test_body(&test.body_text, "structuredClone")
+            || test
+                .imports_in_file
+                .iter()
+                .any(|import| import.local == "structuredClone")
+            // The owner imported under two spellings (`parse, parse as
+            // direct`): the relation names one, and an assertion through the
+            // other would go uncounted.
+            || test
+                .imports_in_file
+                .iter()
+                .filter(|import| {
+                    import.imported.as_deref() == Some(owner.name.as_str())
+                        || import.local == owner.name
+                })
+                .count()
+                > 1
+        {
+            return None;
+        }
+        // A file-level declaration, a global assignment or a stubbed global
+        // can make `structuredClone` keep symbol keys, and a setup hook or
+        // file-level code can read the key outside every test body.
+        if !clone_checked_files
+            .iter()
+            .any(|(file, ..)| *file == &test.file)
+        {
+            let source = super::bounded_read::normalize_crlf(
+                String::from_utf8(
+                    crate::analysis::committed_source::read_source_bytes(
+                        context.workspace_root?,
+                        &test.file,
+                    )
+                    .ok()??,
+                )
+                .ok()?,
+            );
+            if ts_file_may_rebind_structured_clone(&source)
+                || ts_file_may_read_symbol_key(&source, &key)
+                || ts_file_may_assert_outside_tests(&source)
+                || ts_file_may_reach_exports_indirectly(&source)
+            {
+                return None;
+            }
+            clone_checked_files.push((&test.file, source, Vec::new(), 0));
+        }
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        let receivers = unshadowed_owner_namespace_receivers(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        );
+        let mut accounted = 0;
+        for assertion in &test.assertions {
+            if !ts_assertion_mentions_owner(assertion, &names, &receivers) {
+                continue;
+            }
+            let cloned = assertion
+                .observed_expression
+                .as_deref()
+                .and_then(ts_structured_clone_argument)?;
+            ts_whole_owner_call_arguments(cloned, &names, owner, &receivers)?;
+            accounted += 1;
+        }
+        // Every oracle-bearing test must observe the owner through a clone,
+        // and no owner call or mention may sit outside such an assertion.
+        // Every assertion of the test must be one of those: an assertion on
+        // another callee could reach the owner under a spelling the relation
+        // does not name (`export { parse as direct }` in another file).
+        // The body's own count of `expect`/`assert` words must agree too:
+        // an assertion inside a nested callback is not recorded.
+        if accounted == 0
+            || test.assertions.len() != accounted
+            || ts_assertion_entry_words(&test.body_text) != accounted
+            || ts_owner_calls_in(&test.body_text, &names, &receivers) != accounted
+            || ts_owner_mentions_in(&ts_mask_literals_and_comments(&test.body_text), &names)
+                != accounted
+        {
+            return None;
+        }
+        let (_, _, file_names, file_accounted) = clone_checked_files
+            .iter_mut()
+            .find(|(file, ..)| *file == &test.file)?;
+        for name in &names {
+            if !file_names.contains(name) {
+                file_names.push(*name);
+            }
+        }
+        *file_accounted += accounted;
+        observed_through_clone = true;
+    }
+    // Every mention of the owner anywhere in a test file, outside its import
+    // lines, must be one of the accounted clone assertions. A file-level
+    // `const r = parse(x)`, an alias (`const p = parse`), `m.parse` or a
+    // destructured `require` lets another test assert the uncloned result
+    // without naming the owner in its own body.
+    if clone_checked_files
+        .iter()
+        .any(|(_, source, names, accounted)| ts_file_owner_mentions(source, names) != *accounted)
+    {
+        return None;
+    }
+    observed_through_clone.then_some(key)
 }
 
 /// RIPR-SPEC-0248 rule 3: at least one value assertion observes the whole

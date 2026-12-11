@@ -1,0 +1,264 @@
+//! RIPR-SPEC-0248 rule 5 readers: the changed property, the module symbol
+//! declaration, the owner's returned object and the clone wrapper.
+
+use super::*;
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
+
+const OWNER: &str = "export function parse(input: string): Parsed {\n  const protocol = read(input);\n  return {\n    host: input,\n    [tag]: !protocol,\n  };\n}";
+
+#[test]
+fn reads_only_a_one_line_computed_identifier_property() {
+    let read = ts_symbol_key_property;
+    assert_eq!(read("    [tag]: !protocol,").as_deref(), Some("tag"));
+    assert_eq!(
+        read("[ tag ] : a === \"x,y\" ? 1 : 2.5,").as_deref(),
+        Some("tag")
+    );
+    assert_eq!(
+        read("    [tag]: typeof a !== b && !c || d,").as_deref(),
+        Some("tag")
+    );
+    for refused in [
+        // A second property on the line is visible to the clone.
+        "    [tag]: !protocol, host: input,",
+        "    [tag]: !protocol, ...rest,",
+        // A value that can run code or throw is observable without the key.
+        "    [tag]: f(a),",
+        "    [tag]: a.b,",
+        "    [tag]: a?.b,",
+        "    [tag]: a ?? b,",
+        "    [tag]: a[0],",
+        "    [tag]: n++,",
+        "    [tag]: (n = 1),",
+        // Coercing operators throw on a bigint or run an operand's `valueOf`.
+        "    [tag]: +input,",
+        "    [tag]: -input,",
+        "    [tag]: ~input,",
+        "    [tag]: a + b,",
+        "    [tag]: a * b,",
+        "    [tag]: a < b,",
+        "    [tag]: c <= d,",
+        "    [tag]: a == b,",
+        "    [tag]: a != b,",
+        "    [tag]: a | b,",
+        "    [tag]: a & b,",
+        "    [tag]: a &&= b,",
+        "    [tag]: a ||= b,",
+        "    [tag]: a <<= b,",
+        "    [tag]: a => a,",
+        "    [tag]: `${a}`,",
+        "    [tag]: await a,",
+        "    [tag]: new A,",
+        "    [tag]: a in b,",
+        "    [tag]: a ? b,",
+        "    [tag]: !protocol",
+        "    [tag]: {",
+        "    [tag]: f(",
+        "    host: !protocol,",
+        "    [\"tag\"]: 1,",
+        "    [a.b]: 1,",
+        "    [tag]() {},",
+        "    [tag],",
+        "    [tag]: ,",
+    ] {
+        assert_eq!(read(refused), None, "{refused}");
+    }
+}
+
+#[test]
+fn module_symbol_const_requires_one_top_level_symbol_declaration() {
+    let ok = |source: &str| ts_module_symbol_const(source, "tag");
+    assert!(ok("const tag = Symbol.for(\"a:b\");\n"));
+    assert!(ok("export const tag = Symbol(\"a\");\n"));
+    for refused in [
+        "let tag = Symbol(\"a\");\n",
+        "const tag = \"a\";\n",
+        "  const tag = Symbol(\"a\");\n",
+        "const tag = Symbol(\"a\");\nfunction f(tag) {}\nconst tag = 1;\n",
+        "import { tag } from \"./x\";\nconst tag = Symbol(\"a\");\n",
+        "const tag = Symbol(\"a\"), other = 1;\n",
+        "const Symbol = makeSymbol;\nconst tag = Symbol(\"a\");\n",
+        "import { Symbol } from \"./keys\";\nconst tag = Symbol(\"a\");\n",
+        "const tag = Symbol.for(\"a\").toString();\n",
+        "const tag = Symbol(\"a\").description;\n",
+        "const tag = Symbol(\"a\") || make();\n",
+        "const tag = Symbol;\n",
+        "import {\n  Symbol,\n} from \"./keys\";\nconst tag = Symbol(\"a\");\n",
+        "const { Symbol } = require(\"./keys\");\nconst tag = Symbol(\"a\");\n",
+        "globalThis.Symbol = make;\nconst tag = Symbol(\"a\");\n",
+        "const tag = Symbol(\"a\");\nconst other = Symbol(\"b\");\n",
+        "declare const tag: unique symbol;\n",
+        "const other = Symbol(\"a\");\n",
+    ] {
+        assert!(!ok(refused), "{refused}");
+    }
+}
+
+#[test]
+fn owner_must_return_the_object_directly_and_only_key_the_symbol() {
+    assert!(ts_owner_returns_symbol_key(&lines(OWNER), 4, "tag"));
+    // The key read elsewhere in the owner, a shadowing parameter, a nested
+    // object, a nested block or a non-returned literal all refuse.
+    let read = OWNER.replace("const protocol = read(input);", "const x = input[tag];");
+    assert!(!ts_owner_returns_symbol_key(&lines(&read), 4, "tag"));
+    let shadow = OWNER.replace("(input: string)", "(input: string, tag: string)");
+    assert!(!ts_owner_returns_symbol_key(&lines(&shadow), 4, "tag"));
+    let local = OWNER.replace("const protocol", "const tag");
+    assert!(!ts_owner_returns_symbol_key(&lines(&local), 4, "tag"));
+    let not_returned = OWNER.replace("return {", "const o = {");
+    assert!(!ts_owner_returns_symbol_key(
+        &lines(&not_returned),
+        4,
+        "tag"
+    ));
+    let nested = OWNER.replace("return {", "return { inner: {");
+    assert!(!ts_owner_returns_symbol_key(&lines(&nested), 4, "tag"));
+    let in_block = OWNER.replace("  return {", "  if (x) {\n  return {");
+    assert!(!ts_owner_returns_symbol_key(&lines(&in_block), 5, "tag"));
+}
+
+#[test]
+fn clone_argument_is_the_whole_wrapped_expression() {
+    assert_eq!(
+        ts_structured_clone_argument("structuredClone(parse(x))"),
+        Some("parse(x)")
+    );
+    assert_eq!(ts_structured_clone_argument("structuredClone(a)(b)"), None);
+    assert_eq!(ts_structured_clone_argument("parse(x)"), None);
+    assert_eq!(ts_structured_clone_argument("structuredClone(a).b"), None);
+}
+
+#[test]
+fn any_other_use_of_the_clone_name_in_the_test_file_refuses() {
+    let rebinds = ts_file_may_rebind_structured_clone;
+    assert!(!rebinds(
+        "test('a', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n"
+    ));
+    for refused in [
+        "const structuredClone = (x) => ({ ...x });\nexpect(structuredClone(parse(1)));\n",
+        "function structuredClone(x) { return x; }\nexpect(structuredClone(parse(1)));\n",
+        "vi.stubGlobal(\"structuredClone\", keep);\nexpect(structuredClone(parse(1)));\n",
+        "globalThis.structuredClone = keep;\nexpect(structuredClone(parse(1)));\n",
+        "expect(utils.structuredClone(parse(1)));\n",
+        "const run = (structuredClone) => structuredClone(parse(1));\n",
+        "// structuredClone drops symbols\nexpect(structuredClone(parse(1)));\n",
+    ] {
+        assert!(rebinds(refused), "{refused}");
+    }
+}
+
+#[test]
+fn a_test_file_that_can_read_the_key_refuses() {
+    let reads = |source: &str| ts_file_may_read_symbol_key(source, "tag");
+    assert!(!reads(
+        "test('a', () => {\n  expect(structuredClone(parse(1))).toEqual({ tagged: 1 });\n});\n"
+    ));
+    for refused in [
+        "beforeEach(() => {\n  expect(parse(1)[tag]).toBe(false);\n});\n",
+        "const r0 = parse(1);\nif (r0[tag] !== false) throw new Error(\"bad\");\n",
+        "expect(Object.getOwnPropertySymbols(parse(1))).toEqual([]);\n",
+        "expect(Reflect.ownKeys(parse(1))).toEqual([]);\n",
+    ] {
+        assert!(reads(refused), "{refused}");
+    }
+}
+
+#[test]
+fn hooks_and_snapshots_in_the_test_file_refuse() {
+    let outside = ts_file_may_assert_outside_tests;
+    assert!(!outside(
+        "test('before each row', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n"
+    ));
+    for refused in [
+        "beforeEach(() => {\n  expect(parse(1)).toEqual({});\n});\n",
+        "afterEach(() => check(parse(1)));\n",
+        "beforeAll(setup);\n",
+        "afterAll(teardown);\n",
+        "test('a', () => {\n  expect(direct(1)).toMatchSnapshot();\n});\n",
+        "test('a', () => {\n  expect(direct(1)).toMatchInlineSnapshot();\n});\n",
+    ] {
+        assert!(outside(refused), "{refused}");
+    }
+}
+
+#[test]
+fn assertion_entry_words_count_nested_and_unrecorded_assertions() {
+    let count = ts_assertion_entry_words;
+    assert_eq!(
+        count("{\n  expect(structuredClone(parse(1))).toEqual({});\n}"),
+        1
+    );
+    assert_eq!(
+        count(
+            "{\n  expect(structuredClone(parse(1))).toEqual({});\n  [1].forEach(() => { expect(direct(1)).toEqual({}); });\n}"
+        ),
+        2
+    );
+    assert_eq!(
+        count("{\n  assert.deepEqual(direct(1), {});\n  assertShape(direct(1));\n}"),
+        2
+    );
+    // A string or comment naming the word is not an assertion.
+    assert_eq!(count("{\n  // expect nothing\n  log(\"expect\");\n}"), 0);
+    assert_eq!(count("{\n  expected(1);\n  unexpect(2);\n}"), 0);
+}
+
+#[test]
+fn owner_mentions_are_counted_across_the_whole_test_file() {
+    let count = |source: &str| ts_file_owner_mentions(source, &["parse"]);
+    let clone_test = "test('p', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n";
+    let header = "import { expect, test } from 'vitest';\nimport { parse } from '../src';\n";
+    assert_eq!(count(&format!("{header}{clone_test}")), 1);
+    // A string or comment naming the owner is not a mention.
+    assert_eq!(
+        count(&format!("{header}// parse the input\n{clone_test}")),
+        1
+    );
+    for extra in [
+        "const r = parse(1);\n",
+        "const p = parse;\n",
+        "const get = () => parse(1);\n",
+        "const f = m.parse;\n",
+        "const { parse: g } = require('../src');\n",
+        "before(() => { r = parse(1); });\n",
+        "import('../src').then((m) => m.parse(1));\n",
+        "import {\n  parse,\n} from '../src';\n",
+        "import { parse as again } from '../src'; const p = parse;\n",
+    ] {
+        assert!(
+            count(&format!("{header}{extra}{clone_test}")) > 1,
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn indirect_access_to_module_exports_refuses() {
+    let indirect = ts_file_may_reach_exports_indirectly;
+    assert!(!indirect(
+        "import { expect, test } from 'vitest';\nimport { parse } from '../src';\nimport type { Parsed } from '../src';\ntest('p', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n"
+    ));
+    for refused in [
+        "import * as m from '../src';\n",
+        "import parse2 from '../src/parse';\n",
+        "import parse2, { parse } from '../src/parse';\n",
+        "import { default as parse2 } from '../src/parse';\n",
+        "const m = await import('../src');\n",
+        "const m = require('../src');\n",
+        "const m = await vi.importActual('../src');\n",
+        "const m = jest.requireActual('../src');\n",
+        "const f = Reflect.get(m, 'parse');\n",
+        "export * as m from '../src';\n",
+        "import\tparse2 from '../src/parse';\n",
+        "import\nparse2 from '../src/parse';\n",
+        "import { expect } from 'vitest'; import parse2 from '../src/parse';\n",
+        "import type from '../src/parse';\n",
+        "const mods = import.meta.glob('../src/parse.ts', { eager: true });\n",
+        "import '../src/setup';\n",
+    ] {
+        assert!(indirect(refused), "{refused}");
+    }
+}

@@ -24,6 +24,7 @@ Linked issues:
 - #7418 (evaluate a same-module call term)
 - #9515 (TypeScript grid false verdicts: property-test rows)
 - #9437 (false-exposed TypeScript rows: rounding-function swap)
+- #18938 (symbol-keyed property read through `structuredClone`)
 - #17784 (string concatenation read as a numeric term)
 
 Linked PRs:
@@ -307,6 +308,91 @@ Known limits of rules 2 and 3:
   locals (`const a = f(t); const b = f(a); ...`) or a destructured binding
   keeps the credit.
 
+## Amendment 2026-12-10: rule 5
+
+**Rule 5. A symbol-keyed property cannot be seen through `structuredClone`
+(#18938).** `structuredClone` copies string-keyed properties only, so an
+assertion on `structuredClone(parseURL(input))` cannot notice an edit to a
+property keyed by a `Symbol`. On a `return_value` or `field_construction`
+probe, an `exposed` result reads `weakly_exposed` when all of these hold:
+
+- the changed line and the old line are each exactly one `[key]: <value>,`
+  property, `key` the same plain identifier, and each value a plain
+  expression: names and literals joined only by `!`, `===`, `!==`, `&&`,
+  `||`, `typeof`, `void` and `? :`, with no call, member access, index,
+  object, array, template, spread, comma, assignment, update, arrow, `??`,
+  `await`, `yield`, `new`, `delete`, `in` or `instanceof`, and no arithmetic,
+  bitwise, relational or loose-equality operator (`+input` throws on a
+  `bigint`; `a < b` and `a == b` run an operand's `valueOf`). Such a value
+  cannot run other code, coerce an operand or throw, so the
+  clone hides everything the edit changes; a second property on the line
+  (`[key]: a, host: b,`) is refused with the rest;
+- the owner's source mentions `key` only as such a computed property key, so
+  no read, parameter, local binding or alias exists in the owner;
+- that property sits directly in the object literal of a `return {` that is at
+  the owner function's top level, not nested in a block, call or inner object;
+- the owner's module declares `key` exactly once, at column zero, as `const key
+  = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
+  (`Symbol.for("a").toString()` is a string key), with no import or other
+  binding of `key` and no other mention of `Symbol` in the module (a
+  declaration, an import on any line, an assignment);
+- every oracle-bearing related test calls the owner directly or through an
+  import, and every assertion naming the owner observes it as
+  `structuredClone(<whole owner call>)`, with every owner call in the test body
+  inside such an assertion, `structuredClone` neither imported nor declared
+  in the test, the owner imported under one spelling only (`import {
+  parse, parse as direct }` refuses), and no other assertion in the test: an
+  assertion on another callee could reach the owner under a name re-exported
+  from another file. The test body's count of `expect` words and `assert...`
+  words must equal the accounted assertions, so an assertion inside a nested
+  callback refuses as well;
+- every mention of the owner anywhere in the test file, outside its one-line
+  static imports, is one of those accounted assertions: a file-level
+  `const r = parse(x)`, an alias (`const p = parse`), `m.parse`, a dynamic
+  `import(...)` or a destructured `require` refuses, since another test could
+  then assert the uncloned result without naming the owner in its own body;
+- the test file reaches module exports only through static named imports:
+  every `import` word opens a named clause (`import {` or `import type {`),
+  so a namespace, default or side-effect import, a dynamic `import(...)` and
+  `import.meta` refuse, as do a `default` member, `require`, `importActual`,
+  `requireActual` and `Reflect`, since each can call the owner under a spelling the count above
+  cannot see (`m["parse"]`, a re-exported default);
+- the test file registers no `beforeEach`, `afterEach`, `beforeAll` or
+  `afterAll` hook and names no snapshot matcher: a hook can assert on the
+  owner outside the test bodies, and a snapshot prints symbol keys;
+- the test file's source spells `structuredClone` only as the callee of a
+  plain call: a file-level declaration, an assignment, a parameter, a member
+  such as `globalThis.structuredClone`, or the name inside a string or
+  comment (`vi.stubGlobal("structuredClone", ...)`) refuses, since any of
+  them can stand for a copy that keeps symbol keys;
+- the test file's source does not name `key` and does not list symbol keys
+  (`getOwnPropertySymbols`, `ownKeys`), so no setup hook or file-level code
+  reads the property outside the test bodies.
+
+Known limits, disclosed rather than read: an owner call built from a string
+(`eval`); an assertion on the owner made by a helper or setup file other than
+the test file; a file-level value computed through a named import that another
+module re-exports under a different name (`export { parse as direct }`, then
+`const r = direct(x)` outside every test) and asserted by a test that never
+calls the owner; a test in another file that reaches the owner through a
+spelling the related-test relation does not resolve (`m["parse"]`), which is
+not a related test at all; a `Symbol` global replaced through a quoted name
+(`globalThis["Symbol"] = ...`) or by a module imported for its side effects; a
+replacement of `structuredClone` installed outside the test file (a setup file,
+the owner's module or a module it imports) or through a computed name
+(`globalThis["structured" + "Clone"]`); and another function that reads
+`result[key]` and is tested through its own entry (a `peek(x)` that returns
+`parse(x)[key]`, asserted in a test that never calls `parse`). That test is not
+a related test of the changed owner, so the finding speaks only of the related
+assertions on the owner. The finding's next step names the clone and the key
+instead of asking for an input that flips a branch.
+
+Any other shape keeps the credit: a string or expression key, a property that
+continues on another line, one direct assertion on the owner among the clones
+(the direct assertion can see the symbol key), a result bound to a local first,
+or a key the reader cannot show to be a module `Symbol`. The rule only moves
+`exposed` to `weakly_exposed`; it adds no credit.
+
 ## Required Evidence
 
 - The rule only moves `exposed` to `weakly_exposed`.
@@ -365,6 +451,11 @@ Known limits of rules 2 and 3:
     the only test is `expect(normalize(normalize(t))).toEqual(normalize(t))`:
     `weakly_exposed` (rule 3). Adding
     `expect(normalize(" a ")).toBe("a")`: `exposed`.
+14. `return { host, [tag]: !protocol, }` becomes `[tag]: protocol,` with
+    `const tag = Symbol.for("x")` in the module, and the only test is
+    `expect(structuredClone(parse(i))).toEqual(out)`: `weakly_exposed`
+    (rule 5). Asserting `expect(parse(i)).toEqual({ ..., [tag]: true })`
+    directly, or editing a string-keyed field, keeps `exposed`.
 
 ## Test Mapping
 
@@ -377,6 +468,9 @@ Known limits of rules 2 and 3:
   `shipping(subtotal)` call term.
 - `crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs`
   pins examples 11 to 13.
+- `crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs`
+  pins the rule 5 readers; fixtures `typescript_symbol_key_structured_clone`
+  and `typescript_symbol_key_direct_assertion` pin example 14 and its control.
 - `fixtures/typescript-verdict-corpus` pins example 1 itself:
   `ts-nodetest-quote-shipping-term` reads `gap`; `ts-grid-arithmetic-property`
   and `ts-grid-returns-property` pin rules 2 and 3.
@@ -395,6 +489,10 @@ Known limits of rules 2 and 3:
   `dynamic_argument_text` fills `TypeScriptAssertion::dynamic_expected_text`.
 - `crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs`:
   `ts_rounding_swap`, `ts_rounding_witness` (rule 2).
+- `crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard.rs`:
+  `ts_symbol_key_property`, `ts_module_symbol_const`,
+  `ts_owner_returns_symbol_key`; `classifier.rs`: `ts_clone_hides_symbol_key`
+  (rule 5).
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs`:
   `masked_owner_body`, shared with RIPR-SPEC-0247 rule 1.
 

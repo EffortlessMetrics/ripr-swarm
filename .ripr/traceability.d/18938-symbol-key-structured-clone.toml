@@ -1,0 +1,29 @@
+# A symbol-keyed property edit asserted only through structuredClone reads weakly_exposed (#18938).
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::reads_only_a_one_line_computed_identifier_property",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::module_symbol_const_requires_one_top_level_symbol_declaration",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::owner_must_return_the_object_directly_and_only_key_the_symbol",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::clone_argument_is_the_whole_wrapped_expression",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::any_other_use_of_the_clone_name_in_the_test_file_refuses",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::a_test_file_that_can_read_the_key_refuses",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::hooks_and_snapshots_in_the_test_file_refuse",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::assertion_entry_words_count_nested_and_unrecorded_assertions",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::owner_mentions_are_counted_across_the_whole_test_file",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::indirect_access_to_module_exports_refuses",
+]
+fixtures = [
+  "fixtures/typescript_symbol_key_structured_clone",
+  "fixtures/typescript_symbol_key_direct_assertion",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_symbol_key_structured_clone",
+  "fixtures/typescript_symbol_key_direct_assertion",
+]

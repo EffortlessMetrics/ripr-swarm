@@ -1,0 +1,12 @@
+diff --git a/src/parse.ts b/src/parse.ts
+index aa65514..4cbea28 100644
+--- a/src/parse.ts
++++ b/src/parse.ts
+@@ -5,6 +5,6 @@ export function parse(input: string) {
+   return {
+     protocol,
+     host: input,
+-    [tag]: !protocol,
++    [tag]: protocol,
+   };
+ }
