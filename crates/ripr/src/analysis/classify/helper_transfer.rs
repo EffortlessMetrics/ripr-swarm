@@ -1259,6 +1259,38 @@ fn resolve_multi_caller(
     {
         return chain.clone();
     }
+    // #18589 (heck): `transform` runs inside eight `impl Display { fn fmt }`
+    // bodies, each formatted by its own production function. When every
+    // reached non-test chain already carries reach only (a hop that binds no
+    // argument and forwards no result), which caller a test enters through
+    // decides no value, so the first reached chain, in caller source order,
+    // stands as a reach-only witness. Tests through the other callers stay
+    // unrelated, which under-relates but never binds a value.
+    if reached.len() > 1 {
+        let mut non_test: Vec<&HelperChain> = reached
+            .iter()
+            .filter(|(_, is_test)| !is_test)
+            .map(|(chain, _)| chain)
+            .collect();
+        if !non_test.is_empty()
+            && non_test
+                .iter()
+                .all(|chain| chain.hops.iter().any(HelperHop::reach_only))
+        {
+            non_test.sort_by(|a, b| {
+                let key = |chain: &HelperChain| {
+                    chain
+                        .hops
+                        .first()
+                        .map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+                };
+                key(a).cmp(&key(b))
+            });
+            if let Some(first) = non_test.first() {
+                return (*first).clone();
+            }
+        }
+    }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();
     match reached.len() {
         0 => declined("; no related test reaches any of them"),
@@ -1809,6 +1841,44 @@ fn extend_chain(
         mut hops,
         stop_above,
     } = resolve_chain(&caller.name, index, workspace_complete, &next_visited);
+    // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
+    // chain stops at it. The one production function that formats the
+    // impl's type in the same file is the edge above it, carried as reach
+    // only: formatting forwards no result to the caller's value.
+    if hops.is_empty()
+        && workspace_complete
+        && next_visited.len() < MAX_HELPER_HOPS
+        && let Some(dispatcher) =
+            super::related_tests::fmt_dispatch_production_caller(index, caller)
+        && !next_visited.contains(&dispatcher.name)
+    {
+        let dispatch_hop = HelperHop {
+            caller: dispatcher.clone(),
+            call_text: String::new(),
+            arguments: Vec::new(),
+            receiver: None,
+            through_macro: true,
+            multi_site: false,
+            module_qualified: false,
+            crate_qualifier: None,
+            transparent_macros_rebound: transparent_macro_name_rebound(&dispatcher.body, index),
+            verified_macro_roots: audited_macro_roots::verified_macro_roots(dispatcher, index),
+            diverging_handlers: Vec::new(),
+        };
+        let above = extend_chain(
+            dispatch_hop,
+            &caller.name,
+            index,
+            workspace_complete,
+            &next_visited,
+        );
+        let mut resolved = vec![hop];
+        resolved.extend(above.hops);
+        return HelperChain {
+            hops: resolved,
+            stop_above: above.stop_above,
+        };
+    }
     // #3296 review M2: tests are ordinary functions in the index, so
     // the chain must never climb into a test body — the entry a test
     // can call directly is the topmost production caller.

@@ -1,0 +1,58 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/display_dispatch_callee_reach/input
+
+Summary: 4 changed behaviors checked on 2 candidate lines: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 2 no test path, 2 unclear. 4 found, 0 suppressed by your settings (2 base-side evidence, not candidate edit targets)
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:4
+  Static exposure: unknown (severity: note, confidence 0.66)
+  Gap ID (for scripts): gap:rust:src/lib.rs:transform:return_value:return_value:s.to_lowercase
+  Changed behavior: s.to_lowercase()
+  Analyzer limit: ripr could not follow the changed value to something a test can check (a return value or side effect)
+  Related test: tests/kebab.rs:4 lowers_words
+  Next step: Trace the changed value to its output or effect, and inspect what the related test
+    actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  Evidence: reach yes · infection yes · propagation unknown · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach transform: lowers_words
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/display_dispatch_callee_reach/input --diff <cwd>/fixtures/display_dispatch_callee_reach/diff.patch --mode fast probe:src_lib.rs:return_value:14e206da
+  ripr context --root <cwd>/fixtures/display_dispatch_callee_reach/input --diff <cwd>/fixtures/display_dispatch_callee_reach/diff.patch --mode fast --at probe:src_lib.rs:return_value:14e206da
+  no repair start offered: ripr found 5 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/display_dispatch_callee_reach/input --at src/lib.rs:4 --kind return_value
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Hidden:
+  3 finding(s) omitted: 1 lower-priority, 2 base-side evidence (not candidate edit targets).
+    - ./src/lib.rs (old line 4) (unknown: propagation unclear, base-side); kind: call_deletion; reason: No clear propagation path from changed behavior to an observable sink
+    - ./src/lib.rs (old line 8) (no path, base-side); kind: call_deletion; reason: No relevant oracle was detected
+    - ./src/lib.rs:8 (no path, lower-priority candidate); kind: return_value; reason: No relevant oracle was detected
+  Hidden classes:
+    no path = no test path was found
+    unknown: propagation unclear = ripr could not follow the change through an opaque boundary
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
