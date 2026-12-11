@@ -1759,7 +1759,7 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // #18296 budget decision: the same optional marker is declared on the
     // success branch of the gap list, gap, limitation, repair card and
     // prepare schemas (one `with_stale_marker` helper; `const` without a
-    // redundant `type`). Measured full 44,419 over stdio (slim 12,090,
+    // redundant `type`). Measured full 44,433 over stdio (slim 12,090,
     // unchanged), so only the opt-in full budget moves, from 43,900 to 44,600.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
