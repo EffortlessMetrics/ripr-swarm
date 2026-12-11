@@ -118,6 +118,8 @@ pub(crate) struct ReExportIndex {
     /// Names each module assigns exactly once onto its CommonJS exports: a
     /// whole-module forward into that module resolves only these (#15284).
     commonjs_own_names: HashMap<String, HashSet<String>>,
+    /// Named CommonJS class exports that bind a different local declaration.
+    commonjs_class_aliases: HashMap<(String, String), String>,
     complete_commonjs_files: HashSet<PathBuf>,
     /// Import-then-export forwards (#15922): `import { N as l } from './A';
     /// export { l as M }` (or `export const M = l`) as `(module, M) -> (N,
@@ -294,6 +296,7 @@ impl ReExportIndex {
         let mut ambiguous_modules = HashSet::new();
         let mut outbound_calls: Vec<(PathBuf, OutboundImportCall)> = Vec::new();
         let mut commonjs_forwards: HashMap<String, String> = HashMap::new();
+        let mut commonjs_class_aliases = HashMap::new();
         let mut commonjs_own_names: HashMap<String, HashSet<String>> = HashMap::new();
         let mut complete_commonjs_files = HashSet::new();
         let mut commonjs_entries: Vec<((String, String), (String, String))> = Vec::new();
@@ -360,6 +363,9 @@ impl ReExportIndex {
             for (from, to) in file_facts.commonjs_forwards {
                 commonjs_forwards.entry(from).or_insert(to);
             }
+            for (exported, local) in file_facts.commonjs_class_aliases {
+                commonjs_class_aliases.insert((module.clone(), exported), local);
+            }
             if file_facts.commonjs_names_complete {
                 complete_commonjs_files.insert(relative.clone());
             }
@@ -414,6 +420,7 @@ impl ReExportIndex {
             rename_aliases: HashMap::new(),
             commonjs_forwards,
             commonjs_own_names,
+            commonjs_class_aliases,
             complete_commonjs_files,
             import_forwards,
             class_heritage,
@@ -2139,7 +2146,8 @@ impl ReExportIndex {
         workspace_root: Option<&Path>,
     ) {
         if classes.is_empty()
-            || (self.entries.is_empty()
+            || (self.commonjs_class_aliases.is_empty()
+                && self.entries.is_empty()
                 && self.star_edges.is_empty()
                 && self.import_forwards.is_empty())
         {
@@ -2155,7 +2163,7 @@ impl ReExportIndex {
                     let imports =
                         self.with_class_barrel_imports(test, classes, alias_map, workspace_root)?;
                     for (before, after) in test.imports_in_file.iter().zip(&imports) {
-                        if before != after {
+                        if before.source != after.source {
                             locals.insert((normalized_path(&test.file), after.local.clone()));
                         }
                     }
@@ -2243,6 +2251,11 @@ impl ReExportIndex {
     ) -> Option<Vec<TypeScriptImport>> {
         let mocked_modules = self.mocked_module_names(test, alias_map, workspace_root)?;
         let mocked = |module: &str| mock_names_module(test, &mocked_modules, module);
+        let replaced = |name: &str| {
+            test.member_replacements_in_file
+                .iter()
+                .any(|key| key == name || key == super::tests_extract::MEMBER_REPLACEMENT_ANY)
+        };
         let mut changed = false;
         let imports: Vec<TypeScriptImport> = test
             .imports_in_file
@@ -2259,6 +2272,17 @@ impl ReExportIndex {
                             alias_map,
                             workspace_root,
                         )?;
+                        if !self.ambiguous_modules.contains(&module)
+                            && !mocked(&module)
+                            && let Some(local) = self
+                                .commonjs_class_aliases
+                                .get(&(module.clone(), imported.to_owned()))
+                        {
+                            if replaced(imported) {
+                                return None;
+                            }
+                            return Some((import.source.clone(), local.clone()));
+                        }
                         let ExportResolution::Found(target_module, target_name) =
                             self.resolve_export(&module, imported, 0, &mut Vec::new(), &mocked)
                         else {
@@ -2269,7 +2293,12 @@ impl ReExportIndex {
                         if target_module == module || mocked(&target_module) {
                             return None;
                         }
-                        let imported_as = if target_name == "default" {
+                        let imported_as = if let Some(local) = self
+                            .commonjs_class_aliases
+                            .get(&(target_module.clone(), target_name.clone()))
+                        {
+                            (!replaced(imported) && !replaced(&target_name)).then(|| local.clone())
+                        } else if target_name == "default" {
                             classes
                                 .default_modules
                                 .contains(&target_module)
@@ -2280,13 +2309,16 @@ impl ReExportIndex {
                                 .contains(&(target_module.clone(), target_name.clone()))
                                 .then_some(target_name)
                         }?;
-                        Some((target_module, imported_as))
+                        Some((
+                            relative_module_specifier(&test.file, &target_module),
+                            imported_as,
+                        ))
                     });
                 match target {
-                    Some((target_module, imported_as)) => {
+                    Some((source, imported_as)) => {
                         changed = true;
                         TypeScriptImport {
-                            source: relative_module_specifier(&test.file, &target_module),
+                            source,
                             imported: Some(imported_as),
                             local: import.local.clone(),
                             namespace: false,
@@ -2499,6 +2531,8 @@ pub(crate) struct ModuleExportFacts {
     pub(crate) commonjs_own_names: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) commonjs_names_complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) commonjs_class_aliases: Vec<(String, String)>,
     /// Unique first-statement const binding from a direct, single-key require destructure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plain_require_local: Option<String>,
@@ -2548,6 +2582,7 @@ impl ModuleExportFacts {
                     .map(super::class_heritage::ClassHeritageFact::approx_bytes)
                     .sum::<usize>(),
             )
+            .saturating_add(tuple_bytes(&self.commonjs_class_aliases))
             .saturating_add(tuple_bytes(&self.star_edges))
             .saturating_add(tuple_bytes(&self.commonjs_forwards))
             .saturating_add(
@@ -2850,6 +2885,7 @@ pub(crate) fn module_export_facts(
     facts.commonjs_forwards = commonjs.forwards;
     facts.commonjs_own_names = commonjs.own_names;
     facts.commonjs_names_complete = commonjs.names_complete;
+    facts.commonjs_class_aliases = commonjs.class_aliases;
     facts
 }
 
