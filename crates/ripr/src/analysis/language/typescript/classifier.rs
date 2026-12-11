@@ -10664,6 +10664,14 @@ fn classify_resolved_owner_once(
     } else {
         &context.related_candidates
     };
+    // #17990: a test that replaces the changed member of an object-literal
+    // owner (`vi.spyOn(api, "rate").mockReturnValue(..)`) runs the
+    // replacement, so it is not related to this line.
+    let object_member_gate =
+        super::object_member_replacement::withhold(owner, line, related_candidates, workspace_root);
+    let related_candidates = object_member_gate
+        .as_ref()
+        .map_or(related_candidates, |gate| &gate.kept);
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
     // `ts_oracle_kind_matches_seam` filter that `strongest_family_matching_oracle`
@@ -12500,6 +12508,7 @@ fn classify_resolved_owner_once(
         .chain(named_limitations_from_ownership.iter())
         .chain(alias_gap.iter().map(|gap| &gap.limitation))
         .chain(named_limitations_from_spy.iter())
+        .chain(object_member_gate.iter().map(|gate| &gate.limitation))
         .chain(named_limitations_from_relative_import.iter())
         .chain(named_limitations_from_listed_field.iter())
     {
