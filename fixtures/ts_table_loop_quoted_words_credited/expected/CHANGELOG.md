@@ -23,3 +23,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_table_loop_quoted_words_credited (3)
+
+Reason:
+RIPR-SPEC-0243: re-bless after main merge; evidence_stages schema and --legend pointer, classes unchanged (exposed / weakly_exposed)
+
+Command:
+`cargo xtask goldens bless ts_table_loop_quoted_words_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
