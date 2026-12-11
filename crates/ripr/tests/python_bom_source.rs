@@ -78,6 +78,40 @@ impl Repo {
         std::fs::write(&path, text).map_err(|error| error.to_string())
     }
 
+    /// Whether `ripr check` reports the workspace read budget exhausted when
+    /// the aggregate budget is `budget` bytes.
+    fn budget_exhausted(&self, budget: u64) -> Result<bool, String> {
+        let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .env("RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES", budget.to_string())
+            .args(["check", "--base", "HEAD~1", "--format", "json"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        Ok(String::from_utf8_lossy(&output.stdout).contains("workspace_read_budget_exhausted"))
+    }
+
+    /// The smallest aggregate budget that reads the whole workspace.
+    fn smallest_full_budget(&self) -> Result<u64, String> {
+        let (mut low, mut high) = (1_u64, 1 << 16);
+        if self.budget_exhausted(high)? {
+            return Err(format!(
+                "premise: {high} bytes must read the whole workspace"
+            ));
+        }
+        if !self.budget_exhausted(low)? {
+            return Err("premise: a one-byte budget must be exhausted".to_string());
+        }
+        while high - low > 1 {
+            let mid = low + (high - low) / 2;
+            if self.budget_exhausted(mid)? {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(high)
+    }
+
     /// `(canonical_gap_id, classification)` of every finding, sorted.
     fn findings(&self) -> Result<Vec<(String, String)>, String> {
         let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -157,4 +191,20 @@ fn bom_on_a_changed_line_one_constant_keeps_its_finding() -> Result<(), String> 
         ":<module>:predicate_boundary:",
         "exposed",
     )
+}
+
+#[test]
+fn a_bom_counts_against_the_workspace_read_budget() -> Result<(), String> {
+    // The budget bounds physical bytes read, so each BOM-prefixed file must
+    // cost its three BOM bytes too (#18311 review). Three Python files carry a
+    // BOM here and each is read at least once.
+    let plain = Repo::create(LIMIT_OLD, LIMIT_NEW, LIMIT_TEST, "")?.smallest_full_budget()?;
+    let with_bom = Repo::create(LIMIT_OLD, LIMIT_NEW, LIMIT_TEST, BOM)?.smallest_full_budget()?;
+    let bom_files = 3;
+    if with_bom < plain + bom_files * BOM.len() as u64 {
+        return Err(format!(
+            "each BOM must be debited: plain needs {plain} bytes, with a BOM {with_bom}"
+        ));
+    }
+    Ok(())
 }
