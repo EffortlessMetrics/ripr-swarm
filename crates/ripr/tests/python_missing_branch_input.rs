@@ -54,7 +54,15 @@ fn check(edit: &Edit, tests: &str) -> Result<(Value, String), Box<dyn Error>> {
     let render = |format: &str| -> Result<String, Box<dyn Error>> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(root.path())
-            .args(["check", "--root", ".", "--diff", "change.diff", "--format", format])
+            .args([
+                "check",
+                "--root",
+                ".",
+                "--diff",
+                "change.diff",
+                "--format",
+                format,
+            ])
             .output()?;
         assert!(
             output.status.success(),
