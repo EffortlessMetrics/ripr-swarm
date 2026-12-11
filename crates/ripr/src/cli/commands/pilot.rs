@@ -12,7 +12,6 @@ use crate::core_error::CoreError;
 use crate::output;
 use crate::output::human::terminal_safe;
 use crate::output::repo_exposure::RepoExposureLimit;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -145,12 +144,9 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     if !options.root_explicit && !options.out_explicit {
         options.out_dir = default_pilot_out_dir(&options.root);
     }
-    if !options.root.is_dir() {
-        return Err(format!(
-            "pilot root {} is not a directory; pass the directory that contains the workspace (for a Cargo.toml path, its parent directory)",
-            options.root.display()
-        ));
-    }
+    // Under `--format json` a bad root is also the shared `cli_refusal`
+    // document on stdout, as on the other `--root` commands.
+    crate::cli::commands_context::ensure_command_root_dir_noted(&options.root, "pilot")?;
 
     // #9922: refuse a root with nothing to inspect before any output dir or
     // cache is created under it.
@@ -173,6 +169,9 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         .unwrap_or(Some(app::default_cli_git_timeout()));
     let mut input = CheckInput {
         root: options.root.clone(),
+        // #17423: the current change uses the caller's base (ci-packet passes
+        // the pull request's), not default-branch detection, when one is given.
+        base: options.base.clone(),
         mode: options.mode.clone(),
         ..CheckInput::default()
     };
@@ -468,6 +467,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             check_findings_within_deadline(
                 rescope_check,
                 &input.root,
+                input.base.as_deref(),
                 &config,
                 spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
             )
@@ -870,6 +870,7 @@ fn name_diff_only_files(
 fn check_findings_within_deadline(
     rescope_check: Option<app::diff_source::DefaultBranchCheck>,
     root: &Path,
+    base: Option<&str>,
     config: &RiprConfig,
     remaining_ms: u64,
 ) -> Option<Vec<crate::domain::Finding>> {
@@ -882,14 +883,19 @@ fn check_findings_within_deadline(
     if remaining_ms == 0 {
         return missed();
     }
-    let (root, config) = (root.to_path_buf(), config.clone());
+    let (root, base, config) = (root.to_path_buf(), base.map(str::to_owned), config.clone());
     match run_pilot_analysis_with_timeout(
         remaining_ms,
         None,
         || {},
         move || {
-            app::diff_source::check_for_loaded_change(&root, None, &config, rescope_check)
-                .map(|output| output.findings)
+            app::diff_source::check_for_loaded_change(
+                &root,
+                base.as_deref(),
+                &config,
+                rescope_check,
+            )
+            .map(|output| output.findings)
         },
     ) {
         Ok(PilotAnalysisResult::Complete(findings)) => Some(findings),
@@ -912,7 +918,7 @@ fn pilot_progress_sink(quiet: bool, machine_format: bool) -> Option<Arc<CliProgr
         return None;
     }
     Some(Arc::new(CliProgressSink::for_stderr(
-        std::io::stderr().is_terminal(),
+        crate::cli::progress::stderr_interactive(),
         ProgressPolicy::STANDARD,
     )))
 }
@@ -1197,6 +1203,7 @@ fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
     let mut options = PilotOptions {
         root: PathBuf::from("."),
         root_explicit: false,
+        base: None,
         out_dir: PathBuf::from(DEFAULT_PILOT_OUT_DIR),
         out_explicit: false,
         mode: Mode::Draft,
@@ -1221,6 +1228,10 @@ fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
                 )?;
                 options.root = reconciled;
                 options.root_explicit = true;
+            }
+            "--base" => {
+                i += 1;
+                options.base = Some(expect_value(args, i, "--base")?.to_string());
             }
             "--out" => {
                 i += 1;
