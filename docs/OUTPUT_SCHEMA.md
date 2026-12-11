@@ -1218,10 +1218,10 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
-- `place=` follows a limited record's `stages=` row when the finding has a
-  Python repair route (#17795). Limited records need a concrete discriminator,
-  so a card-less routed finding prints no record here; the `next=` explain
-  drill-in prints its `place=`. The line carries the producer's suggested
+- `place=` follows a limited record's `stages=` row (and its `owner=` line,
+  when printed) when the finding has a Python repair route (#17795). A
+  card-less routed finding prints a record without `missing=` (#18397), so its
+  `place=` prints here too. The line carries the producer's suggested
   test (pytest node, or `FILE NAME`) and `run=` the root-bound pytest action human output prints,
   with its confidence. `run_unverified=COMMAND` replaces `run=` when only the
   producer's unconfirmed command is available (inspect it and run it from the

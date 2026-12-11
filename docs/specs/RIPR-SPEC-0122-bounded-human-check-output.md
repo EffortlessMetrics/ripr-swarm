@@ -1550,9 +1550,9 @@ gets no route on any format.
   `run_unverified=COMMAND` replaces it when only the producer's unconfirmed
   command is available, and neither prints when no command is available or
   the command holds a `|`. `check --format agent` prints it after each limited
-  record's `stages=` row; limited records still need a concrete discriminator
-  (#13594), so a card-less finding prints no record there and reaches the
-  route through the `next=ripr explain ... --format agent` drill-in.
+  record's `stages=` row (and its `owner=` line, when printed); a card-less
+  finding prints a record without `missing=` (#18397), so its route prints
+  there as well as in the `next=ripr explain ... --format agent` drill-in.
   `explain --format agent` prints it after the `tK=` row of an `open=`
   record, followed by `advice=TEXT` (the producer's missing-check guidance)
   when no discriminator is named. Python findings never take the confirmed
