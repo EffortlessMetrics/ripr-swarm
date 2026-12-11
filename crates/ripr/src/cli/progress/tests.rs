@@ -1356,8 +1356,7 @@ fn parallel_stderr_owner_install_blocks_until_drop() -> Result<(), String> {
     );
 
     drop(sink);
-    peer
-        .join()
+    peer.join()
         .map_err(|err| format!("peer stderr-owner thread: {err:?}"))?;
     assert!(
         peer_installed.load(Ordering::Acquire),
