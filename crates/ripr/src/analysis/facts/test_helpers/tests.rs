@@ -536,6 +536,16 @@ fn integration_target_plain_assert_helper_refuses_every_non_receiver_shape()
             "    check(&Req { v: 1 }, 2);\n",
         ),
         (
+            "same-name call in the condition and in the message",
+            "fn check(req: &Req, other: &Req, v: u32) {\n    assert!(other.matches(v), \"{}\", req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, &Req { v: 1 }, 2);\n",
+        ),
+        (
+            "same-name message call on a later line of the assertion",
+            "fn check(req: &Req, other: &Req, v: u32) {\n    assert!(\n        other.matches(v),\n        \"{}\",\n        req.matches(v)\n    );\n}\n",
+            "    check(&Req { v: 1 }, &Req { v: 1 }, 2);\n",
+        ),
+        (
             "call only in the assertion message",
             "fn check(req: &Req, v: u32) {\n    assert!(v > 0, \"{}\", req.matches(v));\n}\n",
             "    check(&Req { v: 1 }, 2);\n",

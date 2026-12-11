@@ -644,7 +644,8 @@ assertion on a forwarded result.
    the harness `.contains()` oracle from being rewritten). Now the
    receiver-method calls inside the operands such an assertion checks (its
    condition or compared values, never a message argument or another
-   statement on its line; `ident.name(..)`
+   statement on its line, and nothing when the macro names the same method
+   outside those operands too; `ident.name(..)`
    with a plain-identifier receiver, every mention of the name on the line a
    method call) are lent to the calling test with the helper's own line,
    together with those assertions with any exact kind and strength capped to

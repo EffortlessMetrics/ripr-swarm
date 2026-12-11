@@ -812,8 +812,7 @@ fn reach_only_credit(
                 && plain.iter().any(|assertion| {
                     let last = assertion.line + assertion.text.lines().count().saturating_sub(1);
                     (assertion.line..=last).contains(&call.line)
-                        && plain_assert_checked_operands(&assertion.text)
-                            .is_some_and(|operands| mentions_method_call(&operands, &call.name))
+                        && plain_assert_checks_every_call(&assertion.text, &call.name)
                 })
         })
         .cloned()
@@ -893,16 +892,33 @@ fn plain_assert_checked_operands(assertion_text: &str) -> Option<String> {
     None
 }
 
-/// Whether `masked` holds a whole-word method call `.name(`.
-fn mentions_method_call(masked: &str, name: &str) -> bool {
+/// Whether the assertion's checked operands hold a method call `.name(` and
+/// no such call sits anywhere else in the macro. Calls are told apart only by
+/// name and line, so one `.name(` in the condition and another in the message
+/// (`assert!(a.matches(v), "{}", b.matches(v))`, on one line or several)
+/// lends nothing: the message call would ride on the checked one.
+fn plain_assert_checks_every_call(assertion_text: &str, name: &str) -> bool {
+    let Some(operands) = plain_assert_checked_operands(assertion_text) else {
+        return false;
+    };
+    let checked = method_call_mentions(&operands, name);
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(assertion_text);
+    checked > 0 && checked == method_call_mentions(&masked, name)
+}
+
+/// How many whole-word method calls `.name(` the masked text holds.
+fn method_call_mentions(masked: &str, name: &str) -> usize {
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-    masked.match_indices(name).any(|(at, _)| {
-        let before = masked[..at].trim_end();
-        let after = &masked[at + name.len()..];
-        before.ends_with('.')
-            && !after.chars().next().is_some_and(is_word)
-            && after.trim_start().starts_with('(')
-    })
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            let before = masked[..*at].trim_end();
+            let after = &masked[at + name.len()..];
+            before.ends_with('.')
+                && !after.chars().next().is_some_and(is_word)
+                && after.trim_start().starts_with('(')
+        })
+        .count()
 }
 
 /// Whether every whole-word mention of `name` on `line` is a method call on
