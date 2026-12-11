@@ -45,7 +45,8 @@ fn separated_with(
         None,
         &RelationIndex::empty(),
     );
-    let separated = ts_changed_return_separated_by_exact_assertion(
+    let separated = !ts_changed_return_separating_pins(
+        &ProbeFamily::Predicate,
         line,
         new_line,
         Some(old_line),
@@ -54,7 +55,8 @@ fn separated_with(
         &candidates,
         None,
         Some(&root),
-    );
+    )
+    .is_empty();
     let _ = std::fs::remove_dir_all(&root);
     Ok(separated)
 }
