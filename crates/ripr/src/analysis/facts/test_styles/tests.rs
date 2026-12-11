@@ -2049,3 +2049,26 @@ fn mutants_skip_ignores_paths_spelled_inside_any_string_literal() {
         );
     }
 }
+
+/// The identity maps are hash maps whose hash skips the body. Two functions
+/// that differ only in body must still be two entries, and a path spelled
+/// with a redundant separator must still find its entry, as the ordered map
+/// keyed on `Path` did.
+#[test]
+fn function_keys_that_differ_only_in_body_stay_distinct_in_a_hash_map() {
+    let key = |file: &'static str, body: &'static str| FunctionKey {
+        file: Path::new(file),
+        start_line: 3,
+        end_line: 5,
+        name: "pins_value",
+        body,
+    };
+    let mut roles = std::collections::HashMap::new();
+    roles.insert(key("src/lib.rs", "{ 1 }"), 1);
+    roles.insert(key("src/lib.rs", "{ 2 }"), 2);
+    assert_eq!(roles.len(), 2);
+    assert_eq!(roles.get(&key("src/lib.rs", "{ 1 }")), Some(&1));
+    assert_eq!(roles.get(&key("src//lib.rs", "{ 2 }")), Some(&2));
+    assert_eq!(roles.get(&key("src/lib.rs", "{ 3 }")), None);
+    assert_eq!(roles.get(&key("src/main.rs", "{ 1 }")), None);
+}
