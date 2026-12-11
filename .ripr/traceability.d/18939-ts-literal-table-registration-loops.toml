@@ -1,4 +1,4 @@
-# Registers the literal-table registration loop tests (#18939) under RIPR-SPEC-0243.
+# Registers the literal-table registration loop tests and fixtures (#18939) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
@@ -13,4 +13,15 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::iteration_and_truthiness_follow_the_rows",
   "crates/ripr/src/analysis/language/typescript/tests/registration_table_tests.rs::table_uses_allow_only_listed_reads",
 ]
+fixtures = [
+  "fixtures/typescript_registration_loop_emptied_table",
+  "fixtures/typescript_registration_loop_exit_before_registration",
+]
 code = ["crates/ripr/src/analysis/language/typescript/registration_tables.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_registration_loop_emptied_table",
+  "fixtures/typescript_registration_loop_exit_before_registration",
+]
