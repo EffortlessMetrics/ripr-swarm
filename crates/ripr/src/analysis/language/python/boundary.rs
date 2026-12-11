@@ -306,9 +306,24 @@ pub(super) fn python_boundary_evidence(
     let constants = unrebound_constants(owner, related_candidates);
     let StrongOwnerCallRows {
         mut rows,
-        gaps,
-        unread_inputs,
+        mut gaps,
+        mut unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
+    // A constructor dunder is reached by building its class (#17850).
+    if rows.is_empty()
+        && let Some(source) = owner_source
+        && let Some((built, built_unread)) = constructor_rows::constructor_call_rows(
+            owner,
+            source,
+            &constants,
+            &strong_candidates(related_candidates, focus),
+        )
+        && !built.is_empty()
+    {
+        rows = built;
+        gaps = false;
+        unread_inputs = built_unread;
+    }
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -2012,6 +2027,24 @@ struct StrongOwnerCallRows {
     unread_inputs: bool,
 }
 
+/// The related tests whose family-selected assertion is strong.
+fn strong_candidates<'c, 'a>(
+    related_candidates: &'c [PythonRelatedCandidate<'a>],
+    focus: &PythonAssertionFocus,
+) -> Vec<&'c PythonRelatedCandidate<'a>> {
+    related_candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
+                    .assertion()
+                    .is_some_and(|assertion| {
+                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    })
+        })
+        .collect()
+}
+
 fn strong_owner_call_rows_detail(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2936,6 +2969,10 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     let colon = close + text[close..].find(':')?;
     text.get(colon + 1..)
 }
+
+mod constructor_rows;
+
+pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
