@@ -9011,6 +9011,14 @@ fn a_field_rewritten_after_the_owner_is_judged_from_the_rewrite() {
     assert!(bad(
         "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    let kept = snap;\n    d.items.clear();\n    d.items.extend(kept);"
     ));
+    // A snapshot held in another binding's field and assigned back as the
+    // rewrite itself.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let mut e = Bag::new();\n    e.items = d.items.clone();\n    d.items.clear();\n    d.items = e.items;"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let mut e = Bag::new();\n    e.items = d.items.clone();\n    d.items = e.items;"
+    ));
     // A value declared independently after the rewrite is not a snapshot.
     assert!(ok(
         "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    let x = 20;\n    d.items.push(x);"

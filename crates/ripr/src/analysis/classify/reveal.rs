@@ -1231,7 +1231,9 @@ fn twin_snapshot_restored(text: &str, rewrite_at: usize, binding: &str) -> bool 
     let statements: Vec<(usize, &str)> = text
         .split(';')
         .map(|stmt| {
-            let start = at;
+            // A statement starts at its first token, so the rewrite
+            // statement itself (`d.items = e.items`) counts as after it.
+            let start = at + (stmt.len() - stmt.trim_start().len());
             at += stmt.len() + 1;
             (start, stmt)
         })
