@@ -682,7 +682,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         ],
     )?;
     expect_exit(before_ok, true, "agent repair --gap-id --phase before")?;
-    if before.contains("Some TypeScript test runners write ignored cache files") {
+    if before.contains("Vitest cache files under a Git-ignored node_modules") {
         return Err(format!(
             "Python repair received TypeScript cache guidance:\n{before}"
         ));
@@ -813,6 +813,26 @@ fn python_receipt_route_consumes_the_bound_verify_and_refuses_forgery() -> Resul
     need(&after, "closed: weakly_exposed -> exposed", "closure")?;
 
     let workflow = root.join("target/ripr/workflow");
+    // #17731: with no reported run, the finish repeats the packet's test
+    // command under its next step, so the user need not scroll back to check.
+    let packet_text = std::fs::read_to_string(workflow.join("gap-repair-packet.json"))
+        .map_err(|error| format!("read gap packet: {error}"))?;
+    let packet: serde_json::Value =
+        serde_json::from_str(&packet_text).map_err(|error| format!("gap packet json: {error}"))?;
+    let packet_command = packet["packets"][0]["verify_command"]
+        .as_str()
+        .filter(|command| command.contains("pytest"))
+        .ok_or_else(|| format!("precondition: the packet has a pytest command:\n{packet_text}"))?;
+    let next_at = after
+        .find("\nNext: Run the focused test")
+        .ok_or_else(|| format!("continue printed no run-the-test next step:\n{after}"))?;
+    need(
+        &after[next_at..],
+        &format!(
+            "\n  test command from the repair packet (run from the repository root; ripr did not run it; written for `test_above_boundary_gets_discount`, so run your test instead if you added a different one): {packet_command}\n"
+        ),
+        "repeated test command",
+    )?;
     let verify_path = workflow.join("agent-verify.json");
     let verify_text =
         std::fs::read_to_string(&verify_path).map_err(|error| format!("read verify: {error}"))?;
@@ -2300,13 +2320,18 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
     need(&repair, "test/pricing.test.ts", "edit target is the test")?;
     need(
         &repair,
-        "Some TypeScript test runners write ignored cache files",
+        "Vitest cache files under a Git-ignored node_modules",
         "cache warning",
     )?;
     need(
         &repair,
-        "run the focused test after continue",
+        "the focused test may run before continue",
         "safe test order",
+    )?;
+    need(
+        &repair,
+        "add node_modules/ to .gitignore",
+        "un-ignored node_modules advice",
     )?;
     need(
         &repair,
@@ -3200,8 +3225,8 @@ fn gap_before_stdout_discloses_test_runner_cache_limit_in_both_modes() -> Result
         };
         need(
             &guidance,
-            "run the focused test after continue succeeds",
-            "stdout cache order",
+            "the focused test may run before continue",
+            "stdout cache order (#17725)",
         )?;
         need(
             &guidance,
@@ -4743,39 +4768,83 @@ fn gap_bound_after_phase_enforces_the_edit_cage() -> Result<(), String> {
     Ok(())
 }
 
-/// An ignored transformed module is executable test input, not a safe edit.
+/// #17725: running Vitest between `--phase before` and `continue`, as `check`
+/// suggests, writes ignored caches under `node_modules`. They are not an
+/// attempt edit (the accepted residual mirrors Python bytecode, #10801), so
+/// the attempt closes with a receipt. Controls: an ordinary ignored file under
+/// `node_modules` and a cache that Git does not ignore still end the attempt.
 #[cfg(feature = "lang-typescript")]
 #[test]
-fn gap_bound_after_phase_still_refuses_ignored_vitest_module_cache() -> Result<(), String> {
+fn gap_bound_after_phase_accepts_ignored_vitest_caches_written_mid_attempt() -> Result<(), String> {
+    let write = |root: &Path, dir: &str, file: &str| -> Result<(), String> {
+        let cache = root.join(dir);
+        std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
+        std::fs::write(cache.join(file), "transformed test code")
+            .map_err(|error| format!("cache file: {error}"))
+    };
     let attempt = GapAttempt::start("ts-cage-vitest-cache")?;
     std::fs::write(attempt.root.join(".git/info/exclude"), "node_modules/\n")
         .map_err(|error| format!("exclude cache: {error}"))?;
     attempt.commit_closing_test()?;
-    let cache = attempt.root.join("node_modules/.vitest-cache");
-    std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
-    std::fs::write(cache.join("transformed"), "transformed test code")
-        .map_err(|error| format!("cache file: {error}"))?;
+    for (dir, file) in [
+        ("node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vite/vitest/abc", "results.json"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+    ] {
+        write(&attempt.root, dir, file)?;
+    }
     let output = attempt.after(false)?;
-    let (_, stderr) = text_of(&output);
-    expect_exit(output.status.success(), false, "ignored module cache")?;
-    need(
-        &stderr,
-        "node_modules/.vitest-cache/transformed",
-        "refused cache",
+    let (stdout, stderr) = text_of(&output);
+    expect_exit(
+        output.status.success(),
+        true,
+        &format!("ignored Vitest caches:\n{stdout}\n{stderr}"),
     )?;
-    need(&stderr, "terminal", "attempt remains fail-closed")?;
-    if attempt
+    if !attempt
         .root
         .join("target/ripr/reports/agent-receipt.json")
         .exists()
     {
-        return Err("receipt issued after cache violation".to_string());
+        return Err(format!("no receipt after ignored Vitest caches:\n{stderr}"));
+    }
+
+    for (label, exclude, dir, file) in [
+        (
+            "ts-cage-ignored-dependency-file",
+            "node_modules/\n",
+            "node_modules/pkg",
+            "index.js",
+        ),
+        (
+            "ts-cage-unignored-vitest-cache",
+            "",
+            "node_modules/.vitest-cache",
+            "transformed",
+        ),
+    ] {
+        let attempt = GapAttempt::start(label)?;
+        std::fs::write(attempt.root.join(".git/info/exclude"), exclude)
+            .map_err(|error| format!("exclude: {error}"))?;
+        attempt.commit_closing_test()?;
+        write(&attempt.root, dir, file)?;
+        let output = attempt.after(false)?;
+        let (_, stderr) = text_of(&output);
+        expect_exit(output.status.success(), false, label)?;
+        need(&stderr, &format!("{dir}/{file}"), "refused path is named")?;
+        need(&stderr, "terminal", "attempt remains fail-closed")?;
+        if attempt
+            .root
+            .join("target/ripr/reports/agent-receipt.json")
+            .exists()
+        {
+            return Err(format!("{label}: receipt issued after a cage violation"));
+        }
     }
     Ok(())
 }
 
-/// The documented ordering (run the focused test after `continue`) keeps the
-/// receipt current: Vitest cache files written after the verdict cannot change
+/// Running the focused test after `continue` keeps the receipt current:
+/// Vitest cache files written after the verdict cannot change
 /// the static evidence it describes (#11534). Any other ignored path under
 /// `node_modules` still stales the attempt.
 #[cfg(feature = "lang-typescript")]

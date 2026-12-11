@@ -1,0 +1,23 @@
+{
+  "id": "typescript_switch_return_module_siblings",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_switch_return_module_siblings",
+  "vector": "switch_return_weak_oracle_reads_through_inert_module_siblings",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

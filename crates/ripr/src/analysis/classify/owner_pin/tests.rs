@@ -12944,6 +12944,7 @@ fn test_crate_bindings_of_the_root_are_read_from_that_crate_only() {
 
 mod claims_direction;
 mod claims_import_scope;
+mod conditional_uses;
 mod expect_test_pins;
 mod helper_pins;
 mod path_value_pin;
@@ -14129,6 +14130,8 @@ fn an_integer_projection_that_keeps_the_value_pins() {
     // result below a `.min` bound (above a `.max` bound) is the call's own
     // value, and `* 1` / `+ 0` keep every value.
     for body in [
+        "assert_eq!(crate::weight(4).min(100), 12, \"{}\", format!(\"detail\"));",
+        "assert_eq!(12, crate::weight(4) * 1, \"{:?}\", vec![0]);",
         "assert_eq!(crate::weight(4).min(100), 12);",
         "assert_eq!(12, crate::weight(4).min(1_000));",
         "assert_eq!(crate::weight(4)\n            .min(100), 12);",
@@ -14219,6 +14222,7 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         "assert_eq!(vec![crate::weight(4),][0], 12);",
         "assert_eq!(vec![\n            crate::weight(4),\n        ][0], 12);",
         "assert_eq!(vec![crate::weight(4)][0], 12, \"first\");",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"detail\"));",
         // A `;` inside a string argument is not the repeat separator.
         "assert_eq!(vec![crate::weight(\"a;b\".len() as u32)][0], 9);",
         // A `vec!` in the expected value or message leaves the bare call.
@@ -14229,6 +14233,13 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         assert_eq!(path_admitted(&lib, "x * 3", None), [body], "{body}");
     }
     for body in [
+        // A failure-only owner call cannot supply either compared operand.
+        "assert_eq!(vec![12][0], 12, \"{}\", format!(\"{}\", crate::weight(4)));",
+        // Formatting an opaque diagnostic can run arbitrary user code.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{}\", diagnostic()));",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{detail}\"));",
+        // A failing comparison can leave the test through its message.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", { return; 0 });",
         // Another element, index, repeat form or projection.
         "assert_eq!(vec![crate::weight(4), 1][0], 12);",
         "assert_eq!(vec![1, crate::weight(4)][1], 12);",
@@ -15685,6 +15696,38 @@ fn memoized_file_renames_to_matches_the_direct_scan() {
             );
         }
     }
+}
+
+/// The rename memo copies each text it keeps, so its copied bytes stay under
+/// a fixed budget however many distinct large files a run asks about
+/// (#18035): with only the 2,048-entry cap, 200 distinct 64 KiB texts would
+/// keep about 12.5 MiB.
+#[test]
+fn rename_memo_copied_bytes_stay_under_the_budget() {
+    let body = "x".repeat(64 * 1024);
+    for n in 0..200 {
+        let source = format!("use a::B as Widget{n};\n// {body}");
+        assert!(file_renames_to(&source, &format!("Widget{n}")));
+        let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+        assert!(
+            resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+            "memo held {resident} bytes after {n} texts"
+        );
+    }
+    // A text larger than the budget is answered without being kept.
+    let huge = format!(
+        "use a::B as Huge;\n// {}",
+        "y".repeat(RENAME_MEMO_MAX_RESIDENT_BYTES)
+    );
+    assert!(file_renames_to(&huge, "Huge"));
+    assert!(file_renames_to(&huge, "Huge"));
+    // The second lookup's entry probe sees the memo after the first: the
+    // oversized text must not have been stored.
+    let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+    assert!(
+        resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+        "memo held {resident} bytes"
+    );
 }
 
 /// Two long files of equal length that differ only at a byte the memo key does
