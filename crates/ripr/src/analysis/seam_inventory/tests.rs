@@ -3882,7 +3882,14 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
             with_shared_complete_preparation(|| {
                 inventory_file_guidance_at_with_config(&root, &config, &fees)
             })?;
-            inventory_file_guidance_at_with_config(&root, &config, &fees)
+            // A different identity than the nested lookup, so it misses the
+            // result store and must read the outer slot.
+            inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )
         })
     });
     nested?;
