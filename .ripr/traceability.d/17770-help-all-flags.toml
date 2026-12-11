@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0184"
+tests = [
+  "crates/ripr/tests/cli_help_json_flags.rs::help_all_lines_name_every_flag_the_leaf_help_lists",
+]
+code = [
+  "crates/ripr/src/cli/help/overview.rs",
+]
+outputs = [
+  "docs/specs/RIPR-SPEC-0184-public-command-catalog.md",
+]

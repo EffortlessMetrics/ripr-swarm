@@ -94,6 +94,11 @@ Flag values: `--name value` and `--name=value` are the same on every command;
 tokens after a literal `--` are left as written. Switches take no value, so
 `--quiet=false` is refused: leave the switch out instead.
 
+Usage lines: `[...]` is optional, `(a | b)` is a choice, `...` repeats a flag,
+and `[options]` means more flags exist: see `ripr help <command>`. Values are
+placeholders (PATH, REV, ID); defaults and example paths are in
+`ripr help <command>`, not here.
+
 Task map:
   Diagnose setup        ripr doctor
   Inspect one change    ripr check
@@ -105,100 +110,102 @@ Task map:
   Wire up your agent    ripr init --agents claude|codex|cursor|all
 
 Setup:
-  ripr doctor
+  ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
   ripr capabilities [--language NAME] [--json | --markdown]
   ripr completions <bash|zsh|fish|powershell>
-  ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents TARGET] [--dry-run] [--force]
+  ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents TARGET]... [--dry-run] [--force]
   ripr config validate [--root PATH]
   ripr cache status [--root PATH] [--json]
   ripr cache export [--root PATH] --out NEW_DIRECTORY
   ripr cache clear [--root PATH] [--dry-run] [--force]
 
 Analysis:
-  ripr pilot [--root PATH] [--out PATH] [--mode draft] [--max-seams 5] [--timeout-ms 30000] [--format json]
-  ripr check [--base REV] [--worktree] [--diff PATH] [--mode draft] [--format FORMAT]
-  ripr diff [--root .] [--base REV] [--head HEAD] [--mode draft] [--json]
-  ripr explain [--base REV] [--worktree|--committed|--diff PATH] <finding-id|file:line>
-  ripr context [--base REV] [--worktree|--committed|--diff PATH] --at <finding-id|file:line>
-  ripr rerun --changed-test PATH[::TEST_NODE] [--root PATH] [--json] [--out PATH]
-  ripr rerun --gap CANONICAL_GAP_ID --gap-ledger PATH [--root PATH] [--json] [--out PATH]
-  ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH]
+  ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode draft] [--max-seams N] [--timeout-ms MS] [--format json] [--quiet]
+  ripr check [--base REV] [--worktree] [--diff PATH] [--mode draft] [--format FORMAT] [options]
+  ripr diff [--root PATH] [--base REV] [--head REV] [--mode draft] [--format FORMAT] [--json] [--no-unchanged-tests]
+  ripr explain [--base REV] [--worktree|--committed|--diff PATH] [options] <finding-id|file:line>
+  ripr context [--base REV] [--worktree|--committed|--diff PATH] [options] --at <finding-id|file:line>
+  ripr rerun --changed-test PATH[::TEST_NODE] [--before PATH] [--root PATH] [--json] [--out PATH] [--check-parity]
+  ripr rerun --gap CANONICAL_GAP_ID --gap-ledger PATH [--before PATH] [--root PATH] [--json] [--out PATH] [--check-parity]
+  ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH] [--quiet]
   ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH [--format md|markdown|text|json] [--out PATH]
 
 Repair:
-  ripr repair [<item>] [--root PATH] [--base REF] [--json]
-  ripr continue [--attempt ID] [--root PATH] [--json]
-  ripr status [--attempt ID] [--root PATH] [--json]
+  ripr repair [<item>] [--root PATH] [--base REV] [--json] [--quiet]
+  ripr continue [--attempt ID] [--root PATH] [--json] [--quiet]
+  ripr status [--attempt ID] [--root PATH] [--json] [--quiet]
 
 Editor & Agent:
   ripr lsp [--stdio]
   ripr mcp [--stdio] [--root PATH]
-  ripr agent repair --root . --seam-id ID --phase before   [advanced]
-  ripr agent repair --root . (--attempt ID | --seam-id ID) --phase after   [advanced]
-  ripr agent repair --root . --attempt ID --phase verify --verify-authorized --verify-authority ID   [advanced]
-  ripr agent start --root . --seam-id ID [--out target/ripr/workflow]   [advanced]
-  ripr agent brief --root . (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json   [advanced]
-  ripr agent packet --root . (--seam-id ID | --gap-ledger PATH --gap-id ID) --json   [advanced]
-  ripr agent card --root . --seam-id ID [--json]   [advanced]
-  ripr agent stub --root . (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write] [--json]   [advanced]
-  ripr agent verify --root . --before before.json --after after.json --json   [advanced]
-  ripr agent verify-execute --root . --packet packet.json --result-json result.json --authorize --json   [advanced]
-  ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json   [advanced]
-  ripr agent status --root . [--json]   [advanced]
-  ripr agent review-summary --root . [--json]   [advanced]
-  ripr swarm queue [--root .] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--language NAME] [--top 10]
-  ripr swarm ingest [--root .] --result target/ripr/workflow/agent-result.json
-  ripr plus (--repo-exposure-summary target/ripr/reports/repo-exposure-summary.json|--gap-ledger target/ripr/reports/gap-decision-ledger.json) [--check]
+  ripr agent repair --root PATH --seam-id ID --phase before [options]   [advanced]
+  ripr agent repair --root PATH (--attempt ID | --seam-id ID) --phase after [options]   [advanced]
+  ripr agent repair --root PATH --attempt ID --phase verify --verify-authorized --verify-authority ID [options]   [advanced]
+  ripr agent start --root PATH --seam-id ID [--out PATH] [--json]   [advanced]
+  ripr agent brief --root PATH (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [options]   [advanced]
+  ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json   [advanced]
+  ripr agent card --root PATH --seam-id ID [--json]   [advanced]
+  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write] [--json]   [advanced]
+  ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json   [advanced]
+  ripr agent verify-execute --root PATH --packet PATH --result-json PATH --authorize [--cancel-after-ms MS] --json   [advanced]
+  ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options]   [advanced]
+  ripr agent status --root PATH [--json] [options]   [advanced]
+  ripr agent review-summary --root PATH [--json]   [advanced]
+  ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--json | --format json]
+  ripr swarm ingest [--root PATH] --result PATH [--json | --format json]
+  ripr plus (--repo-exposure-summary PATH|--gap-ledger PATH) [--check]
 
 PR & Review:
   ripr outcome --before PATH --after PATH [--format md|markdown|text|json] [--out PATH]
-  ripr first-pr [--root .] [--base REV] [--head HEAD] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--output-dir target/ripr/reports] [--check|--run-chain]
+  ripr first-pr [--root PATH] [--base REV] [--head REV] [--gap-ledger PATH] [--check-output PATH] [--first-action PATH] [--review-comments PATH] [--agent-packet PATH] [--gate-decision PATH] [--receipts-dir PATH] [--output-dir PATH] [--check|--run-chain]
   ripr start-here [same options as first-pr]   [compatibility]
-  ripr first-action [--root .] (--pr-guidance target/ripr/review/comments.json|--assistant-proof target/ripr/reports/test-oracle-assistant-proof.json|--gap-ledger target/ripr/reports/gap-decision-ledger.json|--ledger target/ripr/reports/pr-evidence-ledger.json) [--out target/ripr/reports/first-useful-action.json]
-  ripr review-comments --root . --base SHA --head SHA [--out target/ripr/review/comments.json]
-  ripr pr-summary [--check] [--baseline <before.json>]
-  ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>] [--check]
-  ripr impacted-evidence [--pr-evidence <path>] [--label <label>] [--labels <csv>] [--check]
-  ripr annotations [--comments <path>] [--out <path>] [--check]
-  ripr pr-ledger record --pr-number 123 --base SHA --head SHA (--gate target/ripr/reports/gate-decision.json|--baseline-delta target/ripr/reports/baseline-debt-delta.json|--zero-status target/ripr/reports/ripr-zero-status.json|--pr-guidance target/ripr/review/comments.json|--gap-ledger target/ripr/reports/gap-decision-ledger.json) [--out target/ripr/reports/pr-evidence-ledger.json] [--out-jsonl .ripr/pr-evidence-ledger.jsonl]
-  ripr pr-comments existing [--root .] [--raw target/ripr/review/existing-comments.raw.json|-] [--out target/ripr/review/existing-comments.json]
-  ripr pr-comments plan --pr-guidance target/ripr/review/comments.json [--existing-comments target/ripr/review/existing-comments.json] [--mode off|plan|inline] [--out target/ripr/review/comment-publish-plan.json]
-  ripr pr-comments requests --pull-request N --head-sha SHA [--root .] [--plan target/ripr/review/comment-publish-plan.json] [--output-dir target/ripr/review/publish]
-  ripr pr-comments summary --pull-request N --head-sha SHA [--root .] [--pr-guidance target/ripr/review/comments.json] [--raw PATH|-] [--run-url URL] [--output-dir target/ripr/review/summary]
-  ripr pr-review front-panel (--pr-guidance target/ripr/review/comments.json|--first-action target/ripr/reports/first-useful-action.json|--assistant-proof target/ripr/reports/test-oracle-assistant-proof.json|--assistant-health target/ripr/reports/assistant-loop-health.json|--ledger target/ripr/reports/pr-evidence-ledger.json) [--out target/ripr/reports/pr-review-front-panel.json]
-  ripr coverage-grip frontier (--ledger target/ripr/reports/pr-evidence-ledger.json|--baseline-delta target/ripr/reports/baseline-debt-delta.json|--zero-status target/ripr/reports/ripr-zero-status.json) [--coverage target/ripr/reports/coverage-summary.json] [--out target/ripr/reports/coverage-grip-frontier.json]
-  ripr assistant-loop proof --pr-guidance target/ripr/review/comments.json --agent-packet target/ripr/workflow/agent-brief.json --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --receipt target/ripr/reports/agent-receipt.json [--out target/ripr/reports/test-oracle-assistant-proof.json]
-  ripr assistant-loop health --proof target/ripr/reports/test-oracle-assistant-proof.json [--out target/ripr/reports/assistant-loop-health.json]
+  ripr first-action [--root PATH] (--pr-guidance PATH|--assistant-proof PATH|--gap-ledger PATH|--ledger PATH) [--out PATH] [options]
+  ripr review-comments --root PATH --base SHA --head SHA [--gap-ledger PATH] [--check-output PATH] [--suppression-policy PATH] [--timeout-ms MS] [--out PATH]
+  ripr pr-summary [--root PATH] [--check] [--baseline PATH]
+  ripr pr-evidence [--base REV] [--head REV] [--root PATH] [--check]
+  ripr impacted-evidence [--pr-evidence PATH] [--label LABEL] [--labels CSV] [--check]
+  ripr annotations [--comments PATH] [--out PATH] [--check]
+  ripr pr-ledger record --pr-number N --base SHA --head SHA (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--label LABEL]... [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+  ripr pr-comments existing [--root PATH] [--raw PATH|-] [--out PATH]
+  ripr pr-comments plan --pr-guidance PATH [--existing-comments PATH] [--mode off|plan|inline] [--out PATH] [options]
+  ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
+  ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH|-] [--run-url URL] [--output-dir PATH]
+  ripr pr-review front-panel (--pr-guidance PATH|--first-action PATH|--assistant-proof PATH|--assistant-health PATH|--ledger PATH) [options]
+  ripr coverage-grip frontier (--ledger PATH|--baseline-delta PATH|--zero-status PATH) [--coverage PATH] [--out PATH] [--out-md PATH]
+  ripr assistant-loop proof --pr-guidance PATH --agent-packet PATH --before PATH --after PATH --receipt PATH [--root PATH] [--gate-decision PATH] [--ledger PATH] [--coverage-frontier PATH] [--out PATH] [--out-md PATH]
+  ripr assistant-loop health --proof PATH [--root PATH] [--out PATH] [--out-md PATH]
 
 Policy & Gate:
-  ripr gate check --base REV [--head HEAD] [--mode acknowledgeable|visible-only|baseline-check|calibrated-gate] [--label LABEL] [--labels-json PATH] [--out target/ripr/reports/gate-decision.json]
+  ripr gate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE] [--out PATH] [options]
+  # with evaluator flags runs gate evaluate; with no arguments prints gate help
+  ripr gate check --base REV [--head REV] [--mode acknowledgeable|visible-only|baseline-check|calibrated-gate] [--label LABEL] [--labels-json PATH] [--out PATH] [options]
   # one-command CI gate: review-comments then gate evaluate; exit 3 blocked, 2 could not complete
-  ripr gate evaluate --pr-guidance PATH [--mode visible-only|acknowledgeable|baseline-check|calibrated-gate] [--baseline PATH] [--labels-json PATH] [--out target/ripr/reports/gate-decision.json]
+  ripr gate evaluate --pr-guidance PATH [--mode visible-only|acknowledgeable|baseline-check|calibrated-gate] [--baseline PATH] [--labels-json PATH] [--out PATH] [options]
   # acknowledgeable mode blocks eligible gaps unless the PR carries the configured waiver label (default: ripr-waive)
   # baseline-check and calibrated-gate modes require --baseline PATH (otherwise exit 2, config_error)
-  ripr baseline create --from target/ripr/reports/gate-decision.json [--out .ripr/gate-baseline.json] [--dry-run] [--force]
-  ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json [--out target/ripr/reports/baseline-debt-delta.json] [--out-md target/ripr/reports/baseline-debt-delta.md]
-  ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved [--out .ripr/gate-baseline.json]
-  ripr zero status --delta target/ripr/reports/baseline-debt-delta.json [--baseline .ripr/gate-baseline.json] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--gate target/ripr/reports/gate-decision.json] [--out target/ripr/reports/ripr-zero-status.json] [--out-md target/ripr/reports/ripr-zero-status.md]
-  ripr policy readiness [--gate-decision target/ripr/reports/gate-decision.json] [--baseline-delta target/ripr/reports/baseline-debt-delta.json] [--out target/ripr/reports/policy-readiness.json] [--out-md target/ripr/reports/policy-readiness.md]
-  ripr policy operations --policy-readiness target/ripr/reports/policy-readiness.json [--waiver-aging target/ripr/reports/waiver-aging.json] [--suppression-health target/ripr/reports/suppression-health.json] [--out target/ripr/reports/policy-operations.json] [--out-md target/ripr/reports/policy-operations.md]
-  ripr policy history --current target/ripr/reports/policy-operations.json [--history .ripr/policy-history.jsonl] [--commit HEAD] [--pr-number 123] [--out target/ripr/reports/policy-history.json] [--out-md target/ripr/reports/policy-history.md] [--out-jsonl .ripr/policy-history.jsonl]
-  ripr policy promote --to baseline-check --operations target/ripr/reports/policy-operations.json [--history target/ripr/reports/policy-history.json] [--out target/ripr/reports/policy-promotion-baseline-check.json] [--out-md target/ripr/reports/policy-promotion-baseline-check.md]
-  ripr policy preview-promote --language typescript --class boundary_gap [--evidence target/ripr/reports/preview-promotion-evidence.json] [--out target/ripr/reports/preview-promotion-typescript-boundary-gap.json] [--out-md target/ripr/reports/preview-promotion-typescript-boundary-gap.md]
-  ripr policy waiver-aging [--ledger target/ripr/reports/pr-evidence-ledger.json] [--history .ripr/pr-evidence-ledger.jsonl] [--out target/ripr/reports/waiver-aging.json] [--out-md target/ripr/reports/waiver-aging.md]
-  ripr policy suppression-health [--root .] [--manifest .ripr/suppressions.toml] [--out target/ripr/reports/suppression-health.json] [--out-md target/ripr/reports/suppression-health.md]
+  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
+  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
+  ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+  ripr policy readiness [--gate-decision PATH] [--baseline-delta PATH] [--out PATH] [--out-md PATH] [options]
+  ripr policy operations --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--out PATH] [--out-md PATH] [options]
+  ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number N] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+  ripr policy promote [--root PATH] --to baseline-check --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
+  ripr policy preview-promote [--root PATH] --language typescript --class boundary_gap [--evidence PATH] [--out PATH] [--out-md PATH]
+  ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
+  ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
 
 Reports:
-  ripr reports index [--reports-dir target/ripr/reports] [--review-dir target/ripr/review] [--out target/ripr/reports/index.json]
-  ripr reports ci-packet [--root .]
-  ripr reports ci-summary [--root .] [--base-ref main] >> "$GITHUB_STEP_SUMMARY"
-  ripr reports gap-ledger (--records PATH | --repo-exposure PATH | --check-output PATH) [--out target/ripr/reports/gap-decision-ledger.json]
-  ripr reports kani --input PATH --binding PATH [--root .] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output <path> [--out target/ripr/reports/typescript-limitations.json]
-  ripr reports ts-false-actionable --corpus <path> [--out target/ripr/reports/typescript-false-actionable-audit.json]
-  ripr receipt write --gap <canonical_gap_id> --verify-command "<cmd>" --status <verify_status> [--packet <packet_id>] [--out PATH] [--json]
-  ripr receipt check [--path PATH] [--gap <canonical_gap_id>]
-  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json]
+  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--out PATH] [options]
+  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+  ripr reports ci-summary [--root PATH] [--base-ref REF] [options] >> "$GITHUB_STEP_SUMMARY"
+  ripr reports gap-ledger (--records PATH | --repo-exposure PATH | --check-output PATH) [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr receipt write --gap <canonical_gap_id> --verify-command "<cmd>" --status <verify_status> [--packet <packet_id>] [--current-head SHA] [--root PATH] [--out PATH] [--json]
+  ripr receipt check [--path PATH] [--ledger PATH] [--gap <canonical_gap_id>] [--json]
+  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json] [options]
   ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
 
 What it does:

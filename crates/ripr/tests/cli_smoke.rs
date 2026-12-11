@@ -25345,8 +25345,8 @@ fn artifact_input_commands_do_not_advertise_defaults_they_refuse_to_use() -> Res
     let cases: [(&[&str], &str, &str); 2] = [
         (
             &["first-action"],
-            "  ripr first-action [--root .] (--pr-guidance",
-            "ripr first-action [--root .] [--pr-guidance",
+            "  ripr first-action [--root PATH] (--pr-guidance",
+            "ripr first-action [--root PATH] [--pr-guidance",
         ),
         (
             &["pr-review", "front-panel"],

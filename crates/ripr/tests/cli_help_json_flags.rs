@@ -719,6 +719,110 @@ fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
     Ok(())
 }
 
+/// The command lines of `ripr help --all`: everything between the `Setup:`
+/// group and the `What it does:` prose, one entry per `ripr ...` line.
+/// Comment lines (`# ...`) and the task map above `Setup:` are not usage.
+fn help_all_usage_lines() -> Result<Vec<String>, String> {
+    let (ok, stdout, stderr) = run_ripr_text(&["help", "--all"])?;
+    if !ok {
+        return Err(format!("help --all failed: {stderr}"));
+    }
+    let start = stdout
+        .find("\nSetup:\n")
+        .ok_or("help --all lost its Setup: group")?;
+    let end = stdout
+        .find("\nWhat it does:")
+        .ok_or("help --all lost its What it does: prose")?;
+    Ok(stdout[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("ripr "))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Whole-token flag spellings on one usage line, so `--out` never matches
+/// `--out-md` and `--from` never matches `--from-check`.
+fn usage_flag_tokens(line: &str) -> Vec<&str> {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|token| token.starts_with("--"))
+        .collect()
+}
+
+/// #17770: the hand-written `help --all` lines drifted behind per-command
+/// help. For every command row whose own help (or leaf section) lists flags,
+/// the union of its `--all` lines must name each of them, unless a line says
+/// `[options]`. Reverse: a flag a line names must exist in that command's
+/// help, so a removed flag cannot linger. `--help`/`--version` are universal
+/// and `help --all` documents `-v/--verbose` globally.
+#[test]
+fn help_all_lines_name_every_flag_the_leaf_help_lists() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let paths: Vec<&str> = commands
+        .iter()
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    let mut lines_by_path: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for line in help_all_usage_lines()? {
+        let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+        let path = (1..=3)
+            .rev()
+            .filter(|n| *n <= words.len())
+            .map(|n| words[..n].join(" "))
+            .find_map(|candidate| paths.iter().find(|p| **p == candidate).copied())
+            .ok_or_else(|| format!("help --all line names no catalog command: {line}"))?;
+        // One notation: real defaults and example paths live in leaf help.
+        assert!(
+            !line.contains("target/ripr") && !line.contains(".ripr/"),
+            "help --all must use metavars, not example or default paths: {line}"
+        );
+        lines_by_path.entry(path).or_default().push(line);
+    }
+    let mut checked = 0;
+    for row in commands {
+        if !matches!(
+            row["flags_scope"].as_str(),
+            Some("own_help_body" | "leaf_section")
+        ) {
+            continue;
+        }
+        let path = row["path"].as_str().ok_or("row without path")?;
+        let Some(lines) = lines_by_path.get(path) else {
+            return Err(format!("help --all has no line for `{path}`"));
+        };
+        let documented = flag_names(row);
+        let shown: Vec<&str> = lines
+            .iter()
+            .flat_map(|line| usage_flag_tokens(line))
+            .collect();
+        for extra in &shown {
+            assert!(
+                documented.iter().any(|name| name == extra)
+                    || matches!(*extra, "--help" | "--version"),
+                "help --all names `{extra}` for `{path}` but its help does not list it"
+            );
+        }
+        if lines.iter().any(|line| line.contains("[options]")) {
+            continue;
+        }
+        for name in &documented {
+            if matches!(name.as_str(), "--help" | "--version") {
+                continue;
+            }
+            assert!(
+                shown.iter().any(|token| token == name),
+                "help --all omits `{name}` for `{path}`: add it to the line in \
+                 cli/help/overview.rs or end the line with `[options]` ({lines:?})"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 50, "only {checked} commands were compared");
+    Ok(())
+}
+
 /// #17342: `--all` only widens `ripr check --help`; the parser refuses it
 /// alone, so no catalog row may list it as a flag to pass.
 #[test]

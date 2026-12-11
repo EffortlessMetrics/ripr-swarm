@@ -1385,18 +1385,18 @@ fn exhaustive_help_marks_non_public_rows_visibly() -> Result<(), String> {
     let rendered = rendered_help(&["help", "--all"])?;
     let stdout = normalized(&rendered);
     for needle in [
-        "ripr agent repair --root . --seam-id ID --phase before [advanced]",
-        "ripr agent repair --root . (--attempt ID | --seam-id ID) --phase after [advanced]",
-        "ripr agent repair --root . --attempt ID --phase verify --verify-authorized --verify-authority ID [advanced]",
-        "ripr agent status --root . [--json] [advanced]",
-        "ripr agent start --root . --seam-id ID [--out target/ripr/workflow] [advanced]",
-        "ripr agent brief --root . (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [advanced]",
-        "ripr agent packet --root . (--seam-id ID | --gap-ledger PATH --gap-id ID) --json [advanced]",
-        "ripr agent card --root . --seam-id ID [--json] [advanced]",
-        "ripr agent verify --root . --before before.json --after after.json --json [advanced]",
-        "ripr agent verify-execute --root . --packet packet.json --result-json result.json --authorize --json [advanced]",
-        "ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json [advanced]",
-        "ripr agent review-summary --root . [--json] [advanced]",
+        "ripr agent repair --root PATH --seam-id ID --phase before [options] [advanced]",
+        "ripr agent repair --root PATH (--attempt ID | --seam-id ID) --phase after [options] [advanced]",
+        "ripr agent repair --root PATH --attempt ID --phase verify --verify-authorized --verify-authority ID [options] [advanced]",
+        "ripr agent status --root PATH [--json] [options] [advanced]",
+        "ripr agent start --root PATH --seam-id ID [--out PATH] [--json] [advanced]",
+        "ripr agent brief --root PATH (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [options] [advanced]",
+        "ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json [advanced]",
+        "ripr agent card --root PATH --seam-id ID [--json] [advanced]",
+        "ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json [advanced]",
+        "ripr agent verify-execute --root PATH --packet PATH --result-json PATH --authorize [--cancel-after-ms MS] --json [advanced]",
+        "ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options] [advanced]",
+        "ripr agent review-summary --root PATH [--json] [advanced]",
         "ripr start-here [same options as first-pr] [compatibility]",
     ] {
         assert_contains("exhaustive help (`ripr help --all`)", &stdout, needle)?;
@@ -1465,22 +1465,34 @@ fn help_screens_state_the_surfaces_the_parsers_accept() -> Result<(), String> {
     for needle in [
         // The verify phase takes `--attempt`, never `--seam-id`, and refuses
         // without both authorization signals.
-        "ripr agent repair --root . --attempt ID --phase verify --verify-authorized --verify-authority ID",
-        "ripr agent repair --root . (--attempt ID | --seam-id ID) --phase after",
-        // Producer defaults, from typescript_limitations.rs and
-        // typescript_false_actionable.rs.
-        "target/ripr/reports/typescript-limitations.json",
-        "target/ripr/reports/typescript-false-actionable-audit.json",
+        "ripr agent repair --root PATH --attempt ID --phase verify --verify-authorized --verify-authority ID",
+        "ripr agent repair --root PATH (--attempt ID | --seam-id ID) --phase after",
         // `gate evaluate --help` lists four modes; this screen listed two.
         "--mode visible-only|acknowledgeable|baseline-check|calibrated-gate",
         // Selectors the parsers accept that this screen did not name.
         "ripr reports gap-ledger (--records PATH | --repo-exposure PATH | --check-output PATH)",
-        "ripr agent packet --root . (--seam-id ID | --gap-ledger PATH --gap-id ID) --json",
+        "ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json",
         "--gap CANONICAL_GAP_ID --gap-ledger PATH",
         // `ripr mcp --help` states `--stdio` is optional and the default.
         "ripr mcp [--stdio] [--root PATH]",
     ] {
         assert_contains("exhaustive help (`ripr help --all`)", &all, needle)?;
+    }
+
+    // Producer defaults moved out of the overview to the leaf help, from
+    // typescript_limitations.rs and typescript_false_actionable.rs.
+    for (command, default) in [
+        (
+            "ts-limitations",
+            "target/ripr/reports/typescript-limitations.json",
+        ),
+        (
+            "ts-false-actionable",
+            "target/ripr/reports/typescript-false-actionable-audit.json",
+        ),
+    ] {
+        let leaf = normalized(&rendered_help(&["reports", command, "--help"])?);
+        assert_contains(&format!("`ripr reports {command} --help`"), &leaf, default)?;
     }
 
     // Discriminators. The `Repair a Rust gap` role line is the task-first
