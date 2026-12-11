@@ -4324,7 +4324,7 @@ impl Backend {
             return false;
         };
         if matches!(basis, CommittedOpenBasis::PersistedNonRust { .. })
-            && self.refresh_scheduler.has_active_or_pending()
+            && self.refresh.scheduler.has_active_or_pending()
         {
             return false;
         }
@@ -4392,7 +4392,7 @@ impl Backend {
                 path,
                 analysis_started,
             }) => {
-                return self.refresh_scheduler.has_active_or_pending()
+                return self.refresh.scheduler.has_active_or_pending()
                     || !super::state::persisted_file_predates(&path, analysis_started);
             }
             None => return false,

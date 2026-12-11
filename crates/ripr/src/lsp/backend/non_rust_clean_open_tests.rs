@@ -115,7 +115,7 @@ fn non_rust_clean_open_adopts_only_bytes_older_than_the_idle_analysis() -> Resul
     // An in-flight refresh may not cover a later open: no adoption, and the
     // open keeps its refresh.
     let in_flight = open_clean(backend, &root.0, "tests/test_in_flight.py")?;
-    let RefreshDecision::Start(active) = backend.refresh_scheduler.request(
+    let RefreshDecision::Start(active) = backend.refresh.scheduler.request(
         root.0.clone(),
         LspAnalysisConfig::default(),
         1,
@@ -130,7 +130,7 @@ fn non_rust_clean_open_adopts_only_bytes_older_than_the_idle_analysis() -> Resul
     {
         return Err("an open during an in-flight refresh must keep its refresh".into());
     }
-    if !backend.refresh_scheduler.cancel(&active) {
+    if !backend.refresh.scheduler.cancel(&active) {
         return Err("SETUP: the refresh must cancel".into());
     }
 
