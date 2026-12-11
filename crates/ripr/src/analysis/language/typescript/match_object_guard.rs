@@ -376,6 +376,156 @@ fn matching_close_brace(
     None
 }
 
+/// `true` when `test`'s file imports AVA (`import test from "ava"` or
+/// `require("ava")`). AVA's `t.like(actual, selector)` compares every
+/// property the selector lists with `t.deepEqual` semantics and ignores the
+/// rest, as `toMatchObject` does, so it pins a listed field the same way
+/// (#17553). tap's `t.like` is an alias of `t.match`, which matches a string
+/// field by substring, so `like` credits only in an AVA file.
+fn ts_test_file_imports_ava(test: &TypeScriptTest) -> bool {
+    test.imports_in_file
+        .iter()
+        .any(|import| import.source == "ava")
+}
+
+/// A match-object pin candidate: a `toMatchObject` or (in an AVA file)
+/// `t.like` assertion read as a relational check with a literal or
+/// test-body-`const` expected object and no error payload.
+pub(crate) fn ts_match_object_pin_assertion(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+) -> bool {
+    (assertion.matcher == "toMatchObject"
+        || (assertion.matcher == "like" && ts_test_file_imports_ava(test)))
+        && matches!(assertion.oracle_kind, OracleKind::RelationalCheck)
+        && assertion.error_payload.is_none()
+        && (assertion.expected_value_or_variant.is_some()
+            || assertion.expected_object_const.is_some())
+}
+
+/// The keys a match-object pin lists at its top level.
+fn ts_match_object_pin_keys(assertion: &TypeScriptAssertion) -> Option<Vec<String>> {
+    assertion
+        .expected_value_or_variant
+        .as_deref()
+        .or(assertion.expected_object_const.as_deref())
+        .and_then(flat_object_keys)
+}
+
+/// The value text `line_text` writes for object-literal key `key`, when it
+/// writes `key` as one: the whole word `key` (optionally quoted) is followed
+/// by `:` and preceded by `{`, `,` or the start of the line. The value runs to
+/// the next `,` or `}` outside brackets and quotes. A ternary `c ? key : d`
+/// or a type annotation `(key: T)` is not a key position.
+pub(crate) fn ts_line_object_key_value<'a>(line_text: &'a str, key: &str) -> Option<&'a str> {
+    let part = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    line_text.match_indices(key).find_map(|(at, _)| {
+        let mut before = line_text[..at].trim_end();
+        let mut after = &line_text[at + key.len()..];
+        if let Some(quote) = before
+            .chars()
+            .next_back()
+            .filter(|ch| matches!(ch, '"' | '\''))
+        {
+            after = after.strip_prefix(quote)?;
+            before = before[..before.len() - 1].trim_end();
+        } else if before.chars().next_back().is_some_and(part)
+            || after.chars().next().is_some_and(part)
+        {
+            return None;
+        }
+        let value = after.trim_start().strip_prefix(':')?;
+        if !before
+            .chars()
+            .next_back()
+            .is_none_or(|ch| matches!(ch, '{' | ','))
+        {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        let mut end = value.len();
+        for (index, ch) in value.char_indices() {
+            match (quote, ch) {
+                (Some(open), _) if ch == open => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'' | '`') => quote = Some(ch),
+                (None, '(' | '[' | '{') => depth += 1,
+                (None, ')' | ']') => depth = depth.saturating_sub(1),
+                (None, '}') if depth > 0 => depth -= 1,
+                (None, ',' | '}') if depth == 0 => {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Some(value[..end].trim())
+    })
+}
+
+/// `true` when `line_text` writes `key` as an object-literal key
+/// ([`ts_line_object_key_value`]).
+#[cfg(test)]
+pub(crate) fn ts_line_writes_object_key(line_text: &str, key: &str) -> bool {
+    ts_line_object_key_value(line_text, key).is_some()
+}
+
+/// `true` when the change writes `key` on the new line and, if the old line
+/// is known, the value it writes for `key` differs (a one-line literal also
+/// writes its unchanged keys).
+fn ts_change_writes_object_key(line_text: &str, old_line_text: Option<&str>, key: &str) -> bool {
+    let Some(new_value) = ts_line_object_key_value(line_text, key) else {
+        return false;
+    };
+    old_line_text.is_none_or(|old| ts_line_object_key_value(old, key) != Some(new_value))
+}
+
+/// #17553: a match-object pin that lists a key whose value the change writes, on a
+/// field-construction change rule 1 did not credit (for example a one-line
+/// `return { len: n, kind: "s" };`), may already compare the changed field.
+/// ripr cannot tell, so it names the limitation and projects no repair
+/// packet rather than ask for an assertion the test may already make.
+pub(crate) fn ts_match_object_listed_field_limitation(
+    probe_family: &ProbeFamily,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    pin_facts: &PinFacts,
+) -> Option<TypeScriptNamedLimitation> {
+    if !matches!(probe_family, ProbeFamily::FieldConstruction) {
+        return None;
+    }
+    candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .find_map(|candidate| {
+            candidate.test.assertions.iter().find_map(|assertion| {
+                if !ts_match_object_pin_assertion(candidate.test, assertion)
+                    || pin_facts.credits(&candidate.test.file, assertion)
+                {
+                    return None;
+                }
+                let key = ts_match_object_pin_keys(assertion)?
+                    .into_iter()
+                    .find(|key| ts_change_writes_object_key(line_text, old_line_text, key))?;
+                Some(TypeScriptNamedLimitation {
+                    name: "typescript_match_object_listed_field_unresolved",
+                    sample_source: format!(
+                        "{}:{}",
+                        normalized_path(&candidate.test.file),
+                        candidate.test.evidence_line(assertion)
+                    ),
+                    why_not_actionable: format!(
+                        "the test's `{}(...)` lists field `{key}`, which the change writes, but ripr cannot confirm that it compares the value the changed line builds",
+                        assertion.matcher
+                    ),
+                    repair_route: "analysis/typescript-match-object-field-pin",
+                })
+            })
+        })
+}
+
 /// Collect the credited `toMatchObject` assertions for a field-construction
 /// change: each on an oracle relation, on the whole result of one owner call
 /// (`owner(...)`, `ns.owner(...)`, awaited, or a local bound once to that
@@ -392,17 +542,14 @@ pub(crate) fn ts_match_object_facts(
     if !matches!(probe_family, ProbeFamily::FieldConstruction) {
         return facts;
     }
-    let pins = |assertion: &TypeScriptAssertion| {
-        assertion.matcher == "toMatchObject"
-            && matches!(assertion.oracle_kind, OracleKind::RelationalCheck)
-            && assertion.error_payload.is_none()
-            && (assertion.expected_value_or_variant.is_some()
-                || assertion.expected_object_const.is_some())
-    };
-    if !candidates
-        .iter()
-        .any(|candidate| candidate.test.assertions.iter().any(pins))
-    {
+    let pins = ts_match_object_pin_assertion;
+    if !candidates.iter().any(|candidate| {
+        candidate
+            .test
+            .assertions
+            .iter()
+            .any(|assertion| pins(candidate.test, assertion))
+    }) {
         return facts;
     }
     let Some(key) = owner
@@ -421,13 +568,14 @@ pub(crate) fn ts_match_object_facts(
         }
         let receivers =
             unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
-        for assertion in candidate.test.assertions.iter().filter(|a| pins(a)) {
-            let lists_key = assertion
-                .expected_value_or_variant
-                .as_deref()
-                .or(assertion.expected_object_const.as_deref())
-                .and_then(flat_object_keys)
-                .is_some_and(|keys| keys.contains(&key));
+        for assertion in candidate
+            .test
+            .assertions
+            .iter()
+            .filter(|a| pins(candidate.test, a))
+        {
+            let lists_key =
+                ts_match_object_pin_keys(assertion).is_some_and(|keys| keys.contains(&key));
             if lists_key
                 && ts_observes_whole_owner_result_through_identity(
                     candidate.test,

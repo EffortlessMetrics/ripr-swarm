@@ -412,3 +412,49 @@ fn pilot_list_items_require_an_anchor_and_a_registered_row() {
         }
     }
 }
+
+#[test]
+fn fixture_link_fragment_round_trips_and_only_adds_declared_missing_links() -> Result<(), String> {
+    with_temp_cwd("trace-fixture-links", |root| {
+        fixture(root, "proposed", PLANNED, "[]", "[\"fixtures/base\"]")?;
+        let fragment_dir = root.join(".ripr/traceability.d");
+        fs::create_dir_all(&fragment_dir).map_err(|err| err.to_string())?;
+        fs::write(
+            fragment_dir.join("manual.toml"),
+            "[[extend]]\nid = \"RIPR-SPEC-9999\"\nfixtures = [\"fixtures/manual\"]\n",
+        )
+        .map_err(|err| err.to_string())?;
+        for (name, body) in [
+            ("z-last", "Spec: RIPR-SPEC-9999\nSpec: RIPR-SPEC-9999\n"),
+            ("other", "Spec: RIPR-SPEC-0002\n"),
+            ("base", "Spec: RIPR-SPEC-9999\n"),
+            ("manual", "Spec: RIPR-SPEC-9999\n"),
+            ("a-first", "Spec: RIPR-SPEC-9999\n"),
+            ("mention", "Related: RIPR-SPEC-9999\n"),
+        ] {
+            let path = root.join("fixtures").join(name);
+            fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+            fs::write(path.join("SPEC.md"), body).map_err(|err| err.to_string())?;
+        }
+        let spec = "RIPR-SPEC-9999";
+        let fragment = crate::fixture_traceability::fragment(spec)?;
+        let expected = "[[extend]]\nid = \"RIPR-SPEC-9999\"\nfixtures = [\n  \"fixtures/a-first\",\n  \"fixtures/z-last\",\n]\n";
+        if fragment != expected || crate::fixture_traceability::fragment(spec)? != fragment {
+            return Err(format!("unexpected or unstable fragment: {fragment}"));
+        }
+        fs::write(fragment_dir.join("derived.toml"), fragment).map_err(|err| err.to_string())?;
+        if crate::fixture_traceability::fragment(spec)?
+            != "# No unregistered fixture declarations for RIPR-SPEC-9999.\n"
+        {
+            return Err(
+                "the generated fragment did not round-trip through the manifest loader".into(),
+            );
+        }
+        for bad in ["RIPR-SPEC-5555", "not-a-spec"] {
+            if crate::fixture_traceability::fragment(bad).is_ok() {
+                return Err(format!("accepted unknown or malformed spec: {bad}"));
+            }
+        }
+        Ok(())
+    })
+}

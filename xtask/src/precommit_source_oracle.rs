@@ -88,6 +88,44 @@ mod tests {
         Ok(())
     }
 
+    /// #17438: hosted `ci-policy` runs every remaining gate before file policy,
+    /// whose `covered_by` enumeration builds the test binaries, so a cheap
+    /// gate failure ends the queue run before that build. Local `precommit`
+    /// keeps file policy first.
+    #[test]
+    fn hosted_ci_policy_runs_remaining_gates_before_file_policy() -> Result<(), String> {
+        let source = include_str!("main.rs");
+        let start = source
+            .find("\nfn precommit_policy(")
+            .ok_or("main.rs must define `fn precommit_policy`")?;
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").ok_or("precommit_policy must end")?];
+        let hosted_guard = body
+            .find("let checked_first = if collect_all {")
+            .ok_or("the hosted-first branch must be guarded by collect_all")?;
+        let hosted = body
+            .find("Some(precommit_policy_remaining(")
+            .ok_or("hosted ci-policy must run the remaining gates first")?;
+        let file_policy = body
+            .find("check_file_policy_deferring(&mut deferred, coverage)?;")
+            .ok_or("file policy must still run exactly here")?;
+        let local = body
+            .find("None => precommit_policy_remaining(collect_all, preflight_receipt),")
+            .ok_or("local precommit must run the remaining gates after file policy")?;
+        if !(hosted_guard < hosted && hosted < file_policy && file_policy < local) {
+            return Err(format!(
+                "order must be collect_all guard ({hosted_guard}) < hosted remaining ({hosted}) < file policy ({file_policy}) < local remaining ({local})"
+            ));
+        }
+        if body[hosted_guard..hosted].contains("else") {
+            return Err("the hosted-first call must sit in the collect_all arm".to_string());
+        }
+        if body.matches("precommit_policy_remaining(").count() != 2 {
+            return Err("the remaining gates must run once per path".to_string());
+        }
+        Ok(())
+    }
+
     #[test]
     fn comments_extra_gates_and_reordered_gates_cannot_satisfy_catalogue() -> Result<(), String> {
         let comment = source("    // check_workflows()?;");

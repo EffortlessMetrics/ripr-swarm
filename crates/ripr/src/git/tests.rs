@@ -59,6 +59,8 @@ fn work_tree_root_timeout_omits_inapplicable_deadline_guidance() {
     let projected = work_tree_root_probe_error(shared.clone());
     assert!(projected.starts_with("git_invocation_timeout:"));
     assert!(projected.contains("exceeded the 5000ms deadline (process terminated)"));
+    // Callers append `; cannot verify …`, so no sentence stop may precede it.
+    assert!(projected.ends_with("(process terminated)"), "{projected}");
     for ineffective in ["--git-timeout", "RIPR_GIT_TIMEOUT", "gitTimeoutMs"] {
         assert!(shared.to_string().contains(ineffective));
         assert!(!projected.contains(ineffective), "{projected}");
@@ -116,9 +118,13 @@ fn dubious_ownership_names_the_safe_directory_repair() -> Result<(), String> {
     // #4530: Git's own refusal text, as 2.43 prints it.
     let stderr = b"fatal: detected dubious ownership in repository at '/srv/repo'\n\
 To add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /srv/repo\n";
-    let message =
-        dubious_ownership_message(Path::new("sub"), stderr, " (the analysis did not run)")
-            .ok_or("the refusal must be recognized")?;
+    let message = dubious_ownership_message_for_home(
+        Path::new("sub"),
+        stderr,
+        " (the analysis did not run)",
+        true,
+    )
+    .ok_or("the refusal must be recognized")?;
     if !message.starts_with(
         "Git refuses the repository at `/srv/repo` because another user owns it (the analysis did not run).",
     ) || !message.contains("git config --global --add safe.directory /srv/repo")
@@ -129,8 +135,9 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     // command (#4606 review): a space splits the value and `$()` runs.
     for path in ["/tmp/ripr repo", "/tmp/$(touch x)", "/tmp/it's"] {
         let stderr = format!("fatal: detected dubious ownership in repository at '{path}'\n");
-        let message = dubious_ownership_message(Path::new("sub"), stderr.as_bytes(), "")
-            .ok_or("the refusal must be recognized")?;
+        let message =
+            dubious_ownership_message_for_home(Path::new("sub"), stderr.as_bytes(), "", true)
+                .ok_or("the refusal must be recognized")?;
         if message.contains(&format!("safe.directory {path}"))
             || !message.contains(&format!("repository at `{path}`"))
             || !message.contains("quoted for your shell")
@@ -146,6 +153,40 @@ To add an exception for this directory, call:\n\n\tgit config --global --add saf
     .is_some()
     {
         return Err("an ordinary non-repository must not read as an ownership refusal".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn dubious_ownership_without_a_home_names_the_per_run_git_config() -> Result<(), String> {
+    // #17615: in a container with HOME unset (or pointing nowhere),
+    // `git config --global --add safe.directory` fails with "could not lock
+    // config file", so the repair must be one that works there.
+    let stderr = b"fatal: detected dubious ownership in repository at '/repo'\n";
+    let message = dubious_ownership_message_for_home(
+        Path::new("."),
+        stderr,
+        " (the analysis did not run)",
+        false,
+    )
+    .ok_or("the refusal must be recognized")?;
+    let expected = "Git refuses the repository at `/repo` because another user owns it \
+                    (the analysis did not run). If you trust it, put `GIT_CONFIG_COUNT=1 \
+                    GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/repo` before the ripr \
+                    command (`git config --global` cannot write here: HOME is unset or not a \
+                    directory) and retry.";
+    if message != expected {
+        return Err(format!("expected\n{expected}\ngot\n{message}"));
+    }
+    // A path with shell syntax is still never pasted into a command.
+    let stderr = b"fatal: detected dubious ownership in repository at '/tmp/$(touch x)'\n";
+    let message = dubious_ownership_message_for_home(Path::new("."), stderr, "", false)
+        .ok_or("the refusal must be recognized")?;
+    if message.contains("GIT_CONFIG_VALUE_0=/tmp/$(touch x)")
+        || !message.contains("GIT_CONFIG_VALUE_0=<path>")
+        || !message.contains("quoted for your shell")
+    {
+        return Err(format!("unsafe path must not be pasteable: {message}"));
     }
     Ok(())
 }
