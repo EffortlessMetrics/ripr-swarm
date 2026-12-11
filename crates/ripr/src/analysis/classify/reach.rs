@@ -968,11 +968,13 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
 
 /// Whether byte `at` of `source` sits on a whole-line comment that rustdoc
 /// never compiles (#19141): a plain `//` comment, or a `///` / `//!` doc line
-/// outside a code block. Only a fenced block (a ``` fence opened earlier in
-/// the same run of doc lines; any `~~~` or longer fence there keeps the
-/// naming) and an indented block (four spaces
-/// or a tab after the marker's separating space) are doctests; a mention in
-/// doc prose (`/// See `kb()` for details`) runs nothing.
+/// of prose. A doc line is prose only when it is not indented past the
+/// marker's separating space (an indented block is a doctest) and no line of
+/// the comment run above it holds a code fence. The run is every doc line,
+/// plain comment, attribute and blank line up to the nearest code line, the
+/// lines rustdoc joins into one doc block; a ``` or `~~~` anywhere in a doc
+/// line of it (leading, in a list item or in a blockquote) keeps the naming,
+/// closed or not.
 ///
 /// Fail closed: a trailing comment after code, a block comment, a string and
 /// any line this does not recognise answer `false`, so the mention keeps
@@ -988,28 +990,21 @@ fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
         // Not a doc line: inert only when it is a plain `//` comment line.
         return source[line_start..line_end].trim_start().starts_with("//");
     };
-    let indented = text.strip_prefix(' ').unwrap_or(text);
-    if indented.starts_with("    ") || indented.starts_with('\t') {
+    let indent = text.len() - text.trim_start().len();
+    if indent > 1 || text.starts_with('\t') {
         return false;
     }
-    // Walk the doc lines above: an odd number of fence lines means the
-    // mention is inside an open fenced block.
-    let mut fences = 0usize;
     for line in source[..line_start].lines().rev() {
-        let Some(text) = doc_line_text(line) else {
+        let trimmed = line.trim_start();
+        if let Some(text) = doc_line_text(line) {
+            if text.contains("```") || text.contains("~~~") {
+                return false;
+            }
+        } else if !(trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#')) {
             break;
-        };
-        let text = text.trim_start();
-        // A tilde fence or a longer backtick fence can hold a ``` line as
-        // content, which would break the parity; keep the naming then.
-        if text.starts_with("~~~") || text.starts_with("````") {
-            return false;
-        }
-        if text.starts_with("```") {
-            fences += 1;
         }
     }
-    fences % 2 == 0
+    true
 }
 
 /// The text after the `///` or `//!` marker when `line` is a doc-comment

@@ -9757,37 +9757,49 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
             });
         }
         // A function named like a primitive type (`fn f32()`) shares its
-        // spelling with every `-> f32`, `x: f32` and `as f32` (#19141).
-        if PRIMITIVE_TYPE_QUALIFIERS.contains(&name) {
-            return primitive_name_in_value_position(text, before, after);
+        // spelling with every `-> f32`, `x: f32 =` and `as f32` (#19141).
+        if PRIMITIVE_TYPE_QUALIFIERS.contains(&name)
+            && primitive_name_in_type_position(text, before, after)
+        {
+            return false;
         }
         true
     }
 }
 
 /// Whether an unqualified primitive-type spelling (`f32`) whose preceding
-/// text ends at `before` (whitespace skipped) and which ends at `after` sits
-/// where an expression or an import can stand, so it may name a same-named
-/// free function: a call (`f32()`, turbofish included), an argument or list
-/// member (`map(f32)`, `(a, f32)`), a `use` group member (`{f32, f64}`) or a
-/// whole initializer (`= f32;`). A type position (`-> f32`, `x: f32`,
-/// `as f32`, `Vec<f32>`, `&f32`) is not one. A tuple or `fn(f32)` type reads
-/// as an argument and keeps the naming, which only keeps reach undecided.
-fn primitive_name_in_value_position(text: &str, before: usize, after: usize) -> bool {
-    if call_paren_follows(text, after) {
+/// text ends at `before` (whitespace skipped) and which ends at `after`
+/// stands where only a type can: a return type (`-> f32`), a cast target
+/// (`as f32`), an annotation closed by `=`, `;` or `)` (`x: f32 = ..`,
+/// `(x: f32)`), a generic argument (`Vec<f32>`, `<f32 as T>`, `Map<K, f32>`)
+/// or a path qualifier (`f32::MAX`). No expression naming a same-named
+/// function fits any of these.
+///
+/// Fail closed: every other position answers `false` and keeps the naming,
+/// including the ambiguous ones (`a: f32,` is a parameter or a struct
+/// literal field, `[f32; 2]` a type or an array of the function, `&f32` a
+/// reference type or a borrowed function).
+fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> bool {
+    let bytes = text.as_bytes();
+    let head = &bytes[..before.min(bytes.len())];
+    let next_at = bytes.get(after..).and_then(|rest| {
+        rest.iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .map(|offset| after + offset)
+    });
+    let next = next_at.and_then(|at| bytes.get(at)).copied();
+    if head.ends_with(b"->") || head.ends_with(b"<") || next == Some(b'>') {
         return true;
     }
-    let bytes = text.as_bytes();
-    let prev = before.checked_sub(1).and_then(|at| bytes.get(at)).copied();
-    let next = bytes
-        .get(after..)
-        .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
-        .copied();
-    match (prev, next) {
-        (Some(b'(' | b',' | b'{'), Some(b')' | b',' | b'}')) => true,
-        (Some(b'='), Some(b';')) => true,
-        _ => false,
+    if ident_ending_at(text, before) == Some("as") {
+        return true;
     }
+    if head.ends_with(b":") && !head.ends_with(b"::") {
+        return matches!(next, Some(b'=' | b';' | b')'));
+    }
+    // `f32::MAX`: a path through the type. `f32::<T>(..)` is a call.
+    next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::"))
+        && !call_paren_follows(text, after)
 }
 
 /// Whether `owner` is established as a module-level free function: the

@@ -1349,7 +1349,8 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "//// kb(4)\n",
         "/// Function `kb()` is a little simpler.\n",
         "//! Prefer [`kb()`] over this.\n",
-        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` is prose again.\n",
+        "/// > Quoted: `kb()`.\n",
+        "/// Intro.\n///\n/// - `kb()` in a list\n",
     ];
     for comment in inert {
         assert!(!verdict("kb", &format!("{kb}{comment}")), "{comment}");
@@ -1360,9 +1361,19 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "//! ```rust\n//! kb(4);\n",
         "///     kb(4);\n",
         "///\tkb(4);\n",
-        // Fences this rule does not pair keep the naming.
+        "///  \tkb(4);\n",
+        // Any fence in the comment run above keeps the naming: tilde and
+        // long fences, a fence in a blockquote or a list item, a closed
+        // fence, and a doc block that a plain comment, an attribute or a
+        // blank line interrupts (rustdoc joins it).
         "/// ~~~\n/// kb(4);\n/// ~~~\n/// `kb()`\n",
         "/// ````\n/// ```\n/// kb(4);\n",
+        "/// > ```\n/// > kb(4);\n/// > ```\n",
+        "/// - ```\n///   kb(4);\n///   ```\n",
+        "/// ```\n// note\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[allow(dead_code)]\n/// kb(4);\n/// ```\n",
+        "/// ```\n\n/// kb(4);\n/// ```\n",
+        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` stays a naming.\n",
         // A trailing comment, a block comment and a one-line string are
         // left as they were.
         "fn t() {} // kb(4)\n",
@@ -1377,25 +1388,41 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
     let f32_fn = "pub fn f32() -> f32 { with_rng(|r| r.f32()) }\n";
     let type_positions = [
         "",
-        "pub fn g(x: f32, y: &f32) -> f32 { x as f32 + *y }\n",
-        "struct S { a: f32, b: Vec<f32>, c: [f32; 2] }\n",
-        "fn t(r: R) { let x: f32 = r.f32(); let y = <f32>::from(1u8); let z = f32::MAX; }\n",
+        "pub fn g(x: f32) -> f32 { x as f32 }\n",
+        "const SCALE: f32 = 1.0;\nstruct S { b: Vec<f32>, m: Map<u8, f32> }\n",
+        "fn t(r: R) { let x: f32 = r.f32(); let y = <f32>::from(1u8); let z = f32::MAX; let w: f32; }\n",
         "/// Returns an f32, or panics.\n",
     ];
     for source in type_positions {
         assert!(!verdict("f32", &format!("{f32_fn}{source}")), "{source}");
     }
-    let value_positions = [
+    // Every position an expression, an import or a string path can take,
+    // and every ambiguous one, keeps the naming.
+    let other_positions = [
         "fn t() { let x = f32(); }\n",
         "fn t() { let x = fastrand::f32(); }\n",
+        "fn t() { let x = f32::<u8>(); }\n",
         "fn t() { let v = (0..4).map(|_| 0).map(f32); }\n",
         "fn t() { apply(1, f32); }\n",
         "use fastrand::{f32, f64};\n",
         "use fastrand::f32 as random;\n",
+        "use scratch::{f32 as g};\n",
         "fn t() { let make = f32; make(); }\n",
-        "fn t() { let x = f32::<u8>(); }\n",
+        "fn t() { let f = [f32, f32]; }\n",
+        "fn t() { let v = vec![f32]; }\n",
+        "fn t(c: u8) { let f = match c { 0 => f32, _ => f32 }; }\n",
+        "fn t() { let s = S { cb: f32 }; }\n",
+        "fn t() -> F { return f32; }\n",
+        "fn t() { ap(&f32); }\n",
+        "fn t() { let c = || f32; }\n",
+        "fn t() { let p = f32 as F; }\n",
+        "#[derive(D)] struct S { #[serde(default = \"f32\")] a: u64 }\n",
+        // Ambiguous with a struct literal field or an array of the function.
+        "fn g(a: f32, b: u8) {}\n",
+        "struct S { a: [f32; 2] }\n",
+        "fn g(a: &f32) {}\n",
     ];
-    for source in value_positions {
+    for source in other_positions {
         assert!(verdict("f32", &format!("{f32_fn}{source}")), "{source}");
     }
     // The type-position rule is for primitive spellings only: any other free
