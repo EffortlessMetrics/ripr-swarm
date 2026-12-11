@@ -981,23 +981,10 @@ Updated:
 ## Pending — typescript_static_limit_taxonomy (46)
 
 Reason:
-RIPR-SPEC-0027: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+RIPR-SPEC-0122: TypeScript production-side static-limit wording (#17693)
 
 Command:
 `cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
 
 Updated:
-- `expected/check.json`
-- `expected/human.txt`
-
-## Pending — typescript_static_limit_taxonomy (47)
-
-Reason:
-RIPR-SPEC-0027: TypeScript production-side limit next step says a test change cannot clear it (#17401)
-
-Command:
-`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
-
-Updated:
-- `expected/check.json`
 - `expected/human.txt`

@@ -83,7 +83,9 @@ Or install the published CLI with Cargo, which compiles from source:
 cargo install ripr
 ```
 
-Cargo requires Rust 1.95 or newer. Git must be available for the diff workflow.
+Cargo requires Rust 1.95 or newer and a C compiler (gcc or clang on Linux,
+the Xcode Command Line Tools on macOS, the MSVC Build Tools on Windows) for
+the allocator ripr links. Git must be available for the diff workflow.
 The editor installation below normally does not require Cargo.
 
 If Cargo refuses because ripr requires rustc 1.95, run `rustup update stable`.
@@ -106,6 +108,49 @@ use the [versioned README](https://github.com/EffortlessMetrics/ripr/blob/v0.10.
 and that binary's help. The 0.10 CLI resolves its default base by trying
 `origin/HEAD`, then `origin/main`, `origin/master`, `main`, and `master`; use
 `--base REF` with another existing branch or commit when needed.
+
+### Python and npm packages (prerelease)
+
+Python and JavaScript developers can install ripr without Rust or a manual
+download. These registries carry 0.11 alpha prereleases for Linux x86-64 only;
+on macOS, Windows or ARM64, use an archive above.
+
+Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
+project):
+
+```bash
+uv tool install ripr-rs     # or: pipx install ripr-rs
+ripr --version
+```
+
+JavaScript or TypeScript, as a project dev dependency:
+
+```bash
+npm install --save-dev --save-exact @effortlessmetrics/ripr
+npx ripr --version
+```
+
+Use `npx ripr ...` (or `npm exec -- ripr ...`) for every command below, since a
+dev dependency is not on your PATH.
+
+These prereleases predate the development build this guide describes:
+
+- They analyze Python with no `ripr.toml`, but analyze TypeScript or
+  JavaScript only when a `ripr.toml` at the repository root enables it:
+
+  ```toml
+  [languages]
+  enabled = ["typescript"]
+  ```
+
+  Without it, `ripr check` reports the TypeScript files as not analyzed.
+- They do not read uncommitted edits by default. Commit the change on a
+  branch, then run `ripr check` (or `ripr check --base main` to name the
+  base).
+
+The [Python package README](../packaging/python/README.md) and
+[npm package README](../packaging/npm/launcher/README.md) cover the details,
+and [Install channels](INSTALL_CHANNELS.md) lists what each registry serves.
 
 ### Development build
 
@@ -560,7 +605,8 @@ or `ripr pilot`, and `ripr agent stub
 
 Install [EffortlessMetrics.ripr](https://marketplace.visualstudio.com/items?itemName=EffortlessMetrics.ripr)
 from VS Code Marketplace or [Open VSX](https://open-vsx.org/extension/EffortlessMetrics/ripr),
-then open a Rust/Cargo workspace. The released extension normally resolves a
+then open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released extension normally resolves a
 matching native server without `cargo install ripr`.
 
 Open Problems and hover a ripr diagnostic to inspect the changed behavior,
@@ -606,6 +652,11 @@ whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
 settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
+The summary comment and the changed-line annotations list Rust findings. For
+changed Python, TypeScript or JavaScript files, read the job summary: it
+counts their findings and names the first one, and the full list is
+`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
+each also appears as a code-scanning comment on its line).
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
@@ -790,7 +841,7 @@ line `ripr` prints. The common ones:
 
 | Symptom | Next step |
 | --- | --- |
-| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). Fix the reported build or download problem before retrying. |
+| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). A `cc` or `libmimalloc-sys` error means no C compiler was found; install one. Fix the reported build or download problem before retrying. |
 | ripr is installed, but repository setup fails. | Run `ripr doctor` and inspect its individual capability results. |
 | `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install has no `--worktree` and reads committed history only: commit the edit (or pass a patch with `--diff PATH`), then run `ripr check --base REF`. |
 | The wrong base is selected. | Use `--base REF` with an existing reference in this repository. |

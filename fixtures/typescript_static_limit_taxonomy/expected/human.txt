@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand (a rerun of `ripr check` can still show the limit)
+  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand
   File: src/dispatch.ts:2
   Language: typescript
   Language status: preview
@@ -23,10 +23,9 @@ Start here:
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `dispatch`; verify the
     suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; a test change cannot
-    clear this limit, because the changed code picks its call target at run time; check by hand that
-    a test calls the changed owner and asserts on the changed result, and add one only if none does
-    (the limit alone does not mean a test is missing); no actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect
+    the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before
+    issuing a repair packet.; no actionable repair packet is emitted
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 related test(s) found for owner `dispatch`
@@ -37,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast probe:src_dispatch.ts:typescript_preview:dd0f8848
   ripr context --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast --at probe:src_dispatch.ts:typescript_preview:dd0f8848
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); a test change cannot clear that limit, so check the changed code by hand instead of adding a test (`ripr check --format human-full` prints the Static limitation guidance)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
