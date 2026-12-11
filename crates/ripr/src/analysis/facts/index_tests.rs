@@ -1122,3 +1122,44 @@ fn the_slack_pass_stops_at_each_interior_checkpoint_and_leaves_later_work_untouc
     assert!(released.iter().all(|done| *done));
     Ok(())
 }
+
+#[test]
+fn every_index_mutation_resets_the_blanket_proxy_map() {
+    // #13041 review: the run-scoped blanket proxy map describes the index's
+    // own functions, so a mutated index (or a mutated clone) rebuilds it.
+    let populated = || {
+        let index = RustIndex::default();
+        let _ = index.blanket_proxy_call_names.set(BTreeMap::from([(
+            "owner".to_string(),
+            vec!["entry".to_string()],
+        )]));
+        index
+    };
+    let clone = populated().clone();
+    assert!(
+        clone.blanket_proxy_call_names.get().is_some(),
+        "a clone copies the populated map"
+    );
+    let mut index = populated();
+    index.insert_file(PathBuf::from("src/a.rs"), FileFacts::default(), false);
+    assert!(
+        index.blanket_proxy_call_names.get().is_none(),
+        "insert_file"
+    );
+    let mut index = populated();
+    index.insert_file_only(PathBuf::from("src/b.rs"), FileFacts::default());
+    assert!(
+        index.blanket_proxy_call_names.get().is_none(),
+        "insert_file_only"
+    );
+    let mut index = populated();
+    index.insert_file(PathBuf::from("src/c.rs"), FileFacts::default(), false);
+    let _ = index
+        .blanket_proxy_call_names
+        .set(BTreeMap::from([("owner".to_string(), Vec::new())]));
+    index.remove_file(Path::new("src/c.rs"));
+    assert!(
+        index.blanket_proxy_call_names.get().is_none(),
+        "remove_file"
+    );
+}
