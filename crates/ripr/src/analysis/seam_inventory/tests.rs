@@ -3869,6 +3869,36 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
         ));
     }
 
+    // A nested scope joins the open one and leaves its preparation in place
+    // for the rest of the outer body. The corpus edit first makes every
+    // lookup below miss the earlier results.
+    write_file(
+        &root.join("tests/nested.rs"),
+        "use sharedprep::fees;\n\n#[test]\nfn nested() {\n    assert!(fees::waived(0));\n}\n",
+    )?;
+    let (nested, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            inventory_file_guidance_at_with_config(&root, &config, &lib)?;
+            with_shared_complete_preparation(|| {
+                inventory_file_guidance_at_with_config(&root, &config, &fees)
+            })?;
+            // A different identity than the nested lookup, so it misses the
+            // result store and must read the outer slot.
+            inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )
+        })
+    });
+    nested?;
+    if preparations != 1 {
+        return Err(format!(
+            "a nested scope must keep the outer preparation, got {preparations}"
+        ));
+    }
+
     // A corpus edit inside the scope changes the workspace key: the next
     // lookup prepares again instead of reading the stale index.
     let (edited, preparations) = diff_scoped_preparation_probe::observe(|| {
