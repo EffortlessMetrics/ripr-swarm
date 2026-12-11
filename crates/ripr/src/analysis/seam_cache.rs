@@ -2954,8 +2954,8 @@ impl RepoSeamFactCache {
         )
     }
 
-    /// Construct the separate compact-classified cache used by repo badge
-    /// projection. It deliberately does not share entries with full repo
+    /// Construct the separate compact-classified cache (published alongside
+    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
     /// exposure because compact evidence omits the large related-test payload.
     pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
         Self::at_named(
@@ -2966,16 +2966,11 @@ impl RepoSeamFactCache {
     }
 
     /// Cheap cache-presence probe for invocation-time cost disclosure (#12505).
-    pub(crate) fn seam_facts_cache_has_stored_entries(
-        workspace_root: &Path,
-        compact: bool,
-    ) -> bool {
-        let cache = if compact {
-            Self::at_compact_classified(workspace_root)
-        } else {
-            Self::at(workspace_root)
-        };
-        cache.has_stored_entries()
+    ///
+    /// Every cache-backed format, the repo-exposure summary included
+    /// (#18294), reads the full classified family.
+    pub(crate) fn seam_facts_cache_has_stored_entries(workspace_root: &Path) -> bool {
+        Self::at(workspace_root).has_stored_entries()
     }
 
     fn at_named(

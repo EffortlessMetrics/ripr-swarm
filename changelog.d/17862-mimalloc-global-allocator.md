@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- The `ripr` binary now uses mimalloc as its memory allocator. glibc's allocator kept freed memory in per-thread arenas, so large runs held far more memory than they used: ripr-swarm's own `ripr check --base HEAD~5` dropped from about 2.2 GB to 1.7 GB peak resident memory and from 170 s to 127 s, and rust-analyzer and django checks use about 10% less. Small runs use 20-50 MB more. Building ripr from source now needs a C compiler ([#17862](https://github.com/EffortlessMetrics/ripr-swarm/issues/17862)).
