@@ -2,7 +2,7 @@
 //! conftest `collect_ignore`, and the pytest options that select files,
 //! classes and functions. Anything the pass cannot evaluate withholds credit.
 
-use super::collection_config::{COLLECT_IGNORE, apply_collection_config};
+use super::collection_config::{COLLECT_IGNORE, apply_collection_config, config_file_names};
 use super::source_facts::extract_source_facts;
 use super::test_activation::activation_control;
 use super::*;
@@ -904,4 +904,15 @@ fn environment_default_rejects_an_explicitly_configured_pytest_plugin() -> Resul
     apply_collection_config(&mut tests, &root);
     assert!(!tests[0].constant_rebinding.builtin_monkeypatch);
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+/// The editor server refreshes on exactly the files this pass reads: a name
+/// added here without the watcher list would leave the editor stale after an
+/// edit to it, and an extra watcher name would refresh for nothing.
+#[test]
+fn editor_watcher_names_every_pytest_config_file_this_pass_reads() {
+    assert_eq!(
+        config_file_names(),
+        crate::config::PYTEST_CONFIG_FILE_NAMES.to_vec()
+    );
 }
