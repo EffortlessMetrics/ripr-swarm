@@ -63,6 +63,7 @@ fn a_gripped_seam_read_as_unreferenced_says_no_test_reaches_it() -> Result<(), S
     }
     if !reason.contains("finds no test that reaches this changed code")
         || reason.contains("tests reach it")
+        || reason.contains("could not confirm")
         || reason.contains("offers no repair start")
     {
         return Err(format!(
@@ -86,6 +87,56 @@ fn a_reached_gap_leads_an_unreferenced_reading_in_either_order() -> Result<(), S
         if class != reached.class || !reason.contains("tests reach it but do not clearly notice it")
         {
             return Err(format!("the reached gap must lead: {class:?}: {reason}"));
+        }
+    }
+    Ok(())
+}
+
+/// #18028: the open reason claims a reaching test only for a weak or
+/// reachable class whose reach stage is established; the class label prefix
+/// (the machine-facing `error.message` lead) is unchanged either way.
+#[test]
+fn open_reason_claims_reach_only_where_reach_is_established() -> Result<(), String> {
+    use crate::domain::{ExposureClass, StageState};
+    const REACHED: &str = "(tests reach it but do not clearly notice it)";
+    const UNCONFIRMED: &str = "(ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it)";
+    for (class, label) in [
+        (ExposureClass::WeaklyExposed, "weak"),
+        (ExposureClass::ReachableUnrevealed, "unrevealed"),
+    ] {
+        let mut finding = located_finding("finding:reach", true);
+        finding.class = class.clone();
+        finding.ripr.reach.state = StageState::Yes;
+        let (_, reason) = open_reading(std::slice::from_ref(&finding))?;
+        if !reason.starts_with(&format!(
+            "`ripr check` reads this changed code as {label} ("
+        )) || !reason.contains(REACHED)
+            || reason.contains("could not confirm")
+        {
+            return Err(format!("{class:?} with confirmed reach: {reason}"));
+        }
+        // Negative control: the same class with an unconfirmed reach stage.
+        for state in [StageState::Weak, StageState::Unknown, StageState::Opaque] {
+            let mut unconfirmed = finding.clone();
+            unconfirmed.ripr.reach.state = state.clone();
+            let (_, reason) = open_reading(std::slice::from_ref(&unconfirmed))?;
+            if !reason.starts_with(&format!(
+                "`ripr check` reads this changed code as {label} ("
+            )) || !reason.contains(UNCONFIRMED)
+                || reason.contains("tests reach it")
+            {
+                return Err(format!("{class:?} with reach {state:?}: {reason}"));
+            }
+        }
+        // A callee-only "yes" disclaims owner invocation, so it is unconfirmed too.
+        let mut callee_only = finding.clone();
+        callee_only.ripr.reach.summary = format!(
+            "{} a helper the owner calls",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        let (_, reason) = open_reading(std::slice::from_ref(&callee_only))?;
+        if !reason.contains(UNCONFIRMED) || reason.contains("tests reach it") {
+            return Err(format!("{class:?} callee-only reach: {reason}"));
         }
     }
     Ok(())

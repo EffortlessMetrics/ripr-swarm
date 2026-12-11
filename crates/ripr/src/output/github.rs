@@ -5,7 +5,9 @@ use crate::output::next_step::reconcile_next_step;
 use crate::output::path::CheckoutAnchor;
 use crate::output::perl_preview_card::perl_preview_card;
 use crate::output::preview_actionability::preview_actionability_for;
-use crate::output::python_repair_card::python_repair_card;
+use crate::output::python_repair_card::{
+    python_finding_is_heuristic_only, python_repair_card, python_repair_route,
+};
 use crate::output::typescript_preview_card::typescript_preview_card;
 use crate::output::workflow_escape::{
     escape_data, escape_property, escape_property_pre_encoded, path_is_unplaceable,
@@ -151,6 +153,32 @@ pub(crate) fn render_with_config_anchored(
             }
         } else if let Some(no_action) = python_no_action_annotation(finding) {
             message.push_str(&no_action);
+        } else if let Some(route) = python_repair_route(finding) {
+            // #17795: a card-less weak Python finding still has the
+            // producer's suggested test and verify command, which human and
+            // JSON print; name them instead of only the generic fallback.
+            message.push_str(" Python repair route:");
+            if let Some(missing) = &route.missing_check {
+                message.push_str(" missing check: ");
+                message.push_str(missing.trim_end_matches('.'));
+                message.push(';');
+            }
+            message.push_str(" strengthen `");
+            message.push_str(route.test_name);
+            message.push_str("` in `");
+            message.push_str(route.test_file);
+            message.push_str("`; verify `");
+            message.push_str(route.verify_command);
+            if let Some(cwd) = route.verify_cwd {
+                message.push_str("` from `");
+                message.push_str(cwd);
+                message.push_str("/`");
+            } else {
+                message.push('`');
+            }
+            message.push_str(
+                " (preview advisory; no concrete missing value is named, so no repair card).",
+            );
         }
         if let Some(card) = typescript_preview_card(finding) {
             message.push_str(" TypeScript preview card: owner `");
@@ -324,22 +352,14 @@ pub(crate) fn render_with_config_anchored(
             *per_level.entry("notice").or_default() += 1;
             out.push_str(&complete_outcome_limitation_notice(outcome));
         }
-        let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
-            outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
-        });
-        if output.findings.is_empty() && no_scope && state_warnings.is_empty() {
-            // #13658: nothing was in scope (empty or unparseable --diff);
-            // "No static exposure findings" would read as an all-clear.
-            *per_level.entry("warning").or_default() += 1;
-            out.push_str("::warning title=ripr nothing analyzed::Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.\n");
-        } else if output.findings.is_empty()
-            && state_warnings.is_empty()
-            && crate::output::human::no_source_examined(output)
+        if let Some(message) = (state_warnings.is_empty())
+            .then(|| nothing_analyzed_message(output))
+            .flatten()
         {
-            // #13658: no analyzable source (for example a docs-only diff)
-            // examined no behavior, the human "Nothing to check" state.
             *per_level.entry("warning").or_default() += 1;
-            out.push_str("::warning title=ripr nothing analyzed::No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n");
+            out.push_str(&format!(
+                "::warning title=ripr nothing analyzed::{message}\n"
+            ));
         } else if output.findings.is_empty() && state_warnings.is_empty() {
             out.push_str("::notice title=ripr::No static exposure findings found\n");
         }
@@ -391,6 +411,31 @@ fn complete_outcome_limitation_notice(
     format!(
         "::notice title=ripr analysis limitations::{}\n",
         escape_data(&complete_outcome_limitation_message(outcome))
+    )
+}
+
+/// #13658: the not-clean "nothing analyzed" state of a complete run with no
+/// findings, shared by the `github` warning and the `missed-txt` comment
+/// (#17736) so the two formats cannot disagree on when an empty result is
+/// clean. `None` when the run examined source or produced findings.
+pub(crate) fn nothing_analyzed_message(output: &CheckOutput) -> Option<&'static str> {
+    if !output.findings.is_empty() {
+        return None;
+    }
+    let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+    });
+    if no_scope {
+        // Nothing was in scope (empty or unparseable --diff); "No static
+        // exposure findings" would read as an all-clear.
+        return Some(
+            "Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.",
+        );
+    }
+    // No analyzable source (for example a docs-only diff) examined no
+    // behavior, the human "Nothing to check" state.
+    crate::output::human::no_source_examined(output).then_some(
+        "No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.",
     )
 }
 
@@ -844,18 +889,6 @@ fn python_ordinary_no_action_kind(finding: &Finding) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-fn python_finding_is_heuristic_only(finding: &Finding) -> bool {
-    finding
-        .evidence
-        .iter()
-        .any(|item| item.starts_with("related_test_uncertain:"))
-        || finding
-            .ripr
-            .reach
-            .summary
-            .contains("heuristic Python test link")
 }
 
 fn python_ordinary_no_action_reason(no_action_kind: &str) -> &'static str {

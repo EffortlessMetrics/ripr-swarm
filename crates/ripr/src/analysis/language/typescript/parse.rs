@@ -376,6 +376,7 @@ where
     if let Some(estimated) = nesting_over_budget(source, source_may_contain_jsx(file)) {
         return Err(nesting_budget_refusal_reason(estimated));
     }
+    crate::analysis::work_counts::record_typescript_parse_job();
     #[cfg(test)]
     let injection_owner = std::thread::current().id();
     // #13908: a parse requested from inside a parse worker (a literal mask or
@@ -483,6 +484,7 @@ impl ParseWorkerSlot {
                 parse_worker_loop(&inbox, &worker_retired);
             })
             .map_err(|error| error.to_string())?;
+        crate::analysis::work_counts::record_typescript_parse_worker_started();
         self.0 = Some(WorkerLink { jobs, retired });
         Ok(())
     }
