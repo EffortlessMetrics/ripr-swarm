@@ -711,3 +711,82 @@ fn display_credit_survives_a_scope_that_drops_nothing() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+/// Publication review: a blanket-implemented trait with a by-value
+/// `to_string(self)` wins method resolution over `ToString`, so the
+/// assertion never reads `Display` and passes on both versions.
+#[test]
+fn display_credit_refuses_a_to_string_another_trait_may_take_over() -> Result<(), String> {
+    const EXT: &str = "pub trait Ext {
+    fn to_string(self) -> String;
+}
+impl<T> Ext for T {
+    fn to_string(self) -> String {
+        String::from(\"1.2.3\")
+    }
+}
+";
+    // The trait beside the test, in the library, and imported from a crate
+    // the workspace does not hold.
+    let in_test = format!("use f1::Version;\n{EXT}#[test]\nfn t() {{\n    {ISSUE_DISPLAY}\n}}\n");
+    let finding = TempRepo::create(&lib(READS_MINOR), &in_test)?.field()?;
+    assert_gap_survives(&finding, "trait in the test file");
+
+    let in_lib = format!("{}pub mod ext {{\n{EXT}}}\n", lib(READS_MINOR));
+    let imported = format!(
+        "use f1::Version;\nuse f1::ext::Ext;\n#[test]\nfn t() {{\n    {ISSUE_DISPLAY}\n}}\n"
+    );
+    let finding = TempRepo::create(&in_lib, &imported)?.field()?;
+    assert_gap_survives(&finding, "trait in the library");
+
+    let outside =
+        format!("use f1::Version;\nuse dep2::Ext;\n#[test]\nfn t() {{\n    {ISSUE_DISPLAY}\n}}\n");
+    let finding = TempRepo::create(&lib(READS_MINOR), &outside)?.field()?;
+    assert_gap_survives(&finding, "trait from an outside crate");
+
+    let reexported = format!("{}pub use dep2::Ext;\n", lib(READS_MINOR));
+    let finding = TempRepo::create(&reexported, &test_file(ISSUE_DISPLAY))?.field()?;
+    assert_gap_survives(&finding, "outside trait re-exported by the library");
+
+    // `format!("{}", ..)` names `Display` itself: an outside import beside it
+    // changes nothing.
+    let formatted = "use f1::Version;\nuse dep2::Ext;\n#[test]\nfn t() {\n    assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.2.3\");\n}\n";
+    let finding = TempRepo::create(&lib(READS_MINOR), formatted)?.field()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// Publication review: the `Display` impl sits in a file a cfg may drop, so
+/// the build the test runs in may not compile the impl read here.
+#[test]
+fn display_credit_refuses_a_display_file_a_cfg_may_drop() -> Result<(), String> {
+    for (label, lib, display) in [
+        (
+            "gated module declaration",
+            MULTI_LIB.replace("mod display;", "#[cfg(feature = \"zzz\")] mod display;"),
+            multi_display("{}.{}.{}"),
+        ),
+        (
+            "inner attribute",
+            MULTI_LIB.to_string(),
+            format!("#![cfg(feature = \"zzz\")]\n{}", multi_display("{}.{}.{}")),
+        ),
+    ] {
+        assert!(
+            lib.contains("cfg(") || display.contains("cfg("),
+            "{label}: premise"
+        );
+        let finding = TempRepo::create_files(
+            &[
+                ("src/lib.rs", lib.as_str()),
+                ("src/display.rs", display.as_str()),
+                ("src/other.rs", MULTI_OTHER),
+            ],
+            &test_file(ISSUE_DISPLAY),
+            MULTI_FIELD_DIFF,
+        )?
+        .field_scoped(9, "minor: patch", DiffScopeFilter::default())?;
+        assert_gap_survives(&finding, label);
+    }
+    Ok(())
+}

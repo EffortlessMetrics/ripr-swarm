@@ -21,7 +21,7 @@ Linked plan:
 Linked issues:
 
 - #7858 (fields of a returned array element; decision 9)
-- #18826 (exact `Display` rendering of the built value; decision 12)
+- #18826 (exact `Display` rendering of the built value; decision 13)
 
 Linked PRs:
 
@@ -568,16 +568,31 @@ rejected alternative. Any can be reversed later without touching the rest.
     exactly one added and one removed line before any other file is trusted
     to read as unchanged);
     `T` has exactly one `Display` impl, the standard one,
-    uncfg-gated, in a parsed file, whose `fmt` is only
+    uncfg-gated, in a parsed file (and no cfg may drop, as a whole, a file
+    holding the impl or `T`'s definition: a gated `mod display;` on the
+    chain that compiles it or an inner `#![cfg(..)]` refuses, since the impl
+    read is then not known to be the one the test's build compiles), whose
+    `fmt` is only
     `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
     `}}` are literal braces), every argument spelled exactly `self.<field>`
     (or `&self.<field>`) and every such field a primitive integer; `T` is
     declared once, has no competing `to_string`, and `write!` is not
-    rebound. The text is then rendered exactly: every printed field is read
+    rebound. The `.to_string()` spelling must also be the standard
+    `ToString`: a trait in scope with a by-value `to_string(self)` and a
+    blanket impl wins method resolution and no impl names `T`, so that
+    spelling (not `format!("{}", ..)`) is refused when any analyzed file
+    declares a function named `to_string`; when the test's file imports from
+    a path outside `std`/`core`/`alloc`, `crate`/`self`/`super` and the
+    workspace's packages; when any analyzed file re-exports from such a path
+    or names another `extern crate`; or when the test's file imports through
+    `crate`/`self`/`super` while any analyzed file imports from such a path
+    (2026-12-11 publication review; a trait a macro invocation defines or
+    imports is a known limit). The text is then rendered exactly: every printed field is read
     by the closed owner subset for the call's literal arguments on the old
     and the new constructor (the changed field from the diff, the others
     from their unchanged initializers, a shorthand `minor,` reading as
-    `minor: minor`), each value is printed in decimal into the template, and
+    `minor: minor`; the shared initializer reader now reads the shorthand
+    for this spec's other closed-field rules too), each value is printed in decimal into the template, and
     the expected operand, a plain string literal, must equal exactly one of
     the two renderings while the renderings differ (the convention of
     `ClosedChange::pin_discriminates`: the old or the new value, either
@@ -722,8 +737,9 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   an unevaluable printed field, a `should_panic` test, a second changed line
   in the constructor, formatters that skip, condition, delegate, flag or
   compute the field, weak assertion shapes, a `{:?}` rendering, agreeing
-  arguments, a literal-built value, another type and a second `Display` keep
-  the gap).
+  arguments, a literal-built value, another type, a second `Display`, a
+  `Display` file a cfg may drop and a `to_string` another trait may take
+  over keep the gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
@@ -748,7 +764,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   adds `expected_item_literal` in `expected_binding.rs`, covered by
   `an_expected_helper_or_default_base_reads_as_its_literal`.
 
-- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 12's
+- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 13's
   formatter reading and exact rendering (`display_pin`, `DisplayPin::pins_rendering`), consumed by
   `establish_whole_value_field` and `admits_candidate` in `owner_pin.rs`.
 

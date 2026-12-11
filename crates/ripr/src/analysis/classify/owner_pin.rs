@@ -7022,6 +7022,9 @@ impl OwnerReturnPin {
         let derived_call: Cell<Option<&str>> = Cell::new(None);
         // #18826: the pin reads the call through its `Display` rendering.
         let display_pin = Cell::new(false);
+        // #18826 review: the rendering is spelled `.to_string()`, which a
+        // by-value `to_string` of a blanket-implemented trait can take over.
+        let display_to_string = Cell::new(false);
         // RIPR-SPEC-0265: the text of the owner call, when one operand is it,
         // so an adaptor gate can read the argument the call passes.
         let (call, expected, call_text): (_, _, Option<&str>) = if let Some(operands) = &substituted
@@ -7242,6 +7245,8 @@ impl OwnerReturnPin {
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
                                 derived_call.set(Some(call));
                                 display_pin.set(true);
+                                display_to_string
+                                    .set(operands[at].trim().ends_with(".to_string()"));
                                 Some((shape, operands[other], None))
                             })
                         })
@@ -7776,6 +7781,12 @@ impl OwnerReturnPin {
                     if helper.is_some()
                         || substituted.is_some()
                         || !gate.display_sole_change
+                        || display
+                            .sources()
+                            .iter()
+                            .any(|source| syntax.file_cfg_gated(index, source))
+                        || (display_to_string.get()
+                            && display_field::to_string_may_be_rebound(index, &test.file))
                         || !display.pins_rendering(
                             &self.name,
                             self.closed_call_text(call),

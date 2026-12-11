@@ -19,7 +19,11 @@
 //! body, a field read through an expression or a method, a width, precision,
 //! name or position in the template, a `Display` that is not the standard
 //! library's, a rebound `write!`, a cfg-gated impl or a derived or
-//! hand-written `Debug` (a `{:?}` rendering is not read here).
+//! hand-written `Debug` (a `{:?}` rendering is not read here). The caller
+//! also refuses when a cfg may drop a file holding the impl or the type
+//! ([`DisplayPin::sources`]) and, for the `.to_string()` spelling, when the
+//! call may resolve to something other than the standard `ToString`
+//! ([`to_string_may_be_rebound`]).
 
 use super::super::owner_value::ClosedChange;
 use super::declares_type;
@@ -32,6 +36,7 @@ use crate::analysis::classify::ChangedLineCounts;
 use crate::analysis::classify::related_tests::{
     display_dispatch_is_unambiguous, impl_self_type_name, impl_trait_name, normalize_path,
 };
+use crate::analysis::classify::reveal::{file_use_statements, use_statement_first_segment};
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use ra_ap_syntax::{
     AstNode,
@@ -52,6 +57,14 @@ pub(super) struct DisplayPin {
 }
 
 impl DisplayPin {
+    /// The files holding the `Display` impl and the type's definition. The
+    /// caller refuses when a cfg may drop any of them as a whole (a gated
+    /// `mod display;` or an inner `#![cfg(..)]`): the impl read here is then
+    /// not known to be the one the test's build compiles.
+    pub(super) fn sources(&self) -> &[PathBuf] {
+        &self.sources
+    }
+
     /// Whether the diff leaves the `Display` impl and the type definition as
     /// they were: in each file holding either, the diff changes no line but
     /// the constructor's one (`owner_file`, whose sole replaced line is one
@@ -104,6 +117,104 @@ impl DisplayPin {
         );
         before != after && (expected == before || expected == after)
     }
+}
+
+/// Whether `value.to_string()` in `test_file` may run something other than the
+/// standard `ToString` over `Display`. A trait in scope with a by-value
+/// `to_string(self)` and a blanket impl (`impl<T> Ext for T`) wins method
+/// resolution over `ToString::to_string(&self)`, and no impl names the type.
+/// Lexical and fail-closed, so it over-refuses:
+///
+/// - any indexed file declares a function named `to_string` (a workspace
+///   trait, impl or free function);
+/// - the test's file is not indexed, or imports from a path that is not
+///   `std`/`core`/`alloc`, `crate`/`self`/`super` or a workspace package (an
+///   outside crate may bring such a trait into scope);
+/// - any indexed file re-exports (`pub use`) from such a path or names an
+///   `extern crate` other than `std`/`core`/`alloc`;
+/// - the test's file imports through `crate`/`self`/`super` (which reach
+///   private imports) while any indexed file imports from such a path.
+///
+/// A trait a macro invocation defines or imports is not seen.
+pub(super) fn to_string_may_be_rebound(index: &RustIndex, test_file: &Path) -> bool {
+    let own = |segment: &str| {
+        matches!(
+            segment,
+            "std" | "core" | "alloc" | "crate" | "self" | "super"
+        ) || index
+            .package_names
+            .iter()
+            .any(|name| name == segment || name.replace('-', "_") == segment)
+    };
+    let foreign = |statement: &str| {
+        use_statement_first_segment(statement).is_none_or(|segment| !own(segment))
+    };
+    let test_file = normalize_path(test_file);
+    let (mut test_seen, mut private_reach, mut any_foreign) = (false, false, false);
+    for (path, facts) in index.files().iter() {
+        let masked = mask_comments_and_strings(&facts.source);
+        if declares_to_string(&masked) || publishes_outside_item(&masked, &foreign) {
+            return true;
+        }
+        let statements = file_use_statements(&facts.source);
+        let imports_foreign = statements.iter().any(|statement| foreign(statement));
+        if normalize_path(path) == test_file {
+            if imports_foreign {
+                return true;
+            }
+            test_seen = true;
+            private_reach = statements.iter().any(|statement| {
+                matches!(
+                    use_statement_first_segment(statement),
+                    Some("crate" | "self" | "super")
+                )
+            });
+        } else {
+            any_foreign |= imports_foreign;
+        }
+    }
+    !test_seen || (private_reach && any_foreign)
+}
+
+/// Whether masked source declares `fn to_string` (or `fn r#to_string`).
+fn declares_to_string(masked: &str) -> bool {
+    masked.match_indices("to_string").any(|(at, name)| {
+        let (before, after) = masked.split_at(at);
+        let after = after.strip_prefix(name).unwrap_or(after);
+        let before = before.strip_suffix("r#").unwrap_or(before).trim_end();
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        !after.starts_with(ident)
+            && before
+                .strip_suffix("fn")
+                .is_some_and(|head| !head.ends_with(ident))
+    })
+}
+
+/// Whether masked source has a `pub use` (any visibility restriction) of a
+/// path `foreign` flags, or an `extern crate` other than `std`/`core`/`alloc`.
+fn publishes_outside_item(masked: &str, foreign: &impl Fn(&str) -> bool) -> bool {
+    masked.lines().any(|line| {
+        let line = line.trim_start();
+        if let Some((_, rest)) = line.split_once("extern crate ") {
+            let name = rest
+                .trim_start()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            return !matches!(name, "std" | "core" | "alloc");
+        }
+        let Some(rest) = line.strip_prefix("pub") else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        let rest = if rest.starts_with('(') {
+            rest.split_once(')')
+                .map_or("", |(_, tail)| tail.trim_start())
+        } else {
+            rest
+        };
+        rest.starts_with("use ") && foreign(rest)
+    })
 }
 
 /// `template` with each `{}` replaced by the next value's decimal and `{{` /

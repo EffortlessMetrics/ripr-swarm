@@ -23,6 +23,8 @@ tests = [
   "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_refuses_when_the_diff_changes_an_unrelated_line_of_it",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_scope_dropped_the_changed_display_file",
   "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_scope_that_drops_nothing",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_to_string_another_trait_may_take_over",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_file_a_cfg_may_drop",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",
