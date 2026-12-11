@@ -1683,12 +1683,18 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
                 .zip(field_values.iter().copied())
                 .collect()
         });
-        if let (Some(changed), Some(unchanged)) = (
-            current.at(receiver.as_ref(), own_arguments),
-            baseline.at(receiver.as_ref(), own_arguments),
-        ) && changed != unchanged
-        {
-            return true;
+        let (changed, changed_overflows) =
+            observe_operand_overflow(|| current.at(receiver.as_ref(), own_arguments));
+        let (unchanged, unchanged_overflows) =
+            observe_operand_overflow(|| baseline.at(receiver.as_ref(), own_arguments));
+        match (changed, unchanged) {
+            (Some(changed), Some(unchanged)) if changed != unchanged => return true,
+            // #17022: one version's comparison operand overflows its own
+            // integer type at this input (a debug panic, a release wrap)
+            // while the other returns a value, so the versions differ here.
+            (Some(_), None) if unchanged_overflows => return true,
+            (None, Some(_)) if changed_overflows => return true,
+            _ => {}
         }
         // Advance the odometer.
         let mut position = 0;
@@ -2362,7 +2368,12 @@ impl FoldPlan {
                     .zip(&self.widths)
                     .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
                     .collect();
-                fold_block(tokens, &environment, range, uniform, &widths)
+                let has_cast = tokens
+                    .iter()
+                    .any(|token| matches!(token, Token::Ident(name) if name == "as"));
+                let operand_width =
+                    comparison_operand_width(range, uniform, &self.widths, has_cast);
+                fold_block(tokens, &environment, range, uniform, &widths, operand_width)
             }
         }
     }
@@ -2381,6 +2392,26 @@ pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 
 #[cfg(test)]
 mod fold_plan;
+
+thread_local! {
+    /// Set when a fold on this thread refuses a comparison because an
+    /// operand's arithmetic left its declared integer widths (#17022). Read
+    /// only through [`observe_operand_overflow`].
+    static OPERAND_OVERFLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `fold` and report whether it refused at a comparison whose operand
+/// arithmetic overflowed every integer type the operand can have
+/// ([`Parser::operands_certainly_overflow`]). Such a refusal is a real
+/// overflow of the owner at that input, not a shape the fold cannot read or
+/// a value that only the conservative operand bound refuses.
+fn observe_operand_overflow<T>(fold: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
+    OPERAND_OVERFLOW.with(|flag| flag.set(false));
+    let value = fold();
+    let overflowed = value.is_none() && OPERAND_OVERFLOW.with(std::cell::Cell::get);
+    OPERAND_OVERFLOW.with(|flag| flag.set(false));
+    (value, overflowed)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -3010,6 +3041,86 @@ struct Parser<'a> {
     /// evaluate an `as` cast of that parameter. `None` outside an owner
     /// fold, where no cast is evaluated.
     widths: Option<&'a BTreeMap<String, (i128, i128)>>,
+    /// #17022: the widths arithmetic inside a comparison operand may compute
+    /// in. Rust evaluates `a + 250 > 5` in `a`'s own type, which can be
+    /// narrower than the return width [`Self::range`] holds results to.
+    operand_width: OperandWidth,
+    /// The lowest and highest arithmetic result checked since the innermost
+    /// enclosing comparison began reading its operands.
+    operand_span: Option<(i128, i128)>,
+    /// Whether the current comparison's operands read an owner parameter
+    /// directly (#18728). Only such an operand has a parameter's type;
+    /// literal-only arithmetic computes in `i32` whatever the parameters'
+    /// widths, so its span says nothing about a parameter overflowing.
+    operand_reads_parameter: bool,
+}
+
+/// The widths a comparison operand's arithmetic may compute in (#17022).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OperandWidth {
+    /// The result range already bounds every operand: the owner's
+    /// parameters and return type are one integer type, or the fold reads
+    /// no owner parameters.
+    Result,
+    /// Every operand type the owner can name fits inside `low..=high`: the
+    /// intersection of the result range, each parameter's declared width
+    /// and `i32` (an unconstrained literal's type). `certain` is the hull of
+    /// the parameters' declared widths when the body has no `as` cast: an
+    /// operand that reads a parameter then has one parameter's type, so a
+    /// result outside the hull overflows whichever type it has. Literal-only
+    /// arithmetic computes in `i32` instead and is never read against the
+    /// hull (#18728).
+    Within {
+        low: i128,
+        high: i128,
+        certain: Option<(i128, i128)>,
+    },
+    /// A parameter has no recognized integer width (an alias, a generic or
+    /// a receiver field), so an operand's type is not known and any
+    /// arithmetic inside a comparison leaves the fold unevaluated.
+    Unknown,
+}
+
+/// [`OperandWidth`] for an owner whose result is held to `range`, whose
+/// parameters and return type share `uniform` when they are one integer
+/// type, and whose parameters declare `widths` in order.
+fn comparison_operand_width(
+    range: Option<(i128, i128)>,
+    uniform: Option<(i128, i128)>,
+    widths: &[Option<(i128, i128)>],
+    has_cast: bool,
+) -> OperandWidth {
+    if uniform.is_some() {
+        return OperandWidth::Result;
+    }
+    // Every recognized integer range holds zero, so the intersection is
+    // never empty.
+    let mut low = i128::from(i32::MIN);
+    let mut high = i128::from(i32::MAX);
+    // No result range: only the parameters and `i32` bound the operands.
+    if let Some((width_low, width_high)) = range {
+        low = low.max(width_low);
+        high = high.min(width_high);
+    }
+    for width in widths {
+        let Some((width_low, width_high)) = *width else {
+            return OperandWidth::Unknown;
+        };
+        low = low.max(width_low);
+        high = high.min(width_high);
+    }
+    let certain = (!has_cast)
+        .then(|| {
+            widths
+                .iter()
+                .copied()
+                .flatten()
+                .reduce(|(low, high), (other_low, other_high)| {
+                    (low.min(other_low), high.max(other_high))
+                })
+        })
+        .flatten();
+    OperandWidth::Within { low, high, certain }
 }
 
 impl<'a> Parser<'a> {
@@ -3020,10 +3131,51 @@ impl<'a> Parser<'a> {
         Some(if low < 0 { magnitude + 1 } else { magnitude })
     }
 
-    fn check_range(&self, value: i128) -> Option<i128> {
+    fn check_range(&mut self, value: i128) -> Option<i128> {
         match self.range {
             Some((low, high)) if !(low..=high).contains(&value) => None,
-            _ => Some(value),
+            _ => {
+                self.operand_span = Some(match self.operand_span {
+                    Some((low, high)) => (low.min(value), high.max(value)),
+                    None => (value, value),
+                });
+                Some(value)
+            }
+        }
+    }
+
+    /// Whether an arithmetic result read for the current comparison's
+    /// operands lies outside every type the operand can have
+    /// ([`OperandWidth::Within`]'s `certain` hull), so the owner really
+    /// overflows there.
+    fn operands_certainly_overflow(&self) -> bool {
+        let (
+            Some((low, high)),
+            OperandWidth::Within {
+                certain: Some((certain_low, certain_high)),
+                ..
+            },
+        ) = (self.operand_span, self.operand_width)
+        else {
+            return false;
+        };
+        self.operand_reads_parameter && (low < certain_low || certain_high < high)
+    }
+
+    /// Whether every arithmetic result read for the current comparison's
+    /// operands fits [`Self::operand_width`] (#17022).
+    fn operands_fit_their_width(&self) -> bool {
+        let Some((low, high)) = self.operand_span else {
+            return true;
+        };
+        match self.operand_width {
+            OperandWidth::Result => true,
+            OperandWidth::Within {
+                low: width_low,
+                high: width_high,
+                ..
+            } => width_low <= low && high <= width_high,
+            OperandWidth::Unknown => false,
         }
     }
 
@@ -3251,7 +3403,31 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
+    /// A comparison computes its operands in their own type, not the
+    /// owner's return type, so the arithmetic results read for them are
+    /// also held to [`Self::operand_width`] (#17022). They still count
+    /// toward any enclosing comparison's operands.
     fn parse_comparison(&mut self) -> Option<Value> {
+        let enclosing = self.operand_span.take();
+        // A parameter read inside a comparison types only that comparison's
+        // operands; the enclosing operand gets a `bool`. Without an operator
+        // (a parenthesized operand such as `(a + 291) > 5`) the read stays
+        // with the enclosing operand.
+        let enclosing_reads = std::mem::replace(&mut self.operand_reads_parameter, false);
+        let mut compared = false;
+        let value = self.parse_comparison_operands(&mut compared);
+        self.operand_reads_parameter =
+            enclosing_reads || (!compared && self.operand_reads_parameter);
+        self.operand_span = match (enclosing, self.operand_span) {
+            (Some((low, high)), Some((inner_low, inner_high))) => {
+                Some((low.min(inner_low), high.max(inner_high)))
+            }
+            (enclosing, inner) => enclosing.or(inner),
+        };
+        value
+    }
+
+    fn parse_comparison_operands(&mut self, compared: &mut bool) -> Option<Value> {
         let left = self.parse_bit_or()?;
         let Some(op) = self.peek_symbol() else {
             return Some(left);
@@ -3259,8 +3435,15 @@ impl<'a> Parser<'a> {
         if !matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
             return Some(left);
         }
+        *compared = true;
         self.position += 1;
         let right = self.parse_bit_or()?;
+        if !self.operands_fit_their_width() {
+            if self.operands_certainly_overflow() {
+                OPERAND_OVERFLOW.with(|flag| flag.set(true));
+            }
+            return None;
+        }
         match (left, right) {
             (Value::Int(left), Value::Int(right)) => {
                 let result = match op {
@@ -3426,6 +3609,7 @@ impl<'a> Parser<'a> {
                 && let Some(&(low, high)) = widths.get(name)
             {
                 let value = *self.environment.get(name)?;
+                self.operand_reads_parameter = true;
                 let value = if negated { value.checked_neg()? } else { value };
                 self.position = name_at + 1;
                 return self.apply_casts(value, low, high);
@@ -3660,19 +3844,16 @@ impl<'a> Parser<'a> {
                 }
                 // Calls, method chains, paths and field access are outside
                 // the fold's scope; only bound parameters evaluate.
-                match self.peek_symbol() {
-                    Some("(" | "::") => None,
-                    _ => self
-                        .environment
-                        .get(&name)
-                        .copied()
-                        .map(Value::Int)
-                        .or_else(|| {
-                            self.bools
-                                .and_then(|bools| bools.get(&name).copied())
-                                .map(Value::Bool)
-                        }),
+                if matches!(self.peek_symbol(), Some("(" | "::")) {
+                    return None;
                 }
+                if let Some(&value) = self.environment.get(&name) {
+                    self.operand_reads_parameter = true;
+                    return Some(Value::Int(value));
+                }
+                self.bools
+                    .and_then(|bools| bools.get(&name).copied())
+                    .map(Value::Bool)
             }
             _ => None,
         }
@@ -3753,6 +3934,9 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         literal_range: None,
         uniform: None,
         widths: None,
+        operand_width: OperandWidth::Result,
+        operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4266,6 +4450,9 @@ fn fold_typed(
         literal_range: None,
         uniform: None,
         widths: None,
+        operand_width: OperandWidth::Result,
+        operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     (parser.position == tokens.len()).then_some(value)
@@ -4462,6 +4649,9 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         literal_range: None,
         uniform: None,
         widths: None,
+        operand_width: OperandWidth::Result,
+        operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4479,6 +4669,7 @@ fn fold_block(
     range: Option<(i128, i128)>,
     uniform: Option<(i128, i128)>,
     widths: &BTreeMap<String, (i128, i128)>,
+    operand_width: OperandWidth,
 ) -> Option<Value> {
     let mut parser = Parser {
         tokens,
@@ -4489,6 +4680,9 @@ fn fold_block(
         literal_range: range,
         uniform,
         widths: Some(widths),
+        operand_width,
+        operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_block_value()?;
     if parser.position != tokens.len() {
