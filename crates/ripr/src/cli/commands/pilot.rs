@@ -121,6 +121,9 @@ pub(super) fn write_canonical_snapshot(root: &Path, out: &Path) -> Result<(), St
     let options = PilotOptions {
         root: root.to_owned(),
         root_explicit: true,
+        // A snapshot compares no change, so it keeps the default base as
+        // `ripr pilot` does without `--base` (#17423).
+        base: None,
         out_dir: out.to_owned(),
         out_explicit: true,
         mode: Mode::Ready,
