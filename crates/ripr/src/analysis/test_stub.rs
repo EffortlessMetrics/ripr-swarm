@@ -614,11 +614,8 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
     // A previous ripr wrote the unconditional prompt for this same test.
     // Match that complete rendering too so --write preserves an existing stub.
     let previous = expected.contains(CONDITIONAL_PREDICATE_HINT).then(|| {
-        expected.replacen(
-            CONDITIONAL_PREDICATE_HINT,
-            " before the predicate change",
-            1,
-        )
+        // Every prompt in the stub: one per mutable output.
+        expected.replace(CONDITIONAL_PREDICATE_HINT, " before the predicate change")
     });
     parse
         .tree()

@@ -3761,6 +3761,105 @@ fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> 
     Ok(())
 }
 
+/// A stub with one prompt per mutable output carries the previous wording
+/// once per prompt; matching it must replace every occurrence, or `--write`
+/// adds `_2` beside the stub an older ripr already wrote (#19158 review).
+#[test]
+fn old_predicate_prompts_for_two_outputs_preserve_the_written_stub() -> Result<(), String> {
+    const TWO_OUTPUTS: &str = "pub fn split(x: u32, a: &mut u32, b: &mut u32) {
+    if x >= 10 { *a = 1; *b = 2; } else { *a = 0; *b = 0; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_works() {
+        let (mut a, mut b) = (0, 0);
+        split(1, &mut a, &mut b);
+        assert_eq!(a + b, 0);
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        TWO_OUTPUTS,
+        "x >= 10",
+        SeamKind::PredicateBoundary,
+        boundary("x == 10"),
+    )?;
+    let first =
+        rust_test_stub(&seam, None, TWO_OUTPUTS, None).map_err(|r| r.reason().to_string())?;
+    if first.text.matches(CONDITIONAL_PREDICATE_HINT).count() < 2 {
+        return Err(format!(
+            "fixture must carry one prompt per mutable output:\n{}",
+            first.text
+        ));
+    }
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(CONDITIONAL_PREDICATE_HINT, " before the predicate change");
+    let (head, tail) = TWO_OUTPUTS
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "two old prompts would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// The known-result comparison reads integer spellings inside a tuple or a
+/// prelude wrapper too (#19158 review): `Some(0x78_u32)` at `x == 120` is
+/// `Some(120)` under both operators, while `Some(121)` still discriminates.
+#[test]
+fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), String> {
+    for (ret, body, refused) in [
+        (
+            "Option<u32>",
+            "if x > 120 { Some(0x78_u32) } else { Some(x) }",
+            true,
+        ),
+        (
+            "Option<u32>",
+            "if x > 120 { Some(121) } else { Some(x) }",
+            false,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 1_u32) } else { (x, 1) }",
+            true,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 2) } else { (x, 1) }",
+            false,
+        ),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
 /// The same equality input can either distinguish a strict boundary or make
 /// both arms return the same value. A missing neighboring result is neither.
 #[test]

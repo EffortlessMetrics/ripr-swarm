@@ -72,15 +72,49 @@ pub(super) struct ExpectedHint {
 
 impl ExpectedHint {
     /// Equality is established only when both evaluations yield a value.
-    /// Integer spellings can differ between a derived input and a literal.
+    /// Integer spellings can differ between a derived input and a literal,
+    /// also inside a tuple or wrapper (`Some(0x78_u32)` is `Some(120)`).
     pub(super) fn same_boundary_output(&self) -> bool {
         self.neighbor.as_ref().is_some_and(|(_, value)| {
             self.changed == *value
-                || parse_integer(&self.changed)
-                    .zip(parse_integer(value))
-                    .is_some_and(|(changed, neighbor)| changed == neighbor)
+                || integer_spellings_normalized(&self.changed)
+                    == integer_spellings_normalized(value)
         })
     }
+}
+
+/// `text` with every integer literal token spelled as its decimal value, so
+/// two constant texts that differ only in literal spelling compare equal. A
+/// token is a run of identifier characters that starts with a digit and is
+/// not part of a longer identifier; one `parse_integer` cannot read stays as
+/// written.
+fn integer_spellings_normalized(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    let mut previous_is_ident = false;
+    while let Some((start, ch)) = chars.next() {
+        if ch.is_ascii_digit() && !previous_is_ident {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(index, next)) = chars.peek() {
+                if next.is_ascii_alphanumeric() || next == '_' {
+                    end = index + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let token = &text[start..end];
+            match parse_integer(token) {
+                Some(value) => out.push_str(&value.to_string()),
+                None => out.push_str(token),
+            }
+            previous_is_ident = true;
+            continue;
+        }
+        previous_is_ident = ch.is_alphanumeric() || ch == '_';
+        out.push(ch);
+    }
+    out
 }
 
 /// What a statement does to the walk.
