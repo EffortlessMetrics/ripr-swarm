@@ -4029,18 +4029,18 @@ pub(super) fn owner_class_locals(
     let mut locals = Vec::new();
     // The test's module may rebind the class name after the import
     // (`Stats = Other`, a later `class Stats`, a `global` write, a star
-    // import or dynamic namespace writer, `mod.Stats = Other`, #19072): the
+    // import, `mod.Stats = Other`, `globals()["Stats"] = Other`, #19072): the
     // name then constructs something other than the owner class, so no local
     // names it.
     let rebinding = &test.constant_rebinding;
-    if rebinding.module_opaque || rebinding.assigns_attribute(class) {
+    if rebinding.may_replace_class(class) {
         return locals;
     }
     for import in &test.imports {
         if import.imported == class
             && !import.alias.is_empty()
             && !locals.contains(&import.alias)
-            && !rebinding.module_rebinds(&import.alias)
+            && !rebinding.may_replace_class(&import.alias)
             && !test_rebinds_import_alias(test, &import.alias)
             // A second import of the same name rebinds it at module level.
             && test
