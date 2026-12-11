@@ -9775,12 +9775,14 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
 /// or a path qualifier (`f32::MAX`), and no call paren follows it. A bare
 /// function item fits none of these in ordinary code, and a
 /// call (`x < f32()`, `1 << u8()`, `f32::<T>()`) is excluded first. A
-/// spelling directly followed by a comment keeps the naming, since the
-/// comment may sit before a call paren (`a < f32 /* c */ ()`).
+/// spelling with a comment directly before or after it and any turbofish
+/// keep the naming: the text can be raw source, where a comment hides a
+/// call paren (`a < f32 /* c */ ()`) or supplies a `->` that is not code.
 ///
 /// Known limits: a macro that takes `name: f32` or `<f32>` tokens and calls
-/// the second one as a function, and a bare function item compared after a
-/// cast (`a < f32 as usize`), read as type positions.
+/// the second one as a function, and a bare function item compared with a
+/// function pointer or after a cast (`p < f32`, `a < f32 as usize`), read
+/// as type positions.
 ///
 /// Fail closed: every other position answers `false` and keeps the naming,
 /// including the ambiguous ones (`a: f32,` is a parameter or a struct
@@ -9799,9 +9801,33 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
             .map(|offset| after + offset)
     });
     let next = next_at.and_then(|at| bytes.get(at)).copied();
-    // A comment between the name and what follows can hide a call paren
-    // (`a < f32 /* c */ ()`); the text is read raw, so keep the naming.
+    // The text may be raw source, so a comment can sit on either side of the
+    // name. One after it can hide a call paren (`a < f32 /* c */ ()`), and
+    // the tail of a `//` line before it can end in `->`, `as` or `:`
+    // (`g( // x:\n f32 )`): keep the naming. A `*/` before the name matches
+    // no rule below.
     if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
+        return false;
+    }
+    let head_line = head
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+        return false;
+    }
+    // `f32::` reads as a path through the type only when a plain segment
+    // follows (`f32::MAX`). A turbofish is a call however its brackets
+    // scan (`f32::<{ 1 > 0 }>()`, `f32::<u8> /* c */ ()`), and a comment
+    // after `::` may hide one.
+    let path_segment_follows = next_at.is_some_and(|at| {
+        bytes.get(at..at + 2) == Some(b"::")
+            && bytes
+                .get(at + 2..)
+                .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    });
+    if next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::")) && !path_segment_follows {
         return false;
     }
     if head.ends_with(b"->") || head.ends_with(b"<") || next == Some(b'>') {
@@ -9813,8 +9839,8 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     if head.ends_with(b":") && !head.ends_with(b"::") {
         return matches!(next, Some(b'=' | b';' | b')'));
     }
-    // `f32::MAX`: a path through the type. `f32::<T>(..)` is a call.
-    next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::"))
+    // `f32::MAX`: a path through the type.
+    path_segment_follows
 }
 
 /// Whether `owner` is established as a module-level free function: the
