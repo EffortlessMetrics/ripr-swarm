@@ -2358,10 +2358,19 @@ fn direct_collection_count_read_confirms_only_a_deleted_push() {
         "events",
         true,
     ));
-    assert!(!assertion_observes_direct_collection_for_probe(
+    // #18369: an identifier-free literal written first is the expected
+    // value, so `assert_eq!(1, events.len())` reads the count exactly as
+    // `assert_eq!(events.len(), 1)` does: it confirms a deleted push and
+    // still never the pushed payload.
+    assert!(assertion_observes_direct_collection_for_probe(
         "assert_eq!(1, events.len());",
         "events",
         true,
+    ));
+    assert!(!assertion_observes_direct_collection_for_probe(
+        "assert_eq!(1, events.len());",
+        "events",
+        false,
     ));
 }
 
