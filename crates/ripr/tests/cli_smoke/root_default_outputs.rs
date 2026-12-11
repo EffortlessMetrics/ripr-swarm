@@ -113,3 +113,49 @@ fn gate_check_with_a_member_root_writes_reports_where_ci_summary_reads() -> Test
     std::fs::remove_dir_all(&repo)?;
     result
 }
+
+/// #17423: `ripr pilot --base REV` computes its current change against that
+/// base, as `ripr reports ci-packet` now passes the pull request's base. An
+/// unresolvable base makes the current change unavailable, which shows the
+/// value reached the change loader instead of default-branch detection.
+#[test]
+fn pilot_current_change_uses_the_given_base() -> TestResult {
+    let repo = unique_temp_workspace("pilot-base");
+    std::fs::create_dir_all(repo.join("src"))?;
+    let result: TestResult = (|| {
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"pilotbase\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n",
+        )?;
+        git(&repo, &["init", "-q", "--initial-branch=main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(&repo, &["branch", "release"])?;
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n",
+        )?;
+        git(&repo, &["commit", "-q", "-am", "change"])?;
+
+        let ripr = env!("CARGO_BIN_EXE_ripr");
+        let pilot = |extra: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+            let mut args = vec!["pilot", "--root", ".", "--quiet"];
+            args.extend_from_slice(extra);
+            let output = run_command(ripr, Some(&repo), &args)?;
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            Ok(String::from_utf8(output.stdout)?)
+        };
+        let unavailable = "current change unavailable";
+        let with_release = pilot(&["--base", "release"])?;
+        assert!(!with_release.contains(unavailable), "{with_release}");
+        let with_missing = pilot(&["--base", "no-such-base-rev"])?;
+        assert!(with_missing.contains(unavailable), "{with_missing}");
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&repo);
+    result
+}
