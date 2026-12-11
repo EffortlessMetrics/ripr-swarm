@@ -579,11 +579,17 @@ rejected alternative. Any can be reversed later without touching the rest.
     `}}` are literal braces), every argument spelled exactly `self.<field>`
     (or `&self.<field>`) and every such field a primitive integer; `T` is
     declared once, has no competing `to_string`, and `write!` is not
-    rebound (a glob import from outside the crate and the standard library
-    in the formatter's file, or a `#[macro_use]` anywhere in the workspace,
-    refuses, since either can bring in a `write!` the rebinding scan does
-    not see). A printed field initialized on the replaced line itself is not
-    read as unchanged. The `.to_string()` spelling is not credited (2026-12-11
+    rebound (a `#[macro_use]` anywhere in the workspace refuses, and so does
+    a `macro_rules` whose defined name is not a plain identifier, such as
+    `macro_rules! $name` inside another macro, since either can define a
+    `write!` the rebinding scan does not see; both are read as raw text, so
+    a mention in a comment refuses too; a glob import from outside the
+    crate and the standard library in the formatter's file is refused by
+    the related-test glob checks and again here). A printed field whose
+    current line names the changed field as a whole word is not read as
+    unchanged: that covers a sibling initialized on the replaced line, and
+    also withholds when a sibling's own line merely mentions the changed
+    field. The `.to_string()` spelling is not credited (2026-12-11
     publication review): method resolution may pick a `to_string` other than
     `ToString`'s, so the assertion passes on both versions. A trait in scope
     with a by-value `to_string(self)` and a blanket impl wins over

@@ -209,9 +209,12 @@ pub(super) fn display_pin(
 
 /// Whether `write!` in the formatter's file may be a macro the rebinding scan
 /// of `display_dispatch_is_unambiguous` does not see: that scan reads
-/// `macro_rules!` items and imports that name `write`. A glob import from
-/// outside the crate and the standard library can bring one in with no such
-/// name, and so can a `#[macro_use]` anywhere in the workspace.
+/// `macro_rules!` items and imports that name `write`. A `#[macro_use]`
+/// anywhere in the workspace can bring one in with no such name, and so can a
+/// macro that writes a `macro_rules!` under a name it is handed
+/// (`macro_rules! $name`). A glob import from outside the crate and the
+/// standard library is refused here as well; the related-test glob checks
+/// already refuse the shapes found so far, and this keeps the rule local.
 fn write_may_be_rebound_unseen(fmt: &FunctionSummary, index: &RustIndex) -> bool {
     let outside_glob = index.files().get(&fmt.file).is_none_or(|facts| {
         file_use_statements(&facts.source).iter().any(|statement| {
@@ -223,10 +226,25 @@ fn write_may_be_rebound_unseen(fmt: &FunctionSummary, index: &RustIndex) -> bool
         })
     });
     outside_glob
-        || index
-            .files()
-            .values()
-            .any(|facts| facts.source.contains("macro_use"))
+        || index.files().values().any(|facts| {
+            facts.source.contains("macro_use")
+                || defines_a_macro_under_an_unread_name(&facts.source)
+        })
+}
+
+/// Whether the text holds a `macro_rules` whose defined name is not a plain
+/// identifier right after the `!`: a metavariable, a comment, or anything
+/// else this reading cannot name. Raw text on purpose, so a mention in a
+/// comment refuses too.
+fn defines_a_macro_under_an_unread_name(source: &str) -> bool {
+    source.match_indices("macro_rules").any(|(at, word)| {
+        let rest = source[at + word.len()..].trim_start();
+        rest.strip_prefix('!').is_some_and(|name| {
+            !name
+                .trim_start()
+                .starts_with(|first: char| first.is_alphabetic() || first == '_')
+        })
+    })
 }
 
 /// The impl is `impl Display for T` or `impl fmt::Display for T` of the

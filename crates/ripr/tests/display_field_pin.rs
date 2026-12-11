@@ -856,15 +856,33 @@ index 1111111..2222222 100644
 /// of an outside crate, or from a `#[macro_use]` in the workspace.
 #[test]
 fn display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see() -> Result<(), String> {
-    for tail in ["use dep2::*;\n", "#[macro_use]\nmod macros;\n"] {
-        let library = format!("{}{tail}", lib(READS_MINOR));
-        let finding = TempRepo::create_files(
-            &[("src/lib.rs", library.as_str()), ("src/macros.rs", "")],
-            &test_file(ISSUE_DISPLAY),
-            DIFF,
-        )?
-        .field()?;
-        assert_gap_survives(&finding, tail);
+    // A macro that writes a `macro_rules!` under a name it is handed defines
+    // `write` with no `macro_rules! write` text for the scan to find.
+    let nested = "use std::fmt;\nmacro_rules! define { ($n:ident) => { macro_rules! $n { ($f:expr, $($t:tt)*) => { $f.write_str(\"static\") }; } } }\ndefine!(write);\n";
+    let library = lib(READS_MINOR);
+    for (name, library, diff, line) in [
+        (
+            "nested",
+            library.replacen("use std::fmt;\n", nested, 1),
+            DIFF.replace("@@ -5,7 +5,7 @@", "@@ -7,7 +7,7 @@"),
+            10,
+        ),
+        (
+            "macro_use",
+            format!("{library}#[macro_use]\nmod macros;\n"),
+            DIFF.to_string(),
+            8,
+        ),
+    ] {
+        // The nested row has no second file: an unlinked `src/macros.rs` is
+        // refused on its own and would hide the refusal under test.
+        let mut files = vec![("src/lib.rs", library.as_str())];
+        if name == "macro_use" {
+            files.push(("src/macros.rs", ""));
+        }
+        let finding = TempRepo::create_files(&files, &test_file(ISSUE_DISPLAY), &diff)?
+            .field_at(line, "minor: patch")?;
+        assert_gap_survives(&finding, name);
     }
     Ok(())
 }
