@@ -205,3 +205,31 @@ fn assertion_entry_words_count_nested_and_unrecorded_assertions() {
     assert_eq!(count("{\n  // expect nothing\n  log(\"expect\");\n}"), 0);
     assert_eq!(count("{\n  expected(1);\n  unexpect(2);\n}"), 0);
 }
+
+#[test]
+fn owner_mentions_are_counted_across_the_whole_test_file() {
+    let count = |source: &str| ts_file_owner_mentions(source, &["parse"]);
+    let clone_test = "test('p', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n";
+    let header = "import { expect, test } from 'vitest';\nimport { parse } from '../src';\n";
+    assert_eq!(count(&format!("{header}{clone_test}")), 1);
+    // A string or comment naming the owner is not a mention.
+    assert_eq!(
+        count(&format!("{header}// parse the input\n{clone_test}")),
+        1
+    );
+    for extra in [
+        "const r = parse(1);\n",
+        "const p = parse;\n",
+        "const get = () => parse(1);\n",
+        "const f = m.parse;\n",
+        "const { parse: g } = require('../src');\n",
+        "before(() => { r = parse(1); });\n",
+        "import('../src').then((m) => m.parse(1));\n",
+        "import {\n  parse,\n} from '../src';\n",
+    ] {
+        assert!(
+            count(&format!("{header}{extra}{clone_test}")) > 1,
+            "{extra}"
+        );
+    }
+}

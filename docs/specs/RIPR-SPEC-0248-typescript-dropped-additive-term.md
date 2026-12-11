@@ -346,6 +346,11 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   from another file. The test body's count of `expect` words and `assert...`
   words must equal the accounted assertions, so an assertion inside a nested
   callback refuses as well;
+- every mention of the owner anywhere in the test file, outside its one-line
+  static imports, is one of those accounted assertions: a file-level
+  `const r = parse(x)`, an alias (`const p = parse`), `m.parse`, a dynamic
+  `import(...)` or a destructured `require` refuses, since another test could
+  then assert the uncloned result without naming the owner in its own body;
 - the test file registers no `beforeEach`, `afterEach`, `beforeAll` or
   `afterAll` hook and names no snapshot matcher: a hook can assert on the
   owner outside the test bodies, and a snapshot prints symbol keys;

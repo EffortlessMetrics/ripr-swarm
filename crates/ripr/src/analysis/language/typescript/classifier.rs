@@ -15036,7 +15036,9 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         return None;
     }
     let mut observed_through_clone = false;
-    let mut clone_checked_files: Vec<&PathBuf> = Vec::new();
+    // Per test file: its source, the owner spellings its related tests use
+    // and the clone assertions accounted for in it.
+    let mut clone_checked_files: Vec<(&PathBuf, String, Vec<&str>, usize)> = Vec::new();
     for candidate in context
         .candidates
         .iter()
@@ -15073,7 +15075,10 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         // A file-level declaration, a global assignment or a stubbed global
         // can make `structuredClone` keep symbol keys, and a setup hook or
         // file-level code can read the key outside every test body.
-        if !clone_checked_files.contains(&&test.file) {
+        if !clone_checked_files
+            .iter()
+            .any(|(file, ..)| *file == &test.file)
+        {
             let source = super::bounded_read::normalize_crlf(
                 String::from_utf8(
                     crate::analysis::committed_source::read_source_bytes(
@@ -15090,7 +15095,7 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
             {
                 return None;
             }
-            clone_checked_files.push(&test.file);
+            clone_checked_files.push((&test.file, source, Vec::new(), 0));
         }
         let names =
             ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
@@ -15128,7 +15133,26 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         {
             return None;
         }
+        let (_, _, file_names, file_accounted) = clone_checked_files
+            .iter_mut()
+            .find(|(file, ..)| *file == &test.file)?;
+        for name in &names {
+            if !file_names.contains(name) {
+                file_names.push(*name);
+            }
+        }
+        *file_accounted += accounted;
         observed_through_clone = true;
+    }
+    // Every mention of the owner anywhere in a test file, outside its import
+    // lines, must be one of the accounted clone assertions. A file-level
+    // `const r = parse(x)`, an alias (`const p = parse`), `m.parse` or a
+    // destructured `require` lets another test assert the uncloned result
+    // without naming the owner in its own body.
+    if clone_checked_files.iter().any(|(_, source, names, accounted)| {
+        ts_file_owner_mentions(source, names) != *accounted
+    }) {
+        return None;
     }
     observed_through_clone.then_some(key)
 }

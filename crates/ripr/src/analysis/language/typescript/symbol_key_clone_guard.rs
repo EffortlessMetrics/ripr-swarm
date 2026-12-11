@@ -274,6 +274,27 @@ pub(crate) fn ts_assertion_entry_words(test_body: &str) -> usize {
         .count()
 }
 
+/// Word-bounded mentions of any of `names` in the test file, outside strings
+/// and comments and outside one-line static imports (`import ... from ...`).
+/// A dynamic `import(...)`, a `require(...)` and a continuation line of a
+/// multi-line import are counted, so they refuse rather than hide a mention.
+pub(crate) fn ts_file_owner_mentions(test_file_source: &str, names: &[&str]) -> usize {
+    let masked = ts_mask_literals_and_comments(test_file_source);
+    masked
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with("import ") && line.contains(" from ") && !line.contains('('))
+        })
+        .map(|line| {
+            names
+                .iter()
+                .map(|name| word_positions(line, name).len())
+                .sum::<usize>()
+        })
+        .sum()
+}
+
 /// The argument of a whole `structuredClone(<argument>)` expression.
 pub(crate) fn ts_structured_clone_argument(observed: &str) -> Option<&str> {
     let inner = observed

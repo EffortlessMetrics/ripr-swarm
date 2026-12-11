@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::a_test_file_that_can_read_the_key_refuses",
   "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::hooks_and_snapshots_in_the_test_file_refuse",
   "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::assertion_entry_words_count_nested_and_unrecorded_assertions",
+  "crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs::owner_mentions_are_counted_across_the_whole_test_file",
 ]
 fixtures = [
   "fixtures/typescript_symbol_key_structured_clone",
