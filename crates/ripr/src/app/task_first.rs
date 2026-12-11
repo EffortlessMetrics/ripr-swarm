@@ -1800,8 +1800,17 @@ fn check_reads_open_reason(finding: &crate::domain::Finding) -> String {
     if super::gap_bound_repair::finding_reads_unreached_or_limited(finding) {
         check_limited_reason(finding).to_string()
     } else {
+        // #18028: only a reach ripr established may be called "reached". A weak
+        // or reachable class whose reach stage is unconfirmed or callee-only
+        // keeps the class label (the reason's machine-visible prefix) but
+        // claims no reaching test.
+        let reading = if crate::output::human::finding_reach_claim_is_unsupported(finding) {
+            "ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it"
+        } else {
+            "tests reach it but do not clearly notice it"
+        };
         format!(
-            "`ripr check` reads this changed code as {} (tests reach it but do not clearly notice it), and the existing tests that grip the spot elsewhere do not close that: write or strengthen the test by hand",
+            "`ripr check` reads this changed code as {} ({reading}), and the existing tests that grip the spot elsewhere do not close that: write or strengthen the test by hand",
             finding.class.plain_label()
         )
     }

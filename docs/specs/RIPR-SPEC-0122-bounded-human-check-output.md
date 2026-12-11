@@ -641,6 +641,16 @@ as `T`, and `impl AsRef<str>` / `impl AsRef<[u8]>` as `&str` / `&[u8]` (#8361).
 Any other `impl Trait` parameter, including `impl AsRef<Path>` whose `Path`
 could be shadowed, still refuses as `parameter_unsupported`.
 
+A stub for the `fmt` method of a `std::fmt` trait formats the value and
+compares the text. When the changed arm belongs to `match <formatter>.align()`
+and its whole pattern is `Some(..Alignment::Left|Center|Right)`, the format
+spec names that alignment and takes a `width` fill-in
+(`std::format!("{subject:^width$}")`), because `Formatter::align` is `None`
+for a spec with no alignment and the arm would never run (#17744). The arm
+must have no guard or attribute, every earlier arm must be `None` or another
+alignment written the same way, and the formatter parameter must not be `mut`
+or rebound before the match. Any other arm keeps the plain spec.
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl

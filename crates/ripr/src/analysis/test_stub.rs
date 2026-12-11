@@ -1133,8 +1133,22 @@ fn stub_body(
         // in a `#![no_std]` crate's test too, and the format string reaches
         // the trait impl even when an inherent `fn to_string(&self)` would
         // shadow `ToString::to_string`.
+        // #17744: an arm of `match f.align()` runs only when the spec names
+        // that alignment, and shows only when the width leaves room to pad.
+        let alignment = format_alignment::alignment_flag(seam, signature, source);
+        let spec = match alignment {
+            Some(flag) => format!(":{flag}width${}", spec.trim_start_matches(':')),
+            None => spec.to_string(),
+        };
         let rendered = format!("std::format!(\"{{{subject}{spec}}}\")");
         lines.insert(0, "extern crate std;".to_string());
+        if let Some(flag) = alignment {
+            let label = format!(
+                "ripr: choose a width wider than the unpadded text, so the `{flag}` alignment has padding to place"
+            );
+            lines.push(format!("let width: usize = todo!(\"{}\");", escape(&label)));
+            fill_ins.push(label);
+        }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
             before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
@@ -2710,6 +2724,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+mod format_alignment;
 mod length_inputs;
 mod match_inputs;
 mod receiver;

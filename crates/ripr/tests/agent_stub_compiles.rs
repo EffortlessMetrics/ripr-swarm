@@ -659,12 +659,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     }
                 }
                 let binary = root.join(format!("stub_oracle{}", std::env::consts::EXE_SUFFIX));
-                let mut rustc = Command::new("rustc");
-                rustc
-                    .args(["--edition=2024", "--test", "--crate-name", "stub_oracle"])
-                    .arg(root.join("src/lib.rs"))
-                    .arg("-o")
-                    .arg(&binary);
+                let rustc = rustc_test_build("stub_oracle", &root.join("src/lib.rs"), &binary);
                 let build = run_bounded(rustc, &root, "rustc", Duration::from_mins(2))?;
                 assert!(
                     build.status.success(),
@@ -672,7 +667,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     String::from_utf8_lossy(&build.stderr),
                     std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default()
                 );
-                let mut test = Command::new(&binary);
+                let mut test = built_test(&binary);
                 test.arg(&test_name);
                 let run = run_bounded(test, &root, "test", Duration::from_secs(30))?;
                 let text = format!(
@@ -745,6 +740,22 @@ fn out_of_line_parent_mod_cfg_refuses_stub() -> Result<(), String> {
 }
 
 /// The `ripr` binary under test.
+/// `rustc --test` of one file as crate `name` into `binary`.
+fn rustc_test_build(name: &str, file: &Path, binary: &Path) -> Command {
+    let mut rustc = Command::new("rustc");
+    rustc
+        .args(["--edition=2024", "--test", "--crate-name", name])
+        .arg(file)
+        .arg("-o")
+        .arg(binary);
+    rustc
+}
+
+/// The test binary [`rustc_test_build`] wrote.
+fn built_test(binary: &Path) -> Command {
+    Command::new(binary)
+}
+
 fn ripr_command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
 }
@@ -1433,6 +1444,178 @@ fn bare_at_stubs_only_a_reported_gap() -> Result<(), String> {
     let document: serde_json::Value =
         serde_json::from_str(&stdout).map_err(|error| format!("stub JSON: {error}: {stdout}"))?;
     assert_eq!(document["owner"], "src/lib.rs::loose", "{stdout}");
+    scratch.cleanup()
+}
+
+/// #17744: `Formatter::align` is `None` unless the format spec names an
+/// alignment, so a stub that formats `{subject}` can never run a changed
+/// `Some(fmt::Alignment::Center) => ..` arm. The stub names the arm's flag
+/// and asks for a width; filled in, it passes on the source it was written
+/// for and fails once the arm's result is swapped.
+#[test]
+fn a_fmt_alignment_arm_stub_selects_its_arm() -> Result<(), String> {
+    const SOURCE: &str = "use std::fmt;
+
+pub struct B(pub u64);
+
+impl fmt::Display for B {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0.to_string();
+        let pad = f.width().unwrap_or(0).saturating_sub(s.len());
+        let (l, r) = match f.align() {
+            Some(fmt::Alignment::Center) => (pad / 2, pad - pad / 2),
+            Some(fmt::Alignment::Right) => (pad, 0),
+            None => (0, pad + 1 - 1),
+            _ => (0, pad),
+        };
+        write!(f, \"{}{}{}\", \"-\".repeat(l), s, \"-\".repeat(r))
+    }
+}
+
+impl fmt::Debug for B {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lead = match f.align() {
+            Some(std::fmt::Alignment::Left) => 0,
+            _ => 1,
+        };
+        write!(f, \"{}{}\", \" \".repeat(lead), self.0)
+    }
+}
+
+pub struct Shadowed(pub u64);
+
+impl fmt::Display for Shadowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lead = match f.align() {
+            Some(_) if self.0 > 9 => 2,
+            Some(fmt::Alignment::Center) => 3,
+            _ => 4,
+        };
+        write!(f, \"{}{}\", \" \".repeat(lead), self.0)
+    }
+}
+";
+    let scratch = Scratch::new()?;
+    let root = scratch.directory.clone();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"stub_align\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
+    let stub_text = |needle: &str| -> Result<String, String> {
+        let line = SOURCE
+            .lines()
+            .position(|text| text.contains(needle))
+            .map(|index| index + 1)
+            .ok_or_else(|| format!("source has `{needle}`"))?;
+        let mut stub = ripr_command();
+        stub.args(["agent", "stub", "--root"]).arg(&root).args([
+            "--at",
+            &format!("src/lib.rs:{line}"),
+            "--kind",
+            "match_arm",
+            "--json",
+        ]);
+        let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(
+            output.status.success(),
+            "{needle}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let document: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|error| format!("{needle}: stub JSON: {error}: {stdout}"))?;
+        Ok(document["text"].as_str().unwrap_or_default().to_string())
+    };
+
+    // The arm's own pattern decides the flag; `Debug` keeps its `?`.
+    for (needle, call) in [
+        (
+            "Alignment::Center) => (pad",
+            "std::format!(\"{subject:^width$}\")",
+        ),
+        (
+            "Alignment::Right) =>",
+            "std::format!(\"{subject:>width$}\")",
+        ),
+        (
+            "Alignment::Left) =>",
+            "std::format!(\"{subject:<width$?}\")",
+        ),
+    ] {
+        let text = stub_text(needle)?;
+        assert!(
+            text.contains(&format!("assert_eq!({call}, expected);")),
+            "{needle}:\n{text}"
+        );
+        assert!(
+            text.contains("let width: usize = todo!("),
+            "{needle}:\n{text}"
+        );
+    }
+    // No alignment selects `None`, a wildcard arm names none, and an earlier
+    // `Some(_)` arm may take the value first: the plain spec stays.
+    for needle in ["None => (0, pad + 1", "Alignment::Center) => 3"] {
+        let text = stub_text(needle)?;
+        assert!(
+            text.contains("assert_eq!(std::format!(\"{subject}\"), expected);"),
+            "{needle}:\n{text}"
+        );
+        assert!(!text.contains("width"), "{needle}:\n{text}");
+    }
+
+    // Fill the `Center` stub in and run it against both versions of the arm.
+    let filled = stub_text("Alignment::Center) => (pad")?
+        .lines()
+        .map(|line| {
+            let binding = line.trim_start();
+            if binding.starts_with("let subject:") {
+                "let subject: B = B(357);".to_string()
+            } else if binding.starts_with("let width:") {
+                "let width: usize = 6;".to_string()
+            } else if binding.starts_with("let expected:") {
+                "let expected: &str = \"-357--\";".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !filled.contains("= todo!("),
+        "every fill-in is replaced:\n{filled}"
+    );
+    let swapped = SOURCE.replace("(pad / 2, pad - pad / 2)", "(pad - pad / 2, pad / 2)");
+    assert_ne!(swapped, SOURCE);
+    for (label, source, passes) in [("as written", SOURCE, true), ("swapped", &swapped, false)] {
+        let file = root.join(format!("{}.rs", label.replace(' ', "_")));
+        std::fs::write(
+            &file,
+            // The stub text carries its own `#[cfg(test)] mod`.
+            format!("{source}\n{filled}\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        let binary = root.join(format!(
+            "stub_align_{}{}",
+            label.replace(' ', "_"),
+            std::env::consts::EXE_SUFFIX
+        ));
+        let rustc = rustc_test_build("stub_align", &file, &binary);
+        let build = run_bounded(rustc, &root, "rustc", Duration::from_mins(2))?;
+        assert!(
+            build.status.success(),
+            "{label}: the filled stub must compile:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = run_bounded(built_test(&binary), &root, "test", Duration::from_secs(30))?;
+        assert_eq!(
+            run.status.success(),
+            passes,
+            "{label}: {}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+    }
     scratch.cleanup()
 }
 
