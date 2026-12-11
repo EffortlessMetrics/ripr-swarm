@@ -1,0 +1,21 @@
+# A bare tuple-constructor receiver is not the owner's type when the test's
+# file declares its own root type of that name (#18930).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/root_type_rival_receiver.rs::a_test_on_its_own_files_same_named_type_does_not_reach_the_owner",
+  "crates/ripr/tests/root_type_rival_receiver.rs::a_bare_head_keeps_its_reading_without_a_rival_root_type",
+  "crates/ripr/src/analysis/classify/related_tests/root_type_rival/tests.rs::a_root_type_of_the_owners_name_is_a_rival",
+  "crates/ripr/src/analysis/classify/related_tests/root_type_rival/tests.rs::a_file_without_its_own_root_type_has_no_rival",
+]
+fixtures = [
+  "fixtures/rust_bare_constructor_rival_root_type",
+  "fixtures/rust_bare_constructor_reexported_owner_type",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_bare_constructor_rival_root_type",
+  "fixtures/rust_bare_constructor_reexported_owner_type",
+]
