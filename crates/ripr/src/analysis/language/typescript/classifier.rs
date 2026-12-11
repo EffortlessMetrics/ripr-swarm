@@ -11070,7 +11070,14 @@ fn classify_resolved_owner_once(
                 LiteralArmWitness::Kept => None,
             }
         });
+    // #17759 / #17985: a conditional collapsed to one arm is left to the
+    // post-ladder collapsed-conditional rule, which withdraws the same credit
+    // (a call that enters the removed arm is the only witness) and names the
+    // input to add. Rule 18 would withdraw first with the generic note.
+    let collapsed_conditional =
+        old_line_text.is_some_and(|old| ts_collapsed_ternary(old, line_text).is_some());
     let returned_expression_unexercised = strong_oracle_present
+        && !collapsed_conditional
         && ts_returned_expression_unexercised(
             line,
             line_text,
