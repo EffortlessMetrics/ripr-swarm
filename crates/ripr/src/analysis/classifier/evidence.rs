@@ -311,6 +311,27 @@ impl ClassifiedProbeEvidence {
                     ),
                 )
             }
+            // The same holds one hop up (#18342, heck): `transform`
+            // runs only inside `impl Display for AsKebabCase { fn fmt }`,
+            // which `"x".to_kebab_case()` reaches through `.to_string()`.
+            // The helper chain stops at `fmt`, which nothing names, so a
+            // chain caller that is such a trait method leaves reach
+            // undecided rather than ruled out.
+            Some(owner) if reach.state == StageState::No && context.related_tests.is_empty() => {
+                match context.helper_chain.as_ref().and_then(|chain| {
+                    crate::analysis::classify::chain_language_dispatch_caller(chain, context.index)
+                }) {
+                    Some(caller) => StageEvidence::new(
+                        StageState::Weak,
+                        Confidence::Low,
+                        format!(
+                            "No test is seen calling {}, which calls {}; a trait method can run through formatting, operators or generic code",
+                            caller, owner.name
+                        ),
+                    ),
+                    None => reach,
+                }
+            }
             _ => reach,
         };
         let reach = if context.const_readers.is_empty() {
