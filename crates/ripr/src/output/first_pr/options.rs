@@ -112,8 +112,11 @@ Options:
                              origin/master, main, and master.
   --head <rev>               PR head revision. Defaults to HEAD.
   --check-output <path>      Existing `ripr check --json` output to build the
-                             gap list from. Without --run-chain, first-pr never
-                             runs analysis itself.
+                             gap list from. Only Python, TypeScript, Perl and
+                             output-text findings become gap records; for Rust
+                             findings use `ripr check` and `ripr repair`.
+                             Without --run-chain, first-pr never runs analysis
+                             itself.
   --gap-ledger <path>        Gap list (gap-decision ledger) JSON. Defaults to
                              target/ripr/reports/gap-decision-ledger.json.
   --first-action <path>      First-useful-action JSON. Defaults to
@@ -132,15 +135,16 @@ Options:
   --run-chain                Run the commands for missing reports first, each
                              only when its report is missing and each exactly
                              the command first-pr prints, with the resolved
-                             --base and --head: the repo-exposure report (a
-                             `ripr check` run on a Python or TypeScript root
-                             without a Cargo manifest), the gap list, then the
-                             review cards. This runs analysis (cost scales with
-                             the repository), writes the missing reports (by
-                             default under target/ripr/) and uses no network.
-                             The first failing step stops with exit 2 and no
-                             start-here page is written from partial reports.
-                             Cannot be combined with --check or --check-output.
+                             --base and --head: the repo-exposure report (on a
+                             Python or TypeScript root without a Cargo manifest,
+                             a `ripr check` JSON run instead), the gap list,
+                             then the review cards. This runs analysis (cost
+                             scales with the repository), writes the missing
+                             reports (by default under target/ripr/) and uses no
+                             network. The first failing step stops with exit 2
+                             and no start-here page is written from partial
+                             reports. Cannot be combined with --check or
+                             --check-output.
 
 Exit status:
   0  the start-here page was written, or --check found a current, unblocked page
@@ -155,7 +159,8 @@ Start-here language:
   - safe next action: fix one named gap, regenerate a missing report, or stop because nothing needs doing
   - missing artifact / stale evidence / wrong root / malformed artifact: a report is absent, out of date,
     from another directory or unreadable; first-pr stops before suggesting any fix
-  - no actionable gap: nothing to fix was found; advisory, not a promise that the tests catch every bug
+  - no actionable gap: no gap with a repair start was selected; `ripr check` may still list findings
+    to inspect; advisory, not a promise that the tests catch every bug
   - preview-limited evidence: from a syntax-only preview analysis; advisory, with its limits stated before any fix
   - receipt lifecycle: receipt_missing, receipt_found, receipt_stale, receipt_gap_mismatch, receipt_movement_improved, receipt_movement_unchanged, receipt_not_applicable
   - verify command / receipt command / receipt path: the commands that recheck a fix and record its

@@ -1,0 +1,15 @@
+# Reads a bare `pytest.approx(expected)` with pytest's default band (#17641) under RIPR-SPEC-0238 rule 21.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/approx_band_tests.rs::a_bare_approx_is_read_with_pytests_default_band",
+  "crates/ripr/src/analysis/language/python/approx_band_tests.rs::an_unread_bare_approx_abstains_only_on_a_sub_tolerance_literal_nudge",
+  "crates/ripr/src/analysis/language/python/approx_band_tests.rs::numeric_literals_skip_identifiers_and_read_exponents",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/approx_band.rs",
+]
+fixtures = [
+  "fixtures/python_approx_default_band_absorbs",
+  "fixtures/python_approx_default_band_rejects",
+]

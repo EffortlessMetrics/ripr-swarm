@@ -207,6 +207,12 @@ fn python_missing_discriminator_reason(probe_family: &ProbeFamily, line: usize) 
 
 pub(super) fn python_boundary_discriminator(line_text: &str) -> Option<String> {
     let expression = strip_python_control_prefix(line_text);
+    // A signature line compares nothing (#17857): the `>` of a return
+    // annotation arrow is not an operator, so `fast: bool = True) -> None`
+    // has no `True == None` boundary to ask a test for.
+    if is_python_signature_line(&expression) {
+        return None;
+    }
     for operator in [">=", "<=", ">", "<"] {
         if let Some(idx) = expression.find(operator) {
             let left = comparison_operand_before(&expression, idx)?;
@@ -219,6 +225,14 @@ pub(super) fn python_boundary_discriminator(line_text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// A `def` header, or a continuation line of one that carries the return
+/// annotation arrow. `->` appears nowhere else in Python code.
+fn is_python_signature_line(expression: &str) -> bool {
+    expression.starts_with("def ")
+        || expression.starts_with("async def ")
+        || expression.contains("->")
 }
 
 fn python_return_value_discriminator(line_text: &str) -> Option<String> {
