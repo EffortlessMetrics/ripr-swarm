@@ -337,6 +337,10 @@ package's tests once unmutated. If any test file fails to load or any test
 fails, Stryker is not run for that package and the receipt names it with the
 `instrument_baseline_failed` limitation (#17792): outcomes from a suite that
 did not run are not evidence about ripr's verdicts.
+A report is read only when this run's unmutated tests passed and this run's
+Stryker exited 0. When install or the prepare script stops a package, its
+baseline row reads `not_run`, any `reports/mutation` directory already in the
+checkout is ignored, and the receipt names `missing_stryker_report`.
 First hosted run (2026-11-08, Stryker 9.6.1): defu and ufo installed, ran
 under Stryker and were scored (1,107 mutants); scule was dropped because its
 vitest crashes the Stryker vitest runner. Figures bind to the recorded
