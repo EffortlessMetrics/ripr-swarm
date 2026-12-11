@@ -35,6 +35,9 @@ use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, NextActionCheckCase, ProbeFamily, RelatedTest};
 use crate::output::next_action::render_next_action_plain_at_root;
 use crate::output::path::repository_display_path;
+use crate::output::python_repair_card::{
+    manual_python_raw, python_repair_route, rooted_pytest_action,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -250,6 +253,12 @@ fn render_report(
         out.push_str(&gap_line(&output.root, finding, test_ref, true));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        // #17795: the producer's suggested test and verify command, the
+        // manual route human output prints for the same finding.
+        if let Some(line) = place_line(finding, &output.root) {
+            out.push_str(&super::terminal_safe(line));
+            out.push('\n');
+        }
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -527,6 +536,12 @@ pub(super) fn render_finding(
             "done=a related test appears to notice this change; static advisory, not runtime proof"
         };
         (terminal, representative)
+    } else if python_repair_route(finding).is_some() {
+        // #17795: the producer placed a test-side route (suggested test and
+        // verify command) that human output prints as the manual route, so
+        // `stop=` must not say no test-side gap is offered. Still advisory:
+        // `missing=` stays limited to a concrete discriminator.
+        (PYTHON_ROUTE_OPEN, finding.headline_related_test())
     } else {
         (
             // #13238: same vocabulary as the check surface's terminal line —
@@ -542,13 +557,28 @@ pub(super) fn render_finding(
     };
     let mut tests: Vec<TestRef> = Vec::new();
     let test_ref = test.map(|test| intern_test(&mut tests, root, test));
-    let with_missing =
-        terminal.starts_with("open=a test-side") || terminal.starts_with("open=preview-language");
+    // The Python route's `missing` line is guidance prose, never a value to
+    // assert, so that terminal projects only a concrete discriminator.
+    let with_missing = terminal.starts_with("open=a test-side")
+        || terminal.starts_with("open=preview-language")
+        || (terminal == PYTHON_ROUTE_OPEN && !finding.activation.missing_discriminators.is_empty());
     out.push_str(&gap_line(root, finding, test_ref, with_missing));
     out.push('\n');
     push_stage_rows(&mut out, finding);
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
+    }
+    // The caller (`human::render_finding_agent`) passes the whole record
+    // through `terminal_safe`, which also covers these two lines.
+    if terminal.starts_with("open=") {
+        if let Some(line) = place_line(finding, root) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if let Some(line) = advice_line(finding) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     // The producer's snake_case limit name (its serde spelling), never prose.
     if let Some(kind) = finding.static_limit_kind
@@ -578,6 +608,43 @@ pub(super) fn render_finding(
         out.push_str(&format!("next={context_command}\n"));
     }
     out
+}
+
+/// The explain terminal for a Python preview finding whose producer placed a
+/// manual test-side route (#17795).
+const PYTHON_ROUTE_OPEN: &str = "open=a suggested test can be strengthened by hand (`place=`); preview-language evidence is advisory and offers no guided repair; static advisory, not runtime proof";
+
+/// `place=TEST|run=COMMAND|confidence=C` (#17795): the producer's suggested
+/// test for a Python preview finding and the verify command human output
+/// prints for it, from the shared [`python_repair_route`] projection. `run=`
+/// is the root-bound pytest action; `run_unverified=` is the producer's
+/// command when it could not be confirmed (inspect it, run it from the
+/// selected root); neither prints when the command is unavailable or holds a
+/// `|` that would split the record.
+fn place_line(finding: &Finding, root: &Path) -> Option<String> {
+    let route = python_repair_route(finding)?;
+    let mut line = format!("place={}", field(&route.test_display()));
+    let safe = |command: &String| !command.contains(['|', '\n', '\r']);
+    if let Some(action) = rooted_pytest_action(finding, root).filter(safe) {
+        line.push_str(&format!(
+            "|run={action}|confidence={}",
+            field(route.verify_confidence)
+        ));
+    } else if let Some(raw) = manual_python_raw(finding).filter(safe) {
+        line.push_str(&format!("|run_unverified={raw}"));
+    }
+    Some(line)
+}
+
+/// `advice=TEXT` (#17795): the producer's missing-check guidance for a Python
+/// route that names no concrete discriminator, the text human output labels
+/// `Missing check`. Kept off `missing=`, which carries only assertable values.
+fn advice_line(finding: &Finding) -> Option<String> {
+    if !finding.activation.missing_discriminators.is_empty() {
+        return None;
+    }
+    let missing = python_repair_route(finding)?.missing_check?;
+    Some(format!("advice={}", field(&missing)))
 }
 
 fn explain_header(finding: &Finding) -> String {
@@ -841,6 +908,12 @@ fn render_limited_records(
         out.push_str(&gap_line(&output.root, finding, test_ref, true));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        // #17795: the producer's suggested test and verify command, the
+        // manual route human output prints for the same finding.
+        if let Some(line) = place_line(finding, &output.root) {
+            out.push_str(&super::terminal_safe(line));
+            out.push('\n');
+        }
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));

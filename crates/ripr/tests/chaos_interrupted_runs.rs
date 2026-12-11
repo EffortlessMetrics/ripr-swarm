@@ -764,7 +764,7 @@ fn artifact_publish_window_kill_keeps_the_previous_artifact_and_strands_a_temp()
 
 /// Control for the torn-write oracle (#17994): a deliberately non-atomic
 /// writer that truncates the destination and writes only part of the new bytes
-/// before being "killed" leaves a file the oracle the artifact sweeps rely on
+/// before being terminated leaves a file the oracle the artifact sweeps rely on
 /// rejects. The atomic path never produces such bytes, so this proves the
 /// oracle can fail and that a pass in the sweeps carries information. Test-only;
 /// no production code writes this way.
