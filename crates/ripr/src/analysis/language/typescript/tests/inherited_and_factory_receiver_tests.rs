@@ -1109,10 +1109,30 @@ fn inline_factory_comparison_in_a_javascript_test_stays_unreached() -> Result<()
     let compared = "expect(makeCart < limit > (other).apply(100, 100)).toBe(100);";
     let plain = "expect(makeCart(1).apply(100, 100)).toBe(100);";
     for (label, path, body, relates) in [
-        ("recv-inline-js-plain-control", "test/c.test.js", plain, true),
-        ("recv-inline-ts-generic-control", "test/c.test.ts", compared, true),
-        ("recv-inline-js-comparison", "test/c.test.js", compared, false),
-        ("recv-inline-mjs-comparison", "test/c.test.mjs", compared, false),
+        (
+            "recv-inline-js-plain-control",
+            "test/c.test.js",
+            plain,
+            true,
+        ),
+        (
+            "recv-inline-ts-generic-control",
+            "test/c.test.ts",
+            compared,
+            true,
+        ),
+        (
+            "recv-inline-js-comparison",
+            "test/c.test.js",
+            compared,
+            false,
+        ),
+        (
+            "recv-inline-mjs-comparison",
+            "test/c.test.mjs",
+            compared,
+            false,
+        ),
     ] {
         let finding = finding_in(
             label,
