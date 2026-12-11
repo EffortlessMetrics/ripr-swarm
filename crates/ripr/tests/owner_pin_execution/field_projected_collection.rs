@@ -234,6 +234,24 @@ fn inert_attributes_elsewhere_keep_projected_collection_credit() -> Result<(), S
             true,
         ),
         (
+            "hashmap_import",
+            "\nuse std::collections::HashMap;\n#[derive(Clone)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "std_hash_import",
+            "\nuse std::hash::Hash;\n#[derive(Hash)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "ordering_import",
+            "\nuse std::cmp::Ordering;\n#[derive(Ord)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
             "proc_macro_attr",
             "\n#[some_proc_macro::attr]\nfn zz() -> u32 { 7 }\n",
             None,

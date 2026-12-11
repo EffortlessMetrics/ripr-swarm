@@ -85,9 +85,36 @@ pub(crate) fn source_rebinds_builtin_derive(file: &ast::SourceFile) -> bool {
             return false;
         }
         let text = node.text().to_string();
-        BUILTIN_DERIVES.iter().any(|name| text.contains(name))
-            || (text.contains('*') && !local_module_glob(&text))
+        binds_builtin_derive_name(&text) || (text.contains('*') && !local_module_glob(&text))
     })
+}
+
+/// Whether a `use` or `extern crate` item binds one of [`BUILTIN_DERIVES`]
+/// by name. Names are whole identifiers, so `HashMap` or `Ordering` never
+/// read as `Hash` or `Ord` (review on #18221). An unrenamed import rooted at
+/// `std`, `core` or `alloc` (`use std::hash::Hash;`) binds the same built-in
+/// derive the prelude does, so it is not a rebind; a rename (`as Debug`)
+/// anywhere in the item still is.
+fn binds_builtin_derive_name(text: &str) -> bool {
+    let names_derive = text
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|token| BUILTIN_DERIVES.contains(&token));
+    if !names_derive {
+        return false;
+    }
+    let renamed = text
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|token| token == "as");
+    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let std_rooted = compact
+        .strip_prefix("use")
+        .map(|path| path.trim_start_matches("::"))
+        .is_some_and(|path| {
+            ["std::", "core::", "alloc::"]
+                .iter()
+                .any(|root| path.starts_with(root))
+        });
+    renamed || !std_rooted
 }
 
 /// Whether the parsed file holds a workspace-local glob (`use super::*;` and

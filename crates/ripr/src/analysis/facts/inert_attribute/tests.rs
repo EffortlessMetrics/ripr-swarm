@@ -70,6 +70,29 @@ fn imports_that_could_rename_a_derive_are_detected() {
 }
 
 #[test]
+fn derive_names_match_whole_identifiers_and_std_paths_are_the_builtin() {
+    let parse = |source: &str| SourceFile::parse(source, Edition::Edition2024).tree();
+    for source in [
+        "use std::collections::HashMap;",
+        "use std::cmp::Ordering;",
+        "use crate::cloner::CloneWith;",
+        "use debug_tools::DebugMap;",
+        "use std::hash::Hash;",
+        "use core::fmt::{Debug, Display};",
+        "use ::std::cmp::Ord;",
+    ] {
+        assert!(!source_rebinds_builtin_derive(&parse(source)), "{source}");
+    }
+    for source in [
+        "use std::fmt::Display as Debug;",
+        "use my_derive::{Clone, Other};",
+        "use other::Thing as Hash;",
+    ] {
+        assert!(source_rebinds_builtin_derive(&parse(source)), "{source}");
+    }
+}
+
+#[test]
 fn local_module_globs_are_found_for_the_workspace_check() {
     let parse = |source: &str| SourceFile::parse(source, Edition::Edition2024).tree();
     assert!(source_has_local_module_glob(&parse("use super::*;")));
