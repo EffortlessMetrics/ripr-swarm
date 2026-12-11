@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a public wrapper whose whole body is a module-qualified call of the changed helper (`pub fn is_big(v: u32) -> bool { eval::big(v) }`) now forwards the helper's result like the bare `big(v)` spelling, so an integration test under `tests/` that pins the wrapper's return reads `exposed` instead of `propagation_unknown`. A tail that reshapes the call (`!eval::big(v)`, `eval::big(v) || v > 5`) still forwards nothing (#5330).
