@@ -236,7 +236,9 @@ Examples:
 ```text
 Write a bounded brief for a coding agent over the current diff or change.
 
-Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N] [--line-ranges]
+Usage: ripr agent brief [--root PATH]
+                        (--diff PATH|--base REV|--files PATHS|--seam-id ID)
+                        --json [--max-seams N] [--line-ranges]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -356,7 +358,9 @@ Examples:
 ```text
 Write a provenance receipt with bounded next-action guidance for one change.
 
-Usage: ripr agent receipt [--root PATH] --verify-json PATH --seam-id ID [--attempt ID] --json [--test NAME] [--command CMD] [--out PATH]
+Usage: ripr agent receipt [--root PATH] --verify-json PATH --seam-id ID
+                          [--attempt ID] --json [--test NAME] [--command CMD]
+                          [--out PATH]
 
 Options:
   --root PATH         Workspace root. Defaults to the current directory, then
@@ -395,11 +399,15 @@ Examples:
 ```text
 Run the before/edit/after repair transaction and its verification phase for one named gap.
 
-Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
+Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID
+                         --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF]
+                         --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH]
+                         (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
-       ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
+       ripr agent repair [--root PATH] [--store PATH] --attempt ID
+                         --phase verify [--json]
            [--verify-authorized --verify-authority ID] [--verify-rollback]
 
 Options:
@@ -638,7 +646,8 @@ Examples:
 ```text
 Report local agent-loop artifact state and the next command to run.
 
-Usage: ripr agent status [--root PATH] [--store PATH] [--attempt ID] [--json] [--out PATH]
+Usage: ripr agent status [--root PATH] [--store PATH] [--attempt ID] [--json]
+                         [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -685,7 +694,9 @@ Examples:
 ```text
 Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
-Usage: ripr agent stub [--root PATH] (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write] [--json]
+Usage: ripr agent stub [--root PATH]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
+                       [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -772,7 +783,8 @@ Examples:
 ```text
 Verify static-evidence movement between a before and after snapshot.
 
-Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID] --json
+Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID]
+                         --json
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -822,7 +834,8 @@ Examples:
 ```text
 Execute one validated producer-owned verification route.
 
-Usage: ripr agent verify-execute [--root PATH] --packet PATH --result-json PATH --authorize --json [--cancel-after-ms N]
+Usage: ripr agent verify-execute [--root PATH] --packet PATH --result-json PATH
+                                 --authorize --json [--cancel-after-ms N]
 
 Options:
   --root PATH          Workspace root. Defaults to the current directory, then
@@ -893,8 +906,12 @@ Examples:
 Produce or summarize advisory agent proof and proof-loop health.
 
 Usage:
-  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH] [--before PATH] [--after PATH] [--receipt PATH] [--ledger PATH] [--coverage-frontier PATH] [--gate-decision PATH] [--out PATH] [--out-md PATH]
-  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH] [--out-md PATH]
+  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH]
+                            [--before PATH] [--after PATH] [--receipt PATH]
+                            [--ledger PATH] [--coverage-frontier PATH]
+                            [--gate-decision PATH] [--out PATH] [--out-md PATH]
+  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH]
+                             [--out-md PATH]
 
 Proof options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -943,7 +960,8 @@ Examples:
 Project assistant-loop health from one or more proof artifacts.
 
 Usage:
-  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH] [--out-md PATH]
+  ripr assistant-loop health --proof PATH [--proof PATH ...] [--out PATH]
+                             [--out-md PATH]
 
 Health options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -972,7 +990,10 @@ Run `ripr help assistant-loop` for every assistant-loop subcommand.
 Compose the assistant test-oracle proof from review and repair artifacts.
 
 Usage:
-  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH] [--before PATH] [--after PATH] [--receipt PATH] [--ledger PATH] [--coverage-frontier PATH] [--gate-decision PATH] [--out PATH] [--out-md PATH]
+  ripr assistant-loop proof [--pr-guidance PATH] [--agent-packet PATH]
+                            [--before PATH] [--after PATH] [--receipt PATH]
+                            [--ledger PATH] [--coverage-frontier PATH]
+                            [--gate-decision PATH] [--out PATH] [--out-md PATH]
 
 Proof options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -1009,10 +1030,13 @@ Run `ripr help assistant-loop` for every assistant-loop subcommand.
 Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
+  ripr baseline create (--from PATH | --from-check PATH) [--out PATH]
+                       [--dry-run] [--force]
   ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved
+                       [--migrate-legacy-identities] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH
+                       --migrate-legacy-identities [--out PATH]
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate`.
@@ -1088,7 +1112,8 @@ Examples:
 Create the gate baseline artifact the next runs compare against.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
+  ripr baseline create (--from PATH | --from-check PATH) [--out PATH]
+                       [--dry-run] [--force]
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate`.
@@ -1162,8 +1187,10 @@ Run `ripr help baseline` for every baseline subcommand.
 Fold resolved gate debt back into the stored baseline.
 
 Usage:
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved
+                       [--migrate-legacy-identities] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH
+                       --migrate-legacy-identities [--out PATH]
 
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
@@ -1321,7 +1348,10 @@ Shared help for `ripr calibrate`, `ripr calibrate cargo-mutants`.
 ```text
 Import cargo-mutants outcomes as advisory calibration over static evidence.
 
-Usage: ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH [--format md|markdown|text|json] [--out PATH]
+Usage: ripr calibrate cargo-mutants --mutants-json PATH
+                                    --repo-exposure-json PATH
+                                    [--format md|markdown|text|json]
+                                    [--out PATH]
 
 Options:
   --mutants-json PATH          cargo-mutants JSON file, or mutants.out directory containing outcomes.json and/or mutants.json. A mutants.json-only import counts unexecuted candidates in matched_total.
@@ -1868,7 +1898,14 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV]
+                    [--worktree|--committed|--diff PATH] [--from PATH]
+                    [--path GLOB] [--exclude GLOB] [--mode MODE]
+                    [--no-unchanged-tests] [--perl-facts PATH]
+                    [--suppression-policy PATH]
+                    (--at <finding-id|file:line> | --finding ID)
+                    [--max-related-tests N] [--json|--format json|json-compact]
+                    [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -2025,7 +2062,9 @@ Shared help for `ripr coverage-grip`, `ripr coverage-grip frontier`.
 ```text
 Report whether line coverage and behavior evidence moved together.
 
-Usage: ripr coverage-grip frontier (--ledger PATH|--baseline-delta PATH|--zero-status PATH) [--coverage PATH] [--out PATH] [--out-md PATH]
+Usage: ripr coverage-grip frontier
+           (--ledger PATH|--baseline-delta PATH|--zero-status PATH)
+           [--coverage PATH] [--out PATH] [--out-md PATH]
 
 Frontier options:
   --coverage PATH          Optional coverage summary JSON.
@@ -2056,7 +2095,8 @@ selects one finding to start from and prints the explain, context and repair
 commands. `ripr diff` lists every changed file and finding without that
 selection, in its own `ripr_diff` JSON schema.
 
-Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
+Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE]
+                 [--format FORMAT] [--json]
 
 Options:
   --root PATH              Workspace root. Defaults to the current directory, then
@@ -2095,7 +2135,8 @@ Examples:
 ```text
 Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
+Usage: ripr doctor [--root PATH] [--json] [--timings]
+                   [--profile analysis|source-build]
 
 Options:
   --root PATH   Workspace to diagnose. Defaults to the root `ripr check` would
@@ -2207,7 +2248,8 @@ Examples:
 ```text
 Summarize how strong the current static evidence looks across the workspace.
 
-Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH] [--quiet]
+Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH]
+                            [--mutation-calibration PATH] [--quiet]
 
 Options:
   --root PATH                    Workspace root to summarize. Defaults to current directory.
@@ -2233,7 +2275,12 @@ Examples:
 ```text
 Print why ripr flagged a specific change.
 
-Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] [--at] <finding-id|file:line>
+Usage: ripr explain [--root PATH] [--base REV]
+                    [--worktree|--committed|--diff PATH] [--from PATH]
+                    [--path GLOB] [--exclude GLOB] [--mode MODE]
+                    [--no-unchanged-tests] [--perl-facts PATH]
+                    [--suppression-policy PATH] [--format human|agent] [--quiet]
+                    [--at] <finding-id|file:line>
 
 Options:
   --at <finding-id|file:line>
@@ -2319,8 +2366,10 @@ Examples:
 Record local usefulness feedback against an immutable analysis result.
 
 Usage:
-  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json]
-  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH]
+                       [--json]
+  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                       [--json]
 
 `ripr feedback record` writes one versioned receipt under
 `target/ripr/feedback/`. Recording is explicit: analyze, hover, and packet
@@ -2363,7 +2412,8 @@ Examples:
 ```text
 Join local usefulness-feedback receipts onto existing route-quality rows.
 
-Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                            [--json]
 
 Options:
   --root PATH             Repository root. Default `.`. Reads
@@ -2393,7 +2443,8 @@ Examples:
 Record one local usefulness-feedback receipt bound to an immutable result.
 
 Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
-                            [--route-digest DIGEST] [--attempt ID] [--receipt ID]
+                            [--route-digest DIGEST] [--attempt ID]
+                            [--receipt ID]
                             [--actor human|agent|unknown]
                             [--review unreviewed|reviewed_accepted|reviewed_rejected]
                             [--review-actor human|agent|unknown]
@@ -2454,7 +2505,12 @@ Examples:
 ```text
 Recommend the next focused test to add from existing review artifacts.
 
-Usage: ripr first-action [--root PATH] [--pr-guidance PATH] [--assistant-proof PATH] [--gap-ledger PATH] [--gap-base REV] [--ledger PATH] [--baseline-delta PATH] [--receipt PATH] [--gate-decision PATH] [--coverage-frontier PATH] [--editor-context PATH] [--out PATH] [--out-md PATH]
+Usage: ripr first-action [--root PATH] [--pr-guidance PATH]
+                         [--assistant-proof PATH] [--gap-ledger PATH]
+                         [--gap-base REV] [--ledger PATH]
+                         [--baseline-delta PATH] [--receipt PATH]
+                         [--gate-decision PATH] [--coverage-frontier PATH]
+                         [--editor-context PATH] [--out PATH] [--out-md PATH]
 
 At least one artifact input is required. Each one below is individually
 optional, but `ripr first-action` with none exits 2 rather than guessing where
@@ -2505,7 +2561,12 @@ start-here.md and start-here.json), naming a single next step. A gap is
 changed behavior that no current test appears to check. By default first-pr runs no analysis: for a missing report
 it prints the command that creates it. Pass --run-chain to run those commands.
 
-Usage: ripr first-pr|start-here [--root <path>] [--base <rev>] [--head <rev>] [--check-output <path>] [--gap-ledger <path>] [--first-action <path>] [--review-comments <path>] [--agent-packet <path>] [--gate-decision <path>] [--receipts-dir <path>] [--output-dir <path>] [--check] [--run-chain]
+Usage: ripr first-pr|start-here [--root <path>] [--base <rev>] [--head <rev>]
+            [--check-output <path>] [--gap-ledger <path>]
+            [--first-action <path>] [--review-comments <path>]
+            [--agent-packet <path>] [--gate-decision <path>]
+            [--receipts-dir <path>] [--output-dir <path>] [--check]
+            [--run-chain]
 
 Options:
   --root <path>              Workspace root. Defaults to .
@@ -2566,8 +2627,11 @@ Shared help for `ripr gate`, `ripr gate check`, `ripr gate evaluate`.
 ```text
 Evaluate the optional pass/fail gate against existing PR guidance (advisory unless explicitly enabled).
 
-Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE] [--out PATH] [--out-md PATH] [further inputs: see Options below]
-       ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]... [--labels-json PATH] [check options: see below]
+Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE]
+                          [--out PATH] [--out-md PATH]
+                          [further inputs: see Options below]
+       ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]...
+                       [--labels-json PATH] [check options: see below]
 
 `gate check` is the one-command CI gate: it runs `ripr review-comments` for
 --base..--head, then `gate evaluate` over the guidance it wrote, and exits like
@@ -2716,7 +2780,8 @@ reports no runtime outcomes; a real mutation runner confirms later.
 ```text
 Route mutation mode from PR evidence and PR labels.
 
-Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>] [--labels <csv>] [--check]
+Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>]
+                              [--labels <csv>] [--check]
 
 Options:
   --pr-evidence <path>  Path to repo-exposure.json (default: target/ripr/pr/repo-exposure.json)
@@ -2739,7 +2804,8 @@ Examples:
 ```text
 Write an optional repo policy file (ripr.toml) and, with --ci, a non-blocking advisory CI preset.
 
-Usage: ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents claude|codex|cursor|all] [--dry-run] [--force]
+Usage: ripr init [--root PATH] [--ci github|gitlab] [--mcp]
+                 [--agents claude|codex|cursor|all] [--dry-run] [--force]
 
 `ripr init` is optional. It writes the built-in defaults to a repo-local
 ripr.toml so teams can commit, review, and tune policy. Missing ripr.toml is
@@ -2910,7 +2976,8 @@ Examples:
 ```text
 Compare before/after static evidence after adding a focused test.
 
-Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json] [--out PATH]
+Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json]
+                    [--out PATH]
 
 Options:
   --before PATH    Static snapshot before the focused test: repo exposure or check JSON.
@@ -2948,7 +3015,8 @@ Examples:
 ```text
 Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE]
+                  [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
@@ -3044,7 +3112,8 @@ Examples:
 ```text
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>)
+                 [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
@@ -3093,13 +3162,32 @@ Examples:
 ```text
 Summarize which RIPR policy posture is safe for the current repo.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
+Usage: ripr policy readiness [--root PATH] [--gate-decision PATH]
+                             [--baseline-delta PATH]
+                             [--recommendation-calibration PATH]
+                             [--mutation-calibration PATH] [--waiver-aging PATH]
+                             [--suppression-health PATH] [--repo-config PATH]
+                             [--previous-readiness PATH] [--out PATH]
+                             [--out-md PATH]
+       ripr policy operations [--root PATH] --policy-readiness PATH
+                              [--waiver-aging PATH] [--suppression-health PATH]
+                              [--baseline-delta PATH] [--gate-decision PATH]
+                              [--recommendation-calibration PATH]
+                              [--mutation-calibration PATH]
+                              [--preview-boundary PATH] [--out PATH]
+                              [--out-md PATH]
+       ripr policy history [--root PATH] --current PATH [--history PATH]
+                           [--commit REV] [--pr-number NUMBER] [--out PATH]
+                           [--out-md PATH] [--out-jsonl PATH]
+       ripr policy promote [--root PATH] --to MODE --operations PATH
+                           [--history PATH] [--out PATH] [--out-md PATH]
+       ripr policy preview-promote [--root PATH] --language LANGUAGE
+                                   --class CLASS [--evidence PATH] [--out PATH]
+                                   [--out-md PATH]
+       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH]
+                                [--out PATH] [--out-md PATH]
+       ripr policy suppression-health [--root PATH] [--manifest PATH]
+                                      [--out PATH] [--out-md PATH]
 
 Readiness options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3215,7 +3303,9 @@ Examples:
 Append a policy-history record and render the history view.
 
 Usage:
-  ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+  ripr policy history [--root PATH] --current PATH [--history PATH]
+                      [--commit REV] [--pr-number NUMBER] [--out PATH]
+                      [--out-md PATH] [--out-jsonl PATH]
 
 History options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3249,7 +3339,13 @@ Run `ripr help policy` for every policy subcommand.
 Compose the policy-operations view over readiness inputs.
 
 Usage:
-  ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
+  ripr policy operations [--root PATH] --policy-readiness PATH
+                         [--waiver-aging PATH] [--suppression-health PATH]
+                         [--baseline-delta PATH] [--gate-decision PATH]
+                         [--recommendation-calibration PATH]
+                         [--mutation-calibration PATH]
+                         [--preview-boundary PATH] [--out PATH]
+                         [--out-md PATH]
 
 Operations options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3286,7 +3382,9 @@ Run `ripr help policy` for every policy subcommand.
 Render a preview-promotion evidence view for a language class.
 
 Usage:
-  ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
+  ripr policy preview-promote [--root PATH] --language LANGUAGE
+                              --class CLASS [--evidence PATH] [--out PATH]
+                              [--out-md PATH]
 
 Preview promotion options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3319,7 +3417,8 @@ Run `ripr help policy` for every policy subcommand.
 Render a promotion view for the next policy mode.
 
 Usage:
-  ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
+  ripr policy promote [--root PATH] --to MODE --operations PATH
+                      [--history PATH] [--out PATH] [--out-md PATH]
 
 Promotion options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3350,7 +3449,13 @@ Run `ripr help policy` for every policy subcommand.
 Project policy readiness from gate and baseline artifacts.
 
 Usage:
-  ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
+  ripr policy readiness [--root PATH] [--gate-decision PATH]
+                        [--baseline-delta PATH]
+                        [--recommendation-calibration PATH]
+                        [--mutation-calibration PATH] [--waiver-aging PATH]
+                        [--suppression-health PATH] [--repo-config PATH]
+                        [--previous-readiness PATH] [--out PATH]
+                        [--out-md PATH]
 
 Readiness options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3388,7 +3493,8 @@ Run `ripr help policy` for every policy subcommand.
 Audit suppression declarations for stale or uncovered entries.
 
 Usage:
-  ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
+  ripr policy suppression-health [--root PATH] [--manifest PATH]
+                                 [--out PATH] [--out-md PATH]
 
 Suppression health options:
   --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
@@ -3417,7 +3523,8 @@ Run `ripr help policy` for every policy subcommand.
 Project waiver-aging health from the PR evidence ledger.
 
 Usage:
-  ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
+  ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH]
+                           [--out PATH] [--out-md PATH]
 
 Waiver aging options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3446,7 +3553,14 @@ Run `ripr help policy` for every policy subcommand.
 ```text
 Plan or publish bounded inline PR comments (off / plan / inline).
 
-Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
+Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
+                             [--existing-comments PATH] [--mode off|plan|inline]
+                             [--pull-request N] [--event-name NAME]
+                             [--head-repo OWNER/REPO] [--base-repo OWNER/REPO]
+                             [--token-available | --no-token]
+                             [--write-permission | --no-write-permission]
+                             [--max-inline-comments N] [--out PATH]
+                             [--out-md PATH]
 
 Plan options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -3479,7 +3593,9 @@ Existing options:
   --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
   --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
 
-Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--output-dir PATH]
+Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH]
+                                [--pr-guidance PATH] [--raw PATH]
+                                [--run-url URL] [--output-dir PATH]
 
 Summary options:
   --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
@@ -3499,7 +3615,8 @@ target/ripr/reports/gate-decision.json: a blocked or misconfigured gate, or an
 unknown mode, is stated first, and a mode that can fail the job replaces the
 advisory footer. It does not call GitHub or read a token.
 
-Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
+Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH]
+                                 [--plan PATH] [--output-dir PATH]
 
 Requests options:
   --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
@@ -3556,7 +3673,14 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 Plan create/update/keep/delete operations for PR comments.
 
 Usage:
-  ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
+  ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
+                        [--existing-comments PATH] [--mode off|plan|inline]
+                        [--pull-request N] [--event-name NAME]
+                        [--head-repo OWNER/REPO] [--base-repo OWNER/REPO]
+                        [--token-available | --no-token]
+                        [--write-permission | --no-write-permission]
+                        [--max-inline-comments N] [--out PATH]
+                        [--out-md PATH]
 
 Plan options:
   --root PATH                 Workspace root label. Defaults to current directory.
@@ -3596,7 +3720,8 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 Write the GitHub API requests that publish a safe inline-comment plan.
 
 Usage:
-  ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
+  ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH]
+                            [--plan PATH] [--output-dir PATH]
 
 Requests options:
   --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
@@ -3625,7 +3750,9 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 Write the request that posts or updates the one PR summary comment.
 
 Usage:
-  ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--output-dir PATH]
+  ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH]
+                           [--pr-guidance PATH] [--raw PATH]
+                           [--run-url URL] [--output-dir PATH]
 
 Summary options:
   --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
@@ -3688,7 +3815,13 @@ Shared help for `ripr pr-ledger`, `ripr pr-ledger record`.
 ```text
 Record a read-only PR evidence ledger entry over existing reports.
 
-Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV [--label LABEL]... (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV
+                             [--label LABEL]...
+                             (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH)
+                             [--recommendation-calibration PATH]
+                             [--agent-receipt PATH] [--coverage PATH]
+                             [--history PATH] [--out PATH] [--out-md PATH]
+                             [--out-jsonl PATH]
 
 At least one artifact input is required: `--gate`, `--baseline-delta`,
 `--zero-status`, `--pr-guidance`, or `--gap-ledger`. Each one below is
@@ -3733,7 +3866,15 @@ Shared help for `ripr pr-review`, `ripr pr-review front-panel`.
 ```text
 Compose the first-screen PR review summary from existing review artifacts.
 
-Usage: ripr pr-review front-panel [--root PATH] [--pr-guidance PATH] [--first-action PATH] [--assistant-proof PATH] [--assistant-health PATH] [--ledger PATH] [--baseline-delta PATH] [--zero-status PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--coverage-frontier PATH] [--receipt PATH] [--out PATH] [--out-md PATH]
+Usage: ripr pr-review front-panel [--root PATH] [--pr-guidance PATH]
+                                  [--first-action PATH] [--assistant-proof PATH]
+                                  [--assistant-health PATH] [--ledger PATH]
+                                  [--baseline-delta PATH] [--zero-status PATH]
+                                  [--gate-decision PATH]
+                                  [--recommendation-calibration PATH]
+                                  [--mutation-calibration PATH]
+                                  [--coverage-frontier PATH] [--receipt PATH]
+                                  [--out PATH] [--out-md PATH]
 
 At least one artifact input is required. Each one below is individually
 optional, but `ripr pr-review front-panel` with none exits 2 rather than
@@ -3996,15 +4137,26 @@ Examples:
 Write reviewer-first report projections from explicit artifacts.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
+  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH]
+                     [--receipts-dir PATH] [--workflow-dir PATH]
+                     [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH]
+                     [--out PATH] [--out-md PATH]
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
-  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF]
+                          [--upload-sarif VALUE] [--gate-baseline VALUE]
+                          [--comment-mode MODE]
+  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH]
+                    [--out-md PATH]
+  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH]
+                              [--out-md PATH]
+  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH]
+                                   [--out-md PATH]
 
 Index options:
   --root PATH           Workspace root label. Defaults to current directory.
@@ -4191,7 +4343,9 @@ Run `ripr help reports` for every reports subcommand.
 Print the generated CI workflow's step summary from existing artifacts.
 
 Usage:
-  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
+  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF]
+                          [--upload-sarif VALUE] [--gate-baseline VALUE]
+                          [--comment-mode MODE]
 
 CI summary options:
   --full                Preview the detailed report sections locally from the same artifacts.
@@ -4220,9 +4374,12 @@ Run `ripr help reports` for every reports subcommand.
 Aggregate records, repo exposure, or check output into the gap decision ledger.
 
 Usage:
-  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
-  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports gap-ledger --records PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
+  ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH]
+                          [--out-md PATH]
 
 Gap ledger options:
   --records PATH        Explicit GapRecord JSON, gap_records JSON, or fixture corpus JSON.
@@ -4254,7 +4411,10 @@ Run `ripr help reports` for every reports subcommand.
 Index the reports and review directories into one manifest.
 
 Usage:
-  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
+  ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH]
+                     [--receipts-dir PATH] [--workflow-dir PATH]
+                     [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH]
+                     [--out PATH] [--out-md PATH]
 
 Index options:
   --root PATH           Workspace root label. Defaults to current directory.
@@ -4289,7 +4449,8 @@ Run `ripr help reports` for every reports subcommand.
 Inspect a supplied Kani result with its source and configuration binding.
 
 Usage:
-  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports kani --input PATH --binding PATH [--root PATH] [--out PATH]
+                    [--out-md PATH]
 
 Kani result options:
   --input PATH          Existing Kani native result JSON (schema 0.1.0). Required.
@@ -4331,7 +4492,8 @@ Run `ripr help reports` for every reports subcommand.
 Audit the TypeScript false-actionable corpus.
 
 Usage:
-  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH]
+                                   [--out-md PATH]
 
 TypeScript false-actionable audit options:
   --corpus PATH         Existing TypeScript preview false-actionable audit corpus JSON.
@@ -4365,7 +4527,8 @@ Run `ripr help reports` for every reports subcommand.
 Project TypeScript limitation counts from a check output artifact.
 
 Usage:
-  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH]
+                              [--out-md PATH]
 
 TypeScript limitation options:
   --check-output PATH   Existing `ripr check --json` output to aggregate.
@@ -4393,8 +4556,10 @@ Run `ripr help reports` for every reports subcommand.
 ```text
 Re-evaluate static evidence affected by one edited Rust test.
 
-Usage: ripr rerun --changed-test PATH[::TEST_NODE] [--before PATH] [--root PATH] [--json] [--out PATH] [--check-parity]
-       ripr rerun --gap CANONICAL_GAP_ID --gap-ledger PATH [--before PATH] [--root PATH] [--json] [--out PATH] [--check-parity]
+Usage: ripr rerun --changed-test PATH[::TEST_NODE] [--before PATH] [--root PATH]
+                  [--json] [--out PATH] [--check-parity]
+       ripr rerun --gap CANONICAL_GAP_ID --gap-ledger PATH [--before PATH]
+                  [--root PATH] [--json] [--out PATH] [--check-parity]
 
 Options:
   --changed-test PATH[::TEST_NODE]
@@ -4453,7 +4618,10 @@ Examples:
 ```text
 Write advisory PR test guidance on changed lines (does not post to GitHub).
 
-Usage: ripr review-comments [--root PATH] --base SHA --head SHA [--gap-ledger PATH | --check-output PATH] [--suppression-policy PATH] [--out PATH] [--timeout-ms MS]
+Usage: ripr review-comments [--root PATH] --base SHA --head SHA
+                            [--gap-ledger PATH | --check-output PATH]
+                            [--suppression-policy PATH] [--out PATH]
+                            [--timeout-ms MS]
 
 Options:
   --root PATH    Workspace root. Defaults to current directory.
@@ -4605,7 +4773,8 @@ Examples:
 ```text
 Queue GapRecord-backed repair packets for safe agent assignment.
 
-Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--format json]
+Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME]
+                        [--top N] [--format json]
 
 Options:
   --root PATH        Workspace root. Defaults to current directory.
@@ -4654,7 +4823,10 @@ Shared help for `ripr zero`, `ripr zero status`.
 ```text
 Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
-Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH]
+                        [--gate PATH] [--pr-guidance PATH]
+                        [--recommendation-calibration PATH] [--out PATH]
+                        [--out-md PATH]
 
 Status options:
   --baseline PATH                       Optional reviewed gate baseline ledger.
