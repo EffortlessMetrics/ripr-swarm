@@ -1680,6 +1680,7 @@ fn classify_change_for_owner_inner<'a>(
                         message_pin::argument_raise::python_argument_raise_gap(
                             owner,
                             owner_source,
+                            line,
                             &related_candidates,
                             &focus,
                         )

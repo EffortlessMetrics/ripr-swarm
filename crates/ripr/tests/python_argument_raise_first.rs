@@ -53,21 +53,9 @@ const CLASS_OWNER: &str = "class Config:\n    def __init__(self, retries):\n";
 const FUNCTION_OWNER: &str = "def check(retries):\n";
 const NEGATIVE: &str = "raise ValueError(\"retries must not be negative\")";
 
-/// The classification of the one finding for the `if retries < 0:` to
-/// `if retries < -5:` edit of an owner that starts with `header` and raises
-/// with `raise_line` under the guard, and whether its missing-check text
-/// names the argument evaluated first. The test body is `test` lines.
-fn verdict(header: &str, raise_line: &str, test: &[&str]) -> Result<(String, bool), String> {
-    let indent = if header == CLASS_OWNER {
-        "        "
-    } else {
-        "    "
-    };
-    let before = format!("{indent}if retries < 0:");
-    let after = format!("{indent}if retries < -5:");
-    let owner = format!(
-        "{header}{after}\n{indent}    {raise_line}\n{indent}if retries > 10:\n{indent}    raise ValueError(\"retries too large\")\n{indent}return None\n"
-    );
+/// The one finding for an edit of `owner` (the edited text) that replaced the
+/// line `before` with `after`, under a test whose body is `test` lines.
+fn finding_for(owner: &str, before: &str, after: &str, test: &[&str]) -> Result<Value, String> {
     let line = owner
         .lines()
         .position(|text| text == after)
@@ -78,7 +66,7 @@ fn verdict(header: &str, raise_line: &str, test: &[&str]) -> Result<(String, boo
     );
     let body: String = test.iter().map(|text| format!("    {text}\n")).collect();
     let scratch = Scratch::create()?;
-    scratch.write("config.py", &owner)?;
+    scratch.write("config.py", owner)?;
     scratch.write("tests/__init__.py", "")?;
     scratch.write(
         "tests/test_config.py",
@@ -109,6 +97,25 @@ fn verdict(header: &str, raise_line: &str, test: &[&str]) -> Result<(String, boo
     if finding["canonical_gap"]["normalized_discriminator"] != "retries<-5" {
         return Err(format!("the finding must be the changed guard: {finding}"));
     }
+    Ok(finding.clone())
+}
+
+/// The classification of the one finding for the `if retries < 0:` to
+/// `if retries < -5:` edit of an owner that starts with `header` and raises
+/// with `raise_line` under the guard, and whether its missing-check text
+/// names the argument evaluated first. The test body is `test` lines.
+fn verdict(header: &str, raise_line: &str, test: &[&str]) -> Result<(String, bool), String> {
+    let indent = if header == CLASS_OWNER {
+        "        "
+    } else {
+        "    "
+    };
+    let before = format!("{indent}if retries < 0:");
+    let after = format!("{indent}if retries < -5:");
+    let owner = format!(
+        "{header}{after}\n{indent}    {raise_line}\n{indent}if retries > 10:\n{indent}    raise ValueError(\"retries too large\")\n{indent}return None\n"
+    );
+    let finding = finding_for(&owner, &before, &after, test)?;
     let named = finding["missing"].as_array().is_some_and(|lines| {
         lines.iter().any(|line| {
             line.as_str()
@@ -212,5 +219,60 @@ fn an_unreadable_shape_keeps_the_existing_verdict() -> Result<(), String> {
         ],
     )?;
     assert!(!named, "a literal argument is not read as another source");
+    Ok(())
+}
+
+/// Review on #19091: the missing check names the message of the raise the
+/// changed guard controls, whichever order the owner's guards come in, and
+/// no message at all when the guard controls no single raise.
+#[test]
+fn the_missing_check_names_the_changed_guards_own_message() -> Result<(), String> {
+    const RETRIES: &str =
+        "    if retries < -5:\n        raise ValueError(\"retries must not be negative\")\n";
+    const MODE: &str = "    if mode == \"x\":\n        raise ValueError(\"mode not supported\")\n";
+    let test: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"invalid literal\"):",
+        "    check(-5, int(\"x\"))",
+    ];
+    let named = |finding: &Value| -> Vec<String> {
+        finding["missing_discriminators"]
+            .as_array()
+            .map(|facts| {
+                facts
+                    .iter()
+                    .filter_map(|fact| fact["value"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (name, guards) in [
+        ("the changed guard first", [RETRIES, MODE]),
+        ("the changed guard last", [MODE, RETRIES]),
+    ] {
+        let owner = format!(
+            "def check(retries, mode):\n{}{}    return None\n",
+            guards[0], guards[1]
+        );
+        let finding = finding_for(&owner, "    if retries < 0:", "    if retries < -5:", test)?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{name}");
+        assert_eq!(
+            named(&finding),
+            ["message \"retries must not be negative\""],
+            "{name}"
+        );
+        let text = finding.to_string();
+        assert!(!text.contains("mode not supported"), "{name}: {text}");
+    }
+    // The changed guard controls no raise of its own: no message is named.
+    let owner = "def check(retries, mode):\n    if retries < -5:\n        mode = \"x\"\n    if mode == \"x\":\n        raise ValueError(\"mode not supported\")\n    return None\n";
+    let finding = finding_for(owner, "    if retries < 0:", "    if retries < -5:", test)?;
+    let text = finding.to_string();
+    assert!(
+        named(&finding)
+            .iter()
+            .all(|value| !value.starts_with("message ")),
+        "{text}"
+    );
+    assert!(!text.contains("message \\\"mode not supported"), "{text}");
     Ok(())
 }

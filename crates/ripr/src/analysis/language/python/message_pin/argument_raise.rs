@@ -36,10 +36,11 @@ use std::path::Path;
 pub(in crate::analysis::language::python) fn python_argument_raise_gap(
     owner: &PythonOwner,
     owner_source: Option<&str>,
+    line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
-    let raises = owner_literal_raises(owner, owner_source)?;
+    let (raises, guarded) = owner_literal_raises(owner, owner_source, line)?;
     let mut patterns: Vec<String> = Vec::new();
     for candidate in related_candidates
         .iter()
@@ -76,10 +77,15 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
         .map(|pattern| format!("`{pattern}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    let (_, message) = raises.first()?;
+    // Only the raise the changed guard controls is named. Another guard's
+    // message would point the repair at a branch the edit never touched.
+    let discriminator = match guarded {
+        Some(message) => format!("message {message:?}"),
+        None => format!("an error `{}` raises itself", owner.name),
+    };
     Some(MessagePinGap {
         action: "Pass literal arguments, and match a message this function raises.",
-        discriminator: format!("message {message:?}"),
+        discriminator,
         reason: format!(
             "every strong related error assertion expects a literal message pattern ({names}) that none of the messages `{}` raises matches, and its body passes another call's result as an argument, which is evaluated first and can raise the expected error itself, so the assertion is not established to observe this function",
             owner.name
@@ -90,11 +96,15 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
 /// The `(exception, message)` of every `raise` in the owner when each is
 /// `raise Exc("literal")` with no cause, and the owner holds no `try` /
 /// `with` that could reshape a message. `None` for any other raise, an owner
-/// without a raise, or an owner that cannot be found.
+/// without a raise, or an owner that cannot be found. The second value is
+/// the message of the raise the changed guard controls: the one `raise`
+/// that is a statement of the body of the `if` / `elif` whose header starts
+/// on one-based `line`, when there is exactly one.
 fn owner_literal_raises(
     owner: &PythonOwner,
     owner_source: Option<&str>,
-) -> Option<Vec<(String, String)>> {
+    line: usize,
+) -> Option<(Vec<(String, String)>, Option<String>)> {
     let source = owner_source?;
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
         return None;
@@ -113,9 +123,22 @@ fn owner_literal_raises(
         _ => None,
     })?;
     let mut raises = Vec::new();
+    let mut guarded: Option<String> = None;
     let mut pending = vec![function.body.as_slice()];
     while let Some(block) = pending.pop() {
         for stmt in block {
+            if let Stmt::If(guard) = stmt
+                && line_for_range_start(&text, guard.range) == line
+            {
+                let mut under = guard.body.iter().filter_map(|inner| match inner {
+                    Stmt::Raise(raise) => literal_raise(raise),
+                    _ => None,
+                });
+                guarded = match (under.next(), under.next()) {
+                    (Some((_, message)), None) => Some(message),
+                    _ => None,
+                };
+            }
             match stmt {
                 Stmt::Raise(raise) => raises.push(literal_raise(raise)?),
                 Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
@@ -126,7 +149,7 @@ fn owner_literal_raises(
             }
         }
     }
-    (!raises.is_empty()).then_some(raises)
+    (!raises.is_empty()).then_some((raises, guarded))
 }
 
 /// The exception name and message of `raise Exc("literal")`.
