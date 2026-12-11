@@ -309,6 +309,15 @@ no findings, `check` names the deleted files on stderr whatever else changed:
 change the line keeps its deletion-only wording; beside another changed file
 it says the result covers only the other changed files.
 
+The stdout result names the deletion too (#18054). Beside other changed
+files, the human `No findings` line and the `github` all-clear notice say they
+cover only the remaining changed files and name the deleted count and first
+path, and the human base hint (choose an earlier base) is withheld, since the
+range does carry a change. For a deletion-only range, the `github` (and
+`missed-txt`) nothing-analyzed warning names the deletion and asks for a
+review of the removed behavior instead of telling the reader to check the
+diff format.
+
 Git prints `Binary files a/<path> and b/<path> differ` instead of hunks for a
 file it treats as binary, which for a source file means a `-diff` or `binary`
 attribute, or a NUL byte in the file. A patch ripr loads from Git reads
