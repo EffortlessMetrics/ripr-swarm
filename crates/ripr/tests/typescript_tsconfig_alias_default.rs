@@ -388,3 +388,34 @@ fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<()
         .map_err(|e| e.to_string())?;
     expect_related(&subject.json()?, "first target gone again")
 }
+
+/// #18068: a nested `test/tsconfig.json` whose template climbs to a sibling
+/// directory (`../src/*`, the radashi layout) resolves as `tsc` resolves it,
+/// while a template that climbs above the workspace root stays unresolved.
+#[test]
+fn nested_config_template_with_parent_segment_relates_the_test() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", "{}")?;
+    subject.write(
+        "test/tsconfig.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../src/*\"]}}}",
+    )?;
+    let json = subject.json()?;
+    if !json.contains("\"classification\": \"exposed\"") || !json.contains("test/pricing.test.ts") {
+        return Err(format!(
+            "`../src/*` from test/ must relate the test: {json}"
+        ));
+    }
+
+    let escaping = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", "{}")?;
+    escaping.write(
+        "test/tsconfig.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../../src/*\"]}}}",
+    )?;
+    let json = escaping.json()?;
+    if !json.contains("\"classification\": \"no_static_path\"") {
+        return Err(format!(
+            "a template above the root must stay unresolved: {json}"
+        ));
+    }
+    Ok(())
+}
