@@ -583,14 +583,19 @@ pub(crate) fn module_entries_and_outbound<'a>(
         // exports) could give an owner a closure entry per export, and every
         // related test rechecks them all. Past the cap the owner keeps only
         // its call entries: the reading before closure reach, which may be
-        // `no_static_path` though the analysis saw the reach.
-        if owner_entries
+        // `no_static_path` though the analysis saw the reach. Entries past
+        // the call bound (#17562) share the budget but go first, so they
+        // never cost an owner the closure entries it kept before them.
+        let closures = owner_entries.iter().filter(|entry| entry.closure).count();
+        let beyond = owner_entries
             .iter()
-            .filter(|entry| entry.closure || entry.beyond_call_bound())
-            .count()
-            > MAX_CLOSURE_ENTRIES_PER_OWNER
-        {
-            owner_entries.retain(|entry| !entry.closure && !entry.beyond_call_bound());
+            .filter(|entry| entry.beyond_call_bound())
+            .count();
+        if closures + beyond > MAX_CLOSURE_ENTRIES_PER_OWNER {
+            owner_entries.retain(|entry| !entry.beyond_call_bound());
+        }
+        if closures > MAX_CLOSURE_ENTRIES_PER_OWNER {
+            owner_entries.retain(|entry| !entry.closure);
         }
         owner_entries.sort();
     }
