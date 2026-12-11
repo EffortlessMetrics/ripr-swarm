@@ -83,7 +83,10 @@ impl LocatedActivationEvidence {
 
 /// This run-local context records locations at projection time. A receipt binds
 /// the complete probe and the ordered four-field vector, never a short ID or a
-/// guessed line/token match. Mutable public reports invalidate changed receipts.
+/// guessed line/token match. The vector is bound by its length and a SHA-256
+/// digest over every field of every value in order rather than a second copy:
+/// on ripr-swarm's own check the copies held about 100 MB of the peak heap
+/// (#18035). Mutable public reports invalidate changed receipts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ValueOrigins(std::collections::BTreeMap<domain::SourceLocation, Vec<OriginReceipt>>);
 /// Files for one finding's observed values, bound to its complete probe and
@@ -91,8 +94,37 @@ pub struct ValueOrigins(std::collections::BTreeMap<domain::SourceLocation, Vec<O
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OriginReceipt {
     probe: Probe,
-    values: Vec<domain::ValueFact>,
+    values: ValuesDigest,
     files: Vec<Option<PathBuf>>,
+}
+/// The identity of an ordered observed-value list: its length and a SHA-256
+/// digest over each value's line, text, value and context, every field
+/// length-prefixed so no two different lists frame the same bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ValuesDigest {
+    len: usize,
+    sha256: [u8; 32],
+}
+impl ValuesDigest {
+    fn of(values: &[domain::ValueFact]) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let mut field = |bytes: &[u8]| {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        };
+        for value in values {
+            field(&(value.line as u64).to_le_bytes());
+            field(value.text.as_bytes());
+            field(value.value.as_bytes());
+            // A unit-only enum; `as_str` is its distinct snake_case wire name.
+            field(value.context.as_str().as_bytes());
+        }
+        Self {
+            len: values.len(),
+            sha256: hasher.finalize().into(),
+        }
+    }
 }
 impl ValueOrigins {
     /// Builds a receipt binding `finding`'s probe and observed values to
@@ -108,7 +140,7 @@ impl ValueOrigins {
         }
         Some(OriginReceipt {
             probe: finding.probe.clone(),
-            values: finding.activation.observed_values.clone(),
+            values: ValuesDigest::of(&finding.activation.observed_values),
             files,
         })
     }
@@ -144,10 +176,11 @@ impl ValueOrigins {
         self.files_for(&finding.probe, &finding.activation.observed_values)
     }
     fn files_for(&self, probe: &Probe, values: &[domain::ValueFact]) -> Option<&[Option<PathBuf>]> {
-        let mut matches =
-            self.0.get(&probe.location)?.iter().filter(|r| {
-                &r.probe == probe && r.values == values && r.files.len() == values.len()
-            });
+        let receipts = self.0.get(&probe.location)?;
+        let digest = ValuesDigest::of(values);
+        let mut matches = receipts
+            .iter()
+            .filter(|r| &r.probe == probe && r.values == digest && r.files.len() == values.len());
         let first = matches.next()?;
         if matches.any(|other| other.files != first.files) {
             return None;
