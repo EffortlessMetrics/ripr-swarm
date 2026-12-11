@@ -4536,14 +4536,23 @@ fn owner_takes_self_receiver(owner: &FunctionSummary) -> bool {
 /// is reached through a receiver (`x.score(a)`: no receiver argument) or a
 /// path (`Type::score(x, a)`: the receiver is argument 0 when the owner
 /// takes `self`); a bare same-named call cannot be the method, and any
-/// other spelling is unresolved (#18005). Masked text locates the site so a
+/// other spelling is unresolved (#18005). An owner whose item context is
+/// not established (lexical fallback, generic impls) keeps every spelling
+/// except a bare call of a `self`-taking owner. Masked text locates the site so a
 /// quoted or commented mention is skipped; the offset indexes the raw text.
 fn owner_call_open(
     text: &str,
     name: &str,
-    free_owner: bool,
+    context: &crate::analysis::facts::FunctionImplContext,
     owner_takes_receiver: bool,
 ) -> Option<(usize, usize)> {
+    use crate::analysis::facts::FunctionImplContext;
+    let qualified_may_be_owner = !matches!(context, FunctionImplContext::Free);
+    let bare_may_be_owner = match context {
+        FunctionImplContext::Free => true,
+        FunctionImplContext::Impl { .. } => false,
+        FunctionImplContext::Unknown => !owner_takes_receiver,
+    };
     if name.is_empty() {
         return None;
     }
@@ -4557,12 +4566,12 @@ fn owner_call_open(
         }
         let before = masked[..at].trim_end();
         if before.ends_with('.') && !before.ends_with("..") {
-            return (!free_owner).then_some((end, 0));
+            return qualified_may_be_owner.then_some((end, 0));
         }
         if before.ends_with("::") {
-            return (!free_owner).then_some((end, usize::from(owner_takes_receiver)));
+            return qualified_may_be_owner.then_some((end, usize::from(owner_takes_receiver)));
         }
-        free_owner.then_some((end, 0))
+        bare_may_be_owner.then_some((end, 0))
     })
 }
 
@@ -4599,7 +4608,7 @@ fn call_built_input_reason(
                 .find_map(|call| {
                     let text = owner_name_call_text(&call.text, &owner.name, free_owner)?;
                     let (open, receiver_argument) =
-                        owner_call_open(text, &call.name, free_owner, owner_takes_receiver)?;
+                        owner_call_open(text, &call.name, &owner.impl_context, owner_takes_receiver)?;
                     let contents = delimited_contents_at(text, open)?;
                     let arguments =
                         crate::analysis::syntax::fn_signature::call_argument_facts(&contents)?;
