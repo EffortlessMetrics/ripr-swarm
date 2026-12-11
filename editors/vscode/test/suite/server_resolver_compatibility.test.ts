@@ -786,6 +786,14 @@ suite('Server batch-file shim command line (#17823)', () => {
     assert.strictEqual(result.commandLine, `"${shim}" agent status --root "${root}" --json`);
   });
 
+  test('a shim whose own path cmd.exe would rewrite is refused', () => {
+    for (const shim of [['C:', 'Users', '100%', 'ripr.cmd'].join('\\'), ['C:', 'tools!', 'ripr.bat'].join('\\')]) {
+      const result = windowsBatchShimCommandLine(shim, ['agent', 'status']);
+      assert.ok('refusal' in result, JSON.stringify(result));
+      assert.ok(result.refusal.includes('ripr.server.path'), result.refusal);
+    }
+  });
+
   for (const unsafe of ['100%', '%PATH%', 'wow!', 'say "hi"', 'a^b', 'line\nbreak']) {
     test(`a shim refuses an argument cmd.exe would rewrite: ${JSON.stringify(unsafe)}`, () => {
       const result = windowsBatchShimCommandLine('ripr.cmd', ['agent', 'status', '--root', unsafe]);

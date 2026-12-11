@@ -513,7 +513,16 @@ export function windowsBatchShimCommandLine(
   command: string,
   args: readonly string[]
 ): { readonly commandLine: string } | { readonly refusal: string } {
-  const unsafe = args.find((argument) => /[%!"^\r\n\0]/.test(argument));
+  // The shim path is read by cmd.exe too, so it gets the same check.
+  const rewritten = (value: string) => /[%!"^\r\n\0]/.test(value);
+  if (rewritten(command)) {
+    return {
+      refusal:
+        `ripr at ${JSON.stringify(command)} is a batch-file shim whose path cmd.exe would rewrite. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  const unsafe = args.find(rewritten);
   if (unsafe !== undefined) {
     return {
       refusal:
