@@ -321,6 +321,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -345,6 +346,7 @@ use classify::{
     classify_change_with_source,
 };
 mod call_variant;
+mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
 mod default_equal_keyword;
@@ -452,6 +454,8 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+/// The adapter's test-file authority, for partial-diff ordering (#17396).
+pub(in crate::analysis::language) use source_utils::is_test_file as is_python_test_file;
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
@@ -2672,6 +2676,8 @@ mod source_facts_tests;
 
 #[cfg(test)]
 mod call_variant_tests;
+#[cfg(test)]
+mod closure_argument_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]

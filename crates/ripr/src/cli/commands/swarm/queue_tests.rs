@@ -81,7 +81,7 @@ fn no_flag_default_is_explicit_top_ten() {
         Ok(Options {
             root: PathBuf::from("."),
             gap_ledger: PathBuf::from("target/ripr/reports/gap-decision-ledger.json"),
-            language: "python".to_string(),
+            language: "all".to_string(),
             top: 10,
         })
     );
