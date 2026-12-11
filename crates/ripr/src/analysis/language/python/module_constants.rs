@@ -1518,18 +1518,18 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
             Tok::Import | Tok::From if line_start => in_import = true,
             Tok::Star if in_import => return true,
             Tok::Name { name } => {
-                if (in_import && name == "patch")
-                    || is_mock_marker(name)
-                    || matches!(name.as_str(), "importlib" | "__import__" | "import_module")
-                {
+                if (in_import && name == "patch") || names_patch_source(name) {
                     return true;
                 }
             }
-            Tok::String { value, kind, .. }
-                if !kind.is_any_fstring()
-                    && value
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(is_mock_marker) =>
+            // A dotted string (`locate('importlib.import_module')`) and an
+            // f-string's expressions (`f"{__import__('unittest.mock')...}"`)
+            // can name the same sources; a stray word only keeps `patch` a
+            // writer (review on #18337).
+            Tok::String { value, .. }
+                if value
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(names_patch_source) =>
             {
                 return true;
             }
@@ -1538,6 +1538,12 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
         line_start = false;
     }
     false
+}
+
+/// A name through which `patch` can be mock's: a mock marker or a dynamic
+/// importer that can load `unittest.mock` or a module re-exporting it.
+fn names_patch_source(name: &str) -> bool {
+    is_mock_marker(name) || matches!(name, "importlib" | "__import__" | "import_module")
 }
 
 /// `mock`, `mocker` or a pytest-mock fixture spelled `*mocker`

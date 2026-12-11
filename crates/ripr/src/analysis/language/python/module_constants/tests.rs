@@ -451,6 +451,24 @@ fn dynamic_namespace_writers_unresolve_test_constants() -> Result<(), String> {
     Ok(())
 }
 
+/// Review on #18337: a mock source named only inside an f-string or a
+/// dotted string still makes `patch` mock's, so the constant is refused.
+#[test]
+fn a_patch_source_named_in_a_string_unresolves_the_constant() {
+    for source in [
+        "DISCOUNT_THRESHOLD = 10_000\nf\"{__import__('unittest.mock').mock.patch(__name__ + '.DISCOUNT_THRESHOLD', 5).start()}\"\n",
+        "from pydoc import locate\nDISCOUNT_THRESHOLD = 10_000\nlocate('importlib.import_module')('review_helpers').patch(\n    __name__ + '.DISCOUNT_THRESHOLD', 5\n).start()\n",
+        "from pydoc import locate\nDISCOUNT_THRESHOLD = 10_000\nlocate('importlib')('review_helpers').patch(__name__ + '.DISCOUNT_THRESHOLD', 5).start()\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+        assert!(visible_constants(source).is_empty(), "{source}");
+    }
+    // The read-only f-string control keeps the constant.
+    let source = "DISCOUNT_THRESHOLD = 10_000\nclass Ver:\n    def __str__(self):\n        return f\"{self.patch}\"\n";
+    assert!(!super::writes_namespace_dynamically(source), "{source}");
+    assert_eq!(visible_constants(source), threshold(), "{source}");
+}
+
 #[test]
 fn dynamic_namespace_lookalikes_keep_constants_resolved() {
     for writer in [
