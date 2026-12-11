@@ -3894,6 +3894,23 @@ thread_local! {
         std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Helper bodies the walk descended into on this thread, at any hop.
+    pub(in crate::analysis::test_grip_evidence) static HELPER_WALK_BODY_VISITS:
+        std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The caller-independent part of the walk's entry check. A helper that needs
+/// no inherent receiver identity is resolved as a free call, and
+/// `free_helper_call_resolves` refuses every helper that is not a free
+/// function, whoever calls it. Such a helper (an associated function without
+/// `self`, a trait method) can be refused before its body is walked.
+fn helper_entry_can_resolve(helper: &FunctionSummary) -> bool {
+    requires_inherent_receiver_identity(helper)
+        || helper.item.container == crate::analysis::facts::FunctionContainer::Free
+}
+
 /// The walk with no answers carried between calls; see
 /// [`inherent_helper_path_reaches_owner_with_memo`].
 #[cfg(test)]
@@ -3941,12 +3958,21 @@ pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owne
         if visited.contains(&(helper.file.clone(), helper.start_line, helper.name.clone())) {
             continue;
         }
+        // No caller's call to this helper can resolve (see
+        // `helper_entry_can_resolve`), so its body is never walked: a file of
+        // associated constructors that name one another would otherwise be
+        // explored at every hop only to be refused at the entry check below.
+        if !helper_entry_can_resolve(helper) {
+            continue;
+        }
         // A resolved async call constructs a future; this bounded traversal
         // does not establish polling. Refuse its body at every helper hop,
         // while keeping synchronous helpers with dormant async blocks eligible.
         if walk_memo.declared_async(helper, index) != Some(false) {
             continue;
         }
+        #[cfg(test)]
+        HELPER_WALK_BODY_VISITS.with(|count| count.set(count.get() + 1));
         visited.insert((helper.file.clone(), helper.start_line, helper.name.clone()));
         // A call view of the helper, not an assertion or test-evidence claim.
         let body = TestSummary {

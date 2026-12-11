@@ -22452,6 +22452,76 @@ fn shared_helper_walk_reads_a_helper_once_for_every_test_that_names_it() -> Resu
     Ok(())
 }
 
+/// Asking "does this helper lead to the owner" first must not descend into
+/// helpers no caller can enter (#9575). Associated constructors share the name
+/// `new` and name one another, so each is a candidate at every hop; the entry
+/// check refuses them whoever calls, and the walk refuses them before their
+/// bodies. Eight such constructors cost one body visit, the free helper's own.
+#[test]
+fn shared_helper_walk_never_descends_into_a_helper_no_caller_can_enter() -> Result<(), String> {
+    let mut source = String::from(
+        "pub struct Site { v: u32 }\nimpl Site { pub fn area(&self) -> u32 { self.v } }\n",
+    );
+    for n in 0..8 {
+        source.push_str(&format!(
+            "pub struct T{n};\nimpl T{n} {{ pub fn new() -> Self {{ let _ = T{next}::new(); T{n} }} }}\n",
+            next = (n + 1) % 8
+        ));
+    }
+    source.push_str("fn build() -> u32 { let _ = T0::new(); 0 }\n");
+    source.push_str("#[test]\nfn builds() { assert_eq!(build(), 0); }\n");
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), source.as_str())])?;
+    let area = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "area" && function.item.has_self_param)
+        .ok_or("missing owner area")?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "builds")
+        .ok_or("missing test builds")?;
+    let constructors = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == "new")
+        .count();
+    assert_eq!(constructors, 8);
+    let build = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "build")
+        .ok_or("missing helper build")?;
+    assert!(
+        build.calls.iter().any(|call| call.name == "new"),
+        "the free helper must name the constructors for them to be candidates"
+    );
+    let before = HELPER_WALK_BODY_VISITS.with(std::cell::Cell::get);
+    let reached = inherent_helper_path_reaches_owner_with_memo(
+        HelperWalkCaller::test(test),
+        test,
+        area,
+        &index,
+        HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+        &mut BTreeSet::new(),
+        &HelperWalkMemo::default(),
+    );
+    let visits = HELPER_WALK_BODY_VISITS.with(std::cell::Cell::get) - before;
+    assert!(!reached);
+    assert_eq!(visits, 1, "only `build` is entered");
+    assert_eq!(
+        unshared_helper_walk(
+            test,
+            area,
+            &index,
+            HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+            &mut BTreeSet::new()
+        ),
+        reached
+    );
+    Ok(())
+}
+
 /// A free-helper hop resolves against the run's one shared syntax owner, so
 /// repeating it for every (seam, helper) pair never repeats the workspace
 /// trusted-macro scan: a fresh owner per call made tokio's pilot evidence
