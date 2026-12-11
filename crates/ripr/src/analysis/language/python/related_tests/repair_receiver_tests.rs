@@ -1,0 +1,555 @@
+//! Repair-start receivers that do not support `exposed` (#18811).
+use super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::{PythonOwner, PythonTest};
+use super::{
+    PythonRelatedCandidate, PythonRelationKind, TestLookup, apply_class_facts,
+    python_repair_placement_on, strong_test_calls_owner_method_on_bound_receiver,
+};
+use crate::domain::{ExposureClass, OracleKind, OracleStrength, RelatedTest, RelatedTestRole};
+use std::path::Path;
+
+const RULES: &str = "class Mixin:\n    pass\n\n\nclass Target:\n    def __init__(self, base=0):\n        self.base = base\n\n    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    @classmethod\n    def make_rival(cls, base):\n        return Rival()\n\n    @classmethod\n    def make_maybe(cls, base):\n        if base:\n            return cls(base)\n        return Rival()\n\n    @classmethod\n    def make_falls_off(cls, base):\n        if base:\n            return cls(base)\n\n    @staticmethod\n    def build(base):\n        return Target(base)\n\n    def total(self, n):\n        return n + 1 + self.base\n\n\nclass Rival:\n    def total(self, n):\n        return n + 5\n\n\nclass Other:\n    @classmethod\n    def make(cls, base):\n        return cls()\n\n    def total(self, n):\n        return n + 7\n\n\ndef make_target():\n    return Target()\n";
+
+const HEAD: &str = "from rules import Mixin, Other, Rival, Target, make_target\n\n\n";
+
+struct Outcome {
+    /// `python_repair_placement_on` kept a runnable repair for the test.
+    repair: bool,
+    /// The classification-layer receiver evidence reads the test as bound.
+    classification: bool,
+}
+
+fn owners() -> Result<Vec<PythonOwner>, String> {
+    let mut owners = extract_owners(Path::new("rules.py"), RULES);
+    apply_class_facts(&mut owners);
+    Ok(owners)
+}
+
+fn outcome(test_source: &str) -> Result<Outcome, String> {
+    let owners = owners()?;
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    let tests = extract_tests(
+        Path::new("tests/test_rules.py"),
+        &format!("{HEAD}{test_source}"),
+    );
+    let [test] = tests.as_slice() else {
+        return Err(format!("expected one test, parsed {}", tests.len()));
+    };
+    assert_eq!(test.name, "test_it");
+    assert!(
+        test.body_text.contains("total("),
+        "the parsed test must contain the method call: {:?}",
+        test.body_text
+    );
+    let candidates = [PythonRelatedCandidate {
+        test,
+        relation: PythonRelationKind::SyntacticCall,
+    }];
+    let repair = python_repair_placement_on(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        Some(owner),
+        false,
+    )
+    .is_some();
+    Ok(Outcome {
+        repair,
+        classification: classification_reads_bound(owner, &tests)?,
+    })
+}
+
+fn classification_reads_bound(owner: &PythonOwner, tests: &[PythonTest]) -> Result<bool, String> {
+    let test = tests.first().ok_or("missing test")?;
+    let related = RelatedTest {
+        name: test.name.clone(),
+        file: test.file.clone(),
+        line: test.line,
+        oracle: Some("assert t.total(1) == 2".to_string()),
+        oracle_kind: OracleKind::ExactValue,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: RelatedTestRole::Contributing,
+    };
+    let class = "Target".to_string();
+    let method = "total".to_string();
+    let lookup = TestLookup::new(tests);
+    Ok(strong_test_calls_owner_method_on_bound_receiver(
+        owner,
+        Some(&class),
+        Some(&method),
+        &[&related],
+        &lookup,
+    ))
+}
+
+/// Every shape here gets a repair start and never supports classification.
+fn assert_repair_only(shapes: &[(&str, &str)]) -> Result<(), String> {
+    for (label, source) in shapes {
+        let outcome = outcome(source)?;
+        assert!(outcome.repair, "{label}: a repair should start");
+        assert!(
+            !outcome.classification,
+            "{label}: classification evidence must stay narrow"
+        );
+    }
+    Ok(())
+}
+
+fn assert_no_card(shapes: &[(&str, &str)]) -> Result<(), String> {
+    for (label, source) in shapes {
+        let outcome = outcome(source)?;
+        assert!(!outcome.repair, "{label}: no repair card");
+        assert!(
+            !outcome.classification,
+            "{label}: not bound for classification"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_narrow_shapes_keep_both_repair_and_classification() -> Result<(), String> {
+    for source in [
+        "def test_it():\n    t = Target()\n    assert t.total(1)\n",
+        "def test_it():\n    assert Target().total(1)\n",
+    ] {
+        let outcome = outcome(source)?;
+        assert!(outcome.repair && outcome.classification, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_annotated_local_starts_a_repair_without_supporting_exposure() -> Result<(), String> {
+    assert_repair_only(&[
+        (
+            "annotated factory result",
+            "def test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with indentation and spacing",
+            "def test_it():\n    t : Target=make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn an_annotated_local_that_is_not_a_single_declaration_of_the_class_gets_no_card()
+-> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated twice",
+            "def test_it():\n    t: Target = make_target()\n    t: Target = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated then assigned",
+            "def test_it():\n    t: Target = make_target()\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotation without a value",
+            "def test_it():\n    t: Target\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotation names another class",
+            "def test_it():\n    t: Rival = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotation name rebound in the test",
+            "def test_it():\n    Target = Rival\n    t: Target = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a loop",
+            "def test_it():\n    t: Target = make_target()\n    for t in [Rival()]:\n        assert t.total(1)\n",
+        ),
+        (
+            "annotated local is a parameter",
+            "def test_it(t):\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotation on another receiver",
+            "def test_it():\n    t: Target = make_target()\n    u = Rival()\n    assert u.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_module_global_bound_once_starts_a_repair_without_supporting_exposure() -> Result<(), String> {
+    assert_repair_only(&[
+        (
+            "global built from the class",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "annotated global built from the class",
+            "SUBJECT: Target = Target(1)\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global built by a constructor classmethod",
+            "SUBJECT = Target.make(1)\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_module_global_that_may_hold_another_object_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "global bound twice",
+            "SUBJECT = Target()\nSUBJECT = Rival()\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global shadowed by a local",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    SUBJECT = Rival()\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global shadowed by a parameter",
+            "SUBJECT = Target()\n\n\ndef test_it(SUBJECT):\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global rewritten through a global statement",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    global SUBJECT\n    SUBJECT = Rival()\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global built from another class",
+            "SUBJECT = Rival()\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global built by an unannotated factory",
+            "SUBJECT = make_target()\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "global built by a classmethod that may return another class",
+            "SUBJECT = Target.make_maybe(1)\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "class rebound after the global",
+            "SUBJECT = Target()\nTarget = Rival\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_subclass_that_inherits_the_method_starts_a_repair_without_supporting_exposure()
+-> Result<(), String> {
+    assert_repair_only(&[
+        (
+            "bound subclass instance",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "inline subclass instance",
+            "class Sub(Target):\n    def other(self):\n        return 1\n\n\ndef test_it():\n    assert Sub().total(1)\n",
+        ),
+        (
+            "annotated subclass instance",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t: Sub = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass global",
+            "class Sub(Target):\n    pass\n\n\nSUBJECT = Sub()\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_subclass_that_may_change_the_method_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "subclass overrides the method",
+            "class Sub(Target):\n    def total(self, n):\n        return 0\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass assigns the method name",
+            "class Sub(Target):\n    total = None\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass of another class",
+            "class Sub(Rival):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass with a mixin ahead of the class",
+            "class Sub(Mixin, Target):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass with a metaclass keyword",
+            "class Sub(Target, metaclass=type):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass that rewrites attribute lookup",
+            "class Sub(Target):\n    def __getattribute__(self, name):\n        return None\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass defined twice",
+            "class Sub(Target):\n    pass\n\n\nclass Sub(Rival):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass name rebound in the test",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    Sub = Rival\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass instance bound twice",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_constructor_classmethod_starts_a_repair_without_supporting_exposure() -> Result<(), String> {
+    assert_repair_only(&[
+        (
+            "bound classmethod result",
+            "def test_it():\n    t = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "inline classmethod result",
+            "def test_it():\n    assert Target.make(1).total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_classmethod_that_may_return_something_else_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "classmethod returns another class",
+            "def test_it():\n    t = Target.make_rival(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "classmethod returns another class on one path",
+            "def test_it():\n    t = Target.make_maybe(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "classmethod can fall off its end",
+            "def test_it():\n    t = Target.make_falls_off(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "staticmethod constructor",
+            "def test_it():\n    t = Target.build(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "classmethod of a different class",
+            "def test_it():\n    t = Other.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "classmethod result rebound",
+            "def test_it():\n    t = Target.make(1)\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn unreadable_receivers_and_foreign_classes_keep_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "foreign class",
+            "def test_it():\n    assert Rival().total(1)\n",
+        ),
+        (
+            "unannotated factory",
+            "def test_it():\n    t = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "loop over instances",
+            "def test_it():\n    for t in [Target(), Target(1)]:\n        assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn only_a_sole_cls_returning_classmethod_is_recorded_as_a_constructor() -> Result<(), String> {
+    let owners = owners()?;
+    let total = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    assert_eq!(
+        total.class_facts.constructor_classmethods.as_slice(),
+        ["make".to_string()]
+    );
+    let other = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Other.make")
+        .ok_or("missing Other.make")?;
+    assert_eq!(
+        other.class_facts.constructor_classmethods.as_slice(),
+        ["make".to_string()]
+    );
+    assert!(
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == "Rival.total")
+            .ok_or("missing Rival.total")?
+            .class_facts
+            .constructor_classmethods
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_patched_method_or_constructor_attribute_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "subclass method patched in the test",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    Sub.total = lambda self, n: 0\n    assert Sub().total(1)\n",
+        ),
+        (
+            "subclass method patched at module scope",
+            "class Sub(Target):\n    pass\n\n\nSub.total = lambda self, n: 0\n\n\ndef test_it():\n    assert Sub().total(1)\n",
+        ),
+        (
+            "annotated receiver with the method patched",
+            "def test_it():\n    Target.total = lambda self, n: 0\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "global receiver with the method patched",
+            "SUBJECT = Target()\nTarget.total = lambda self, n: 0\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "classmethod replaced in the test",
+            "def test_it():\n    Target.make = classmethod(lambda cls, base: Rival())\n    t = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "inline classmethod replaced in the test",
+            "def test_it():\n    Target.make = classmethod(lambda cls, base: Rival())\n    assert Target.make(1).total(1)\n",
+        ),
+        (
+            "method patched through setattr",
+            "def test_it(monkeypatch):\n    monkeypatch.setattr(Target, 'total', lambda self, n: 0)\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_receiver_rebound_by_a_target_form_assignment_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated local rebound by tuple unpacking",
+            "def test_it():\n    t: Target = make_target()\n    t, u = Rival(), 1\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a list target",
+            "def test_it():\n    t: Target = make_target()\n    [t] = [Rival()]\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a one-line if",
+            "def test_it(x):\n    t: Target = make_target()\n    if x: t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound in an else clause",
+            "def test_it(flag):\n    t: Target = make_target()\n    if flag:\n        pass\n    else: t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a chained assignment",
+            "def test_it():\n    t: Target = make_target()\n    u = t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "constructed local rebound by tuple unpacking",
+            "def test_it():\n    t = Target.make(1)\n    t, u = Rival(), 1\n    assert t.total(1)\n",
+        ),
+        (
+            "constructed local rebound by a one-line if",
+            "def test_it(x):\n    t = Target.make(1)\n    if x: t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass local rebound by a list target",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t = Sub()\n    [t] = [Rival()]\n    assert t.total(1)\n",
+        ),
+        (
+            "module global shadowed by a tuple target",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    SUBJECT, u = Rival(), 1\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "subclass name rebound by a one-line if",
+            "class Sub(Target):\n    pass\n\n\ndef test_it(x):\n    if x: Sub = Rival\n    t = Sub()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn comparisons_keywords_and_strings_do_not_read_as_rebinding() -> Result<(), String> {
+    assert_repair_only(&[(
+        "no target-form write of the receiver",
+        "def test_it():\n    t: Target = make_target()\n    assert t.total(n=1) == 2\n    assert t != 3 and t <= 4\n    note = 't = 1'  # t = 2\n    assert t.total(1)\n",
+    )])
+}
+
+#[test]
+fn an_annotation_over_another_class_construction_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated with a rival construction",
+            "def test_it():\n    t: Target = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a module-qualified rival construction",
+            "def test_it():\n    t: Target = rules.Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a rival construction in a conditional",
+            "def test_it(x):\n    t: Target = Target() if x else Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a classmethod of another class",
+            "def test_it():\n    t: Target = Other.make(1)\n    assert t.total(1)\n",
+        ),
+    ])?;
+    assert_repair_only(&[
+        (
+            "annotated with the class itself",
+            "def test_it():\n    t: Target = Target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a constructor classmethod",
+            "def test_it():\n    t: Target = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated with a factory",
+            "def test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+#[test]
+fn a_declaration_in_a_nested_scope_or_string_is_not_read() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "declaration inside a nested function",
+            "def test_it():\n    def inner():\n        t: Target = make_target()\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "declaration inside a triple-quoted string",
+            "def test_it():\n    doc = \"\"\"\n    t: Target = make_target()\n    \"\"\"\n    t = Rival()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+/// The module rebinding control of #18806: a class name the test module
+/// binds again reads no card through the narrow or the widened shapes.
+#[test]
+fn a_class_name_the_module_rebinds_gets_no_card_through_any_shape() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "rebound class, local construction",
+            "Target = Rival\n\n\ndef test_it():\n    t = Target()\n    assert t.total(1)\n",
+        ),
+        (
+            "rebound class, classmethod constructor",
+            "Target = Rival\n\n\ndef test_it():\n    t = Target.make(1)\n    assert t.total(1)\n",
+        ),
+        (
+            "rebound class, inline classmethod constructor",
+            "Target = Rival\n\n\ndef test_it():\n    assert Target.make(1).total(1)\n",
+        ),
+        (
+            "rebound class, annotated local",
+            "Target = Rival\n\n\ndef test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}

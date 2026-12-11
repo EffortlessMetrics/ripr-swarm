@@ -597,6 +597,9 @@ fn owner_from_function(
                 line_for_range_end(context.source, last.range()),
             )
         });
+    let sole_classmethod = !is_async
+        && decorator_names.len() == decorators.len()
+        && decorator_names == ["classmethod"];
     let mut decorators = decorator_names;
     if is_async {
         decorators.push("async_def".to_string());
@@ -692,6 +695,8 @@ fn owner_from_function(
         class_facts: super::related_tests::PythonClassFacts {
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
+            returns_cls_call: sole_classmethod
+                && returns_only_cls_calls(args, body, &text_for_range(context.source, range)),
             bound_names: super::module_constants::function_bound_names(
                 args,
                 body,
@@ -733,6 +738,72 @@ fn direct_class_return(body: &[Stmt]) -> Option<String> {
         Expr::Name(name) => Some(name.id.to_string()),
         _ => None,
     }
+}
+
+/// Whether a classmethod body ends in a return and every return it makes is a
+/// call of its own first parameter (`return cls(...)`), so the method hands
+/// back an instance of the class it was called on. Any `yield`, rebinding of
+/// the parameter, `match` or return of another shape reads as unknown (#18811).
+fn returns_only_cls_calls(args: &ast::Arguments, body: &[Stmt], function_text: &str) -> bool {
+    let Some(first) = args.posonlyargs.first().or(args.args.first()) else {
+        return false;
+    };
+    let cls = first.def.arg.as_str();
+    if super::module_constants::mentions_identifier(function_text, "yield")
+        || super::related_tests::text_binds_name(function_text, cls)
+        || !matches!(body.last(), Some(Stmt::Return(_)))
+    {
+        return false;
+    }
+    let mut returns = Vec::new();
+    if !collect_returns(body, &mut returns) || returns.is_empty() {
+        return false;
+    }
+    returns.iter().all(|returned| {
+        matches!(
+            returned.value.as_deref(),
+            Some(Expr::Call(call)) if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == cls)
+        )
+    })
+}
+
+/// Every `return` of one function scope, skipping nested definitions. False
+/// when a statement form the walk does not follow (`match`) could hold one.
+fn collect_returns<'a>(body: &'a [Stmt], out: &mut Vec<&'a ast::StmtReturn>) -> bool {
+    body.iter().all(|stmt| match stmt {
+        Stmt::Return(returned) => {
+            out.push(returned);
+            true
+        }
+        Stmt::If(stmt) => collect_returns(&stmt.body, out) && collect_returns(&stmt.orelse, out),
+        Stmt::For(stmt) => collect_returns(&stmt.body, out) && collect_returns(&stmt.orelse, out),
+        Stmt::AsyncFor(stmt) => {
+            collect_returns(&stmt.body, out) && collect_returns(&stmt.orelse, out)
+        }
+        Stmt::While(stmt) => collect_returns(&stmt.body, out) && collect_returns(&stmt.orelse, out),
+        Stmt::With(stmt) => collect_returns(&stmt.body, out),
+        Stmt::AsyncWith(stmt) => collect_returns(&stmt.body, out),
+        Stmt::Try(stmt) => {
+            collect_returns(&stmt.body, out)
+                && stmt.handlers.iter().all(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    collect_returns(&handler.body, out)
+                })
+                && collect_returns(&stmt.orelse, out)
+                && collect_returns(&stmt.finalbody, out)
+        }
+        Stmt::TryStar(stmt) => {
+            collect_returns(&stmt.body, out)
+                && stmt.handlers.iter().all(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    collect_returns(&handler.body, out)
+                })
+                && collect_returns(&stmt.orelse, out)
+                && collect_returns(&stmt.finalbody, out)
+        }
+        Stmt::Match(_) => false,
+        _ => true,
+    })
 }
 
 /// The trimmed text of each single-line expression statement written directly

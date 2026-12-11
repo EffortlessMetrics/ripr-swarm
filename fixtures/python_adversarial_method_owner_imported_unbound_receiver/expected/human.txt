@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
+  Safe next action: this Python preview finding has no repair card (its test placement or related-test evidence is incomplete), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
   File: src/auth.py:6
   Language: python
   Language status: preview
@@ -25,10 +25,6 @@ Start here:
     observe the changed owner's output; static evidence cannot confirm the changed behavior is
     discriminated. Add an assertion on the changed owner's output
   Related test: tests/test_billing.py:5 test_billing_validate (ripr could not confirm that this assertion observes the changed behavior)
-  Suggested test file: tests/test_billing.py
-  Suggested test: test_billing_validate
-  Test node: tests/test_billing.py::test_billing_validate
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_method_owner_imported_unbound_receiver/input && python -m pytest tests/test_billing.py::test_billing_validate) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
