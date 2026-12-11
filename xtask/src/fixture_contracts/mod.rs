@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 mod benchmark_oracles;
 mod denominator_floor;
 mod editor_validators;
+mod effect;
 mod gap_validators;
 mod general_validators;
 mod installed_journey;
@@ -89,6 +90,7 @@ pub(crate) fn check_fixture_contracts() -> Result<(), String> {
     }
 
     let mut violations = floor.violations;
+    effect::validate(&mut violations)?;
     validate_evidence_record_contract_fixture_corpus(&mut violations)?;
     validate_lane1_evidence_quality_failure_fixture_corpus(&mut violations)?;
     let benchmark_disclosure = validate_evidence_quality_benchmark_fixture_corpus(&mut violations)?;

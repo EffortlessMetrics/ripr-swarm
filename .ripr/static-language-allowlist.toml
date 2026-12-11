@@ -24,6 +24,16 @@
 schema_version = 1
 
 [[allow]]
+path = "fixtures/effect-corpus/corpus.json"
+owner = "typescript-preview"
+reason = "Pins expected outcomes of compiling changes executed by the real Effect and Vitest runtimes. Static analyzer classifications remain a separate field and cannot inherit these runtime outcomes."
+
+[[allow]]
+path = "fixtures/effect-corpus/README.md"
+owner = "typescript-preview"
+reason = "Documents the independently executed Effect corpus outcomes and their separation from static analyzer evidence."
+
+[[allow]]
 path = ".github/pull_request_template.md"
 owner = "maintainers"
 reason = "PR template teaches contributors not to use mutation-runtime outcome language unless real mutation data is present."
