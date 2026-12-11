@@ -5403,6 +5403,7 @@ enum ReturnPathGate {
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
+        selected_change: Option<Box<super::owner_value::ClosedChange>>,
     },
     /// #6692: a field of a hand-written `Clone::clone`'s returned struct
     /// literal. The pinned value must be the clone's own receiver
@@ -5819,8 +5820,7 @@ impl OwnerReturnPin {
         }
     }
 
-    /// #15274 (#17301 review 7491260436): whether an error-variant pin
-    /// ([`ReturnPathGate::ErrVariant`]) may read the new owner alone. Its
+    /// Validate the old owner for an error-variant pin (#15274). Its
     /// gate shows the changed arm is the new owner's only source of the
     /// variant; when the diff also removes other lines of the owner
     /// (`removes_unpaired`), a removed arm or early return may have built
@@ -5829,19 +5829,45 @@ impl OwnerReturnPin {
     /// (`sole_change`, its old and new text), the edit must stay inside one
     /// `Err(..)` payload of that line (#17305): a one-line reroute that also
     /// changed a condition or another arm is the same unestablished old
-    /// owner. Every other gate answers `true`.
-    pub(in crate::analysis) fn err_variant_old_owner_established(
-        &self,
+    /// owner. A readable scalar payload also retains its two selected
+    /// outcomes when the shared input grid finds a real difference (#17309).
+    /// Other gates keep their existing old-owner authority.
+    pub(in crate::analysis) fn with_err_variant_old_owner(
+        mut self,
         removes_unpaired: bool,
-        sole_change: Option<(&str, &str)>,
-    ) -> bool {
-        if !matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
-            return true;
-        }
+        sole_change: Option<(&FunctionSummary, usize, &str)>,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        let ReturnPathGate::ErrVariant {
+            qualifier,
+            variant,
+            selected_change,
+            ..
+        } = &mut self.path
+        else {
+            return Some(self);
+        };
         if removes_unpaired {
-            return false;
+            return None;
         }
-        sole_change.is_none_or(|(old, new)| edit_inside_one_err_payload(old, new))
+        if let Some((owner, line, old)) = sole_change {
+            if !edit_inside_one_err_payload(old, owner.body.lines().nth(line)?) {
+                return None;
+            }
+            if matches!(self.call, PinCall::Bare) && !owner_uses_rebound_integer_name(owner, index)
+            {
+                *selected_change = super::owner_value::ClosedChange::selected_err(
+                    &owner.body,
+                    &owner.name,
+                    line,
+                    old,
+                    qualifier,
+                    variant,
+                )
+                .map(Box::new);
+            }
+        }
+        Some(self)
     }
 
     /// #16968: whether this is a guard-return / tail-branch pin
@@ -5997,6 +6023,7 @@ impl OwnerReturnPin {
                     qualifier,
                     variant,
                     siblings: Vec::new(),
+                    selected_change: None,
                 },
                 None => ReturnPathGate::Head("Err"),
             },
@@ -6006,6 +6033,7 @@ impl OwnerReturnPin {
             qualifier,
             variant,
             siblings,
+            ..
         } = &path
             && !error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
         {
@@ -6439,6 +6467,7 @@ impl OwnerReturnPin {
             return None;
         }
         let path = ReturnPathGate::ErrVariant {
+            selected_change: None,
             qualifier,
             variant,
             siblings,
@@ -7542,6 +7571,19 @@ impl OwnerReturnPin {
                 self.closed_call_text(&call).trim_end_matches(".await"),
                 expected,
             )
+        {
+            return false;
+        }
+        // A real payload edit can coincide at this test's input. The stored
+        // change already has a different payload in the same reachable arm.
+        if let ReturnPathGate::ErrVariant {
+            selected_change: Some(change),
+            ..
+        } = &self.path
+            && helper.is_none()
+            && substituted.is_none()
+            && let Some(call) = call_text
+            && change.selected_err_agrees_at(&self.name, call)
         {
             return false;
         }
@@ -10579,6 +10621,7 @@ fn err_variant_gate(
         _ => false,
     };
     exits_agree.then(|| ReturnPathGate::ErrVariant {
+        selected_change: None,
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),

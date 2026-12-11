@@ -2449,6 +2449,15 @@ idx + 1 });` got no pin and read as a gap although
    arm also changed, refuses the pin (#17305); a payload-only edit keeps it
    (`fixtures/err_one_line_tail_if_reroute_control`,
    `fixtures/err_one_line_tail_if_payload_exact_pin`).
+   For a sole scalar tuple-payload edit on a bare unary integer owner, the
+   pin reads the selected branch of both owners (#17309). It withholds
+   credit when the same authenticated error variant yields equal payloads
+   at the asserted literal input and different payloads at another input
+   on the existing unary separation grid. Both versions must select that
+   same variant for each comparison. An equivalent rewrite, a condition
+   that selects only the agreement input, or an unreadable computation
+   supplies no such witness and keeps the existing reading. The fixture
+   is `fixtures/err_selected_payload_coincident`.
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must

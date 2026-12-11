@@ -4578,6 +4578,12 @@ fn default_text_plain_words_cover_only_the_two_fixed_forms() {
         "No strong assertion was detected"
     );
     assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "No exact error variant discriminator was detected"
+        ),
+        "No assertion of the exact error variant was detected"
+    );
+    assert_eq!(
         super::evidence_lines::plain_default_missing("Missing check value: 100"),
         "Missing check value: 100",
         "other entries are not this fixed form"
