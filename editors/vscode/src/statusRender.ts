@@ -25,6 +25,7 @@ export type RiprStatusKind =
   | 'analysisReady'
   | 'analysisFiltered'
   | 'analysisLimited'
+  | 'analysisDeferred'
   | 'languageNotEnabled'
   | 'gapActionable'
   | 'gapNoAction'
@@ -83,7 +84,10 @@ export interface FirstUsefulActionStatus {
  *   the run but withheld evidence, #4326), the workspace is untrusted or
  *   ambiguous, or the gap-artifact validation flagged something. These are
  *   degraded-but-not-failed states. Unsaved-buffer `stale` uses the default
- *   colour (#5319).
+ *   colour (#5319). `analysisDeferred` (interactive save deferred the spot
+ *   inventory, `seams_deferred`) also uses the default colour: it is the
+ *   normal state after every save, so a warning there would be the steady
+ *   state (#17414 finding 7). Its own icon and text still disclose it.
  * - default: transient (analysisRunning/starting/analysisQueued), idle
  *   (ready/analysisReady/gapActionable/...), and the initial `stopped`
  *   state. Setting a colour here would cry wolf; the codicon + text already
@@ -117,7 +121,7 @@ export function shouldShowMainStatusBar(kind: RiprStatusKind): boolean {
 
 /**
  * `analysisLimited` is intentionally not projectable (#4326): the run withheld
- * evidence, so the first-useful-action report must not be projected over the
+ * evidence, and `analysisDeferred` likewise lacks spot and gap evidence, so the first-useful-action report must not be projected over the
  * degraded warning, and the `stale`-kind "editor evidence is stale" branch does
  * not apply to it either.
  */
@@ -197,6 +201,8 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
+    case 'analysisDeferred':
+      return '$(history) ripr: spots deferred';
     case 'languageNotEnabled':
       return '$(warning) ripr: language off';
     case 'gapActionable':
