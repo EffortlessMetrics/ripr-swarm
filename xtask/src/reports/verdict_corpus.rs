@@ -291,8 +291,18 @@ pub(crate) struct Mutant {
     #[serde(default)]
     pub(crate) mutated_line: Option<String>,
     pub(crate) outcome: MutantOutcome,
+    /// Omitted on older labels: a failed command named its failing test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kill_kind: Option<KillKind>,
     pub(crate) failing_test: Option<String>,
     pub(crate) equivalence_review: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KillKind {
+    Test,
+    Process,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -300,15 +310,6 @@ pub(crate) struct Mutant {
 pub(crate) enum MutantOutcome {
     TestsFailed,
     TestsPassed,
-}
-
-impl MutantOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::TestsFailed => "tests_failed",
-            Self::TestsPassed => "tests_passed",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2331,12 +2332,18 @@ pub(crate) fn case_violations(case: &Case, subject: &Subject, dir: &Path) -> Vec
                 mutant.replacement
             ));
         }
-        if (mutant.outcome == MutantOutcome::TestsFailed) != mutant.failing_test.is_some() {
+        let failed = mutant.outcome == MutantOutcome::TestsFailed;
+        if !failed && mutant.kill_kind.is_some() {
             violations.push(format!(
-                "case `{id}` mutant `{}` is `{}` but {} a failing test; name the failing test exactly when the outcome is tests_failed",
-                mutant.replacement,
-                mutant.outcome.as_str(),
-                if mutant.failing_test.is_some() { "names" } else { "does not name" }
+                "case `{id}` mutant `{}` records a kill_kind but its tests passed",
+                mutant.replacement
+            ));
+        }
+        let named_failure = failed && mutant.kill_kind != Some(KillKind::Process);
+        if named_failure != mutant.failing_test.is_some() {
+            violations.push(format!(
+                "case `{id}` mutant `{}` must name one failing test for a test kill and none for a process kill or passing outcome",
+                mutant.replacement
             ));
         }
         if let Some(name) = &mutant.failing_test
