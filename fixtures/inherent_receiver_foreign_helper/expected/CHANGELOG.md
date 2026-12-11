@@ -259,3 +259,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_foreign_helper (22)
+
+Reason:
+RIPR-SPEC-0114: the reaching test is in the owner's own file, so the next step names the direct-test route (#18998)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_foreign_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

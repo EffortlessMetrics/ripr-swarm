@@ -54,6 +54,53 @@ fn limited_journey_names_the_edge_and_does_not_prescribe_tests_to_close_it() {
     );
 }
 
+fn helper_path_finding(kind: crate::domain::StaticLimitKind, route: Option<&str>) -> Finding {
+    let mut finding = complete_ts_finding();
+    finding.language = Some(LanguageId::Rust);
+    finding.language_status = None;
+    finding.static_limit_kind = Some(kind);
+    finding.evidence = vec![
+        "limitation_first_unresolved_edge: entry `try_quote` -> owner `double_quoted_ok` through a transitive Rust helper path".to_string(),
+    ];
+    finding.evidence.extend(route.map(str::to_string));
+    finding.recommended_next_step = Some("add a direct test".to_string());
+    finding
+}
+
+const DIRECT_ROUTE: &str = "limitation_direct_test_route: `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives";
+
+#[test]
+fn a_test_in_the_owners_file_gets_the_direct_test_route() {
+    // #18998: `double_quoted_ok` is private, yet a test beside the one that
+    // reaches `try_quote` can call it, and ripr reads that call.
+    let finding = helper_path_finding(
+        crate::domain::StaticLimitKind::RustTransitiveReachUnresolved,
+        Some(DIRECT_ROUTE),
+    );
+    assert_eq!(
+        reconcile_next_step(&finding),
+        "ripr cannot trace entry `try_quote` -> owner `double_quoted_ok` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test."
+    );
+}
+
+#[test]
+fn without_a_recorded_direct_route_the_limit_wording_stays() {
+    use crate::domain::StaticLimitKind::{
+        RustIntegrationPublicApiPathUnresolved, RustTransitiveReachUnresolved,
+    };
+    for (kind, route) in [
+        (RustTransitiveReachUnresolved, None),
+        // The integration public-API limit keeps its wording.
+        (RustIntegrationPublicApiPathUnresolved, Some(DIRECT_ROUTE)),
+    ] {
+        let step = reconcile_next_step(&helper_path_finding(kind, route));
+        assert!(
+            step.starts_with("Tests cannot close this static-analysis limitation"),
+            "{route:?}: {step}"
+        );
+    }
+}
+
 #[test]
 fn proc_macro_abstention_keeps_its_own_next_step_over_the_helper_path() {
     let mut finding = complete_ts_finding();

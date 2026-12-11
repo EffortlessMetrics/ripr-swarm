@@ -20,7 +20,9 @@ use crate::output::preview_actionability::preview_actionability_for;
 /// with "; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
 ///
 /// Named Rust public-API/helper path limits with retained edge evidence get
-/// evidence-specific guidance explaining why tests cannot close that edge.
+/// evidence-specific guidance explaining why tests cannot close that edge,
+/// or, when the producer recorded a test in the owner's own file, that a
+/// direct test there is one ripr can read (#18998).
 /// For all other findings (incomplete packets or non-TypeScript/JS) the raw
 /// `recommended_next_step` value is returned unchanged, preserving the
 /// blocked-state disclosure on the output surfaces.
@@ -101,6 +103,17 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     let boundary = detail(crate::domain::LIMITATION_HELPER_BOUNDARY_PREFIX)
         .map(|boundary| format!(" ({boundary})"))
         .unwrap_or_default();
+    // #18998: when the test that reaches the entry lives in the owner's own
+    // file, a test beside it can call the owner directly, and ripr reads a
+    // direct call. Saying tests cannot close the limit would be false there.
+    if finding.static_limit_kind
+        == Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
+        && let Some(route) = detail(crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX)
+    {
+        return Some(format!(
+            "ripr cannot trace {edge}{boundary}, so it cannot tell whether the existing tests notice this change. {route}: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test."
+        ));
+    }
     Some(format!(
         "Tests cannot close this static-analysis limitation: ripr cannot trace {edge}{boundary}. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test."
     ))
