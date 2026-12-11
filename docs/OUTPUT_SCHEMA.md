@@ -710,6 +710,15 @@ field are unchanged, and consumers dispatch on `state: refused` plus an open
 `refusal.kind` string; consumers must treat an unrecognized kind as a generic
 refusal (exit `3`, reason as prose).
 
+A relational boundary can also produce `same_boundary_output` when the
+proposed input returns the same known value under the selected operator and
+its strict or inclusive neighbor. A return-value assertion on that input
+cannot distinguish the two. If either value is unknown, this refusal does
+not apply. A repair start without a test target also omits a starter command
+when the producer establishes this refusal. For edits to existing predicates,
+the expected-value prompt points to the pre-change result. New predicates use
+the intended behavior.
+
 Schema `0.3` is additive on `0.2` (#8727): the ready document may carry a
 `next_repair` block naming the repair journey the stub feeds — the
 `ripr agent repair --seam-id <id> --phase before` start command and the repair

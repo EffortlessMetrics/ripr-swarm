@@ -337,7 +337,7 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
 #[test]
 fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let root = scratch_crate("rewrite-clarity", OPEN_GAP)?;
     stub_write_at(&root, "src/lib.rs:2", "predicate")
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
@@ -433,7 +433,7 @@ fn second_write_keeps_copied_inputs_when_the_owner_is_named_actual() -> Result<(
 #[test]
 fn already_present_write_revalidates_the_placement_file() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let root = scratch_crate("rewrite-stale", OPEN_GAP)?;
     stub_write_at(&root, "src/lib.rs:2", "predicate")
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
@@ -503,10 +503,10 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
 /// is the function's closing brace, so `--at` substitutes. The #8364 test
 /// covers `return_value` through `resolve_test_stub`; this one is the CLI
 /// adapter and a different family (`predicate`).
-const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 const ASYNC_PREDICATE: &str =
-    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
 
 /// #8444 item 3: an off-line `--at` whose nearest gap is stubbable still
 /// returns a ready stub through the CLI adapter, not a selector miss.

@@ -306,6 +306,19 @@ fn hand_written_step_respects_the_stub_refusal() {
     );
 }
 
+#[test]
+fn same_output_refusal_does_not_offer_the_rejected_boundary_test() -> Result<(), String> {
+    let mut finding = test_finding("same-output");
+    finding.probe.family = ProbeFamily::Predicate;
+    let step = hand_written_test_step(&finding, TestStubRefusal::SameBoundaryOutput.reason(), true);
+    if !step.contains("if you find an input or observable side effect")
+        || step.contains("Write this test by hand")
+    {
+        return Err(step);
+    }
+    Ok(())
+}
+
 /// #14349: the hand-written predicate step names inputs that fit the
 /// changed predicate: a limit for an ordering comparison, equal and
 /// different values for an equality, true and false for a plain condition.

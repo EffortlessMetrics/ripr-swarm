@@ -11855,6 +11855,7 @@ tests = [
   "crates/ripr/tests/check_dead_end_routes.rs::two_ungripped_fields_print_the_changed_fields_stub_not_the_first",
   "crates/ripr/tests/check_dead_end_routes.rs::hidden_row_stub_command_runs_and_succeeds",
   "crates/ripr/src/output/human/triage/tests.rs::hand_written_step_respects_the_stub_refusal",
+  "crates/ripr/src/output/human/triage/tests.rs::same_output_refusal_does_not_offer_the_rejected_boundary_test",
   "crates/ripr/src/output/human/triage/tests.rs::hand_written_predicate_step_matches_the_predicate_shape",
   "crates/ripr/src/app/test_stub/tests.rs::narrowed_field_seam_is_printed_only_when_the_seam_id_stub_succeeds",
   "crates/ripr/src/app/test_stub/tests.rs::fold_keeps_weak_oracle_distinct_from_refusal",
@@ -11931,6 +11932,9 @@ tests = [
   "crates/ripr/src/analysis/test_stub/tests.rs::receiver_reads_nested_std_imports_and_skips_async_and_control_literals",
   "crates/ripr/src/analysis/test_stub/tests.rs::receiver_skips_cfg_calls_and_shadowed_fallbacks",
   "crates/ripr/src/analysis/test_stub/tests.rs::match_arm_stub_writes_the_input_the_arm_pattern_names",
+  "crates/ripr/src/analysis/test_stub/tests.rs::boundary_stub_requires_a_discriminating_known_return",
+  "crates/ripr/tests/agent_stub_compiles.rs::same_boundary_output_refuses_write_with_lf_and_crlf",
+  "crates/ripr/tests/proposal_only_repair_start.rs::missing_test_target_omits_a_known_indistinguishable_starter",
   "crates/ripr/src/analysis/test_stub/tests.rs::expected_fill_in_names_what_the_changed_code_returns",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::stub_detail_lines_escape_repository_controls",
   "crates/ripr/tests/agent_stub_compiles.rs::check_routes_a_continuation_line_finding_to_the_line_the_stub_targets",
@@ -22420,6 +22424,7 @@ name = "Agent stub rewrite clarity contract"
 spec = "docs/specs/RIPR-SPEC-0288-agent-stub-rewrite-clarity.md"
 tests = [
   "crates/ripr/src/analysis/test_stub/tests.rs::recomputed_stub_for_the_same_seam_is_flagged_already_present",
+  "crates/ripr/src/analysis/test_stub/tests.rs::old_predicate_prompt_preserves_existing_written_stub",
   "crates/ripr/src/analysis/test_stub/tests.rs::same_named_but_different_test_still_suffixes",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::second_write_for_the_same_seam_reports_already_written",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::strongly_gripped_stub_names_the_real_reason",

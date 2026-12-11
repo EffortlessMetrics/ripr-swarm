@@ -772,7 +772,7 @@ const ROUTE_GATED: &str = "#[cfg(feature = \"extra\")] pub fn clamp(n: u32, max:
 const ROUTE_PAIR: &str = "pub fn both(a: u32, b: u32) -> u32 {\n    if a > 10 && b > 20 { 1 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn a_boundary() {\n        assert_eq!(both(9, 30), 0);\n        assert_eq!(both(10, 30), 0);\n        assert_eq!(both(11, 30), 1);\n    }\n}\n";
 const ROUTE_PARSE: &str = "pub fn read(s: &str) -> Result<u32, std::num::ParseIntError> {\n    let n: u32 = s.parse()?;\n    if n > 5 { Ok(n) } else { Ok(0) }\n}\n";
 const ROUTE_ZZ: &str =
-    "pub fn fee(n: u32, cap: u32) -> u32 {\n    if n >= cap { cap } else { n }\n}\n";
+    "pub fn fee(n: u32, cap: u32) -> u32 {\n    if n >= cap { 0 } else { n }\n}\n";
 
 fn route_crate(scratch: &Scratch) -> Result<(), String> {
     let root = &scratch.directory;
@@ -904,8 +904,8 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     let stale = one_line_diff(
         &scratch,
         "src/zz.rs",
-        "    if n >= cap { cap } else { n }",
-        "    if n > cap { cap } else { n }",
+        "    if n >= cap { 0 } else { n }",
+        "    if n > cap { 0 } else { n }",
     )?;
     let stdout = check_human(&root, &stale)?;
     assert!(stdout.contains("src/zz.rs:2"), "{stdout}");
@@ -919,8 +919,8 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     let zz = one_line_diff(
         &scratch,
         "src/zz.rs",
-        "    if n > cap { cap } else { n }",
-        "    if n >= cap { cap } else { n }",
+        "    if n > cap { 0 } else { n }",
+        "    if n >= cap { 0 } else { n }",
     )?;
     let stdout = check_human(&root, &zz)?;
     assert!(!stdout.contains("No test stub here"), "{stdout}");
@@ -1186,7 +1186,7 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
         ("src/a.rs", "pub fn small(n: u32) -> bool {\n    n < 3\n}\n"),
         (
             "src/zz.rs",
-            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n",
+            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
         ),
         (
             "tests/zz_tests.rs",
@@ -1694,6 +1694,39 @@ fn kind_refusal_command(root: &Path, at: &str, kind: Option<&str>) -> Command {
         stub.args(["--kind", kind]);
     }
     stub
+}
+
+/// The location and write selectors share the same refusal even when the
+/// checkout spells line breaks with two bytes or the same owner has another
+/// boundary that would produce a valid test for a different input.
+#[test]
+fn same_boundary_output_refuses_write_with_lf_and_crlf() -> Result<(), String> {
+    let fixture = "// pad\npub fn cap(x: u32) -> u32 {\n    if x > 200 { return 0; }\n    if x > 120 { 120 } else { x }\n}\n";
+    for source in [fixture.to_string(), fixture.replace('\n', "\r\n")] {
+        let scratch = kind_refusal_crate(&source)?;
+        let mut stub = kind_refusal_command(&scratch.directory, "src/lib.rs:4", Some("predicate"));
+        stub.arg("--write");
+        let output = run_bounded(stub, &scratch.directory, "boundary", Duration::from_mins(2))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let (envelope, prose) = split_refusal_envelope(&stdout, &stderr)?;
+        if output.status.code() != Some(3)
+            || envelope
+                .pointer("/refusal/kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("same_boundary_output")
+            || envelope.get("state").and_then(serde_json::Value::as_str) != Some("refused")
+            || !prose.contains("same value")
+            || std::fs::read(scratch.directory.join("src/lib.rs")).map_err(|e| e.to_string())?
+                != source.as_bytes()
+        {
+            return Err(format!(
+                "unexpected boundary write result: {} {envelope} {prose}",
+                output.status
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// #7390: under `--json` a not-found refusal puts the typed `rust_test_stub`
@@ -2507,7 +2540,7 @@ fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), S
     scratch.cleanup()
 }
 
-const STRONGLY_GRIPPED_CLAMP: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const STRONGLY_GRIPPED_CLAMP: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 /// #7290: `ripr agent stub --at --kind` still yields a ready scaffold for a
 /// seam inventory classifies `strongly_gripped`, and both JSON and human
@@ -2520,7 +2553,7 @@ fn at_kind_stub_discloses_strongly_gripped_classification() -> Result<(), String
     let root = &scratch.directory;
     assert_eq!(
         STRONGLY_GRIPPED_CLAMP.lines().nth(1),
-        Some("    if x >= 100 { 100 } else { x }")
+        Some("    if x >= 100 { 0 } else { x }")
     );
 
     let json = run_bounded(

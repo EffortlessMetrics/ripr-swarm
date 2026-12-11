@@ -78,7 +78,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 before the predicate change\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 (use the pre-change result if modifying an existing predicate)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -1232,7 +1232,7 @@ impl Number for u128 {{ {assignment}
                 // The inputs are not written for this boundary, so the label names
                 // the condition (#16390) and then the pre-change value contract.
                 let expected = format!(
-                    "ripr: write the value `score` should return when {condition} before the predicate change"
+                    "ripr: write the value `score` should return when {condition} (use the pre-change result if modifying an existing predicate)"
                 );
                 assert!(
                     stub.fill_ins.iter().any(|line| line.as_str() == expected),
@@ -1454,8 +1454,9 @@ impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else 
     // No input is written for this boundary: the label names the condition
     // (#16390) and then the pre-change value contract.
     assert!(
-        stub.text
-            .contains("when self != 0 before the predicate change")
+        stub.text.contains(
+            "when self != 0 (use the pre-change result if modifying an existing predicate)"
+        )
     );
     Ok(())
 }
@@ -1558,7 +1559,10 @@ impl fmt::Display for Level {
         .iter()
         .find(|line| line.starts_with("ripr: write the exact text `"))
         .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
-    assert!(label.ends_with(" before the predicate change"), "{label}");
+    assert!(
+        label.ends_with(" (use the pre-change result if modifying an existing predicate)"),
+        "{label}"
+    );
     Ok(())
 }
 
@@ -1594,7 +1598,7 @@ fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter
         assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
         assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
         assert!(
-            !stub.text.contains("before the predicate change"),
+            !stub.text.contains("pre-change result"),
             "{needle}: {}",
             stub.text
         );
@@ -3719,6 +3723,225 @@ impl Machine {
                 );
             }
             None => assert!(derived.is_empty(), "{arm}: {derived:?} {}", stub.text),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> {
+    let seam = seam_at(
+        "src/lib.rs",
+        PRICE,
+        "amount >= threshold",
+        SeamKind::PredicateBoundary,
+        boundary("amount == threshold"),
+    )?;
+    let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(CONDITIONAL_PREDICATE_HINT, " before the predicate change");
+    if previous == first.text {
+        return Err("fixture must contain the predicate prompt".to_string());
+    }
+    let (head, tail) = PRICE
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "old predicate prompt would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// A stub with one prompt per mutable output carries the previous wording
+/// once per prompt; matching it must replace every occurrence, or `--write`
+/// adds `_2` beside the stub an older ripr already wrote (#19158 review).
+#[test]
+fn old_predicate_prompts_for_two_outputs_preserve_the_written_stub() -> Result<(), String> {
+    const TWO_OUTPUTS: &str = "pub fn split(x: u32, a: &mut u32, b: &mut u32) {
+    if x >= 10 { *a = 1; *b = 2; } else { *a = 0; *b = 0; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_works() {
+        let (mut a, mut b) = (0, 0);
+        split(1, &mut a, &mut b);
+        assert_eq!(a + b, 0);
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        TWO_OUTPUTS,
+        "x >= 10",
+        SeamKind::PredicateBoundary,
+        boundary("x == 10"),
+    )?;
+    let first =
+        rust_test_stub(&seam, None, TWO_OUTPUTS, None).map_err(|r| r.reason().to_string())?;
+    if first.text.matches(CONDITIONAL_PREDICATE_HINT).count() < 2 {
+        return Err(format!(
+            "fixture must carry one prompt per mutable output:\n{}",
+            first.text
+        ));
+    }
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(CONDITIONAL_PREDICATE_HINT, " before the predicate change");
+    let (head, tail) = TWO_OUTPUTS
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "two old prompts would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// The known-result comparison reads integer spellings inside a tuple or a
+/// prelude wrapper too (#19158 review): `Some(0x78_u32)` at `x == 120` is
+/// `Some(120)` under both operators, while `Some(121)` still discriminates.
+#[test]
+fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), String> {
+    for (ret, body, refused) in [
+        (
+            "Option<u32>",
+            "if x > 120 { Some(0x78_u32) } else { Some(x) }",
+            true,
+        ),
+        (
+            "Option<u32>",
+            "if x > 120 { Some(121) } else { Some(x) }",
+            false,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 1_u32) } else { (x, 1) }",
+            true,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 2) } else { (x, 1) }",
+            false,
+        ),
+        (
+            "&'static str",
+            "if x > 120 { \"0x78\" } else { \"120\" }",
+            false,
+        ),
+        (
+            "Option<&'static str>",
+            "if x > 120 { Some(\"1_0\") } else { Some(\"10\") }",
+            false,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"same\") } else { (x, \"same\") }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"a\\\"0x1\") } else { (x, \"a\\\"1\") }",
+            false,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, 'a') } else { (x, 'a') }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"bar\") } else { (x, \"bar\") }",
+            true,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
+            false,
+        ),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Integer normalization touches only integer tokens: quoted contents,
+/// escapes and lifetimes are copied as written, and text the scan cannot
+/// delimit is not normalized.
+#[test]
+fn integer_spellings_normalized_leaves_quoted_text_alone() {
+    use super::expected_value::integer_spellings_normalized as norm;
+    let cases: [(&str, Option<&str>); 12] = [
+        ("Some(0x78_u32)", Some("Some(120)")),
+        ("(0x78, \"0x78\")", Some("(120, \"0x78\")")),
+        ("(1_0, \"a\\\"0x1\")", Some("(10, \"a\\\"0x1\")")),
+        ("(0x78, 'a')", Some("(120, 'a')")),
+        ("(0b1, '1')", Some("(1, '1')")),
+        ("(0x78, '\\'')", Some("(120, '\\'')")),
+        ("Wrap<'a>(0x10)", Some("Wrap<'a>(16)")),
+        ("(0x78, \"bar\")", Some("(120, \"bar\")")),
+        ("(0x78, \"r#\")", Some("(120, \"r#\")")),
+        ("(1, r\"2\")", None),
+        ("(1, r#\"2\"#)", None),
+        ("(1, \"open)", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(norm(text).as_deref(), expected, "{text}");
+    }
+}
+
+/// The same equality input can either distinguish a strict boundary or make
+/// both arms return the same value. A missing neighboring result is neither.
+#[test]
+fn boundary_stub_requires_a_discriminating_known_return() -> Result<(), String> {
+    for (body, refused) in [
+        ("if x > 120 { 120 } else { x }", true),
+        ("if x > 120 { 0x78_u32 } else { x }", true),
+        ("if x > 120 { 121 } else { x }", false),
+        ("if x > 120 { x + 1 } else { x }", false),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> u32 {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
         }
     }
     Ok(())

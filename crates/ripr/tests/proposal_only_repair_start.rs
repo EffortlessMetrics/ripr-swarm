@@ -531,6 +531,34 @@ fn seam_without_any_proposal_still_refuses() -> Result<(), String> {
     assert_refused_not_started(&fixture.root, "no proposal", NO_SAFE_TEST_REASON)
 }
 
+/// An exact boundary whose two operators return the same value cannot be
+/// offered as a fallback after admission refused the missing test target.
+#[test]
+fn missing_test_target_omits_a_known_indistinguishable_starter() -> Result<(), String> {
+    for (result, refused) in [(120, true), (121, false)] {
+        let source = format!(
+            "pub fn cap(x: u32) -> u32 {{\n    if x > 120 {{ {result} }} else {{ x }}\n}}\n"
+        );
+        let fixture = fixture_with("same-boundary-repair", &source, false)?;
+        let output = start(&fixture.root)?;
+        let text = combined(&output);
+        if output.status.success()
+            || !text.contains(NO_TEST_ROUTE_CODE)
+            || !text.contains(NOT_STARTED_TEXT)
+            || text.contains("same value with both comparison operators") != refused
+            || text.contains("if you find an input or observable side effect") != refused
+            || text.contains("ripr agent stub") == refused
+            || fs::read_to_string(fixture.root.join("src/lib.rs")).map_err(|e| e.to_string())?
+                != source
+        {
+            return Err(format!(
+                "unexpected refusal or workspace write for {result}: {text}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Two governed inline test modules: the insertion anchor is ambiguous, so the
 /// producer admits nothing and the start still refuses.
 #[test]
