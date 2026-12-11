@@ -278,11 +278,13 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
         // As an operand the comparison must also end there: nothing that
         // binds tighter than it (`+`, `*`, a member read) may follow the
         // number.
+        // The end of the line does not end it: the next line may continue
+        // the number with `+ 2`, which would move the boundary.
         let ends_operand = match chars.get(after) {
-            None | Some(')' | '}' | ']' | ',' | ';' | ':') => true,
+            Some(')' | '}' | ']' | ',' | ';' | ':') => true,
             Some('&') => chars.get(after + 1) == Some(&'&'),
             Some('|') => chars.get(after + 1) == Some(&'|'),
-            Some(_) => false,
+            Some(_) | None => false,
         };
         if !(ends_condition || position == Position::Operand && ends_operand) {
             continue;
