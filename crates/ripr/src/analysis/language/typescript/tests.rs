@@ -15799,7 +15799,9 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
-            observed_expression: None,
+            // The live extractor carries the `expect(...)` argument; the
+            // payload guard (#18869) reads it to see the owner is the call thrown.
+            observed_expression: Some("() => applyDiscount(-1, 'gold')".to_string()),
             expected_value_or_variant: Some("'Invalid amount'".to_string()),
             has_dynamic_matcher_arg: false,
             dynamic_expected_text: None,
