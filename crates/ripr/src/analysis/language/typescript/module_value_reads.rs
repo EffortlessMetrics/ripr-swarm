@@ -275,11 +275,64 @@ fn classify(text: &str, idx: usize, name: &str) -> Mention {
         || is_construction(before, after)
         || is_read_argument(before, after)
         || is_computed_key(raw_before, after)
+        || is_template_interpolation(before, after)
+        || is_concatenation_operand(before, after)
     {
         Mention::Read
     } else {
         Mention::Other
     }
+}
+
+/// `${NAME}` (optional blanks inside the braces) as the whole interpolation of
+/// an untagged template literal (#12950): it builds a string from the value and
+/// binds nothing. A tagged template hands the value to the tag function, so it
+/// is not a read. A larger expression (`${f(NAME)}`) is not matched here; only
+/// a member read or a `+` operand inside it is a read by its own rule.
+fn is_template_interpolation(before: &str, after: &str) -> bool {
+    let Some(head) = before.strip_suffix("${") else {
+        return false;
+    };
+    if !after.trim_start().starts_with('}') {
+        return false;
+    }
+    // The opening backtick of this template: template text is masked to
+    // spaces, so the nearest backtick precedes only blanks and earlier
+    // `${...}` interpolations. The first such character must open an
+    // interpolation (or be blank text), which rules out the closing backtick
+    // of a nested template.
+    let Some(tick) = head.rfind('`') else {
+        return false;
+    };
+    let between = &head[tick + 1..];
+    if between.trim_start().starts_with('}') {
+        return false;
+    }
+    let opener = head[..tick].trim_end();
+    let tagged = opener.ends_with([')', ']', '>', '}']) && !opener.ends_with("=>")
+        || opener
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char)
+            && {
+                let start = opener
+                    .char_indices()
+                    .rev()
+                    .take_while(|(_, ch)| is_javascript_identifier_char(*ch))
+                    .last()
+                    .map_or(opener.len(), |(i, _)| i);
+                !NON_INDEX_KEYWORDS.contains(&&opener[start..])
+            };
+    !tagged
+}
+
+/// `a + NAME` / `NAME + b`: an operand of a binary `+` (#12950). `++NAME`,
+/// `NAME++` and `NAME += s` write the binding and are not reads.
+fn is_concatenation_operand(before: &str, after: &str) -> bool {
+    let left = before.ends_with('+') && !before.ends_with("++");
+    let rest = after.trim_start();
+    let right = rest.starts_with('+') && !rest.starts_with("++") && !rest.starts_with("+=");
+    left || right
 }
 
 /// `new NAME(...)`: constructing an instance runs the value and binds nothing

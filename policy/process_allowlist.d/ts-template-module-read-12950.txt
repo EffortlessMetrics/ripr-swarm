@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_module_string_read.rs|Command::new|1|typescript-preview|#12950: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a module string constant read through a template interpolation or `+` reads weakly and never unreached; no shell, network, or user-repository mutation.
