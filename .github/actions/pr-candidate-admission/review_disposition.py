@@ -1189,6 +1189,341 @@ def reviews_allow_source_attestation(
     return pull_allows_source_attestation(pull, head=head)
 
 
+# Main-merge carry (#18997): a review marker attests the PR's own change. When the
+# owner merges the base branch into an attested head H1 to refresh GitHub's merge
+# preview, the new head H2 changes nothing the reviewer judged, yet the marker binds
+# to H1. The carry admits H2 on H1's attestation only when every fact below holds;
+# anything unread, unexpected or truncated refuses. Composition with the base is
+# not attested here: the merge group still judges it on its own base_sha.
+CARRY_MAX_HOPS = 5
+# The compare API lists at most 300 files and omits the patch of a large file.
+COMPARE_FILE_LIMIT = 300
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+class CommitFacts:
+    """Commit parents and compare results, read offline from a facts file.
+
+    File shape: ``{"base": <ref or sha>, "parents": {sha: [sha, ...]},
+    "compare": {"<a>...<b>": <GitHub compare object>},
+    "entries": {commit: {path: [mode, blob sha]}}}``. A missing parents, compare
+    or commit entry raises, so the carry refuses; a path absent under a listed
+    commit is a file absent at that commit.
+    """
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        base = data.get("base")
+        if not isinstance(base, str) or not base:
+            raise ValueError("commit facts need a base")
+        self.base = base
+        self._parents = data.get("parents") or {}
+        self._compare = data.get("compare") or {}
+        self._entries = data.get("entries") or {}
+        if not all(isinstance(m, dict) for m in (self._parents, self._compare, self._entries)):
+            raise ValueError("commit facts parents/compare/entries must be objects")
+
+    def parents(self, sha: str) -> list[str]:
+        parents = self._parents[sha]
+        if not isinstance(parents, list) or not all(isinstance(p, str) for p in parents):
+            raise ValueError(f"parents of {sha} are not a list of SHAs")
+        return parents
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        result = self._compare[f"{base}...{head}"]
+        if not isinstance(result, dict):
+            raise ValueError(f"compare {base}...{head} is not an object")
+        return result
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        """``(mode, blob sha)`` of ``path`` at ``commit``, or None when absent."""
+        found = self._entries[commit].get(path)
+        if found is None:
+            return None
+        if not isinstance(found, list) or len(found) != 2 or not all(isinstance(v, str) for v in found):
+            raise ValueError(f"entry {path} at {commit} is not [mode, sha]")
+        return found[0], found[1]
+
+
+class LiveCommitFacts(CommitFacts):
+    """The same facts read with ``gh api``; the base is the live base branch tip."""
+
+    def __init__(self, repository: str, base_ref: str) -> None:
+        super().__init__({"base": base_ref})
+        self.repository = repository
+        self._trees: dict[str, dict[str, tuple[str, str, str]]] = {}
+
+    def _get(self, path: str) -> Any:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{self.repository}/{path}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        ).stdout
+        return json.loads(out)
+
+    def parents(self, sha: str) -> list[str]:
+        commit = self._get(f"commits/{sha}")
+        parents = commit.get("parents") if isinstance(commit, dict) else None
+        if not isinstance(parents, list):
+            raise ValueError(f"commit {sha} has no parent list")
+        return [str((p or {}).get("sha") or "") for p in parents]
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        result = self._get(f"compare/{base}...{head}")
+        if not isinstance(result, dict):
+            raise ValueError(f"compare {base}...{head} is not an object")
+        return result
+
+    def _tree(self, sha: str) -> dict[str, tuple[str, str, str]]:
+        """One tree level as name -> (mode, type, sha); cached, since unchanged
+        directories share a tree sha across the commits a hop reads."""
+        if sha not in self._trees:
+            tree = self._get(f"git/trees/{sha}")
+            if not isinstance(tree, dict) or tree.get("truncated") or not isinstance(tree.get("tree"), list):
+                raise ValueError(f"tree {sha} is truncated or unreadable")
+            self._trees[sha] = {
+                str(e.get("path")): (str(e.get("mode")), str(e.get("type")), str(e.get("sha")))
+                for e in tree["tree"]
+                if isinstance(e, dict)
+            }
+        return self._trees[sha]
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        # The trees API resolves a commit sha to its root tree.
+        current = commit
+        *dirs, name = path.split("/")
+        for part in dirs:
+            found = self._tree(current).get(part)
+            if found is None or found[1] != "tree":
+                return None
+            current = found[2]
+        found = self._tree(current).get(name)
+        if found is None or found[1] == "tree":
+            return None
+        return found[0], found[2]
+
+
+def _patch_counts(patch: str) -> tuple[int, int]:
+    additions = deletions = 0
+    for line in patch.split("\n"):
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
+    return additions, deletions
+
+
+def normalized_change(compare: dict[str, Any]) -> dict[str, tuple[str, str, tuple[str, ...]]] | None:
+    """Per-file change of a compare result with hunk line numbers dropped.
+
+    Context lines stay, so a base edit next to a PR hunk changes the result. None
+    means the diff cannot be read in full: too many files, a file without a patch
+    (binary, mode-only or too large) or a patch whose +/- lines disagree with the
+    file's counts (truncated).
+    """
+    files = compare.get("files")
+    if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+        return None
+    change: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("filename")
+        patch = entry.get("patch")
+        if not isinstance(name, str) or not name or name in change:
+            return None
+        if not isinstance(patch, str) or not patch:
+            return None
+        if _patch_counts(patch) != (entry.get("additions"), entry.get("deletions")):
+            return None
+        lines = tuple("@@" if line.startswith("@@") else line for line in patch.split("\n"))
+        change[name] = (
+            str(entry.get("status") or ""),
+            str(entry.get("previous_filename") or ""),
+            lines,
+        )
+    return change
+
+
+HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def hunk_ranges(patch: str) -> list[tuple[int, int, int, int]] | None:
+    """``(old_start, old_len, new_start, new_len)`` per hunk, or None if unparsable."""
+    ranges = []
+    for line in patch.split("\n"):
+        if not line.startswith("@@"):
+            continue
+        match = HUNK_HEADER.match(line)
+        if match is None:
+            return None
+        old_start, old_len, new_start, new_len = match.groups()
+        ranges.append((
+            int(old_start), 1 if old_len is None else int(old_len),
+            int(new_start), 1 if new_len is None else int(new_len),
+        ))
+    return ranges
+
+
+def map_line(line: int, main_hunks: list[tuple[int, int, int, int]]) -> int | None:
+    """Where an unchanged line of the merge base sits after the base's own change,
+    or None when the line falls inside one of the base's hunks (context included)."""
+    shift = 0
+    for old_start, old_len, _, new_len in main_hunks:
+        if old_len == 0:
+            if line > old_start:
+                shift += new_len
+            continue
+        if line < old_start:
+            continue
+        if line < old_start + old_len:
+            return None
+        shift += new_len - old_len
+    return line + shift
+
+
+def _hunks_follow_base(before_patch: str, after_patch: str, main_patch: str) -> bool:
+    """Whether each PR hunk at H2 sits exactly where the base's change moved the
+    lines the same hunk covered at H1, so an identical hunk elsewhere refuses."""
+    before, after, main = hunk_ranges(before_patch), hunk_ranges(after_patch), hunk_ranges(main_patch)
+    if before is None or after is None or main is None or len(before) != len(after):
+        return False
+    for (b_old, b_len, b_new, _), (a_old, a_len, a_new, _) in zip(before, after):
+        if b_len != a_len or a_new - a_old != b_new - b_old:
+            return False
+        last = b_old + max(b_len, 1) - 1
+        start, end = map_line(b_old, main), map_line(last, main)
+        if start is None or end is None or start != a_old or end - start != last - b_old:
+            return False
+    return True
+
+
+def _files_follow_base(
+    facts: CommitFacts, *, base: str, merged: str, earlier: str, head: str,
+    before: dict[str, Any], after: dict[str, Any],
+) -> str:
+    """Tree-level checks the compare diff cannot see: file modes, and where each
+    PR file sits. Returns the refusal reason, or "" when every file holds.
+
+    A file the base did not touch must be identical (blob and mode) at both
+    heads. A file the base did touch keeps its mode on both sides and each PR
+    hunk must follow the base's line shift.
+    """
+    main_patches: dict[str, Any] | None = None
+    for entry in before.get("files") or []:
+        name = str(entry.get("filename"))
+        old = str(entry.get("previous_filename") or name)
+        at_base, at_merged = facts.entry(base, old), facts.entry(merged, old)
+        at_earlier, at_head = facts.entry(earlier, name), facts.entry(head, name)
+        if (at_earlier or ("",))[0] != (at_head or ("",))[0]:
+            return f"{name} has a different file mode at {head} than at {earlier}"
+        if at_base == at_merged:
+            if at_earlier != at_head:
+                return f"{name} differs at {head} from {earlier} although the base did not touch it"
+            continue
+        if (at_base or ("",))[0] != (at_merged or ("",))[0]:
+            return f"the base changed the file mode of {old}"
+        if main_patches is None:
+            main = facts.compare(base, merged)
+            files = main.get("files")
+            if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+                return "the base's own diff is truncated"
+            main_patches = {str(f.get("filename")): f for f in files if isinstance(f, dict)}
+        main_file = main_patches.get(old)
+        main_patch = (main_file or {}).get("patch")
+        if (
+            not isinstance(main_patch, str)
+            or str((main_file or {}).get("status")) != "modified"
+            or _patch_counts(main_patch) != (main_file.get("additions"), main_file.get("deletions"))
+        ):
+            return f"the base's change to {old} cannot be read in full"
+        after_patch = next(
+            (str(f.get("patch")) for f in after.get("files") or [] if f.get("filename") == name),
+            "",
+        )
+        if not _hunks_follow_base(str(entry.get("patch")), after_patch, main_patch):
+            return f"a hunk in {name} at {head} is not where the base's change moved it"
+    return ""
+
+
+def _head_has_statement(reviews: list[dict[str, Any]], head: str) -> bool:
+    """Whether anyone trusted said anything substantive at ``head`` itself."""
+    return bool(_effective_statements(reviews, head) or _negative_statements(reviews, head))
+
+
+def carry_step(facts: CommitFacts, head: str) -> tuple[str | None, str]:
+    """The earlier head whose change ``head`` repeats, or None and why not."""
+    parents = facts.parents(head)
+    if len(parents) != 2 or not all(SHA40.match(p) for p in parents):
+        return None, f"{head} is not a two-parent merge commit"
+    earlier, merged = parents
+    on_base = facts.compare(merged, facts.base)
+    if on_base.get("status") not in ("ahead", "identical"):
+        return None, f"second parent {merged} is not an ancestor of the live base {facts.base}"
+    after = facts.compare(merged, head)
+    if str((after.get("merge_base_commit") or {}).get("sha") or "") != merged:
+        return None, f"compare {merged}...{head} does not start at the merged parent"
+    before = facts.compare(merged, earlier)
+    after_change = normalized_change(after)
+    before_change = normalized_change(before)
+    if after_change is None or before_change is None:
+        return None, "a compare diff is truncated or has a file without a readable patch"
+    if after_change != before_change:
+        differing = sorted(
+            name
+            for name in set(after_change) | set(before_change)
+            if after_change.get(name) != before_change.get(name)
+        )
+        return None, (
+            f"the change at {head} differs from the change at {earlier} in "
+            f"{', '.join(differing[:5])}"
+        )
+    base = str((before.get("merge_base_commit") or {}).get("sha") or "")
+    if not SHA40.match(base):
+        return None, f"compare {merged}...{earlier} names no merge base"
+    why = _files_follow_base(
+        facts, base=base, merged=merged, earlier=earlier, head=head, before=before, after=after
+    )
+    if why:
+        return None, why
+    return earlier, ""
+
+
+def carried_attestation(
+    reviews: list[dict[str, Any]], *, head: str, facts: CommitFacts
+) -> tuple[str | None, list[str]]:
+    """The attested head that ``head`` carries from across base merges, if any.
+
+    Each hop requires: ``head`` has two parents, the first an earlier head and the
+    second an ancestor of the live base; no trusted statement at ``head``; and the
+    per-file diff from the second parent to ``head`` equals the earlier head's
+    diff from its merge base with that parent. The earlier head must hold an
+    effective attestation under the ordinary rules, supersession included, or
+    carry one itself, for at most ``CARRY_MAX_HOPS`` hops.
+    """
+    notes: list[str] = []
+    current = head
+    for _ in range(CARRY_MAX_HOPS):
+        if _head_has_statement(reviews, current):
+            notes.append(f"{current} has its own trusted review statement, which does not admit it")
+            return None, notes
+        try:
+            earlier, why = carry_step(facts, current)
+        except (KeyError, OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+            notes.append(f"commit facts for {current} could not be read ({type(exc).__name__})")
+            return None, notes
+        if earlier is None:
+            notes.append(why)
+            return None, notes
+        if reviews_allow_source_attestation(reviews, head=earlier):
+            return earlier, notes
+        current = earlier
+    notes.append(f"no attested head within {CARRY_MAX_HOPS} base merges")
+    return None, notes
+
+
 # #14929: a refusal used to print one generic line, so a carrier that a later
 # line of its own body refused (or a later same-login body that superseded an
 # attesting review at an unchanged head) read exactly like "no review at this
@@ -2993,6 +3328,11 @@ def main() -> int:
     parser.add_argument("--pr", help="Pull request number for --repository")
     parser.add_argument("--head", help="Exact candidate head SHA")
     parser.add_argument("--author", help="PR author login (reserved for future custody checks)")
+    parser.add_argument(
+        "--commit-facts",
+        type=argparse.FileType("rb"),
+        help="offline commit parents and compare results (JSON) for the main-merge carry",
+    )
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -3035,9 +3375,33 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+    carry_notes: list[str] = []
     if not reviews_allow_source_attestation(
         reviews, head=args.head, author=args.author, pull=pull
     ):
+        facts: CommitFacts | None = None
+        try:
+            if args.commit_facts is not None:
+                data = json.loads(args.commit_facts.read().decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("commit facts are not an object")
+                facts = CommitFacts(data)
+            elif live and isinstance(pull, dict):
+                base = pull.get("base")
+                base_ref = str(base.get("ref") or "") if isinstance(base, dict) else ""
+                if base_ref:
+                    facts = LiveCommitFacts(args.repository, base_ref)
+        except ValueError as exc:
+            carry_notes.append(f"commit facts are malformed ({exc})")
+        if facts is not None:
+            carried, carry_notes = carried_attestation(reviews, head=args.head, facts=facts)
+            if carried is not None:
+                print(
+                    f"::notice::source review attestation for {carried} carried to {args.head} "
+                    "across base merges that leave the PR's change unchanged",
+                    file=sys.stderr,
+                )
+                return 0
         print(
             "::error::source review attestation refused: a trusted reviewer "
             "(OWNER/MEMBER/COLLABORATOR) must post a current-head COMMENT whose first line is "
@@ -3058,7 +3422,7 @@ def main() -> int:
             details = refusal_details(reviews, head=args.head, pull=pull)
         except Exception as exc:  # diagnostics never change the exit code
             details = [f"the refusal could not be explained ({type(exc).__name__})"]
-        for detail in details:
+        for detail in details + [f"main-merge carry: {note}" for note in carry_notes]:
             print(
                 f"::error::source review refusal detail: {_log_safe(detail)}",
                 file=sys.stderr,
