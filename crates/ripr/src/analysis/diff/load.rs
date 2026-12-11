@@ -489,26 +489,25 @@ struct WorktreeOriginCacheEntry {
 /// re-resolves).
 const WORKTREE_ORIGIN_CACHE_MAX_ENTRIES: usize = 32;
 
+/// Cache-slot key: the workspace root plus the configured base argument (the
+/// LSP may carry a session-configured base; `None` means default-base
+/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
+/// would lossily collapse them); the stored entry, not the key, carries the
+/// identity shas, so a stale entry can only be served after its shas verify.
 type WorktreeOriginCache =
     std::collections::HashMap<(PathBuf, Option<String>), WorktreeOriginCacheEntry>;
 
 static WORKTREE_ORIGIN_CACHE: std::sync::Mutex<Option<WorktreeOriginCache>> =
     std::sync::Mutex::new(None);
 
-/// Cache-slot key: the workspace root plus the configured base argument (the
-/// LSP may carry a session-configured base; `None` means default-base
-/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
-/// would lossily collapse them); the stored entry, not the key, carries the
-/// identity shas, so a stale entry can only be served after its shas verify.
 /// Verified serves, counted per cache slot (the workspace root plus the
 /// configured base argument). The count is attributed to the slot, not to the
 /// process: a serve on another root must not move the number a test reads for
 /// its own root, because the suite runs the loader from many threads at once
 /// (#19232).
 #[cfg(test)]
-static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<
-    std::collections::HashMap<(PathBuf, Option<String>), usize>,
-> = std::sync::Mutex::new(std::collections::HashMap::new());
+static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<Vec<((PathBuf, Option<String>), usize)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The verified serves recorded for one cache slot.
 #[cfg(test)]
@@ -517,7 +516,11 @@ pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usi
     WORKTREE_ORIGIN_CACHE_HITS
         .lock()
         .ok()
-        .and_then(|hits| hits.get(&key).copied())
+        .and_then(|hits| {
+            hits.iter()
+                .find(|(slot, _)| slot == &key)
+                .map(|(_, count)| *count)
+        })
         .unwrap_or(0)
 }
 
@@ -525,7 +528,10 @@ pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usi
 #[cfg(test)]
 fn record_worktree_origin_cache_hit(key: &(PathBuf, Option<String>)) {
     if let Ok(mut hits) = WORKTREE_ORIGIN_CACHE_HITS.lock() {
-        *hits.entry(key.clone()).or_insert(0) += 1;
+        match hits.iter().position(|(slot, _)| slot == key) {
+            Some(index) => hits[index].1 += 1,
+            None => hits.push((key.clone(), 1)),
+        }
     }
 }
 
