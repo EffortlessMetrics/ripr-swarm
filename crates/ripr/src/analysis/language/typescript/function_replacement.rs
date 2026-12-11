@@ -32,7 +32,7 @@ use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
 };
-use super::{TypeScriptOwner, TypeScriptTest};
+use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
 
 /// Entry in [`replaced_function_member_names`]: every member of every object
 /// may be replaced (a whole-object stub or a computed member name on a target
@@ -260,8 +260,19 @@ fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
 /// `true` when the file assigns an entry of the CommonJS module table
 /// (`require.cache[key] = ...`) or replaces the loader
 /// (`Module.prototype.require = ...`). A `delete require.cache[key]` only
-/// forces a fresh load of the real module and is not a write.
+/// forces a fresh load of the real module and is not a write. Text inside
+/// a string, template or comment is not code and is not read.
 fn writes_module_table_or_loader(source: &str) -> bool {
+    // Read code only: a string or comment that spells a table write
+    // (`const example = "require.cache[id] = stub"`) writes nothing. When
+    // the mask cannot keep offsets, the raw text is read, which only
+    // withholds.
+    let masked = ts_mask_literals_and_comments(source);
+    let source = if masked.len() == source.len() {
+        masked.as_str()
+    } else {
+        source
+    };
     const TABLE: &str = "require.cache[";
     let table_write = source.match_indices(TABLE).any(|(idx, _)| {
         if in_comment_line(source, idx) {
