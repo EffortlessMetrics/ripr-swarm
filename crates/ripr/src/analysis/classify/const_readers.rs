@@ -227,7 +227,7 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
     }
     let scanned = files.iter().map(|(path, _)| root.join(path)).collect();
     for manifest in manifests {
-        let text = std::fs::read_to_string(&manifest).ok()?;
+        let text = crate::bounded_input::read_metadata_toml(&manifest).ok()?;
         if !crate::analysis::workspace::manifest_targets_scanned(
             &text,
             manifest.parent()?,
