@@ -1343,6 +1343,12 @@ pub(super) fn sink_alignment_and_rows(
             // `changed_sink_token` on an input operand there is the false-`exposed`
             // (e.g. `return count + 1` -> `count - 1` with `assert count == 5`), so
             // for non-control empty deltas we credit nothing rather than the operands.
+            //
+            // An owner parameter is an input operand even on a control-flow line:
+            // the test's own local of that name (`doc = "v=1"`) or a field the
+            // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
+            // matches the token without observing which branch ran (#17434), so
+            // parameter names are left out of the fallback.
             if delta.is_empty() {
                 if changed_line_is_control_flow {
                     // A conditional expression assigned to a function local
@@ -1353,6 +1359,12 @@ pub(super) fn sink_alignment_and_rows(
                     change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
+                        .filter(|token| {
+                            !owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == **token)
+                        })
                         .cloned()
                         .collect()
                 } else {

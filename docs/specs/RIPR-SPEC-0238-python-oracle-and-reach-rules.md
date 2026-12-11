@@ -1118,7 +1118,10 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). A free-function owner's identity, delta-token and
+assertion is another object's field (#17644). The fallback also leaves out the
+owner's parameter names: a test local or a pass-through field such as `e.doc`
+for `self.doc = doc` matches a parameter name without observing which branch
+ran (#17434). A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch

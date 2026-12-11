@@ -1,0 +1,9 @@
+diff --git a/src/sizes.py b/src/sizes.py
+--- a/src/sizes.py
++++ b/src/sizes.py
+@@ -1,4 +1,4 @@
+ def label(size):
+-    if size >= 10:
++    if size > 10:
+         return "big"
+     return "small"
