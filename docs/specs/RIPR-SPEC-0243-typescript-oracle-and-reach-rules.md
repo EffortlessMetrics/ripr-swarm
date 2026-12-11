@@ -46,6 +46,7 @@ Linked issues:
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
+- #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
@@ -553,7 +554,13 @@ ragged rows keep `typescript_table_case_unresolved`.
 Each assertion expression is tried in this order; the first match wins:
 
 1. chai BDD `expect(...).<chain>.<terminal>`, only when the file binds
-   chai `expect` or the chai module;
+   chai `expect` or the chai module, or imports `expect` from `vitest`
+   (Vitest's `expect` is built on chai and answers both APIs, #19166; the
+   `@jest/globals` one does not, and a chain on it stays unread; a file
+   that calls `.extend(...)` on its Vitest `expect` keeps only step 2, since
+   an added matcher can replace a chai terminal; a matcher added in a setup
+   file is not seen; `v.expect`, `.resolves`/`.rejects` ahead of a chai
+   chain and Vitest globals with no import stay unread);
 2. Jest/Vitest `expect(...)[.resolves|.rejects][.not].<matcher>(...)`;
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported

@@ -427,14 +427,14 @@ it('totals', () => {
     );
 }
 
-/// Negative: a Jest/Vitest `expect` keeps its own mapping, and chai chain
-/// syntax on a non-chai `expect` is not credited.
+/// Negative: Jest's `expect` keeps its own mapping, and chai chain syntax on
+/// it (a `TypeError` at run time) is not credited.
 #[test]
 fn jest_expect_is_unchanged_and_not_read_as_chai() {
     let assertions = only_assertions(
         "test/cart.test.ts",
         r#"
-import { expect, it } from 'vitest'
+import { expect, it } from '@jest/globals'
 
 it('totals', () => {
   expect(total([1, 2])).toBe(3)
@@ -450,6 +450,155 @@ it('totals', () => {
         assertion_oracle_text(&assertions[0]),
         "expect(...).toBe(...)"
     );
+}
+
+/// Vitest's `expect` is built on chai and answers both APIs (#19166): the
+/// chai chain reads as it does on chai's own `expect`, and the Jest matchers
+/// beside it are unchanged.
+#[test]
+fn vitest_expect_reads_chai_chains_beside_jest_matchers() {
+    let assertions = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect, it } from 'vitest'
+
+it('totals', () => {
+  expect(total([1, 2])).toBe(3)
+  expect(total([1, 2])).to.equal(3)
+  expect(items()).to.deep.equal(['a'])
+  expect(isEmpty([])).to.be.true
+  expect(total([])).not.to.equal(1)
+  expect(total([])).not.toBe(1)
+  expect(total([])).to.be.a('number')
+})
+"#,
+    );
+    let summary: Vec<(OracleKind, OracleStrength, String)> = assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.oracle_strength.clone(),
+                assertion_oracle_text(assertion),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                "expect(...).toBe(...)".to_string()
+            ),
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                "expect(...).to.equal(...)".to_string()
+            ),
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                "expect(...).to.deep.equal(...)".to_string()
+            ),
+            (
+                OracleKind::SmokeOnly,
+                OracleStrength::Smoke,
+                "expect(...).to.be.true".to_string()
+            ),
+            (
+                OracleKind::RelationalCheck,
+                OracleStrength::Weak,
+                "expect(...).not.to.equal(...)".to_string()
+            ),
+            (
+                OracleKind::RelationalCheck,
+                OracleStrength::Weak,
+                "expect(...).toBe(...)".to_string()
+            ),
+        ],
+        "an unknown chai terminal earns nothing"
+    );
+}
+
+/// `expect.extend` can replace a chai terminal with a matcher that always
+/// passes, so a file that extends its Vitest `expect` gets no chai reading;
+/// the Jest matchers beside it are unchanged. An aliased binding is read,
+/// and a type-only import binds nothing.
+#[test]
+fn extended_or_type_only_vitest_expect_reads_no_chai_chain() {
+    let extended = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect, it } from 'vitest'
+
+expect.extend({ equal: () => ({ pass: true, message: () => '' }) })
+
+it('totals', () => {
+  expect(total([1, 2])).to.equal(3)
+  expect(total([1, 2])).toBe(3)
+})
+"#,
+    );
+    assert_eq!(
+        extended
+            .iter()
+            .map(assertion_oracle_text)
+            .collect::<Vec<_>>(),
+        vec!["expect(...).toBe(...)".to_string()]
+    );
+    let aliased = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect as check, it } from 'vitest'
+
+it('totals', () => {
+  check(total([1, 2])).to.equal(3)
+})
+"#,
+    );
+    assert_eq!(
+        aliased
+            .iter()
+            .map(|assertion| (
+                assertion.oracle_kind.clone(),
+                assertion_oracle_text(assertion)
+            ))
+            .collect::<Vec<_>>(),
+        vec![(
+            OracleKind::ExactValue,
+            "check(...).to.equal(...)".to_string()
+        )]
+    );
+    let type_only = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { it } from 'vitest'
+import type { expect } from 'vitest'
+
+it('totals', () => {
+  expect(total([1, 2])).to.equal(3)
+})
+"#,
+    );
+    assert!(type_only.is_empty(), "{type_only:?}");
+}
+
+/// A test body that shadows the Vitest binding gets no chai reading.
+#[test]
+fn shadowed_vitest_expect_reads_no_chai_chain() {
+    let assertions = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect, it } from 'vitest'
+
+it('totals', () => {
+  const expect = (value: unknown) => ({ to: { equal: (_: unknown) => value } })
+  expect(total([1, 2])).to.equal(3)
+})
+"#,
+    );
+    assert!(assertions.is_empty(), "{assertions:?}");
 }
 
 /// End to end: a mocha test asserting the owner's return value with

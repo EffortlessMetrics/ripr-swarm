@@ -1,0 +1,8 @@
+# Registers the Vitest chai-chain assertion tests (#19166) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::vitest_expect_reads_chai_chains_beside_jest_matchers",
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::shadowed_vitest_expect_reads_no_chai_chain",
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::extended_or_type_only_vitest_expect_reads_no_chai_chain",
+]
