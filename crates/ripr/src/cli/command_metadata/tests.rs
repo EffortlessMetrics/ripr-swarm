@@ -514,6 +514,7 @@ fn exit_contract_table_names_every_orchestrator_branching_command() -> Result<()
     let expected: &[(&str, CommandExitContract)] = &[
         ("cmd:check", EXIT_ADVISORY_FINDINGS),
         ("cmd:diff", EXIT_ADVISORY_FINDINGS),
+        ("cmd:gate", EXIT_GATE_EVALUATE),
         ("cmd:gate.evaluate", EXIT_GATE_EVALUATE),
         ("cmd:gate.check", EXIT_GATE_EVALUATE),
         ("cmd:agent.verify", EXIT_TYPED_REFUSAL_EMPTY_STDOUT),

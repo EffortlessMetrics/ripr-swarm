@@ -566,7 +566,9 @@
             "inspect_failure",
             "declare_handwritten_files",
             "declare_preview_excluded_patterns",
-            "rename_generated_marked_source"
+            "rename_generated_marked_source",
+            "verify_separately",
+            "edit_source"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }

@@ -1478,6 +1478,8 @@ golden fixtures/invisible_change_qualified_owner_call/expected human-full.txt hu
 golden fixtures/invisible_change_relational_sibling/expected human-full.txt human.txt
 golden fixtures/javascript_awaited_registration/expected human.txt
 golden fixtures/javascript_chained_member_function_partial/expected human-full.txt human.txt
+golden fixtures/javascript_commonjs_entered_branch/expected human-full.txt human.txt
+golden fixtures/javascript_commonjs_untaken_branch/expected human-full.txt human.txt
 golden fixtures/javascript_js_preview/expected human.txt
 golden fixtures/javascript_jsx_preview/expected human.txt
 golden fixtures/javascript_mock_count_arguments/expected human-full.txt human.txt
@@ -2272,12 +2274,14 @@ golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
+golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt
 golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt
 golden fixtures/typescript_enum_wrong_export/expected human-full.txt human.txt
 golden fixtures/typescript_exported_expect_lookalike/expected human-full.txt human.txt
+golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt
 golden fixtures/typescript_infection_shapes/expected github.txt human.txt sarif.json
@@ -2314,6 +2318,7 @@ golden fixtures/typescript_probe_facts/expected human.txt
 golden fixtures/typescript_push_argument_length/expected human-full.txt human.txt
 golden fixtures/typescript_push_escaped_nondiscriminator/expected human-full.txt human.txt
 golden fixtures/typescript_reassigned_setup_hook/expected human-full.txt human.txt
+golden fixtures/typescript_recursive_comparison_reached_boundary/expected human-full.txt human.txt
 golden fixtures/typescript_reexport_barrel_other_name/expected human.txt
 golden fixtures/typescript_reexport_class_receiver/expected human.txt
 golden fixtures/typescript_reexport_class_receiver_no_false_credit/expected human.txt

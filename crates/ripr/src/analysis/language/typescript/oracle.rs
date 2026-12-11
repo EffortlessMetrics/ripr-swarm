@@ -74,6 +74,12 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
         "regex" | "notRegex" | "like" | "notLike" => {
             (OracleKind::RelationalCheck, OracleStrength::Weak)
         }
+        // AVA `t.snapshot(value)` compares with a stored snapshot (#17566).
+        // The stored entry is not read, so like an unresolved
+        // `toMatchSnapshot()` it is `snapshot` / medium and never strong.
+        // Only a test registered through AVA's own `test` import reads it
+        // (see `ava_assertion_from_expression`).
+        "snapshot" => (OracleKind::Snapshot, OracleStrength::Medium),
         _ => (OracleKind::Unknown, OracleStrength::Unknown),
     }
 }
@@ -1722,6 +1728,12 @@ pub(crate) fn ava_assertion_from_expression(
         // Fail closed: only an explicitly recognized AVA assertion counts.
         return None;
     }
+    // `t.snapshot` is AVA's own: tape and uvu contexts have no such method,
+    // and `node:test` spells it `t.assert.snapshot`.
+    let is_snapshot = method == "snapshot";
+    if is_snapshot && (!ava_runner || call.arguments.is_empty()) {
+        return None;
+    }
 
     // AVA arg order is (actual, expected[, message]). Observed = actual (arg 0);
     // expected value = arg 1 when it is a concrete literal.
@@ -1729,7 +1741,9 @@ pub(crate) fn ava_assertion_from_expression(
         .arguments
         .first()
         .and_then(|arg| source_text_for_argument(arg, source));
-    let expected_arg = call.arguments.get(1);
+    // `t.snapshot(value, message)`: the second argument is a label, not an
+    // expected value.
+    let expected_arg = call.arguments.get(1).filter(|_| !is_snapshot);
     // An all-literal array is a literal expectation only for `deepEqual`:
     // `is` / `strictEqual` / `equal` compare by reference or loosely, so a
     // fresh array literal is never the value a call returns and stays a
@@ -2542,6 +2556,13 @@ fn assert_call_assertion(
     if matches!(oracle_kind, OracleKind::Unknown) {
         return None;
     }
+    // #17786: `assert(actual === literal)` pins the value as `strictEqual` does.
+    if matches!(oracle_kind, OracleKind::SmokeOnly)
+        && let Some(assertion) =
+            strict_equality_truthiness_assertion(call, source, method, &callee_text)
+    {
+        return Some(assertion);
+    }
     // RIPR-SPEC-0243 rule 10: `node:assert` `throws` / `rejects` whose
     // second argument is an anchored regex or an all-literal object with a
     // string `message` pins the error. chai's `assert.throws` signature
@@ -2623,6 +2644,19 @@ fn assert_call_assertion(
     ) {
         (Some(literal), _) => (Some(js_double_quoted(&literal)), false),
         (None, Some(literal)) => (Some(literal.to_string()), false),
+        // #17780: an all-literal array or nested literal object is a fixed
+        // expected value for a deep comparison, as it is for `toEqual`. A
+        // reference comparison (`strictEqual`, loose `equal`) never holds
+        // against a fresh literal, so it keeps the dynamic reading.
+        (None, None)
+            if matches!(method, "deepEqual" | "deepStrictEqual")
+                && expected_arg.is_some_and(is_literal_container_argument) =>
+        {
+            (
+                expected_arg.and_then(|arg| source_text_for_argument(arg, source)),
+                false,
+            )
+        }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
     let oracle_confidence =
