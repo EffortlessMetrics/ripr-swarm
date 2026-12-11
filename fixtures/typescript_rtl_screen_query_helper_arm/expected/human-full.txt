@@ -62,7 +62,7 @@ Weakness
 
 Static limitation
   missing_import_graph — The import graph could not be resolved (for example a relative or dynamic import), so ripr cannot connect a test to this change.
-  Next: Import the owner in the test by a static, absolute path (not a dynamic, computed or unresolved relative import) so ripr can connect the test to it.
+  Next: Check by hand that a test asserts on the effect of that call, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from an import the changed production line calls.
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
