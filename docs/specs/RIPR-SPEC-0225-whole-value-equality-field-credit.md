@@ -581,7 +581,7 @@ rejected alternative. Any can be reversed later without touching the rest.
     declared once, has no competing `to_string`, and `write!` is not
     rebound (a `#[macro_use]` anywhere in the workspace refuses, and so does
     a `macro_rules` whose defined name is not a plain identifier, such as
-    `macro_rules! $name` inside another macro, since either can define a
+    `macro_rules! $name` inside another macro or a raw `r#write`, since either can define a
     `write!` the rebinding scan does not see; both are read as raw text, so
     a mention in a comment refuses too; a glob import from outside the
     crate and the standard library in the formatter's file is refused by

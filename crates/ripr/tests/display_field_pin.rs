@@ -868,6 +868,16 @@ fn display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see() -> Resul
             10,
         ),
         (
+            "raw name",
+            library.replacen(
+                "use std::fmt;\n",
+                "use std::fmt;\nmacro_rules! r#write { ($f:expr, $($t:tt)*) => { $f.write_str(\"static\") }; }\n// A second line keeps the constructor where the nested row has it.\n",
+                1,
+            ),
+            DIFF.replace("@@ -5,7 +5,7 @@", "@@ -7,7 +7,7 @@"),
+            10,
+        ),
+        (
             "macro_use",
             format!("{library}#[macro_use]\nmod macros;\n"),
             DIFF.to_string(),

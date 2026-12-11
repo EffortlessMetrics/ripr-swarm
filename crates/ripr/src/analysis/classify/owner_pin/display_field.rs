@@ -233,16 +233,17 @@ fn write_may_be_rebound_unseen(fmt: &FunctionSummary, index: &RustIndex) -> bool
 }
 
 /// Whether the text holds a `macro_rules` whose defined name is not a plain
-/// identifier right after the `!`: a metavariable, a comment, or anything
+/// identifier right after the `!`: a metavariable, a raw identifier, a comment, or anything
 /// else this reading cannot name. Raw text on purpose, so a mention in a
 /// comment refuses too.
 fn defines_a_macro_under_an_unread_name(source: &str) -> bool {
     source.match_indices("macro_rules").any(|(at, word)| {
         let rest = source[at + word.len()..].trim_start();
         rest.strip_prefix('!').is_some_and(|name| {
-            !name
-                .trim_start()
-                .starts_with(|first: char| first.is_alphabetic() || first == '_')
+            let name = name.trim_start();
+            // `r#write` defines `write` too, under a spelling the scan skips.
+            name.starts_with("r#")
+                || !name.starts_with(|first: char| first.is_alphabetic() || first == '_')
         })
     })
 }
