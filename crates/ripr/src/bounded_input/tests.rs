@@ -304,13 +304,19 @@ fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String>
             read_regular_input(&probe),
             read_regular_artifact_text(&probe),
             read_regular_bytes(&probe),
+            read_regular_artifact_bytes_and_text(&probe),
             read_required_input("input", &probe, None),
         ));
     });
-    let (text, artifact, bytes, required) = rx
+    let (text, artifact, bytes, artifact_bytes, required) = rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|err| format!("reading a FIFO as a user-named input blocked: {err}"))?;
-    for outcome in [text.err(), artifact.err(), bytes.err()] {
+    for outcome in [
+        text.err(),
+        artifact.err(),
+        bytes.err(),
+        artifact_bytes.err(),
+    ] {
         let err = outcome.ok_or("a FIFO must be refused")?;
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("is not a regular file"), "{err}");

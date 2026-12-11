@@ -3607,6 +3607,62 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
             replay.code, replay.stderr
         ));
     }
+
+    // The remaining named inputs of the action and repair commands are
+    // refused on the same rule: the first-action PR guidance, the first-pr
+    // check output and the rerun gap ledger are user-named inputs too, and
+    // each one used to be read through the reader that admits a FIFO.
+    let guidance = fifo("guidance.json")?;
+    let guidance_arg = as_str(&guidance)?;
+    let ran = ripr(
+        &root,
+        &["first-action", "--pr-guidance", guidance_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo first-action pr guidance")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO first-action PR guidance\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let check_output = fifo("check-output.json")?;
+    let check_output_arg = as_str(&check_output)?;
+    let ran = ripr(
+        &root,
+        &["first-pr", "--check-output", check_output_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo first-pr check output")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO first-pr check output\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let ledger = fifo("gap-ledger.json")?;
+    let ledger_arg = as_str(&ledger)?;
+    let ran = ripr(
+        &root,
+        &[
+            "rerun",
+            "--gap",
+            "gap-1",
+            "--gap-ledger",
+            ledger_arg.as_str(),
+            "--json",
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo rerun gap ledger")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO rerun gap ledger\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
     Ok(())
 }
 

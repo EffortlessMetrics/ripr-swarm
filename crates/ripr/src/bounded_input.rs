@@ -79,6 +79,18 @@ pub(crate) fn read_regular_bytes(path: impl AsRef<Path>) -> std::io::Result<Vec<
     read_with_limit(path, MAX_CLI_INPUT_BYTES)
 }
 
+/// [`read_regular_artifact_text`] for the caller that hashes the exact bytes
+/// it parsed (a gap ledger selector, the PR guidance digest): the digest
+/// covers the bytes of a regular file and the decoded text is the same parse
+/// the bytes describe, so a FIFO is refused instead of blocking the read.
+pub(crate) fn read_regular_artifact_bytes_and_text(
+    path: impl AsRef<Path>,
+) -> std::io::Result<(Vec<u8>, String)> {
+    let path = path.as_ref();
+    refuse_non_regular(path)?;
+    read_artifact_bytes_and_text(path)
+}
+
 /// Refuse a path that is not a regular file, before it is opened.
 ///
 /// `metadata` follows symlinks, so a link to a FIFO or a device is refused
