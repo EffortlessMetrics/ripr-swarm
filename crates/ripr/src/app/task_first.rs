@@ -3648,20 +3648,28 @@ fn repair_route_lookup(
                 language,
                 crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript
             )
-        }) && let Some(reason) =
+        }) && let Some((reason, from_static_limit)) =
             crate::output::typescript_packet_projection::typescript_advisory_blocker(finding)
+                .map(|reason| (reason, false))
                 .or_else(|| {
                     crate::output::typescript_packet_projection::typescript_not_actionable_reason(
                         finding,
                     )
+                    .map(|reason| (reason, true))
                 })
         {
             // The reason is the classifier's internal wording ("probe
             // evidence"); the refusal prints in default human text, so it
-            // takes the glossary words the Hidden list uses.
+            // takes the glossary words the Hidden list uses. Only the
+            // preview authority's own reason names the finding's static
+            // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
+                production_side_limit: from_static_limit
+                    && finding
+                        .static_limit_kind
+                        .is_some_and(|kind| kind.is_production_side_in_typescript()),
             });
         }
         if finding.language == Some(crate::domain::LanguageId::Python)
@@ -3670,6 +3678,7 @@ fn repair_route_lookup(
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
+                production_side_limit: false,
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);

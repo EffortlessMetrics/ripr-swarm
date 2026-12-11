@@ -5598,7 +5598,7 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
-fn word_occurrences(text: &str, name: &str) -> usize {
+pub(super) fn word_occurrences(text: &str, name: &str) -> usize {
     if name.is_empty() {
         return 0;
     }
@@ -14054,7 +14054,8 @@ fn ts_selected_switch_return(context: &TsPostLadderContext<'_>) -> bool {
     .remove(&owner.file) else {
         return false;
     };
-    if module.trim().strip_prefix("export ") != Some(source.trim()) {
+    if !super::switch_return_witness::module_admits_owner(&owner.file, &module, source, &owner.name)
+    {
         return false;
     }
     let Some((label, old, new)) = super::switch_return_witness::selected_label(
