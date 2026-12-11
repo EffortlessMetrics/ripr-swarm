@@ -17,7 +17,14 @@ tests = [
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_what_the_formatter_prints",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_the_struct_definition",
   "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_diff_that_changes_only_the_field_line",
+  "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_is_exposed_when_the_diff_leaves_it_alone",
+  "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_refuses_when_the_same_diff_changes_its_template",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_change_to_an_unrelated_declared_file",
+  "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_refuses_when_the_diff_changes_an_unrelated_line_of_it",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_scope_dropped_the_changed_display_file",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_scope_that_drops_nothing",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",
+  "crates/ripr/src/analysis/pipeline.rs",
 ]

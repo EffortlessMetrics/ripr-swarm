@@ -507,7 +507,15 @@ rejected alternative. Any can be reversed later without touching the rest.
     template, argument order, printed field or field type would make the
     "before" rendering a mix of the old constructor and the new formatter;
     any other changed line of those files, comments included, refuses, and
-    a diff whose per-file line counts were not computed credits nothing);
+    a diff whose per-file line counts were not computed credits nothing, and
+    the counts are computed only when the adapter sees every section of the
+    diff: a `--path`/`--exclude`/`scope` filter that dropped a section, a
+    ripr-artifact or Git LFS pointer file set aside, a generator-header skip,
+    a parser limitation, or a deleted, binary, submodule, symlink or truncated
+    section leaves the counts absent, since a file the adapter never saw would
+    read as unchanged; the constructor's own file must also be counted at
+    exactly one added and one removed line before any other file is trusted
+    to read as unchanged);
     `T` has exactly one `Display` impl, the standard one,
     uncfg-gated, in a parsed file, whose `fmt` is only
     `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
