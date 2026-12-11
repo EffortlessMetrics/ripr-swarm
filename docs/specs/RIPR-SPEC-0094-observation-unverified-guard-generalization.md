@@ -1522,3 +1522,16 @@ on committed repo-exposure reports: `rust_repo_proximity_constant_token_withheld
 (`Size::mib` reads `reachable_unrevealed`, with `mib_constant` supplying no
 oracle) and `rust_repo_proximity_constant_token_helper_path_grips` (the
 named-call-path allowance keeps `clamp` `strongly_gripped`).
+
+Documented limits of the repo reading. The named-call-path allowance is the
+check path's, with its limits: a test-only helper (declared in the test module
+or under `#[cfg(test)]`), a helper called through an import alias or a local
+binding, and a function passed by path (`values.map(wrap)`) are not named
+paths. `ripr check` keeps such a test's assertion as a weak oracle
+(`weakly_exposed`); the repo seam drops the oracle, so with no other oracle it
+reads `reachable_unrevealed` (conservative). The rule refuses only a
+constant-name tie: a same-file assertion that shares no name with the seam
+expression, or shares a method, field, type or owner-local name, keeps the
+repo credit it had, where `ripr check` may withhold it (fail-open to the
+earlier repo reading). The `predicate_boundary` seam on the same expression is
+not covered.

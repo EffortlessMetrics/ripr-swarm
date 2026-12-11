@@ -3340,7 +3340,7 @@ fn owner_local_binding_names(owner: &FunctionSummary) -> Vec<String> {
 }
 
 /// Names the owner's signature binds as parameters, without `mut` or `ref`.
-fn owner_parameter_names(owner: &FunctionSummary) -> Vec<String> {
+pub(in crate::analysis) fn owner_parameter_names(owner: &FunctionSummary) -> Vec<String> {
     let mut names = signature_parameters(owner)
         .into_iter()
         .map(|name| {

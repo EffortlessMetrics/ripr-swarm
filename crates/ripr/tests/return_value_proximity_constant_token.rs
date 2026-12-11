@@ -374,8 +374,8 @@ fn a_proximity_test_naming_a_constant_does_not_grip_the_repo_seam() -> Result<()
 /// values still grips that seam strongly. (Repo mode grades a bare boolean
 /// `assert!` of the result `weakly_gripped`, before and after this change.)
 #[test]
-fn an_owner_calling_test_asserting_the_result_still_grips_the_predicate_seam() -> Result<(), String>
-{
+fn an_owner_calling_test_asserting_the_result_still_grips_the_boolean_return_seam()
+-> Result<(), String> {
     let smoke = "assert_eq!(Size::mib(2).is_at_least_mib(), true);\n        assert_eq!(Size(1).is_at_least_mib(), false);";
     match repo_seam_grip("Size::is_at_least_mib", smoke)?.as_str() {
         "strongly_gripped" => Ok(()),
@@ -429,4 +429,28 @@ fn a_same_file_helper_that_does_not_reach_the_owner_does_not_grip_the_repo_seam(
         "strongly_gripped" => Err("a helper that never runs the owner gripped it".to_string()),
         _ => Ok(()),
     }
+}
+
+/// The owner's parameters never confirm for a proximity-only test, whatever
+/// the signature's layout: a rustfmt-wrapped signature reads like the one-line
+/// one (#19151 review). `count_times_mib` rebinds the parameter's name in its
+/// own body and compares it with the constant, calling nothing.
+#[test]
+fn a_wrapped_signature_exempts_the_owner_parameters_too() -> Result<(), String> {
+    let signatures = [
+        "pub const fn mib(count: u64, extra: u64) -> Size {",
+        "pub const fn mib(\n        count: u64,\n        extra: u64,\n    ) -> Size {",
+    ];
+    for signature in signatures {
+        let lib = format!(
+            "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    {signature}\n        Size(count * MIB + extra)\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn count_times_mib() {{\n        let count = 2u64;\n        assert_eq!(count * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn smoke() {{\n        let _ = Size::mib(2, 0);\n    }}\n}}\n"
+        );
+        let grip = repo_seam_grip_in("Size::mib", &lib)?;
+        if grip != "reachable_unrevealed" {
+            return Err(format!(
+                "{grip} through count_times_mib for `{signature}`, want reachable_unrevealed"
+            ));
+        }
+    }
+    Ok(())
 }

@@ -1288,7 +1288,9 @@ fn credited_related_tests<'a>(
         && !related.iter().any(|(test, reason)| {
             reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
         }))
-    .then(|| owner_fn.map(function_parameters))
+    // The parameter names are the ones `ripr check` reads, so a signature
+    // wrapped over several lines exempts them the same way.
+    .then(|| owner_fn.map(super::classifier::owner_parameter_names))
     .flatten();
     related
         .iter()
