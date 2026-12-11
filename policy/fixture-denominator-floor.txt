@@ -2075,6 +2075,8 @@ golden fixtures/rust_qualified_helper_effect_reach/expected human-full.txt human
 golden fixtures/rust_range_bound_agreeing_input/expected human.txt
 golden fixtures/rust_range_bound_two_ranges_one_line/expected human.txt
 golden fixtures/rust_range_bound_unpolled_async_assertion/expected human.txt
+golden fixtures/rust_relational_boundary_earlier_return/expected human-full.txt human.txt
+golden fixtures/rust_relational_boundary_guard_passed/expected human-full.txt human.txt
 golden fixtures/rust_returned_error_drop_exit/expected human-full.txt human.txt
 golden fixtures/rust_returned_error_drop_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_alias_exit/expected human-full.txt human.txt

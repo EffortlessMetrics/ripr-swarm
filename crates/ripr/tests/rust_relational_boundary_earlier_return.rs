@@ -1,0 +1,240 @@
+//! #17955: a related test's call that leaves the owner before the changed
+//! relational comparison is no boundary row for it.
+//!
+//! `discount(10, 0)` passes the boundary value of `if qty > 10`, but an
+//! earlier `if price == 0 { return 0; }` returns first. The call's literal
+//! arguments decide that guard, so the boundary reads unresolved instead of
+//! observed. A call whose arguments do not take the earlier return, or whose
+//! guard is not decided by its literal arguments, keeps its reading: every
+//! control here is a test that fails on the edited code when run.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {file}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
+}
+
+/// A crate whose head commit applies `edit` (old text, new text) once to
+/// `lib`, with `statements` as the body of its only test.
+fn materialize(
+    lib: &str,
+    edit: (&str, &str),
+    statements: &[&str],
+) -> Result<(TempDirGuard, PathBuf), String> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    if lib.matches(edit.0).count() != 1 {
+        return Err(format!("the library must hold `{}` exactly once", edit.0));
+    }
+    let root = std::env::temp_dir().join(format!(
+        "ripr-relational-earlier-return-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let guard = TempDirGuard(root.clone());
+    let mut module =
+        String::from("\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {\n");
+    for statement in statements {
+        module.push_str("        ");
+        module.push_str(statement);
+        module.push('\n');
+    }
+    module.push_str("    }\n}\n");
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(&root, "src/lib.rs", &format!("{lib}{module}"))?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        &root,
+        "src/lib.rs",
+        &format!("{}{module}", lib.replace(edit.0, edit.1)),
+    )?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
+    Ok((guard, root))
+}
+
+/// The class and the missing-evidence lines of the predicate finding.
+fn finding(
+    lib: &str,
+    edit: (&str, &str),
+    statements: &[&str],
+) -> Result<(String, Vec<String>), String> {
+    let (_guard, root) = materialize(lib, edit, statements)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&root)
+        .args(["check", "--quiet", "--base", "HEAD~1", "--format", "json"])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "check failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| format!("JSON: {error}"))?;
+    let findings = json["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings: {json}"))?;
+    let predicates: Vec<&serde_json::Value> = findings
+        .iter()
+        .filter(|finding| finding["probe"]["family"].as_str() == Some("predicate"))
+        .collect();
+    let [finding] = predicates.as_slice() else {
+        return Err(format!("expected one predicate finding: {json}"));
+    };
+    let class = finding["classification"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let missing = finding["missing"]
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((class, missing))
+}
+
+const LEAVES_FIRST: &str = "takes that call before the changed comparison runs";
+
+fn assert_withdrawn(lib: &str, edit: (&str, &str), statements: &[&str]) -> Result<(), String> {
+    let (class, missing) = finding(lib, edit, statements)?;
+    if class != "infection_unknown" || !missing.iter().any(|line| line.contains(LEAVES_FIRST)) {
+        return Err(format!(
+            "{statements:?}: a call that returns before the comparison must not be its boundary row: {class} {missing:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_exposed(lib: &str, edit: (&str, &str), statements: &[&str]) -> Result<(), String> {
+    let (class, missing) = finding(lib, edit, statements)?;
+    if class != "exposed" {
+        return Err(format!(
+            "{statements:?}: a call that reaches the comparison on its boundary must keep credit: {class} {missing:?}"
+        ));
+    }
+    Ok(())
+}
+
+const QTY: (&str, &str) = ("qty > 10", "qty >= 10");
+const AGE: (&str, &str) = ("a > 18", "a >= 18");
+
+const DISCOUNT: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    if price == 0 {\n        return 0;\n    }\n    if qty > 10 {\n        price / 2\n    } else {\n        price\n    }\n}\n";
+const FEE: &str = "pub fn fee(a: u32, on: bool) -> u32 {\n    if !on {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_NESTED: &str = "pub fn fee(a: u32, on: bool) -> u32 {\n    if on {\n        if a > 18 {\n            2\n        } else {\n            1\n        }\n    } else {\n        0\n    }\n}\n";
+const DISCOUNT_MATCH: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    match price {\n        0 => 0,\n        _ => {\n            if qty > 10 {\n                price / 2\n            } else {\n                price\n            }\n        }\n    }\n}\n";
+const DISCOUNT_WHILE: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    while price > 100 {\n        return 0;\n    }\n    if qty > 10 {\n        price / 2\n    } else {\n        price\n    }\n}\n";
+const TIER: &str = "pub fn tier(qty: u32, price: u32) -> u32 {\n    if price == 0 {\n        0\n    } else if qty > 10 {\n        1\n    } else {\n        2\n    }\n}\n";
+const DISCOUNT_EITHER: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    if price == 0 || qty == 0 {\n        return 0;\n    }\n    if qty > 10 {\n        price + 2\n    } else {\n        price\n    }\n}\n";
+const DISCOUNT_BOTH: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    if price == 0 && qty == 0 {\n        return 0;\n    }\n    if qty > 10 {\n        price + 2\n    } else {\n        price\n    }\n}\n";
+const FEE_SLICE: &str = "pub fn fee(a: u32, v: &[u32]) -> u32 {\n    if v.is_empty() {\n        return 0;\n    }\n    if a > 18 {\n        v[0]\n    } else {\n        0\n    }\n}\n";
+const DISCOUNT_REBOUND: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    let price = price + 1;\n    if price == 1 {\n        return 0;\n    }\n    if qty > 10 {\n        price / 2\n    } else {\n        price\n    }\n}\n";
+const DISCOUNT_MUT: &str = "pub fn discount(qty: u32, mut price: u32) -> u32 {\n    price += 1;\n    if price == 0 {\n        return 0;\n    }\n    if qty > 10 {\n        price / 2\n    } else {\n        price\n    }\n}\n";
+const DISCOUNT_NO_RETURN: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    let mut extra = 0;\n    if price == 0 {\n        extra = 3;\n    }\n    if qty > 10 {\n        price / 2 + extra + 1\n    } else {\n        price + extra\n    }\n}\n";
+const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
+
+#[test]
+fn a_call_that_takes_an_earlier_return_is_no_boundary_row() -> Result<(), String> {
+    // The issue's primary: the other two calls reach the comparison, off
+    // its boundary.
+    assert_withdrawn(
+        DISCOUNT,
+        QTY,
+        &[
+            "assert_eq!(discount(10, 0), 0);",
+            "assert_eq!(discount(50, 8), 4);",
+            "assert_eq!(discount(1, 8), 8);",
+        ],
+    )?;
+    assert_withdrawn(FEE, AGE, &["assert_eq!(fee(18, false), 0);"])?;
+    // The guard is an alternation one argument decides.
+    assert_withdrawn(DISCOUNT_EITHER, QTY, &["assert_eq!(discount(10, 0), 0);"])?;
+    // A `while` entered at once whose body returns.
+    assert_withdrawn(DISCOUNT_WHILE, QTY, &["assert_eq!(discount(10, 500), 0);"])
+}
+
+#[test]
+fn a_call_that_takes_the_other_branch_or_arm_is_no_boundary_row() -> Result<(), String> {
+    assert_withdrawn(FEE_NESTED, AGE, &["assert_eq!(fee(18, false), 0);"])?;
+    assert_withdrawn(DISCOUNT_MATCH, QTY, &["assert_eq!(discount(10, 0), 0);"])?;
+    assert_withdrawn(TIER, QTY, &["assert_eq!(tier(10, 0), 0);"])
+}
+
+#[test]
+fn a_call_that_reaches_the_comparison_keeps_its_boundary_row() -> Result<(), String> {
+    // The issue's control.
+    assert_exposed(FEE, AGE, &["assert_eq!(fee(18, true), 1);"])?;
+    assert_exposed(DISCOUNT, QTY, &["assert_eq!(discount(10, 8), 8);"])?;
+    // One call returns early, another reaches the boundary.
+    assert_exposed(
+        DISCOUNT,
+        QTY,
+        &[
+            "assert_eq!(discount(10, 0), 0);",
+            "assert_eq!(discount(10, 8), 8);",
+        ],
+    )?;
+    assert_exposed(FEE_NESTED, AGE, &["assert_eq!(fee(18, true), 1);"])?;
+    assert_exposed(DISCOUNT_MATCH, QTY, &["assert_eq!(discount(10, 8), 8);"])?;
+    assert_exposed(DISCOUNT_WHILE, QTY, &["assert_eq!(discount(10, 50), 50);"])?;
+    assert_exposed(TIER, QTY, &["assert_eq!(tier(10, 5), 2);"])?;
+    // Both conjuncts must hold for the guard to return.
+    assert_exposed(DISCOUNT_BOTH, QTY, &["assert_eq!(discount(10, 0), 0);"])
+}
+
+#[test]
+fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String> {
+    // A method call on a slice argument is not read.
+    assert_exposed(FEE_SLICE, AGE, &["assert_eq!(fee(18, &[7]), 0);"])?;
+    // A rebound or `mut` parameter is not the caller's literal.
+    assert_exposed(DISCOUNT_REBOUND, QTY, &["assert_eq!(discount(10, 1), 2);"])?;
+    assert_exposed(DISCOUNT_MUT, QTY, &["assert_eq!(discount(10, 0), 1);"])?;
+    // The guard's branch does not return.
+    assert_exposed(
+        DISCOUNT_NO_RETURN,
+        QTY,
+        &["assert_eq!(discount(10, 0), 3);"],
+    )?;
+    // A receiver field is not read; this receiver passes the guard.
+    assert_exposed(
+        SHOP,
+        QTY,
+        &[
+            "let s = Shop { open: true };",
+            "assert_eq!(s.discount(10), 0);",
+        ],
+    )
+}
