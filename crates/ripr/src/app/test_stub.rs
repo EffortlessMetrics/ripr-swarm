@@ -1852,10 +1852,13 @@ pub(crate) fn write_test_stub(
                 .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
+            } else if is_predominantly_crlf(&current) {
+                "\r\n"
             } else {
                 "\n"
             };
-            let updated = format!("{current}{separator}{}", stub.text);
+            let text = match_line_endings(&stub.text, &current);
+            let updated = format!("{current}{separator}{text}");
             crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
@@ -1932,13 +1935,18 @@ pub(crate) fn revalidate_already_present_stub(
 /// is predominantly CRLF with CRLF breaks so the write does not leave mixed
 /// line endings behind.
 fn match_line_endings(text: &str, file: &str) -> String {
-    let crlf = file.matches("\r\n").count();
-    let lf = file.matches('\n').count();
-    if crlf > 0 && crlf * 2 > lf {
+    if is_predominantly_crlf(file) {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
         text.to_string()
     }
+}
+
+/// Whether most line breaks in `file` are CRLF (#17162).
+fn is_predominantly_crlf(file: &str) -> bool {
+    let crlf = file.matches("\r\n").count();
+    let lf = file.matches('\n').count();
+    crlf > 0 && crlf * 2 > lf
 }
 
 /// The root-relative manifest of the Cargo package that will own the stub:
