@@ -205,6 +205,10 @@ impl WitnessMemo {
 struct ReachGraph<'a> {
     isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
+    /// Names of every indexed test function, filled on first use. Test
+    /// functions are not in `by_name`, yet a test may call another one as a
+    /// helper (#17469 review), so such a call keeps the unindexed allowance.
+    test_names: OnceLock<HashSet<&'a str>>,
     /// Each test body with comments and strings masked, aligned with
     /// `all_tests` and filled on first use. Witness corroboration reads a
     /// test's body for every reaching callee of every owner, and masking it
@@ -466,6 +470,20 @@ impl InheritedGraphCounter {
 }
 
 impl<'a> ReachGraph<'a> {
+    /// Whether some indexed test function is named `name`. Calling another
+    /// `#[test]` fn is legal Rust, and its body may reach the owner, so the
+    /// call keeps the unindexed allowance whatever the owner's container.
+    fn is_test_name(&self, name: &str) -> bool {
+        self.test_names
+            .get_or_init(|| {
+                self.all_tests
+                    .iter()
+                    .map(|test| test.name.trim_start_matches("r#"))
+                    .collect()
+            })
+            .contains(name.trim_start_matches("r#"))
+    }
+
     fn build(index: &'a RustIndex) -> Self {
         #[cfg(test)]
         GRAPH_BUILD_COUNT.with(|count| {
@@ -563,6 +581,7 @@ impl<'a> ReachGraph<'a> {
         Self {
             all_tests,
             isolated_test_uses: OnceLock::new(),
+            test_names: OnceLock::new(),
             masked_test_bodies,
             test_identifiers,
             receiver_checks,
@@ -1239,6 +1258,12 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
+    /// The owner is, or is reached from, a method of some trait impl or
+    /// trait, or a function of unknown container. Code ripr does not index
+    /// (std or a dependency, called by a lower-case name) reaches crate code
+    /// only through such a method or a callback the test itself calls, so
+    /// without one an unindexed call cannot run the owner (#17469).
+    trait_dispatch_reachable: bool,
     /// The name walk is blind to the path: some `macro_rules!` body names
     /// the owner (a production function may reach it through a macro hop),
     /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
@@ -1746,9 +1771,13 @@ impl OwnerReach<'_, '_> {
     /// it calls the owner, calls a production function that reaches the
     /// owner within `MAX_TRANSITIVE_DEPTH` hops, or calls a lower-case name
     /// with no indexed function: a std or trait method such as `parse` or
-    /// `to_string` can dispatch into the owner unseen. Only constructors and
-    /// indexed functions with no name path to the owner rule it out. Macro
-    /// bodies are the caller's concern.
+    /// `to_string` can dispatch into the owner unseen, but only when the
+    /// owner is, or is reached from, a trait method (#17469): std code does
+    /// not name an inherent crate function. A call to another test function
+    /// (also absent from the production index) keeps the allowance. Only constructors, indexed
+    /// functions with no name path to the owner, and unindexed calls when no
+    /// trait method leads to the owner rule it out. Macro bodies are the
+    /// caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
         if self.implicit_dispatch || self.path_untraced {
             return true;
@@ -1764,7 +1793,8 @@ impl OwnerReach<'_, '_> {
                 && (name == self.owner_name
                     || self.reaching.contains(name)
                     || (!self.graph.by_name.contains_key(name)
-                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')))
+                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                        && (self.trait_dispatch_reachable || self.graph.is_test_name(name))))
         })
     }
 
@@ -2498,6 +2528,20 @@ impl<'a> TransitiveReachIndex<'a> {
                     })
                 })
             });
+        let trait_dispatch_reachable = std::iter::once(owner_name)
+            .chain(reaching.iter().copied())
+            .any(|name| {
+                graph.by_name.get(name).is_none_or(|functions| {
+                    functions.iter().any(|function| {
+                        matches!(
+                            function.item.container,
+                            FunctionContainer::TraitImpl { .. }
+                                | FunctionContainer::Trait { .. }
+                                | FunctionContainer::Unknown
+                        )
+                    })
+                })
+            });
         let path_untraced = graph.macro_may_mention(owner_name)
             || reaching.iter().any(|name| graph.macro_may_mention(name))
             || graph.walk_past_bound(owner_name, |_| Some(())).is_some();
@@ -2507,6 +2551,7 @@ impl<'a> TransitiveReachIndex<'a> {
             owner_name: owner_name.to_string(),
             reaching,
             implicit_dispatch,
+            trait_dispatch_reachable,
             // A macro body naming the owner, or any function on a path to it
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.

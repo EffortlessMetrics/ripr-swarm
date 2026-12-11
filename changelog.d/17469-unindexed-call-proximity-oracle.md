@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a same-file test that never calls the changed function no longer supplies the strong assertion that makes a finding `exposed` merely because it also calls a derived or std method such as `Size::default()` or `iter().sum()`. Such calls reach crate code only through a trait impl, so without one leading to the changed function the finding stays `weakly_exposed` on the tests that do call it. Found by a real cargo-mutants mutant on bytesize that the tests did not catch while ripr read `exposed` (#17469).

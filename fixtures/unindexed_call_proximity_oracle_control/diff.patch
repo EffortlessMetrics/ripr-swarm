@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,7 +7,7 @@ impl Size {
+     }
+ 
+     pub const fn eb(size: u64) -> Size {
+-        Size(size * 1_000_000)
++        Size(size + 1_000_000)
+     }
+ 
+     pub fn as_kb(&self) -> f64 {
