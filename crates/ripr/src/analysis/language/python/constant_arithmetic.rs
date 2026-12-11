@@ -36,8 +36,9 @@ use super::call_variant::{PythonCallVariantEvidence, spellings};
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, helper_caller_chain_cut,
-    helper_owner_call_candidates, import_source_module_matches_owner, owner_module_callees,
+    PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
+    helper_caller_chain_cut, helper_owner_call_candidates, import_source_module_matches_owner,
+    owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -322,7 +323,8 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - No test anywhere in the run calls a source caller of the owner, same
 ///   module or one cross-module hop (`helper_owner_call_candidates`), and
 ///   that walk followed every caller: one a bound left unfollowed may have a
-///   test of its own (`helper_caller_chain_cut`, #18927).
+///   test of its own (`helper_caller_chain_cut`,
+///   `cross_module_callers_exceed_cap`, #18927).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
 /// helper defined in a test-support module beyond those hops.
@@ -437,6 +439,7 @@ pub(super) fn owner_paths_enumerated(
             .all(plain)
         && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
         && !helper_caller_chain_cut(owner, owners)
+        && !cross_module_callers_exceed_cap(owner, owners)
 }
 
 /// Every name a test file spells outside its test functions and import

@@ -471,9 +471,10 @@ fn keyword_pass_order(body_text: &str, names: &[&str], owner_name: &str) -> u8 {
 }
 
 /// Most caller hops followed from a changed helper (#4568, #12955, #18927).
-/// A parser's leaf sits six or more bare-name calls below the entry point
-/// its tests call (tomli: `loads` to `parse_hex_char`), so the walk goes that
-/// deep; each caller is visited once, which ends a recursive cycle.
+/// A parser's leaf sits four or more bare-name calls below the entry point
+/// its tests call (tomli: `loads`, `key_value_rule`, `parse_key_value_pair`,
+/// `parse_value`, `parse_inline_table`), so the walk goes well past that;
+/// each caller is visited once, which ends a recursive cycle.
 pub(super) const MAX_HELPER_CALLER_DEPTH: usize = 12;
 
 /// Most callers followed from one changed helper, over every hop (#18927).

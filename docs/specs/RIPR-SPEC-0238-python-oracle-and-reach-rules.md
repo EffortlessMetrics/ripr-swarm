@@ -1034,7 +1034,8 @@ This order is the existing behavior and is normative:
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
-  (RIPR-SPEC-0201).
+  (RIPR-SPEC-0201), or as `static_unknown` for a top-level function whose
+  caller walk a bound stopped (RIPR-SPEC-0028, #18927).
 
 8. **Detection is token-shaped.** Every line check above reads tokens
    outside string literals and comments, never raw substrings:
