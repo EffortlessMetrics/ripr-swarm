@@ -2391,8 +2391,11 @@ supplies `min`, and a generic parameter named like the integer type.
 For any primitive-scalar owner under the same check, `vec![call][0]`
 compared by `assert_eq!` pins the call (trap-pile-first-element-control):
 a one-element vector indexed at zero holds the call's own value. The
-assertion's only nested macros are plain, unqualified `vec!` calls; a
-second element, another index, the repeat form `vec![call; n]`, anything
+two compared operands may contain only plain, unqualified `vec!` macros.
+A `format!` or `vec!` over literals used solely in the failure message does
+not select a projection or supply a value pin. An opaque diagnostic may exit
+during evaluation or formatting. The syntax gate still checks the message for
+shadowed macros and early exits (#7953). A second element, another index, the repeat form `vec![call; n]`, anything
 around the index, `assert_ne!` and `assert!` refuse. As with `format!`,
 admitting a nested `vec!` is an execution fact shared by every
 `assert_eq!` the syntax gate reads: the trap twin
@@ -3337,10 +3340,14 @@ method, stays free and keeps the parsed reading.
   withheld bytes: a withheld sibling that would use lexical fallback in the full
   index, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
-  when the full index refuses it (#6919). Limits: a
-  `[lib]`/`[[bin]]`/`[[test]]` `path` that moves a target is not read, so a
-  file at a default target path that some other target includes through
-  `#[path]` is still judged by its default root.
+  when the full index refuses it (#6919). When a literal out-of-line module
+  mount names a withheld root with crate-confined macro bindings, named scope
+  retains that exact file, including another package's `src/lib.rs`. Its execution contexts
+  govern its assertion bindings. A separate library with the same filename
+  retains its own context. Raw `r#path` mounts participate in the same lookup.
+  The admission scan also recognizes the leading `::`
+  spelling accepted by the module attribute parser. This scope rule does
+  not establish rustc acceptance of that spelling.
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

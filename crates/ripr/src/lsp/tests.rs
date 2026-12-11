@@ -94,12 +94,12 @@ mod bare_cr_origin_tests;
 mod consumed_source_tests;
 mod diagnostics_generation_tests;
 mod document_store_overflow_tests;
+mod git_ref_registration_tests;
 mod owner_opt_out_tests;
 mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
-mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -525,6 +525,9 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
 -> Result<(), String> {
     work_done_progress_runtime()?.block_on(async {
         let root = unique_lsp_test_root("watched-diagnostics-input")?;
+        // Its own repository: the Git ref watch (#18077) then registers the
+        // same way wherever the temp directory lives.
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
         let (server_read, server_write) = tokio::io::split(server_io);
@@ -570,9 +573,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
 
         // #4896: the diagnostics inputs register separately from the
         // config/graph watchers, anchored at the workspace root, because
-        // VS Code matches bare string globs against absolute paths.
+        // VS Code matches bare string globs against absolute paths. The
+        // third registration is the Git ref watch.
         let registrations =
-            read_and_answer_registrations(&mut client_read, &mut client_write, 2).await?;
+            read_and_answer_registrations(&mut client_read, &mut client_write, 3).await?;
         let diagnostics = registrations
             .iter()
             .find(|registration| registration["id"] == "ripr-diagnostics-input-watch")
@@ -14712,6 +14716,10 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
         async {
             let root_a = unique_lsp_test_root("wft-watch-reanchor-a")?;
             let root_b = unique_lsp_test_root("wft-watch-reanchor-b")?;
+            // Separate repositories, so each root also has its own Git ref
+            // watch (#18077) wherever the temp directory lives.
+            run_lsp_scope_git(root_a.path(), &["init", "-q"])?;
+            run_lsp_scope_git(root_b.path(), &["init", "-q"])?;
             let root_a_uri = file_uri_for_path(root_a.path())?;
             let root_b_uri = file_uri_for_path(root_b.path())?;
             let mut client = WorkspaceFolderTransitionsClient::spawn();
@@ -14725,7 +14733,7 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
                 )
                 .await?;
             let registrations =
-                read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
+                read_and_answer_registrations(&mut client.reader, &mut client.writer, 3).await?;
             let base_of = |registrations: &[serde_json::Value]| {
                 registrations
                     .iter()
@@ -14762,13 +14770,19 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
             .await
             .map_err(|_elapsed| "root switch left the root-A watchers registered".to_string())??;
             if unregistration["params"]["unregisterations"]
-                != serde_json::json!([{
-                    "id": "ripr-diagnostics-input-watch",
-                    "method": "workspace/didChangeWatchedFiles"
-                }])
+                != serde_json::json!([
+                    {
+                        "id": "ripr-diagnostics-input-watch",
+                        "method": "workspace/didChangeWatchedFiles"
+                    },
+                    {
+                        "id": "ripr-git-ref-watch",
+                        "method": "workspace/didChangeWatchedFiles"
+                    }
+                ])
             {
                 return Err(format!(
-                    "root switch must release only the diagnostics watchers: {unregistration}"
+                    "root switch must release only the diagnostics and ref watchers: {unregistration}"
                 ));
             }
             write_lsp_message(
@@ -14781,7 +14795,17 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
             )
             .await?;
             let registrations =
-                read_and_answer_registrations(&mut client.reader, &mut client.writer, 1).await?;
+                read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
+            let root_b_git = file_uri_for_path(&root_b.path().join(".git"))?;
+            if !registrations.iter().any(|registration| {
+                registration["id"] == "ripr-git-ref-watch"
+                    && registration["registerOptions"]["watchers"][0]["globPattern"]["baseUri"]
+                        == root_b_git.as_str()
+            }) {
+                return Err(format!(
+                    "the ref watch must re-anchor at root B's repository: {registrations:?}"
+                ));
+            }
             if base_of(&registrations).as_deref() != Some(root_b_uri.as_str()) {
                 return Err(format!(
                     "diagnostics watchers must re-anchor at root B: {registrations:?}"
@@ -16975,7 +16999,10 @@ fn write_lsp_scope_fixture(root: &Path) -> Result<(), String> {
     .map_err(|err| format!("write fixture test file failed: {err}"))
 }
 
-fn lsp_scope_git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub(crate) fn lsp_scope_git_output(
+    root: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
