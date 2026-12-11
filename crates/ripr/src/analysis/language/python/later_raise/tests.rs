@@ -138,5 +138,10 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
     let tests = "import pytest\nfrom lib import f\n\n\ndef test_f():\n    with pytest.raises(ValueError, match=\"not enough values to unpack\"):\n        f()\n";
     let finding = classify(source, 2, "    a, b = (1,)", tests)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // The same edit on the closing line of a target list spread over lines.
+    let spread = "def f():\n    (\n        a,\n        b,\n    ) = 1, 2\n    return a\n";
+    assert!(!no_raise_can_follow(spread, 5), "{spread}");
+    let finding = classify(spread, 5, "    ) = (1,)", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
