@@ -228,6 +228,8 @@ fn write_may_be_rebound_unseen(fmt: &FunctionSummary, index: &RustIndex) -> bool
     outside_glob
         || index.files().values().any(|facts| {
             facts.source.contains("macro_use")
+                // A nightly `macro write(..)` item needs this feature gate.
+                || facts.source.contains("decl_macro")
                 || defines_a_macro_under_an_unread_name(&facts.source)
         })
 }

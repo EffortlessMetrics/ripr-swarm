@@ -579,7 +579,8 @@ rejected alternative. Any can be reversed later without touching the rest.
     `}}` are literal braces), every argument spelled exactly `self.<field>`
     (or `&self.<field>`) and every such field a primitive integer; `T` is
     declared once, has no competing `to_string`, and `write!` is not
-    rebound (a `#[macro_use]` anywhere in the workspace refuses, and so does
+    rebound (a `#[macro_use]` or the nightly `decl_macro` feature name anywhere in
+    the workspace refuses, and so does
     a `macro_rules` whose defined name is not a plain identifier, such as
     `macro_rules! $name` inside another macro or a raw `r#write`, since either can define a
     `write!` the rebinding scan does not see; both are read as raw text, so

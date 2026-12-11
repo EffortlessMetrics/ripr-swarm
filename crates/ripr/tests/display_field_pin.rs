@@ -878,6 +878,12 @@ fn display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see() -> Resul
             10,
         ),
         (
+            "declarative macro feature",
+            format!("{library}// #![feature(decl_macro)]\n"),
+            DIFF.to_string(),
+            8,
+        ),
+        (
             "macro_use",
             format!("{library}#[macro_use]\nmod macros;\n"),
             DIFF.to_string(),
