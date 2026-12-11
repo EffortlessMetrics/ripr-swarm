@@ -34,8 +34,10 @@ inputs:
   cache:
     description: >-
       'true' (default) restores and saves ripr's analysis cache with
-      actions/cache, so later pushes re-analyze only changed files. 'false'
-      skips the cache step, as does `install-only`.
+      actions/cache, so later pushes re-analyze only changed files. The save
+      is skipped when the check left the cache unchanged (0.10.0 keeps
+      none; a no-op run over a restored cache changes nothing). 'false'
+      skips both cache steps, as does `install-only`.
     required: false
     default: 'true'
   install-only:
@@ -138,9 +140,14 @@ runs:
     # checkout. Entries are keyed on file contents, configuration and the ripr
     # version by ripr itself, so a restored entry that no longer matches is a
     # miss, never stale evidence. Pinned to a commit SHA like the generated workflow's.
+    # Restore and save are separate steps (#18041): the save runs only when
+    # ripr changed the directory, so a ripr that keeps no cache (0.10.0 has no
+    # RIPR_CACHE_DIR) or stopped first adds no "Path Validation Error" warning,
+    # and a prefix hit left unchanged is not re-uploaded under the new key.
     - name: Restore ripr analysis cache
+      id: restore-cache
       if: inputs.cache == 'true' && inputs.install-only != 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ripr-cache
         key: ripr-check-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
@@ -234,6 +241,11 @@ runs:
         out="$(mktemp -d "$RUNNER_TEMP/ripr-check.XXXXXX")"; report="$out/report.$ext"; errors="$out/stderr.txt"
         set -- --root . --mode "$RIPR_INPUT_MODE" --format "$RIPR_INPUT_FORMAT"
         [ -z "$base" ] || set -- "$@" --base "$base"
+        # A prefix-restored cache is already populated, so "written" means the
+        # directory differs from its state before the check (names and
+        # checksums), not that it holds entries.
+        cache_state() { [ ! -d "$1" ] || (cd "$1" && find . -print | LC_ALL=C sort && find . -type f -exec cksum {} + | LC_ALL=C sort); }
+        cache_before="$(cache_state "$RIPR_CACHE_DIR" || true)"
         status=0; ripr check "$@" >"$report" 2>"$errors" || status=$?
         # Replayed text could quote a `::command::` line from source; only the
         # github format's report is meant to emit workflow commands. Both files
@@ -245,6 +257,11 @@ runs:
         [ "$RIPR_INPUT_FORMAT" = github ] || cat "$report"
         cat "$errors"; printf '\n::%s::\n' "$token"
         [ -z "${GITHUB_OUTPUT:-}" ] || printf 'exit-code=%s\nreport=%s\n' "$status" "$report" >> "$GITHUB_OUTPUT"
+        # The save step runs only on a non-empty cache this run changed.
+        if [ -n "${GITHUB_OUTPUT:-}" ] && (shopt -s nullglob dotglob; set -- "$RIPR_CACHE_DIR"/*; [ "$#" -gt 0 ]) \
+          && [ "$(cache_state "$RIPR_CACHE_DIR")" != "$cache_before" ]; then
+          printf 'cache-written=true\n' >> "$GITHUB_OUTPUT"
+        fi
         case "$status" in
           0) meaning="" ;; 2) meaning="ripr could not complete the analysis (usage, configuration or operational error)" ;;
           3) meaning="ripr declined the request" ;;
@@ -276,6 +293,18 @@ runs:
           echo "::error title=ripr check exited $status::${message//$'\n'/%0A}"
         fi
         exit "$status"
+
+    # Saved under the restore step's key, and skipped on an exact hit (the
+    # entry already exists, so a second save would only warn).
+    - name: Save ripr analysis cache
+      if: >-
+        inputs.cache == 'true' && inputs.install-only != 'true'
+        && steps.check.outputs.cache-written == 'true'
+        && steps.restore-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ripr-cache
+        key: ${{ steps.restore-cache.outputs.cache-primary-key }}
 
 branding:
   icon: 'shield'

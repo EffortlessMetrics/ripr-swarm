@@ -94,6 +94,8 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "cat",
         "head",
         "wc",
+        "find",
+        "cksum",
     ] {
         let real = ["/usr/bin", "/bin", "/usr/local/bin"]
             .iter()
@@ -1662,6 +1664,128 @@ fn the_action_silences_progress_without_a_flag_a_pinned_release_may_lack() -> Te
     // environment switch, ignored by releases that predate it, does the work.
     assert!(ACTION.contains("RIPR_QUIET: '1'"));
     assert!(ACTION.contains("'Analysis mode: instant, draft, fast, deep, or ready'"));
+    Ok(())
+}
+
+/// The step block (header to the next step) for a step name.
+fn step_block<'a>(action: &'a str, step: &str) -> TestResult<&'a str> {
+    let header = format!("    - name: {step}\n");
+    let start = action
+        .find(&header)
+        .ok_or_else(|| format!("missing step {step}"))?;
+    let rest = &action[start + header.len()..];
+    let end = [rest.find("\n    - name: "), rest.find("\n\nbranding:")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
+    Ok(&rest[..end])
+}
+
+/// #18041: the cache is restored before the check and saved after it, only
+/// when ripr wrote the directory and the restore was not an exact hit, so a
+/// ripr that keeps no cache leaves no `actions/cache` post-step warning.
+#[test]
+fn the_cache_is_saved_only_when_the_check_wrote_it() -> TestResult {
+    assert!(
+        !ACTION.contains("uses: actions/cache@"),
+        "the combined cache action saves in a post step whatever ripr wrote"
+    );
+    let restore = step_block(ACTION, "Restore ripr analysis cache")?;
+    assert!(restore.contains("id: restore-cache"), "{restore}");
+    assert!(
+        restore.contains(
+            "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"
+        ),
+        "{restore}"
+    );
+    let save = step_block(ACTION, "Save ripr analysis cache")?;
+    assert!(
+        save.contains("uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"),
+        "{save}"
+    );
+    for condition in [
+        "inputs.cache == 'true'",
+        "inputs.install-only != 'true'",
+        "steps.check.outputs.cache-written == 'true'",
+        "steps.restore-cache.outputs.cache-hit != 'true'",
+    ] {
+        assert!(save.contains(condition), "{condition}: {save}");
+    }
+    assert!(
+        save.contains("key: ${{ steps.restore-cache.outputs.cache-primary-key }}"),
+        "{save}"
+    );
+    assert!(
+        save.contains("path: ${{ runner.temp }}/ripr-cache"),
+        "{save}"
+    );
+    let order = |step: &str| ACTION.find(&format!("- name: {step}\n"));
+    assert!(order("Restore ripr analysis cache") < order("Run ripr check"));
+    assert!(order("Run ripr check") < order("Save ripr analysis cache"));
+    Ok(())
+}
+
+/// The check step reports `cache-written` only for a non-empty cache
+/// directory the check changed: absent (a ripr without `RIPR_CACHE_DIR`),
+/// empty (stopped before writing) or a prefix-restored directory a no-op run
+/// left as it was keeps the save step off.
+#[test]
+fn the_check_step_reports_a_written_cache_only_when_ripr_wrote_one() -> TestResult {
+    let write = "mkdir -p \"$RIPR_CACHE_DIR/v1\" && echo x > \"$RIPR_CACHE_DIR/v1/entry\"";
+    for (label, restored, script, written) in [
+        ("writes", false, write, true),
+        ("absent", false, "true", false),
+        ("empty", false, "mkdir -p \"$RIPR_CACHE_DIR\"", false),
+        // A restore-keys prefix hit leaves the directory populated before the
+        // check runs; a run that touches nothing must not re-save it.
+        ("restored-unchanged", true, "true", false),
+        (
+            "restored-added",
+            true,
+            "echo y > \"$RIPR_CACHE_DIR/v1/other\"",
+            true,
+        ),
+        (
+            "restored-rewritten",
+            true,
+            "echo changed > \"$RIPR_CACHE_DIR/v1/entry\"",
+            true,
+        ),
+    ] {
+        let root = scratch(&format!("cache-{label}"))?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", &format!("{script}\necho 'No findings'"))?;
+        let work = single_branch_clone(&root)?;
+        let output = work.join("step-output.txt");
+        let output_env = output.to_str().ok_or("path")?.to_string();
+        let cache = root.join("ripr-cache");
+        if restored {
+            fs::create_dir_all(cache.join("v1"))?;
+            fs::write(cache.join("v1").join("entry"), "x\n")?;
+        }
+        let cache_env = cache.to_str().ok_or("path")?.to_string();
+        let run = check_steps(
+            &work,
+            &bin,
+            &[
+                ("RIPR_INPUT_BASE", "origin/feature~1"),
+                ("RIPR_INPUT_MODE", "draft"),
+                ("RIPR_INPUT_FORMAT", "human"),
+                ("RIPR_CACHE_DIR", &cache_env),
+                ("GITHUB_OUTPUT", &output_env),
+            ],
+        )?;
+        assert!(run.ok(), "{label}: {}", run.text());
+        let output = fs::read_to_string(&output)?;
+        assert!(output.contains("exit-code=0\n"), "{label}: {output}");
+        assert_eq!(
+            output.contains("cache-written=true\n"),
+            written,
+            "{label}: {output}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
     Ok(())
 }
 
