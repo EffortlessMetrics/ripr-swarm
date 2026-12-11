@@ -2769,6 +2769,8 @@ Options:
                    and an edited section is kept unless --force refreshes it.
                    A symlink, an unreadable file or an unterminated marker is
                    refused. With cursor, --mcp also writes .cursor/mcp.json.
+                   On its own (no --ci or --mcp), --agents does not create
+                   ripr.toml; run plain `ripr init` for a policy file.
   --dry-run       Show the plan and the file bodies without writing anything.
                    Resolves the same preconditions as the real run, so it
                    fails the same way (existing file without --force, root
