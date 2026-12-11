@@ -68,6 +68,14 @@ Windows refuses a process working directory longer than 258 UTF-16 units
 limit, ripr stops with "clone or move the repository to a shorter path". Move the
 repository to a shorter path closer to the drive root.
 
+`cargo install --git https://github.com/EffortlessMetrics/ripr-swarm ripr`
+checks the repository out under `%USERPROFILE%\.cargo\git\checkouts`. Every
+path in the repository is at most 165 UTF-16 code units, so with a user name of
+up to 20 characters that checkout fits under the 260-unit limit without
+`core.longpaths`; `cargo xtask check-file-policy` refuses a longer path. A
+`CARGO_HOME` deeper than the default can still need
+`git config --global core.longpaths true`.
+
 ## Editor
 
 The VS Code extension downloads and manages its own server. The

@@ -432,7 +432,9 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"analysis_scope\": {\n");
         field(&mut out, 2, "scope", "diff", true);
         field(&mut out, 2, "run_status", &scope.run_status, true);
-        field(&mut out, 2, "basis", "rust_partial_diff_budget", true);
+        // #17796: the partial-selection budget is language-neutral, so the basis
+        // names no language (it once said `rust_` on Python and TypeScript runs).
+        field(&mut out, 2, "basis", "partial_diff_budget", true);
         out.push_str("    \"downstream_consumable\": false,\n");
         field(
             &mut out,

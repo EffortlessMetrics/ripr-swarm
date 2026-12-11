@@ -140,7 +140,7 @@ fn a_base_side_finding_is_never_offered_as_a_repair_route_on_any_surface() -> Re
 
     let hover = hover_text(&finding);
     assert!(
-        hover.contains("no bounded repair instruction available"),
+        hover.contains("so ripr offers no repair step"),
         "hover must not offer a repair instruction for a base-side item:\n{hover}"
     );
     assert!(
