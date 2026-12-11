@@ -165,3 +165,43 @@ fn a_test_file_that_can_read_the_key_refuses() {
         assert!(reads(refused), "{refused}");
     }
 }
+
+#[test]
+fn hooks_and_snapshots_in_the_test_file_refuse() {
+    let outside = ts_file_may_assert_outside_tests;
+    assert!(!outside(
+        "test('before each row', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n"
+    ));
+    for refused in [
+        "beforeEach(() => {\n  expect(parse(1)).toEqual({});\n});\n",
+        "afterEach(() => check(parse(1)));\n",
+        "beforeAll(setup);\n",
+        "afterAll(teardown);\n",
+        "test('a', () => {\n  expect(direct(1)).toMatchSnapshot();\n});\n",
+        "test('a', () => {\n  expect(direct(1)).toMatchInlineSnapshot();\n});\n",
+    ] {
+        assert!(outside(refused), "{refused}");
+    }
+}
+
+#[test]
+fn assertion_entry_words_count_nested_and_unrecorded_assertions() {
+    let count = ts_assertion_entry_words;
+    assert_eq!(
+        count("{\n  expect(structuredClone(parse(1))).toEqual({});\n}"),
+        1
+    );
+    assert_eq!(
+        count(
+            "{\n  expect(structuredClone(parse(1))).toEqual({});\n  [1].forEach(() => { expect(direct(1)).toEqual({}); });\n}"
+        ),
+        2
+    );
+    assert_eq!(
+        count("{\n  assert.deepEqual(direct(1), {});\n  assertShape(direct(1));\n}"),
+        2
+    );
+    // A string or comment naming the word is not an assertion.
+    assert_eq!(count("{\n  // expect nothing\n  log(\"expect\");\n}"), 0);
+    assert_eq!(count("{\n  expected(1);\n  unexpect(2);\n}"), 0);
+}

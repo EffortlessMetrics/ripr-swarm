@@ -247,6 +247,33 @@ pub(crate) fn ts_file_may_read_symbol_key(test_file_source: &str, key: &str) -> 
             .any(|reader| test_file_source.contains(reader))
 }
 
+/// `true` when the test file's source registers a setup or teardown hook
+/// (`beforeEach`, `afterEach`, `beforeAll`, `afterAll`) or names a snapshot
+/// matcher. A hook can assert on the owner outside every test body, and a
+/// snapshot prints symbol keys, so either can see the property without
+/// naming the key.
+pub(crate) fn ts_file_may_assert_outside_tests(test_file_source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(test_file_source);
+    ["beforeEach", "afterEach", "beforeAll", "afterAll"]
+        .iter()
+        .any(|hook| !word_positions(&masked, hook).is_empty())
+        || masked.contains("Snapshot")
+}
+
+/// The number of assertion entry words in a test body: each `expect` word
+/// and each word that starts with `assert`, outside strings and comments.
+/// The rule compares it with the assertions it accounted for, so an
+/// assertion the extractor did not record (inside a nested callback) is
+/// still counted.
+pub(crate) fn ts_assertion_entry_words(test_body: &str) -> usize {
+    let masked = ts_mask_literals_and_comments(test_body);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    masked
+        .split(|c: char| !is_word(c))
+        .filter(|word| *word == "expect" || word.starts_with("assert"))
+        .count()
+}
+
 /// The argument of a whole `structuredClone(<argument>)` expression.
 pub(crate) fn ts_structured_clone_argument(observed: &str) -> Option<&str> {
     let inner = observed

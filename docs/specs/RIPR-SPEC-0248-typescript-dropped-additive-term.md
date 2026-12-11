@@ -343,7 +343,12 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   in the test, the owner imported under one spelling only (`import {
   parse, parse as direct }` refuses), and no other assertion in the test: an
   assertion on another callee could reach the owner under a name re-exported
-  from another file;
+  from another file. The test body's count of `expect` words and `assert...`
+  words must equal the accounted assertions, so an assertion inside a nested
+  callback refuses as well;
+- the test file registers no `beforeEach`, `afterEach`, `beforeAll` or
+  `afterAll` hook and names no snapshot matcher: a hook can assert on the
+  owner outside the test bodies, and a snapshot prints symbol keys;
 - the test file's source spells `structuredClone` only as the callee of a
   plain call: a file-level declaration, an assignment, a parameter, a member
   such as `globalThis.structuredClone`, or the name inside a string or
@@ -353,7 +358,10 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   (`getOwnPropertySymbols`, `ownKeys`), so no setup hook or file-level code
   reads the property outside the test bodies.
 
-Known limits, disclosed rather than read: a replacement of `structuredClone`
+Known limits, disclosed rather than read: an assertion on the owner made by
+a helper or setup file other than the test file; a `Symbol` global replaced
+through a quoted name (`globalThis["Symbol"] = ...`) or by a module imported
+for its side effects; a replacement of `structuredClone`
 installed outside the test file (a setup file that stubs the global) or
 through a computed name (`globalThis["structured" + "Clone"]`); and another
 function that reads `result[key]` and is tested through its own entry (a

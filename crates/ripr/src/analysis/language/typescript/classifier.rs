@@ -15086,6 +15086,7 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
             );
             if ts_file_may_rebind_structured_clone(&source)
                 || ts_file_may_read_symbol_key(&source, &key)
+                || ts_file_may_assert_outside_tests(&source)
             {
                 return None;
             }
@@ -15116,8 +15117,11 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         // Every assertion of the test must be one of those: an assertion on
         // another callee could reach the owner under a spelling the relation
         // does not name (`export { parse as direct }` in another file).
+        // The body's own count of `expect`/`assert` words must agree too:
+        // an assertion inside a nested callback is not recorded.
         if accounted == 0
             || test.assertions.len() != accounted
+            || ts_assertion_entry_words(&test.body_text) != accounted
             || ts_owner_calls_in(&test.body_text, &names, &receivers) != accounted
             || ts_owner_mentions_in(&ts_mask_literals_and_comments(&test.body_text), &names)
                 != accounted

@@ -5,8 +5,9 @@
   symbol-keyed properties, so those assertions cannot see the edited field; the
   finding now reads `weakly_exposed` and says so. This applies only to the
   shapes the rule can read: an assertion on the result without cloning, a
-  test file that names the key, lists symbol keys or mentions
-  `structuredClone` other than as a plain call, and a value that calls,
+  test file that names the key, lists symbol keys, registers a setup hook,
+  uses a snapshot or mentions `structuredClone` other than as a plain call,
+  a test with any other assertion, and a value that calls,
   coerces or can throw all keep `exposed`. A `structuredClone` replaced from a setup
   file, and a reader of the key tested through another function, are not read
   (#18938).
