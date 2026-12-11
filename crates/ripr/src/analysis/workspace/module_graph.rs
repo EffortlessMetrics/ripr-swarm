@@ -1140,7 +1140,9 @@ fn evidence_roots(
             auto_key,
             section,
         ) {
-            roots.extend(autodiscovered(&dir));
+            roots.extend(autodiscovered(&dir).into_iter().filter(|root| {
+                section != "test" || !autodiscovered_test_is_shadowed(manifest, package_dir, root)
+            }));
         } else {
             roots.extend(named_default_roots(
                 workspace_root,
@@ -1153,6 +1155,52 @@ fn evidence_roots(
         .into_iter()
         .map(|root| lexical(&normalize(&root)))
         .collect()
+}
+
+/// Whether an autodiscovered integration-test root (`tests/<name>.rs` or
+/// `tests/<name>/main.rs`) is shadowed: Cargo gives each discovered file the
+/// target name `<name>` and skips it when an explicit `[[test]]` already has
+/// that exact name with a `path` elsewhere, so the file is never built
+/// (#19189, measured with cargo 1.100.0). A same-named entry without `path`
+/// resolves to the discovered file itself and an entry whose `path` is this
+/// file is the target, so neither shadows. Names compare exactly: `my-api`
+/// and `my_api` are different targets. `package_dir` and `file` are in the
+/// same (root-relative or absolute) spelling.
+pub(crate) fn autodiscovered_test_is_shadowed(
+    manifest: &toml::Value,
+    package_dir: &Path,
+    file: &Path,
+) -> bool {
+    let file = lexical(&normalize(file));
+    let tests_dir = lexical(&normalize(&package_dir.join("tests")));
+    let name = if file.parent() == Some(tests_dir.as_path()) {
+        file.file_stem().and_then(|stem| stem.to_str())
+    } else if file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
+        && file.parent().and_then(Path::parent) == Some(tests_dir.as_path())
+    {
+        file.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    } else {
+        None
+    };
+    let Some(name) = name else {
+        return false;
+    };
+    manifest
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            entry.get("name").and_then(toml::Value::as_str) == Some(name)
+                && entry
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .is_some_and(|path| lexical(&normalize(&package_dir.join(path))) != file)
+        })
 }
 
 /// The default paths of declared targets that name no `path`:

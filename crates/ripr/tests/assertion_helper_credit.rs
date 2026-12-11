@@ -634,6 +634,117 @@ fn declared_integration_helper_with_autotests_false_still_exposes() -> Result<()
     Ok(())
 }
 
+/// The predicate finding when `Cargo.toml` carries `extra` and the
+/// integration helper lives at `test_file`, with an unrelated passing test
+/// at `checks/gate.rs`.
+fn shadow_case(extra: &str, test_file: &str) -> Result<Finding, String> {
+    shadow_case_with(extra, test_file, &[])
+}
+
+/// [`shadow_case`] with `more` files beside the helper.
+fn shadow_case_with(
+    extra: &str,
+    test_file: &str,
+    more: &[(&str, &str)],
+) -> Result<Finding, String> {
+    let mut files = vec![
+        ("Cargo.toml", package_manifest(extra)),
+        ("src/lib.rs", GATE.to_string()),
+        (test_file, integration_source(check_eq_helper())),
+        ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+    ];
+    files.extend(more.iter().map(|(path, text)| (*path, (*text).to_string())));
+    TempRepo::create_files(&files)?.predicate()
+}
+
+const SHADOWING_ENTRY: &str = "\n[[test]]\nname = \"gate\"\npath = \"checks/gate.rs\"\n";
+
+#[test]
+fn integration_file_shadowed_by_an_explicit_test_target_does_not_expose() -> Result<(), String> {
+    // #19189: cargo gives tests/gate.rs the name `gate`, finds the explicit
+    // `[[test]] name = "gate"` (path checks/gate.rs) already holding it and
+    // never builds the file (measured with cargo 1.100.0). The same helper
+    // source exposes in the unshadowed controls below, so the fixture does
+    // reach the owner; here no built test does.
+    for (label, extra, file) in [
+        ("tests/gate.rs", SHADOWING_ENTRY, "tests/gate.rs"),
+        ("tests/gate/main.rs", SHADOWING_ENTRY, "tests/gate/main.rs"),
+    ] {
+        let finding = shadow_case(extra, file)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label} is shadowed by an explicit target of the same name: {finding:?}"
+        );
+    }
+    let explicit_autotests = format!("autotests = true\n{SHADOWING_ENTRY}");
+    let finding = shadow_case(&explicit_autotests, "tests/gate.rs")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "an explicit autotests = true does not unshadow the file: {finding:?}"
+    );
+    // The explicit target owns the name from another layout of tests/.
+    // The target file exists, as cargo requires, and holds no test of `gate`.
+    let finding = shadow_case_with(
+        "\n[[test]]\nname = \"gate\"\npath = \"tests/gate/main.rs\"\n",
+        "tests/gate.rs",
+        &[("tests/gate/main.rs", "#[test]\nfn z() {}\n")],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "an explicit tests/gate/main.rs target shadows tests/gate.rs: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn integration_file_that_no_explicit_test_target_shadows_still_exposes() -> Result<(), String> {
+    // Controls for #19189, each measured as built by cargo 1.100.0.
+    let controls = [
+        (
+            "the same name without a path resolves to the file itself",
+            "\n[[test]]\nname = \"gate\"\n".to_string(),
+            "tests/gate.rs",
+        ),
+        (
+            "an explicit path that is this file",
+            "\n[[test]]\nname = \"gate\"\npath = \"tests/gate.rs\"\n".to_string(),
+            "tests/gate.rs",
+        ),
+        (
+            "an explicit path spelled ./tests/gate.rs",
+            "\n[[test]]\nname = \"gate\"\npath = \"./tests/gate.rs\"\n".to_string(),
+            "tests/gate.rs",
+        ),
+        (
+            "a different explicit name",
+            "\n[[test]]\nname = \"other\"\npath = \"checks/gate.rs\"\n".to_string(),
+            "tests/gate.rs",
+        ),
+        (
+            "a hyphenated explicit name is not the underscored file name",
+            "\n[[test]]\nname = \"my-gate\"\npath = \"checks/gate.rs\"\n".to_string(),
+            "tests/my_gate.rs",
+        ),
+        (
+            "an underscored explicit name is not the hyphenated file name",
+            "\n[[test]]\nname = \"my_gate\"\npath = \"checks/gate.rs\"\n".to_string(),
+            "tests/my-gate.rs",
+        ),
+    ];
+    for (label, extra, file) in controls {
+        let finding = shadow_case(&extra, file)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label} keeps {file} built (#19189 control): {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn src_tests_module_check_helper_does_not_expose() -> Result<(), String> {
     let finding = TempRepo::create_files(&[
