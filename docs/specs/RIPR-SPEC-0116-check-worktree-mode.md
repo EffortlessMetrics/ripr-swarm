@@ -101,7 +101,7 @@ head it analyzed.
   tree), not `<base>...HEAD`, and do not suggest `--worktree`.
 - **Analyzed base and head.** Every diff-scoped live-repository run names its
   base ref and commit and its head, either `HEAD <sha>` or
-  `working tree (uncommitted changes on HEAD <sha>)`; when the merge base
+  `working tree (HEAD <sha> plus any uncommitted changes)`; when the merge base
   the diff started from differs from the base tip, the human and GitHub
   labels also name it. Human and human-full print `base:`/`head:` header
   lines; JSON adds `base_commit`, optional `merge_base_commit`, and
