@@ -13897,6 +13897,20 @@ impl OwnerPinSyntax {
     /// #7097: out-of-line module children, built once per run from the
     /// recorded module edges. Two children under one (parent, name) —
     /// cfg'd alternatives — resolve to neither.
+    /// #19134: the one indexed file an out-of-line `mod name;` in `parent`
+    /// resolves to, or `None` (unresolved, or cfg'd alternatives).
+    pub(super) fn module_child(
+        &self,
+        index: &RustIndex,
+        parent: &Path,
+        name: &str,
+    ) -> Option<PathBuf> {
+        self.mod_children(index)
+            .get(&(parent.to_path_buf(), name.to_string()))
+            .cloned()
+            .flatten()
+    }
+
     fn mod_children(&self, index: &RustIndex) -> &BTreeMap<(PathBuf, String), Option<PathBuf>> {
         self.mod_children.get_or_init(|| {
             let mut children: BTreeMap<(PathBuf, String), Option<PathBuf>> = BTreeMap::new();

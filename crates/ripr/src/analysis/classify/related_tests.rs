@@ -6861,7 +6861,7 @@ fn method_entry_uses_plain_receiver(
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
     let method = entry.name.as_str();
-    if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, index) {
+    if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, &test.file, index) {
         return false;
     }
     let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(&test.body) else {
@@ -6877,37 +6877,70 @@ fn method_entry_uses_plain_receiver(
     else {
         return false;
     };
-    // The legacy receiver reader is not a lexical-scope resolver. Accept only
-    // distinct plain top-level let bindings, with no nested binding patterns.
-    // Read tokens too: assertion macro arguments can hide patterns from AST
-    // descendants, but they must not lend a different receiver's type.
-    let mut bindings = BTreeSet::new();
+    // The legacy receiver reader is not a lexical-scope resolver. A receiver
+    // is a plain top-level `let` (or an established helper parameter) whose
+    // name no other pattern in the body binds, so a nested `let`, a `for` or
+    // `match` binder or an `if let` cannot stand between that `let` and a
+    // call site (#19134). Read tokens too: assertion macro arguments hide
+    // patterns from AST descendants, so a `let`, `for` or `match` the tree
+    // does not show still refuses.
+    let mut binders: BTreeMap<String, usize> = BTreeMap::new();
+    for pattern in statements
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+    {
+        let Some(name) = pattern.name() else {
+            return false;
+        };
+        *binders
+            .entry(name.text().trim_start_matches("r#").to_string())
+            .or_default() += 1;
+    }
     // #19010: a helper's parameters the caller established as the impl type.
     let mut typed_receivers: BTreeSet<String> = typed_parameters.clone();
+    if typed_receivers
+        .iter()
+        .any(|parameter| binders.contains_key(parameter))
+    {
+        return false;
+    }
     // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
     // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
     // receiver's own construction, not a UFCS call of the entry.
     let mut constructor_spans: Vec<std::ops::Range<usize>> = Vec::new();
     let mut lets = 0;
+    let mut fors = 0;
+    let mut matches = 0;
+    for node in statements.syntax().descendants() {
+        if ast::LetExpr::can_cast(node.kind()) {
+            lets += 1;
+        } else if ast::ForExpr::can_cast(node.kind()) {
+            fors += 1;
+        } else if ast::MatchExpr::can_cast(node.kind()) {
+            matches += 1;
+        }
+    }
     for binding in statements
         .syntax()
         .descendants()
         .filter_map(ast::LetStmt::cast)
     {
+        lets += 1;
         if binding.syntax().parent().as_ref() != Some(statements.syntax()) {
-            return false;
+            continue;
         }
         let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
-            return false;
+            continue;
         };
         let Some(name) = pattern.name() else {
             return false;
         };
         if pattern.pat().is_some()
             || pattern.ref_token().is_some()
-            || !bindings.insert(name.text().trim_start_matches("r#").to_string())
+            || binders.get(name.text().trim_start_matches("r#")) != Some(&1)
         {
-            return false;
+            continue;
         }
         let plain_type = match binding.ty() {
             Some(ty) => ty.syntax().text().to_string().trim() == self_type,
@@ -6943,9 +6976,10 @@ fn method_entry_uses_plain_receiver(
         if plain_type {
             typed_receivers.insert(name.text().trim_start_matches("r#").to_string());
         }
-        lets += 1;
     }
     let mut let_tokens = 0;
+    let mut for_tokens = 0;
+    let mut match_tokens = 0;
     let tokens: Vec<_> = statements
         .syntax()
         .descendants_with_tokens()
@@ -6981,14 +7015,15 @@ fn method_entry_uses_plain_receiver(
             }
             has_method_site = true;
         }
-        if token.kind() == SyntaxKind::LET_KW {
-            let_tokens += 1;
+        match token.kind() {
+            SyntaxKind::LET_KW => let_tokens += 1,
+            SyntaxKind::FOR_KW => for_tokens += 1,
+            SyntaxKind::MATCH_KW => match_tokens += 1,
+            _ => {}
         }
         if matches!(
             token.kind(),
-            SyntaxKind::FOR_KW
-                | SyntaxKind::MATCH_KW
-                | SyntaxKind::FN_KW
+            SyntaxKind::FN_KW
                 | SyntaxKind::ASYNC_KW
                 | SyntaxKind::USE_KW
                 | SyntaxKind::CONST_KW
@@ -7006,7 +7041,7 @@ fn method_entry_uses_plain_receiver(
             return false;
         }
     }
-    if lets != let_tokens || !has_method_site {
+    if lets != let_tokens || fors != for_tokens || matches != match_tokens || !has_method_site {
         return false;
     }
     let body = mask_comments_and_strings(&test.body);

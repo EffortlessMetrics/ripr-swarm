@@ -125,6 +125,9 @@ pub(crate) struct CallIdentityMemos {
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
     /// outside those roots and the crate itself. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
+    /// #19134: each indexed file's crate roots by the execution-context
+    /// authority (`None` when its module ancestry is unresolved).
+    crate_roots_by_file: std::sync::OnceLock<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -2394,6 +2397,57 @@ fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::Syn
         && (!derives || entry_prelude_macros_are_std(index, source))
 }
 
+/// The indexed files that can be compiled into a crate with `file`
+/// (#19134): those whose resolved module ancestry shares a crate root with
+/// `file`'s, plus every file whose ancestry is unresolved. `None`, meaning
+/// "cannot be bounded, read every file", when `file`'s own ancestry is
+/// unresolved or its package holds a `#[path]` remap or an `include!`, either
+/// of which can mount a file the module composition does not show.
+pub(super) fn crate_mates<'a>(index: &'a RustIndex, file: &Path) -> Option<CrateMates<'a>> {
+    let shape = call_identity_shape(index, package_key_in(index, file).as_deref());
+    if shape.remaps_module_paths
+        || shape.remaps_test_modules
+        || shape.includes_source
+        || shape.mounts_outside_directory
+    {
+        return None;
+    }
+    let roots_by_file = index
+        .call_identity_memos
+        .crate_roots_by_file
+        .get_or_init(|| {
+            index
+                .files()
+                .iter()
+                .map(|(path, _)| {
+                    let roots = index
+                        .execution_context(path)
+                        .map(|context| context.roots)
+                        .filter(|roots| !roots.is_empty());
+                    (path.clone(), roots)
+                })
+                .collect()
+        });
+    let own = roots_by_file.get(file)?.as_ref()?;
+    Some(CrateMates { own, roots_by_file })
+}
+
+/// See [`crate_mates`].
+pub(super) struct CrateMates<'a> {
+    own: &'a BTreeSet<PathBuf>,
+    roots_by_file: &'a BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>,
+}
+
+impl CrateMates<'_> {
+    pub(super) fn contains(&self, path: &Path) -> bool {
+        self.roots_by_file.get(path).is_none_or(|roots| {
+            roots
+                .as_ref()
+                .is_none_or(|roots| roots.iter().any(|root| self.own.contains(root)))
+        })
+    }
+}
+
 /// Prelude macro names the widened entry attribute list reads as std's.
 const ENTRY_PRELUDE_MACROS: &[&str] = &[
     "derive",
@@ -2407,9 +2461,6 @@ const ENTRY_PRELUDE_MACROS: &[&str] = &[
     "Ord",
     "Hash",
 ];
-
-/// Path roots a builtin derive may be qualified with or imported from.
-const STD_ROOTS: &[&str] = &["std", "core", "alloc"];
 
 /// What one file does to the names in [`ENTRY_PRELUDE_MACROS`].
 #[derive(Clone, Copy, Default)]
@@ -2789,6 +2840,77 @@ fn std_import_cannot_redirect(path: &[String], scope: &NameScope, method: &str) 
 }
 
 impl OwnerCallIdentity {
+    /// Whether a glob import in the test file can bring neither a trait nor
+    /// this type's name into scope (#19134): `use crate::NAME::*` or
+    /// `use self::NAME::*` at the root of an integration-test crate root file,
+    /// where `mod NAME;` resolves to exactly one indexed file and that file
+    /// declares no trait, no module, no re-export (a `use` with a visibility),
+    /// no `extern crate`, no macro and no item of this type's name, under
+    /// item-preserving attributes only. Its private imports are not visible
+    /// to the parent's glob. Every other glob refuses: a trait in scope with a
+    /// by-value method of the entry's name would run before the inherent
+    /// `&self` method.
+    fn glob_imports_no_trait_or_type(
+        &self,
+        prefix: &[String],
+        scope: &NameScope,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> bool {
+        use ra_ap_syntax::{AstNode, ast, ast::HasName, ast::HasVisibility};
+        let [root, module] = prefix else {
+            return false;
+        };
+        if !matches!(root.as_str(), "crate" | "self")
+            || !scope.modules.is_empty()
+            || scope.fn_body
+            || !scope.child_modules.contains(module)
+            || !integration_test_root(index, &test.file)
+            || index
+                .execution_context(&test.file)
+                .is_none_or(|context| context.roots.len() != 1 || !context.roots.contains(&test.file))
+        {
+            return false;
+        }
+        let Some(child) = index
+            .call_identity_memos
+            .receiver_pin_syntax
+            .module_child(index, &test.file, module)
+        else {
+            return false;
+        };
+        let Some(facts) = index.files().get(&child) else {
+            return false;
+        };
+        if source_may_splice_items(&facts.source, true) {
+            return false;
+        }
+        let Some(tree) = index
+            .source_syntax
+            .get(index, &child)
+            .and_then(|snapshot| snapshot.tree())
+        else {
+            return false;
+        };
+        entry_attributes_preserve_items(index, tree.syntax())
+            && tree.syntax().descendants().all(|node| {
+                if ast::Trait::can_cast(node.kind())
+                    || ast::Module::can_cast(node.kind())
+                    || ast::ExternCrate::can_cast(node.kind())
+                {
+                    return false;
+                }
+                if let Some(item) = ast::Use::cast(node.clone()) {
+                    return item.visibility().is_none();
+                }
+                ast::Item::can_cast(node.kind())
+                    .then(|| ast::AnyHasName::cast(node))
+                    .flatten()
+                    .and_then(|item| item.name())
+                    .is_none_or(|name| name.text().trim_start_matches("r#") != self.name)
+            })
+    }
+
     pub(super) fn binds_inherent_entry_type(
         &self,
         test: &TestSummary,
@@ -2875,7 +2997,14 @@ impl OwnerCallIdentity {
             })
             .collect();
         for scope in &scopes.scopes {
-            if !scope.globs.is_empty() || scope.block_globs || !scope.block_bindings.is_empty() {
+            if scope.block_globs
+                || !scope.block_bindings.is_empty()
+                || !scope.globs.iter().all(|glob| {
+                    glob.as_deref().is_some_and(|prefix| {
+                        self.glob_imports_no_trait_or_type(prefix, scope, test, index)
+                    })
+                })
+            {
                 return false;
             }
             let base = context

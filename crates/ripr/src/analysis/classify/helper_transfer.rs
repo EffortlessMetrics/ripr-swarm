@@ -3846,6 +3846,25 @@ const BODY_SCOPED_TRANSPARENT_MACROS: &[&str] = &[
 /// [`BODY_SCOPED_TRANSPARENT_MACROS`] join the scan only when the caller
 /// invokes them bare; any rebinding found still refuses every bare macro.
 fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool {
+    transparent_macro_name_rebound_for(caller_body, index, None)
+}
+
+/// [`transparent_macro_name_rebound`] read only over the files that can be
+/// compiled into a crate with `caller_file` (#19134), by
+/// [`call_identity::crate_mates`](super::call_identity::crate_mates). A
+/// `macro_rules!`, an import or an item-position macro in another target
+/// (`criterion_group!` in `benches/`, `fuzz_target!`) cannot bind a name in
+/// the caller's crate: textual macro scope ends at the crate, and a path or
+/// `#[macro_use]` route into the caller's crate is itself a binding site in
+/// one of its files. With no file, or when the caller's crate cannot be
+/// bounded, every indexed file is read.
+fn transparent_macro_name_rebound_for(
+    caller_body: &str,
+    index: &RustIndex,
+    caller_file: Option<&std::path::Path>,
+) -> bool {
+    let mates = caller_file.and_then(|file| super::call_identity::crate_mates(index, file));
+    let in_scope = |path: &std::path::Path| mates.as_ref().is_none_or(|mates| mates.contains(path));
     let names: Vec<&str> = TRANSPARENT_STD_MACROS
         .iter()
         .copied()
@@ -3892,14 +3911,17 @@ fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool 
         .collect();
     let bound_anywhere = std::cell::OnceCell::new();
     index.files().iter().any(|(path, file)| {
-        if !may_bind_any(&file, &names) || sites(&file, path, &names, &names).is_empty() {
+        if !in_scope(path)
+            || !may_bind_any(&file, &names)
+            || sites(&file, path, &names, &names).is_empty()
+        {
             return false;
         }
         let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
             index
                 .files()
                 .iter()
-                .filter(|(_, other)| may_bind_any(other, &extra))
+                .filter(|(other_path, other)| in_scope(other_path) && may_bind_any(other, &extra))
                 .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
                 .map(|(name, _)| name)
                 .collect()
@@ -3916,10 +3938,14 @@ fn transparent_macro_name_rebound(caller_body: &str, index: &RustIndex) -> bool 
 /// Method-entry reach permits only evaluated assertion/collection macros.
 /// Forwarding-transparent macros such as `matches!` can bind caller patterns,
 /// and `stringify!` never evaluates its tokens, so they establish no entry.
-pub(super) fn body_has_unresolved_macro_bindings(body: &str, index: &RustIndex) -> bool {
+pub(super) fn body_has_unresolved_macro_bindings(
+    body: &str,
+    file: &std::path::Path,
+    index: &RustIndex,
+) -> bool {
     macro_invocation_is_unestablished(
         body,
-        transparent_macro_name_rebound(body, index),
+        transparent_macro_name_rebound_for(body, index, Some(file)),
         &[
             "assert",
             "assert_eq",
