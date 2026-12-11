@@ -19166,6 +19166,9 @@ tests = [
   "crates/ripr/src/output/outcome/tests.rs::producer_contradiction_count_holds_the_gap_open_without_a_named_entry",
   "crates/ripr/src/output/outcome/tests.rs::a_new_seam_with_a_contradicted_test_surfaces_in_the_weak_section",
   "crates/ripr/src/analysis/seam_cache/related_test_table/tests.rs::statically_contradicted_count_survives_the_cache_round_trip",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_arithmetic_is_held_to_its_operands_width",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_operand_width_intersects_the_declared_widths",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::comparison_arithmetic_on_a_receiver_field_is_not_folded",
 ]
 fixtures = []
 code = [
