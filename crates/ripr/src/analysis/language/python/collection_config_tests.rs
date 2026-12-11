@@ -886,6 +886,26 @@ fn single_inifile_collection_rules_are_unchanged() -> Result<(), String> {
     )
 }
 
+#[test]
+fn environment_default_rejects_an_explicitly_configured_pytest_plugin() -> Result<(), String> {
+    let root = scratch("environment-default-plugin")?;
+    let path = Path::new("tests/test_calc.py");
+    let test = "from calc import config\n\ndef test_cfg(monkeypatch):\n    monkeypatch.delenv('KEY', raising=False)\n    assert config() == 'before'\n";
+    write(
+        &root,
+        "pytest.ini",
+        "[pytest]\naddopts = -p custom_fixtures\n",
+    )?;
+    let mut tests = extract_source_facts(path, test).tests;
+    let [candidate] = tests.as_mut_slice() else {
+        return Err("expected one pytest test".to_owned());
+    };
+    candidate.constant_rebinding.builtin_monkeypatch = true;
+    apply_collection_config(&mut tests, &root);
+    assert!(!tests[0].constant_rebinding.builtin_monkeypatch);
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
 /// The editor server refreshes on exactly the files this pass reads: a name
 /// added here without the watcher list would leave the editor stale after an
 /// edit to it, and an extra watcher name would refresh for nothing.

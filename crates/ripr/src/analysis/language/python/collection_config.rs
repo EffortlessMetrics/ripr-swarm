@@ -88,6 +88,13 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
         if chain.is_empty() {
             continue;
         }
+        if test.constant_rebinding.builtin_monkeypatch
+            && chain
+                .iter()
+                .any(|(_, rules)| rules.configs.iter().any(|config| config.configures_plugins))
+        {
+            test.constant_rebinding.builtin_monkeypatch = false;
+        }
         let file_reason = *file_reasons.entry(test.file.clone()).or_insert_with(|| {
             chain
                 .iter()
@@ -699,6 +706,8 @@ fn split_args(value: &str) -> Option<Vec<String>> {
 /// The pytest options of one configuration section that decide collection.
 #[derive(Default)]
 struct IniRules {
+    /// The fixture registry can be changed by a configured pytest plugin.
+    configures_plugins: bool,
     python_files: Option<Vec<String>>,
     python_classes: Option<Vec<String>>,
     python_functions: Option<Vec<String>>,
@@ -733,6 +742,10 @@ impl IniRules {
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
+                "required_plugins" => {
+                    rules.configures_plugins = true;
+                    continue;
+                }
                 "addopts" => {
                     match words {
                         Some(words) => rules.scan_addopts(&words),
@@ -788,6 +801,7 @@ impl IniRules {
         while index < words.len() {
             let word = &words[index];
             index += 1;
+            self.configures_plugins |= word.starts_with("-p");
             if let Some(long) = word.strip_prefix("--") {
                 let (name, inline) = match long.split_once('=') {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),

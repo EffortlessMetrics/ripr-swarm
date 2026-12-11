@@ -22,6 +22,10 @@
       "sha256": "edf46cfe0ec9ce21714324d92ebab549019bd8dcc773b32bca0c6952ebd34994"
     },
     {
+      "path": "idioms/env_fallback.py",
+      "sha256": "9cb51cf6ba3ec29cd717bfeb71503f513cecdc0b5499641338548b7be3142eea"
+    },
+    {
       "path": "idioms/geometry.py",
       "sha256": "154b2c20ae84856bf7902ff5d0eceb27b34d47a065e8f4a920e63c96ae831585"
     },
@@ -80,6 +84,10 @@
     {
       "path": "tests/test_env.py",
       "sha256": "02a4f86df4de5227d81604d0befcb8fd4fbbd052d4dcb2cb4fcad001bbf77eee"
+    },
+    {
+      "path": "tests/test_env_fallback.py",
+      "sha256": "cbc132374c49295c7e32300cf14d55393f601752b97d4fa6d6a1e0212cb81461"
     },
     {
       "path": "tests/test_geometry.py",

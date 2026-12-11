@@ -50,7 +50,7 @@ use std::path::Path;
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
-const DYNAMIC_WRITERS: [&str; 21] = [
+pub(super) const DYNAMIC_WRITERS: [&str; 21] = [
     "setattr",
     "__globals__",
     "f_globals",
@@ -121,6 +121,11 @@ pub(super) struct ForeignWrites {
     /// call to one of its readers (#9619). Filled per run, never cached.
     #[serde(skip)]
     forwarders: Vec<ForwarderModule>,
+    /// The same view with the dynamic words of files that only set or delete
+    /// environment keys through `monkeypatch` hidden (#13723). Only the
+    /// environment-default reading consumes it. Filled per run, never cached.
+    #[serde(skip)]
+    environment_view: Option<std::sync::Arc<ForeignWrites>>,
 }
 
 /// One write set of a [`ForeignWrites`]: the words some source other than
@@ -752,6 +757,17 @@ impl<'a> ForeignIndex<'a> {
     /// The writes in every source but `own`, with `unknown` when some
     /// workspace file went unread.
     pub(super) fn excluding(&self, own: &Path) -> ForeignWrites {
+        self.excluding_with_inert_writers(own, |_| false)
+    }
+
+    /// [`Self::excluding`], also hiding the dynamic words of each parsed file
+    /// `inert` accepts. Their attribute assignments and every flag still
+    /// count: only the dynamic-writer reading of their words is withdrawn.
+    pub(super) fn excluding_with_inert_writers(
+        &self,
+        own: &Path,
+        inert: impl Fn(&Path) -> bool,
+    ) -> ForeignWrites {
         if self.unknown && self.files.is_empty() {
             return ForeignWrites {
                 unknown: true,
@@ -768,6 +784,12 @@ impl<'a> ForeignIndex<'a> {
             if indexed.file == own {
                 excluded = excluded.merge(SourceCounts::of(indexed));
                 continue;
+            }
+            if indexed.assigned.is_some() && inert(indexed.file) {
+                count_distinct(
+                    &mut excluded.dynamic_words,
+                    indexed.dynamic_words.iter().flatten().copied(),
+                );
             }
             reflective_opaque |= indexed.reflective_opaque;
             reflection_elsewhere |= indexed.reflects;
@@ -874,6 +896,7 @@ impl<'a> ForeignIndex<'a> {
             init_submodule_shadows,
             init_submodule_receiver_opaque,
             forwarders: Vec::new(),
+            environment_view: None,
         }
     }
 
@@ -1552,6 +1575,17 @@ impl ForeignWrites {
     /// Records the sibling modules that may forward to the module's readers.
     pub(super) fn set_forwarders(&mut self, forwarders: Vec<ForwarderModule>) {
         self.forwarders = forwarders;
+    }
+
+    /// Records the view the environment-default reading uses (#13723).
+    pub(super) fn set_environment_view(&mut self, view: ForeignWrites) {
+        self.environment_view = Some(std::sync::Arc::new(view));
+    }
+
+    /// The view without environment-only `monkeypatch` writers, when the
+    /// workspace pass built one.
+    pub(super) fn environment_view(&self) -> Option<&ForeignWrites> {
+        self.environment_view.as_deref()
     }
 
     /// Whether some other workspace file may bind names it does not spell

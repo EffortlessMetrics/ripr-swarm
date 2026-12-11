@@ -352,6 +352,7 @@ mod discriminators;
 mod effect_alignment;
 #[cfg(test)]
 mod effect_order_tests;
+mod environment_default;
 #[cfg(test)]
 mod exception_body_call_tests;
 mod exception_variant;
@@ -1688,7 +1689,13 @@ impl PythonAdapter {
                     substitution_by_file.insert(relative.clone(), facts.substitution_scope.clone());
                 }
                 let side = fixtures::side_effects_of(&facts);
-                if side != fixtures::FixtureSideEffects::default() {
+                // Even an empty package initializer establishes the root of a
+                // fixture-free import such as `from idioms import memo`.
+                if side != fixtures::FixtureSideEffects::default()
+                    || relative
+                        .file_name()
+                        .is_some_and(|name| name == "__init__.py" || name == "os.py")
+                {
                     fixture_side_by_file.insert(relative.clone(), side);
                 }
                 helper_modules_by_file.insert(relative.clone(), facts.helper_module.clone());
@@ -1740,6 +1747,7 @@ impl PythonAdapter {
             &fixture_defs_by_file,
             &fixture_side_by_file,
             unreadable_conftest,
+            |file| workspace_read.sources.get(file).map(String::as_str),
         );
         param_fixtures::apply_literal_param_fixtures(&mut all_tests);
         fixtures::taint_admission_by_conftest(
@@ -2061,6 +2069,25 @@ impl PythonAdapter {
             foreign
         };
         let mut unshadowed_modules = BTreeSet::new();
+        // Files whose only dynamic writer is environment-only `monkeypatch`
+        // use, read once and only when some changed line names `environ`
+        // (`environment_default.rs`, #13723).
+        let environment_inert: Option<BTreeSet<&Path>> = python_changed_files
+            .iter()
+            .any(|changed| {
+                changed
+                    .added_lines
+                    .iter()
+                    .any(|added| added.text.contains("environ"))
+            })
+            .then(|| {
+                workspace_read
+                    .sources
+                    .iter()
+                    .filter(|(_, source)| environment_default::environment_only_monkeypatch(source))
+                    .map(|(file, _)| file.as_path())
+                    .collect()
+            });
         for changed in &python_changed_files {
             let mut foreign = foreign_index.excluding(&changed.path);
             let module_import_unshadowed = import_identity::module_import_unshadowed(
@@ -2079,6 +2106,19 @@ impl PythonAdapter {
             // bounded readings receive the separate positive import fact.
             if import_shadow_for(&changed.path) {
                 foreign.mark_compiled_shadow();
+            }
+            if let Some(inert) = &environment_inert
+                && changed
+                    .added_lines
+                    .iter()
+                    .any(|added| added.text.contains("environ"))
+            {
+                let mut view = foreign_index
+                    .excluding_with_inert_writers(&changed.path, |file| inert.contains(file));
+                if import_shadow_for(&changed.path) {
+                    view.mark_compiled_shadow();
+                }
+                foreign.set_environment_view(view);
             }
             // A sole top-level line replacement may be a module constant a
             // sibling module reads through a relative import of one of its

@@ -73,7 +73,7 @@ this repository's license, one per test library or library feature:
   rows pass some spellings and not others, so one removal survives and one is
   caught.
 - `authored-py-pytest-idioms`: test-library idioms beyond the first seven.
-  `MagicMock` call expectations, `patch`, `monkeypatch.setenv`, doctests
+  `MagicMock` call expectations, `patch`, `monkeypatch.setenv`, explicit absence with `monkeypatch.delenv`, doctests
   collected with `--doctest-modules`, `pytest.approx`, `pytest.raises(match=)`,
   `skip` and non-strict `xfail`, `caplog`, `parametrize` with ids, a Hypothesis
   round-trip property whose oracle calls the changed function, a
