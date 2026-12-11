@@ -3465,7 +3465,9 @@ fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String
 /// `annotations --comments` and the file `annotations --check` compares
 /// against are read with a reader that refuses a FIFO, device or socket
 /// before opening it, so each run ends with the refusal named in the
-/// message.
+/// message. The same rule covers a named input that the check artifact
+/// recorded: the replay of an artifact re-reads the recorded `--perl-facts`
+/// path and refuses a FIFO there too.
 #[cfg(unix)]
 #[test]
 fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String> {
@@ -3553,6 +3555,50 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
         return Err(format!(
             "expected an exit-2 refusal naming the FIFO outcome snapshot\n{:?}\n{}",
             ran.code, ran.stderr
+        ));
+    }
+
+    // A recorded named input is refused on the same rule. The check artifact
+    // records the `--perl-facts` path with its content hash, and replaying the
+    // artifact re-reads that path, so a FIFO planted there must be refused
+    // instead of blocking the replay.
+    let facts = fifo("facts.json")?;
+    let facts_arg = as_str(&facts)?;
+    let artifact = root.join("target/ripr/pr/check.json");
+    if let Some(parent) = artifact.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let artifact_arg = as_str(&artifact)?;
+    let wrote = ripr(
+        &root,
+        &[
+            "check",
+            "--base",
+            "main",
+            "--perl-facts",
+            facts_arg.as_str(),
+            "--write-artifact",
+            artifact_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&wrote, "check recording a FIFO perl facts path")?;
+    if wrote.code != Some(0) {
+        return Err(format!(
+            "expected the recording check run to succeed\n{:?}\n{}",
+            wrote.code, wrote.stderr
+        ));
+    }
+    let replay = ripr(
+        &root,
+        &["explain", "--from", artifact_arg.as_str(), "src/lib.rs:1"],
+        &[],
+    )?;
+    assert_no_panic(&replay, "replay of an artifact with a FIFO perl facts path")?;
+    if replay.code != Some(2) || !replay.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO recorded perl facts path\n{:?}\n{}",
+            replay.code, replay.stderr
         ));
     }
     Ok(())

@@ -592,7 +592,7 @@ fn analysis_options_identity(
 ) -> Result<AnalysisOptionsIdentity, String> {
     let perl_facts_content_hash = match perl_facts_path {
         Some(path) => {
-            let text = crate::bounded_input::read_to_string(path).map_err(|err| {
+            let text = crate::bounded_input::read_regular_input(path).map_err(|err| {
                 format!(
                     "recorded Perl facts packet {} no longer exists or is unreadable: {}; restore \
                      that packet, or regenerate the artifact with `ripr check --write-artifact`",
