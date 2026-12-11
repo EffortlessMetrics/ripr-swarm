@@ -1,0 +1,12 @@
+# RIPR-SPEC-0238: a nested function's parent is matched by its qualified name, so a bare call of a same-named module function does not reach a nested def inside a method (#19074).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/nested_parent_identity_tests.rs::a_same_named_module_function_does_not_reach_a_nested_def_in_a_method",
+  "crates/ripr/src/analysis/language/python/related_tests/nested_parent_identity_tests.rs::a_module_function_parent_still_reaches_its_nested_def",
+  "crates/ripr/src/analysis/language/python/related_tests/nested_parent_identity_tests.rs::only_the_qualified_parent_spelling_reaches_a_nested_def",
+]
+fixtures = [
+  "fixtures/python_nested_method_parent_same_name",
+  "fixtures/python_nested_module_parent_control",
+]

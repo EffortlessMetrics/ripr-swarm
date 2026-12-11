@@ -1,0 +1,13 @@
+diff --git a/src/pkg/core.py b/src/pkg/core.py
+index 0000000..1111111 100644
+--- a/src/pkg/core.py
++++ b/src/pkg/core.py
+@@ -1,7 +1,7 @@
+ def render(value):
+     def _name(kind):
+-        if kind == str:
++        if kind != str:
+             return "string"
+         return "other"
+ 
+     return _name(type(value))

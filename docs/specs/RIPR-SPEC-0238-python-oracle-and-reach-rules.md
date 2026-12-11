@@ -2031,7 +2031,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     class bases of a nested declaration are evaluated with the enclosing body
     and still count. A body that rebinds the name (assignment, walrus, `for`, `as`,
     `import`), a name defined more than once in the enclosing body, and a def
-    that is only returned or passed are fail-closed: they give no reach. A direct test call of the nested name is
+    that is only returned or passed are fail-closed: they give no reach. The
+    enclosing function is matched by its qualified name (`outer`, or
+    `Box.render` for a def nested in a method), never by its bare last
+    segment: a test's bare `render(...)` calls a same-named module function,
+    a different entity, so it does not reach `Box.render._name` (#19074). A
+    receiver call of the method (`box.render(...)`) is not read as reaching a
+    def nested in it either (#19075). A direct test call of the nested name is
     unchanged. Reach is a call path; credit needs a result path. When every
     call the enclosing body makes is an expression statement of its own
     (`inner()` on a line by itself) and the name is never referenced any

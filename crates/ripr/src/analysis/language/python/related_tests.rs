@@ -19,6 +19,8 @@ mod bound_receiver_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod nested_parent_identity_tests;
+#[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
@@ -1294,15 +1296,7 @@ pub(super) fn related_test_relation(
     // group instead (`cli_subcommand.rs`).
     if let Some(name) = name_anchor(owner)
         && !test_text_mentions(test, name)
-        && !(owner.owner_kind == Some(OwnerKind::Function)
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    test_text_mentions(test, parent_name) || test_text_mentions(test, parent)
-                }))
+        && !nested_parent_call_name(owner).is_some_and(|parent| test_text_mentions(test, parent))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -2370,21 +2364,33 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
     })
 }
 
+/// The enclosing function a test calls to reach a nested function owner
+/// (#12141): the parent's qualified name, when the parent's own body calls
+/// the nested def. Callers match this spelling only, never the parent's bare
+/// last segment: a nested def inside the method `Box.render` (or inside the
+/// nested `outer.mid`) is not reached by a bare `render(...)`, which calls a
+/// same-named module function, a different entity (#19074). A module-level
+/// parent's qualified name is its bare name, so that reach is unchanged.
+fn nested_parent_call_name(owner: &PythonOwner) -> Option<&str> {
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || owner.qualified_name == owner.name
+        || !owner.nested_called_by_parent
+    {
+        return None;
+    }
+    owner
+        .qualified_name
+        .rsplit_once('.')
+        .map(|(parent, _)| parent)
+        .filter(|parent| !parent.is_empty())
+}
+
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
     contains_call_name(body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(body_text, &owner.qualified_name))
-        || (owner.owner_kind == Some(OwnerKind::Function)
-            && owner.qualified_name != owner.name
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    contains_call_name(body_text, parent_name)
-                        || contains_call_name(body_text, parent)
-                }))
+        || nested_parent_call_name(owner)
+            .is_some_and(|parent| contains_call_name(body_text, parent))
         || (matches!(
             owner.owner_kind,
             Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -3568,15 +3574,7 @@ pub(super) fn strong_test_imports_owner_from_module(
 /// Python keeps only the last binding and this reader does not order them.
 fn import_binds_owner_name(import: &PythonImport, owner: &PythonOwner, test: &PythonTest) -> bool {
     import.imported == owner.name
-        || (owner.owner_kind == Some(OwnerKind::Function)
-            && owner.qualified_name != owner.name
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    import.imported == parent.rsplit('.').next().unwrap_or(parent)
-                }))
+        || nested_parent_call_name(owner).is_some_and(|parent| import.imported == parent)
         || (import.imported == "*"
             && !owner.name.starts_with('_')
             && owner.star_exported

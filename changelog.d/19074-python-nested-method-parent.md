@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a nested function defined inside a method is no longer read as `exposed` by a test that calls a same-named module function. ripr now matches the nested function's enclosing function by its qualified name (`Box.render`), so a bare `render(...)` call reaches only a nested function inside the module-level `render`. Such a nested function now reads `no_static_path` unless a test reaches its method (#19074).
