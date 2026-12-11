@@ -899,8 +899,14 @@ completeness, with the shared repair-packet validator as the only authority:
   verified independently before acting.
 - When the packet is blocked but no actionability fields are missing and the
   finding carries a structured static-limit kind, the action names the real
-  blocker: the named static limitation holds the packet, and the operator
-  must resolve the limitation and rerun preview evidence before acting.
+  blocker: a named analysis limit, not a missing field, holds the packet, and
+  the operator follows the Next step by hand, then reruns `ripr check`
+  (#17401). For TypeScript and JavaScript limits raised from the changed
+  production code (`dynamic_dispatch`, `metaprogramming`,
+  `decorator_indirection`, `missing_import_graph`) the line instead says a
+  test change will not clear the limit (#17693), and the Next step is the
+  limit's `next_step_for_language` guidance; other limits use their shared
+  user-facing guidance.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
 - When that limit is `dynamic_dispatch`, `metaprogramming`,

@@ -12051,10 +12051,18 @@ fn classify_resolved_owner_once(
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
     let recommended = if let Some(limit) = &static_limit {
+        // #17401: the limit's `repair_route` names analyzer work ("add
+        // import graph support"), which a user cannot do; the next step is
+        // the limit's user-facing guidance from its shared owner, which says
+        // a test cannot clear a production-side limit (#17693). The route
+        // stays in the `missing` evidence for analyzer triage.
         format!(
             "TypeScript preview advisory: static limit `{}`; {}; no actionable repair packet is emitted.",
             limit.kind.as_str(),
-            limit.repair_route
+            limit
+                .kind
+                .next_step_for_language(Some(output_language_for(file)))
+                .trim_end_matches('.')
         )
     } else {
         match &class {
