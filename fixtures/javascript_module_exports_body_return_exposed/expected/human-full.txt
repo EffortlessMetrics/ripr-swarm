@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  javascript:src/pad.js::pad
+  gap id (for scripts): gap:typescript:typescript_preview:104f6555
 
 Language
   language: javascript

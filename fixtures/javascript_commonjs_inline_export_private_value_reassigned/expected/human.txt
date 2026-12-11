@@ -18,6 +18,7 @@ Start here:
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
   Why no path: no related test was found that reaches this change
+  Gap ID (for scripts): gap:typescript:typescript_preview:4a1ebc81
   Changed behavior: var UNITS = /^(\d+)(kb|gb)$/;
   Missing check: No trusted TypeScript module-initializer observer for `UNITS`. Direct
     `expect(IMPORTED_CONST)...` and `expect(namespace.EXPORT)...` observers are supported, but
