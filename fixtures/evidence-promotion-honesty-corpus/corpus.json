@@ -885,6 +885,35 @@
       ]
     },
     {
+      "id": "python_owner_name_in_string_key",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_name_in_string_key",
+      "vector": "owner_method_name_spelled_in_a_string_key_cannot_credit_a_discarded_receiver_call",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
+      ]
+    },
+    {
       "id": "python_package_alias_attribute_write",
       "language": "python",
       "tier": "pure",
@@ -22124,35 +22153,6 @@
       "source_fixture": "fixtures/python_nested_result_discarded",
       "vector": "nested_function_result_discarded_by_enclosing_body_cannot_credit_a_changed_nested_return",
       "probe_family": "return_value",
-      "assertions": [
-        {
-          "type": "must_not_report_clean"
-        },
-        {
-          "type": "expected_finding_count",
-          "count": 1
-        },
-        {
-          "type": "must_not_promote"
-        },
-        {
-          "type": "expected_class",
-          "class": "weakly_exposed"
-        },
-        {
-          "type": "expected_oracle",
-          "kind": "exact_value",
-          "strength": "strong"
-        }
-      ]
-    },
-    {
-      "id": "python_owner_name_in_string_key",
-      "language": "python",
-      "tier": "pure",
-      "source_fixture": "fixtures/python_owner_name_in_string_key",
-      "vector": "owner_method_name_spelled_in_a_string_key_cannot_credit_a_discarded_receiver_call",
-      "probe_family": "predicate",
       "assertions": [
         {
           "type": "must_not_report_clean"
