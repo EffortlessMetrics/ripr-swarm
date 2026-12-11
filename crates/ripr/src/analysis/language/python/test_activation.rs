@@ -1002,6 +1002,7 @@ pub(super) fn apply_module_controls(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
     ));
+    apply_named_mark_controls(statements, imports, &mut controls, tests);
     if controls.is_empty() {
         return;
     }
@@ -1084,6 +1085,149 @@ fn apply_body_importorskip(
                 name: "pytest.importorskip".into(),
                 site: DeclarationSite::Function,
             });
+        }
+    }
+}
+
+/// Module-level names bound once to a skip, skipif or xfail mark
+/// (`requires_backend = pytest.mark.skipif(not HAS_BACKEND, reason="...")`,
+/// `slow = unittest.skip("slow")`), with the control each stands for. A name
+/// the module may bind twice, or a mark whose literal condition never
+/// triggers, is not one.
+fn mark_aliases(statements: &[Stmt], imports: &[PythonImport]) -> Vec<(String, String)> {
+    statements
+        .iter()
+        .filter_map(|stmt| {
+            let Stmt::Assign(assign) = stmt else {
+                return None;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                return None;
+            };
+            let name = target.id.as_str();
+            if name == "pytestmark" {
+                return None;
+            }
+            // The mark is read first: counting bindings walks the module, so
+            // it runs only for the few names bound to a mark.
+            let control = direct_mark_control(assign.value.as_ref(), imports)?;
+            (binding_count(statements, name) == 1).then(|| (name.to_string(), control))
+        })
+        .collect()
+}
+
+fn direct_mark_control(mark: &Expr, imports: &[PythonImport]) -> Option<String> {
+    let control = resolve_control(&expr_full_name(mark)?, imports)?;
+    (!condition_is_inert(&control, mark)).then_some(control)
+}
+
+fn aliased_mark_control(mark: &Expr, aliases: &[(String, String)]) -> Option<String> {
+    let Expr::Name(name) = mark else {
+        return None;
+    };
+    aliases
+        .iter()
+        .find(|(alias, _)| alias == name.id.as_str())
+        .map(|(_, control)| control.clone())
+}
+
+/// The marks a `pytestmark = ...` statement lists, when `stmt` is one.
+fn pytestmark_marks(stmt: &Stmt) -> Option<Vec<&Expr>> {
+    let Stmt::Assign(assign) = stmt else {
+        return None;
+    };
+    assign
+        .targets
+        .iter()
+        .any(|target| matches!(target, Expr::Name(name) if name.id.as_str() == "pytestmark"))
+        .then(|| match assign.value.as_ref() {
+            Expr::List(list) => list.elts.iter().collect(),
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            other => vec![other],
+        })
+}
+
+fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
+    match stmt {
+        Stmt::FunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.as_slice(),
+        )),
+        Stmt::AsyncFunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.as_slice(),
+        )),
+        _ => None,
+    }
+}
+
+/// #17963: a skip mark reached through a module-level name, and a class-body
+/// `pytestmark`, control the tests they apply to the way the inline spelling
+/// does. `@requires_backend` on a test or its class, `pytestmark = alias` (or
+/// a list holding it) at module level, and `pytestmark = <mark or alias>` in
+/// a class body are read. Only top-level definitions and the methods of
+/// top-level classes are followed; a mark imported from another module, a
+/// `pytest.param(..., marks=...)` row mark and a subclass of a marked class
+/// are not.
+fn apply_named_mark_controls(
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    module_controls: &mut Vec<PythonActivationControl>,
+    tests: &mut [PythonTest],
+) {
+    let aliases = mark_aliases(statements, imports);
+    let aliased = |decorators: &[Expr], site: DeclarationSite| -> Vec<PythonActivationControl> {
+        decorators
+            .iter()
+            .filter_map(|decorator| aliased_mark_control(decorator, &aliases))
+            .map(|name| PythonActivationControl { name, site })
+            .collect()
+    };
+    let mut extend = |matches: &dyn Fn(&str) -> bool, controls: Vec<PythonActivationControl>| {
+        if controls.is_empty() {
+            return;
+        }
+        for test in tests.iter_mut() {
+            if matches(test.qualified_name.as_str()) {
+                test.activation_controls.extend(controls.iter().cloned());
+            }
+        }
+    };
+    for stmt in statements {
+        if let Some((name, decorators)) = function_decorators(stmt) {
+            extend(
+                &|qualified| qualified == name,
+                aliased(decorators, DeclarationSite::Function),
+            );
+        } else if let Stmt::ClassDef(class) = stmt {
+            let prefix = format!("{}.", class.name);
+            let mut class_controls = aliased(&class.decorator_list, DeclarationSite::Class);
+            for member in &class.body {
+                if let Some(marks) = pytestmark_marks(member) {
+                    class_controls.extend(marks.into_iter().filter_map(|mark| {
+                        direct_mark_control(mark, imports)
+                            .or_else(|| aliased_mark_control(mark, &aliases))
+                            .map(|name| PythonActivationControl {
+                                name,
+                                site: DeclarationSite::Class,
+                            })
+                    }));
+                } else if let Some((name, decorators)) = function_decorators(member) {
+                    let qualified_name = format!("{prefix}{name}");
+                    extend(
+                        &|qualified| qualified == qualified_name,
+                        aliased(decorators, DeclarationSite::Function),
+                    );
+                }
+            }
+            extend(&|qualified| qualified.starts_with(&prefix), class_controls);
+        } else if let Some(marks) = pytestmark_marks(stmt) {
+            module_controls.extend(marks.into_iter().filter_map(|mark| {
+                aliased_mark_control(mark, &aliases).map(|name| PythonActivationControl {
+                    name,
+                    site: DeclarationSite::Module,
+                })
+            }));
         }
     }
 }

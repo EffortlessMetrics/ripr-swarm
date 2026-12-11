@@ -12,6 +12,7 @@ mod diagnostic_catalog;
 mod diagnostics;
 mod dollar_requests;
 mod fix_instruction_authority;
+mod frame_recovery;
 mod gap_artifacts;
 mod git_inputs;
 mod hover;
@@ -137,9 +138,10 @@ enum SessionEnding {
     /// input on purpose.
     InputClosed,
     /// The read loop stopped while input was still open: the codec refused
-    /// a message (a bad header, an oversized frame, or a framed body that is
-    /// not a JSON-RPC message, such as one holding a lone surrogate escape).
-    /// The client received one error reply with a null id and nothing else.
+    /// a message with no frame boundary to recover at (a bad header or an
+    /// oversized frame). The client received one error reply with a null id
+    /// and nothing else. A well-framed body the codec refuses no longer ends
+    /// the session (#14219, `frame_recovery`).
     /// This is the catch-all for any other stop with input open, such as the
     /// service refusing to become ready, which tower-lsp-server only logs.
     UndecodableInput,
@@ -150,7 +152,7 @@ impl SessionEnding {
         match self {
             Self::Exit | Self::InputClosed => None,
             Self::UndecodableInput => Some(
-                "ripr lsp: stopped while input was still open, typically after a message it could not decode (answered with one JSON-RPC error with a null id). The session does not recover from this; restart the language server. Frame recovery is tracked in #14219.",
+                "ripr lsp: stopped while input was still open, typically after a message header it could not decode or a message over the size cap (answered with one JSON-RPC error with a null id). The session does not recover from this; restart the language server.",
             ),
         }
     }
@@ -180,6 +182,9 @@ where
     let session_end = session_end::SessionEnd::new(service.inner().session_end_hook());
     parent_death_watchdog::spawn_parent_death_watchdog(session_end.clone(), watched_parent);
     let stdin = initialize_repair::InitializeRepairReader::new(stdin);
+    // #14219: a well-framed body the codec refuses gets its error reply and
+    // the session keeps serving the next frame.
+    let stdin = frame_recovery::FrameRecoveryReader::new(stdin);
     let stdin = session_end::EndOfInput::new(stdin, session_end.clone());
     let input_reached_eof = stdin.eof_flag();
     let order = ShutdownExitOrder::default().ending_session_with(session_end);
@@ -187,7 +192,9 @@ where
     Server::new(stdin, stdout, socket)
         .concurrency_level(bounds.request_concurrency)
         .serve(panic_containment::ContainPanics(
-            dollar_requests::AnswerDollarRequests(RecordShutdownExit::new(service, order.clone())),
+            frame_recovery::AnswerUndecodableMessages(dollar_requests::AnswerDollarRequests(
+                RecordShutdownExit::new(service, order.clone()),
+            )),
         ))
         .await;
     if order.exit_without_shutdown() {

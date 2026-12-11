@@ -137,3 +137,102 @@ fn direct_policy_still_names_the_missing_feature() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Limitations that name the changed `tools/over.py` as an unavailable adapter.
+fn python_unavailable_limitations(
+    json: &serde_json::Value,
+) -> Result<Vec<serde_json::Value>, String> {
+    let limitations = json["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .ok_or("limitations array")?;
+    Ok(limitations
+        .iter()
+        .filter(|limitation| {
+            limitation["kind"] == "language_adapter_unavailable"
+                && limitation["bounded_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("tools/over.py"))
+        })
+        .cloned()
+        .collect())
+}
+
+/// #17502: a `ripr.toml` in the analysis root that sets no `[languages]
+/// enabled` list keeps project detection. In a reduced build, detected Python
+/// cannot be analyzed, so the Rust run goes ahead and names the changed Python
+/// file instead of dropping it without a word. An explicit Rust-only list is
+/// the alternate: Python was switched off, so nothing is disclosed.
+#[test]
+fn list_less_policy_names_detected_python_the_build_cannot_read() -> Result<(), String> {
+    let repo = Repo::new()?;
+    std::fs::remove_file(repo.0.join("ripr.toml")).map_err(|error| error.to_string())?;
+    let member = repo.0.join("member");
+    std::fs::write(
+        member.join("pyproject.toml"),
+        "[project]\nname = \"member\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        member.join("ripr.toml"),
+        "[severity.findings]\nweakly_exposed = \"note\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let json = repo.check(&member)?;
+    let findings = json["findings"].as_array().ok_or("findings array")?;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["canonical_gap"]["language"].as_str() == Some("rust")),
+        "the Rust change must still be analyzed: {json:#}"
+    );
+    let named = python_unavailable_limitations(&json)?;
+    if cfg!(feature = "lang-python") {
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["canonical_gap"]["language"].as_str() == Some("python")),
+            "{json:#}"
+        );
+        assert!(named.is_empty(), "{json:#}");
+    } else {
+        assert_eq!(
+            json["analysis_outcome"]["analysis_complete"].as_bool(),
+            Some(false),
+            "{json:#}"
+        );
+        assert_eq!(named.len(), 1, "{json:#}");
+        assert_eq!(named[0]["affected_items"], 1, "{json:#}");
+        let recovery = named[0]["recovery"]["detail"].as_str().unwrap_or_default();
+        assert!(
+            recovery.contains("`lang-python`") && recovery.contains("project detection"),
+            "{json:#}"
+        );
+    }
+
+    std::fs::write(
+        member.join("ripr.toml"),
+        "[severity.findings]\nweakly_exposed = \"note\"\n\n[languages]\nenabled = [\"rust\"]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let explicit = repo.check(&member)?;
+    assert!(
+        python_unavailable_limitations(&explicit)?.is_empty(),
+        "{explicit:#}"
+    );
+
+    // With no file at all, a reduced build still refuses detected Python.
+    std::fs::remove_file(member.join("ripr.toml")).map_err(|error| error.to_string())?;
+    let result = repo.check(&member);
+    if cfg!(feature = "lang-python") {
+        result?;
+    } else {
+        let error = result
+            .err()
+            .ok_or("detected Python with no config must be refused")?;
+        assert!(
+            error.contains("built without Cargo feature `lang-python`"),
+            "{error}"
+        );
+    }
+    Ok(())
+}

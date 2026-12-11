@@ -202,6 +202,106 @@ fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlle
     }
 }
 
+fn controlled(source: &str) -> Vec<bool> {
+    parse(source)
+        .iter()
+        .map(|test| activation_control(test).is_some())
+        .collect()
+}
+
+#[test]
+fn a_skip_mark_behind_a_module_name_controls_the_tests_it_decorates() {
+    for (alias, decorator) in [
+        ("needs = pytest.mark.skipif(not HAS, reason='no')", "@needs"),
+        ("needs = pytest.mark.skip(reason='no')", "@needs"),
+        ("needs = pytest.mark.skip", "@needs"),
+        ("needs = pytest.mark.xfail(reason='no')", "@needs"),
+        ("needs = unittest.skip('slow')", "@needs"),
+        ("needs = unittest.skipUnless(HAS, 'no')", "@needs"),
+    ] {
+        let source = format!(
+            "import pytest\nimport unittest\n{alias}\n\n\n{decorator}\ndef test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n"
+        );
+        assert_eq!(controlled(&source), vec![true, false], "{alias}");
+    }
+}
+
+#[test]
+fn a_named_skip_mark_on_a_class_method_or_pytestmark_controls_its_tests() {
+    let header = "import pytest\nneeds = pytest.mark.skipif(not HAS, reason='no')\n\n\n";
+    // On the class: both methods. On one method: that method only.
+    assert_eq!(
+        controlled(&format!(
+            "{header}@needs\nclass TestP:\n    def test_a(self):\n        assert 1 == 1\n\n    def test_b(self):\n        assert 2 == 2\n\n\ndef test_c():\n    assert 3 == 3\n"
+        )),
+        vec![true, true, false]
+    );
+    assert_eq!(
+        controlled(&format!(
+            "{header}class TestP:\n    @needs\n    def test_a(self):\n        assert 1 == 1\n\n    def test_b(self):\n        assert 2 == 2\n"
+        )),
+        vec![true, false]
+    );
+    // Module `pytestmark` naming the alias, alone or in a list.
+    for mark in [
+        "pytestmark = needs",
+        "pytestmark = [needs]",
+        "pytestmark = (needs,)",
+    ] {
+        assert_eq!(
+            controlled(&format!(
+                "{header}{mark}\n\n\ndef test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n"
+            )),
+            vec![true, true],
+            "{mark}"
+        );
+    }
+    // A class-body `pytestmark`, inline or through the alias, controls that class only.
+    for mark in [
+        "pytestmark = pytest.mark.skip(reason='no')",
+        "pytestmark = [pytest.mark.skipif(not HAS, reason='no')]",
+        "pytestmark = needs",
+    ] {
+        assert_eq!(
+            controlled(&format!(
+                "{header}class TestP:\n    {mark}\n\n    def test_a(self):\n        assert 1 == 1\n\n\nclass TestQ:\n    def test_b(self):\n        assert 2 == 2\n"
+            )),
+            vec![true, false],
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn a_name_that_is_not_one_skip_mark_controls_nothing() {
+    for alias in [
+        // Not a skip mark.
+        "needs = pytest.mark.slow",
+        "needs = pytest.mark.parametrize('n', [1])",
+        "needs = functools.wraps(helper)",
+        // A literal condition that never triggers.
+        "needs = pytest.mark.skipif(False, reason='no')",
+        // Bound twice: which mark the decorator names is not established.
+        "needs = pytest.mark.skip(reason='no')\nneeds = pytest.mark.slow",
+        "needs = pytest.mark.slow\nif HAS:\n    needs = pytest.mark.skip(reason='no')",
+        // Not a plain single-name binding.
+        "needs, other = pytest.mark.skip, pytest.mark.slow",
+        "marks.needs = pytest.mark.skip(reason='no')",
+    ] {
+        let source = format!(
+            "import functools\nimport pytest\n{alias}\n\n\n@needs\ndef test_a():\n    assert 1 == 1\n"
+        );
+        assert_eq!(controlled(&source), vec![false], "{alias}");
+    }
+    // A class-body `pytestmark` that is not a skip mark.
+    assert_eq!(
+        controlled(
+            "import pytest\n\n\nclass TestP:\n    pytestmark = pytest.mark.slow\n\n    def test_a(self):\n        assert 1 == 1\n"
+        ),
+        vec![false]
+    );
+}
+
 #[test]
 fn given_a_guarded_or_unrelated_module_statement_then_no_test_is_controlled() {
     for header in [
