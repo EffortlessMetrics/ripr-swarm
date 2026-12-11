@@ -1430,6 +1430,19 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
 fn writes_namespace_dynamically(source: &str) -> bool {
+    // In unescaped ASCII, a writer name in an identifier, string, f-string
+    // or the lexer-error fallback must be present verbatim. A spaced
+    // sys . modules access still contains sys. Keep the lexer authoritative
+    // for all potential matches, escapes and non-ASCII input.
+    if source.is_ascii()
+        && !source.contains('\\')
+        && !source.contains("sys")
+        && !DYNAMIC_NAMESPACE_WRITERS
+            .iter()
+            .any(|name| source.contains(name))
+    {
+        return false;
+    }
     let mut tokens = Vec::new();
     for result in lex(source, Mode::Module) {
         match result {
