@@ -1,0 +1,618 @@
+//! Constructor calls as owner-call rows for `__init__` / `__post_init__`
+//! (#17850).
+//!
+//! A test reaches a constructor dunder by building the class (`Config(retries=-1)`),
+//! never by naming `__init__`, so the boundary gate saw no owner call, failed
+//! open, and a predicate boundary on `self.retries` kept a strong oracle's
+//! `exposed` reading although no test input sat on the boundary. This module
+//! reads `Class(...)` calls as calls of a stand-in function whose parameters
+//! are the constructor's inputs, then exposes each bound input under the
+//! `self.<name>` spelling the guard reads:
+//!
+//! - `__init__`: the method's own parameters; `self.p` is bound only when the
+//!   body's top level writes `self.p = p` and nothing else in the body writes
+//!   `self.p` or `p`.
+//! - `__post_init__` of a `@dataclass` whose `__post_init__` takes only
+//!   `self`: the class body's annotated fields in order, with literal
+//!   defaults. Any field shape the reader does not model (`field(...)`,
+//!   `InitVar`, `ClassVar`, `KW_ONLY`, a dataclass option) gives no rows.
+//!
+//! No rows means the caller keeps its existing reading. Rows are given only
+//! when every strong related test is read whole: a body that stores another
+//! `self` attribute or rebinds an input, a call the reader cannot bind, or a
+//! test that may build the class another way (a factory, a subclass, the
+//! class passed as a value, a `self.` factory method) gives no rows, so the
+//! gate never judges a partial view. So does a test that reads a value built
+//! outside its body (a fixture parameter, a `self.<attr>` a setup hook
+//! builds, a module-level instance), or whose file names the class outside
+//! its test functions: that construction may sit on the boundary where the
+//! rows cannot see it.
+
+use super::{
+    CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest,
+    candidate_call_rows, owner_call_names,
+};
+use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names};
+use crate::analysis::language::python::related_tests::python_text_hides_code;
+use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::{OwnerKind, PythonParameter};
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use std::collections::BTreeSet;
+
+/// Rows and unread inputs read from constructor calls, or None when the
+/// owner is not a constructor dunder this module models.
+pub(super) fn constructor_call_rows(
+    owner: &PythonOwner,
+    owner_source: &str,
+    constants: &[PythonModuleConstant],
+    strong_candidates: &[&PythonRelatedCandidate<'_>],
+) -> Option<(Vec<CallRow>, bool)> {
+    if owner.owner_kind != Some(OwnerKind::Method) || owner.class_path.contains('.') {
+        return None;
+    }
+    let class = owner.class_path.as_str();
+    if class.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let (parameters, aliases) = match owner.name.as_str() {
+        "__init__" => init_inputs(owner, owner_source, class)?,
+        "__post_init__" => dataclass_inputs(owner, owner_source, &lines, class)?,
+        _ => return None,
+    };
+    let mut stand_in = owner.clone();
+    stand_in.name = class.to_string();
+    stand_in.qualified_name = class.to_string();
+    stand_in.owner_kind = Some(OwnerKind::Function);
+    stand_in.class_path = String::new();
+    stand_in.parameters = parameters;
+    let mut rows = Vec::new();
+    let mut unread = false;
+    for candidate in strong_candidates {
+        let (candidate_rows, candidate_gaps, candidate_unread) =
+            candidate_call_rows(&stand_in, constants, candidate, false, 0);
+        // A call the rows cannot read, or a factory, subclass or passed class
+        // that may build another instance, leaves the input set open: the
+        // gate then keeps its reading without constructor rows (#18123
+        // review), rather than failing a test it cannot read to weak.
+        let names = owner_call_names(&stand_in, candidate.test, false);
+        if candidate_gaps
+            || may_build_otherwise(candidate.test, &names)
+            || reads_value_built_elsewhere(candidate.test, &names)
+            || file_names_class_outside_tests(candidate.test, class)
+        {
+            return None;
+        }
+        rows.extend(candidate_rows);
+        unread |= candidate_unread;
+    }
+    for row in &mut rows {
+        for (parameter, attribute) in &aliases {
+            if let Some(binding) = row.bindings.get(parameter).cloned() {
+                row.bindings.insert(attribute.clone(), binding);
+            }
+        }
+    }
+    Some((rows, unread))
+}
+
+/// A constructor's parameters, and the `(parameter, "self.<name>")` aliases
+/// for the parameters its body stores unchanged.
+type ConstructorInputs = (Vec<PythonParameter>, Vec<(String, String)>);
+
+/// `__init__`'s parameters after `self`, and `self.p` aliases for each
+/// parameter the body's top level stores unchanged. None when the body
+/// rebinds a parameter or stores any other `self` attribute: the guard may
+/// then read a value the call did not pass (#18123 review).
+fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<ConstructorInputs> {
+    let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
+    let (body, stored) = method_stores(owner, owner_source, class)?;
+    if parameters
+        .iter()
+        .any(|parameter| stored.contains(&parameter.name))
+    {
+        return None;
+    }
+    let mut aliases = Vec::new();
+    for parameter in &parameters {
+        let name = parameter.name.as_str();
+        let attribute = format!("self.{name}");
+        let plain_store = body.iter().any(|statement| {
+            let Stmt::Assign(assign) = statement else {
+                return false;
+            };
+            matches!(assign.targets.as_slice(), [target] if self_attribute(target) == Some(name))
+                && matches!(assign.value.as_ref(), Expr::Name(value) if value.id.as_str() == name)
+        });
+        if plain_store && stored.iter().filter(|target| **target == attribute).count() == 1 {
+            aliases.push((name.to_string(), attribute));
+        }
+    }
+    let aliased = |target: &String| aliases.iter().any(|(_, attribute)| attribute == target);
+    if stored
+        .iter()
+        .any(|target| target.starts_with("self.") && !aliased(target))
+    {
+        return None;
+    }
+    Some((parameters, aliases))
+}
+
+/// The annotated fields of a plain `@dataclass` class body, as constructor
+/// parameters with their literal defaults, each aliased to `self.<field>`.
+fn dataclass_inputs(
+    owner: &PythonOwner,
+    owner_source: &str,
+    lines: &[&str],
+    class: &str,
+) -> Option<ConstructorInputs> {
+    if owner.parameters.len() != 1 {
+        return None;
+    }
+    let header = lines.iter().position(|line| {
+        let trimmed = line.trim_start();
+        leading(line) == 0
+            && (trimmed.starts_with(&format!("class {class}:"))
+                || trimmed.starts_with(&format!("class {class}(")))
+    })?;
+    // Exactly one plain `@dataclass` decorator directly above the class.
+    let mut decorators = Vec::new();
+    for line in lines[..header].iter().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('@') {
+            break;
+        }
+        decorators.push(trimmed);
+    }
+    if !matches!(
+        decorators.as_slice(),
+        ["@dataclass" | "@dataclass()" | "@dataclasses.dataclass" | "@dataclasses.dataclass()"]
+    ) || !lines[header].trim_end().ends_with(':')
+        || lines[header].contains('(')
+    {
+        return None;
+    }
+    // A store to a field before the guard replaces the constructed value.
+    let (_, stored) = method_stores(owner, owner_source, class)?;
+    if stored.iter().any(|target| target.starts_with("self.")) {
+        return None;
+    }
+    let mut parameters = Vec::new();
+    let mut aliases = Vec::new();
+    let mut indent = None;
+    for line in &lines[header + 1..] {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let width = leading(line);
+        if width == 0 {
+            break;
+        }
+        let indent = *indent.get_or_insert(width);
+        if width != indent {
+            continue;
+        }
+        if trimmed.starts_with("def ") || trimmed.starts_with('@') {
+            break;
+        }
+        if trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") {
+            // A docstring at the top of the body; multi-line ones end the read.
+            if parameters.is_empty() && trimmed.len() > 3 && trimmed[3..].contains(&trimmed[..3]) {
+                continue;
+            }
+            return None;
+        }
+        let (name, rest) = trimmed.split_once(':')?;
+        let name = name.trim();
+        if !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') || name.is_empty() {
+            return None;
+        }
+        let (annotation, default) = match rest.split_once('=') {
+            Some((annotation, default)) => (annotation.trim(), Some(default.trim())),
+            None => (rest.trim(), None),
+        };
+        if ["InitVar", "ClassVar", "KW_ONLY", "field", "Field"]
+            .iter()
+            .any(|marker| {
+                annotation.contains(marker) || default.is_some_and(|d| d.contains(marker))
+            })
+        {
+            return None;
+        }
+        if default.is_none()
+            && parameters
+                .iter()
+                .any(|p: &PythonParameter| p.default.is_some())
+        {
+            // Python refuses a non-default field after a default one.
+            return None;
+        }
+        aliases.push((name.to_string(), format!("self.{name}")));
+        parameters.push(PythonParameter {
+            name: name.to_string(),
+            default: default.map(str::to_string),
+            keyword_only: false,
+            positional_only: false,
+        });
+    }
+    (!parameters.is_empty()).then_some((parameters, aliases))
+}
+
+/// The parsed body of the owner method and every target it stores. None
+/// when the source does not parse, the class or method is not a single
+/// top-level definition, or the body may store in a way the reader does not
+/// list (an assignment expression, `setattr`, `__dict__`).
+fn method_stores(
+    owner: &PythonOwner,
+    owner_source: &str,
+    class: &str,
+) -> Option<(Vec<Stmt>, Vec<String>)> {
+    let text: Vec<&str> = owner_source
+        .lines()
+        .skip(owner.start_line.checked_sub(1)?)
+        .take(owner.end_line.checked_sub(owner.start_line)? + 1)
+        .collect();
+    let text = text.join("\n");
+    if ["setattr", "__dict__", ":="]
+        .iter()
+        .any(|marker| text.contains(marker))
+    {
+        return None;
+    }
+    let module = parse_module_result(&owner.file, owner_source).ok()?;
+    let body = method_body(&module, class, &owner.name)?.to_vec();
+    let mut stored = Vec::new();
+    collect_stores(&body, &mut stored)?;
+    Some((body, stored))
+}
+
+/// The body of the sole `def <method>` in the sole top-level `class <class>`.
+fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [Stmt]> {
+    let Mod::Module(module) = module else {
+        return None;
+    };
+    let mut classes = module.body.iter().filter_map(|statement| match statement {
+        Stmt::ClassDef(definition) if definition.name.as_str() == class => Some(definition),
+        _ => None,
+    });
+    let (Some(definition), None) = (classes.next(), classes.next()) else {
+        return None;
+    };
+    let mut methods = definition.body.iter().filter(|statement| {
+        matches!(statement, Stmt::FunctionDef(function) if function.name.as_str() == method)
+            || matches!(statement, Stmt::AsyncFunctionDef(function) if function.name.as_str() == method)
+    });
+    match (methods.next(), methods.next()) {
+        (Some(Stmt::FunctionDef(function)), None) => Some(function.body.as_slice()),
+        _ => None,
+    }
+}
+
+/// `attr` for a `self.attr` expression.
+fn self_attribute(expression: &Expr) -> Option<&str> {
+    let Expr::Attribute(attribute) = expression else {
+        return None;
+    };
+    matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
+        .then_some(attribute.attr.as_str())
+}
+
+/// Every name or `self.<attr>` the statements store to, at any depth. None
+/// for a statement the reader does not list (`global`, `nonlocal`, `match`).
+/// A nested function or class lists only its own name.
+fn collect_stores(body: &[Stmt], stored: &mut Vec<String>) -> Option<()> {
+    for statement in body {
+        match statement {
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    target_stores(target, stored)?;
+                }
+            }
+            Stmt::AugAssign(assign) => target_stores(&assign.target, stored)?,
+            Stmt::AnnAssign(assign) => target_stores(&assign.target, stored)?,
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    target_stores(target, stored)?;
+                }
+            }
+            Stmt::For(node) => {
+                target_stores(&node.target, stored)?;
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::AsyncFor(node) => {
+                target_stores(&node.target, stored)?;
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::While(node) => {
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::If(node) => {
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Some(target) = &item.optional_vars {
+                        target_stores(target, stored)?;
+                    }
+                }
+                collect_stores(&node.body, stored)?;
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Some(target) = &item.optional_vars {
+                        target_stores(target, stored)?;
+                    }
+                }
+                collect_stores(&node.body, stored)?;
+            }
+            Stmt::Try(node) => {
+                collect_stores(&node.body, stored)?;
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        stored.push(name.to_string());
+                    }
+                    collect_stores(&handler.body, stored)?;
+                }
+                collect_stores(&node.orelse, stored)?;
+                collect_stores(&node.finalbody, stored)?;
+            }
+            Stmt::FunctionDef(function) => stored.push(function.name.to_string()),
+            Stmt::AsyncFunctionDef(function) => stored.push(function.name.to_string()),
+            Stmt::ClassDef(definition) => stored.push(definition.name.to_string()),
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                    let root = bound.split('.').next().unwrap_or_default();
+                    stored.push(root.to_string());
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    stored.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+            }
+            Stmt::Expr(_)
+            | Stmt::Return(_)
+            | Stmt::Raise(_)
+            | Stmt::Assert(_)
+            | Stmt::Pass(_)
+            | Stmt::Break(_)
+            | Stmt::Continue(_) => {}
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// The name or `self.<attr>` a store target binds. An element or attribute
+/// store below `self.<attr>` (`self.items[0] = x`) counts as storing it.
+fn target_stores(target: &Expr, stored: &mut Vec<String>) -> Option<()> {
+    match target {
+        Expr::Name(name) => stored.push(name.id.to_string()),
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                target_stores(element, stored)?;
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                target_stores(element, stored)?;
+            }
+        }
+        Expr::Starred(starred) => target_stores(&starred.value, stored)?,
+        Expr::Attribute(_) | Expr::Subscript(_) => {
+            let mut root = target;
+            loop {
+                if let Some(attribute) = self_attribute(root) {
+                    stored.push(format!("self.{attribute}"));
+                    break;
+                }
+                root = match root {
+                    Expr::Attribute(attribute) => attribute.value.as_ref(),
+                    Expr::Subscript(subscript) => subscript.value.as_ref(),
+                    Expr::Name(name) => {
+                        stored.push(name.id.to_string());
+                        break;
+                    }
+                    _ => return None,
+                };
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Names a test may call without building the class another way.
+const PLAIN_CALLS: [&str; 12] = [
+    "and", "or", "not", "in", "is", "if", "elif", "while", "assert", "return", "await", "print",
+];
+
+/// Whether the test body may build the class other than by a direct call the
+/// rows read: the class named without a call (a subclass base, a value
+/// passed on), a bare call of anything but the class or an inert builtin (a
+/// factory or subclass), a call on `self`/`cls` other than a unittest
+/// assertion (a factory method), or a call through an imported module.
+fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
+    let body = test.body_text.as_str();
+    let bytes = body.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let next_is_call = |end: usize| body[end..].trim_start().starts_with('(');
+    // The class named without a call.
+    for name in names {
+        for (start, _) in body.match_indices(name.as_str()) {
+            let end = start + name.len();
+            let bounded = (start == 0 || !is_ident(bytes[start - 1]) && bytes[start - 1] != b'.')
+                && bytes.get(end).is_none_or(|byte| !is_ident(*byte));
+            if bounded && !python_text_hides_code(body, start) && !next_is_call(end) {
+                return true;
+            }
+        }
+    }
+    let module_aliases: Vec<&str> = test
+        .imports
+        .iter()
+        .filter(|import| {
+            !matches!(import.imported.as_str(), "pytest" | "unittest" | "mock")
+                && !matches!(import.source_module.as_str(), "unittest" | "pytest")
+        })
+        .map(|import| import.alias.as_str())
+        .collect();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_ident(bytes[index]) || (index > 0 && is_ident(bytes[index - 1])) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_ident(bytes[index]) {
+            index += 1;
+        }
+        if bytes[start].is_ascii_digit() || python_text_hides_code(body, start) {
+            continue;
+        }
+        let ident = &body[start..index];
+        if !next_is_call(index) {
+            continue;
+        }
+        let before = body[..start].trim_end();
+        // A definition's own name (`def test_x(`, `class Local(`) is not a call.
+        if before.ends_with("def") || before.ends_with("class") {
+            continue;
+        }
+        if let Some(receiver_text) = before.strip_suffix('.') {
+            // Python names may be non-ASCII (`données.append(`): step past
+            // the whole delimiter character, never into it.
+            let receiver_start = receiver_text
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+                .map_or(0, |(position, ch)| position + ch.len_utf8());
+            let receiver = &receiver_text[receiver_start..];
+            let qualified = format!("{receiver}.{ident}");
+            if names.contains(&qualified) {
+                continue;
+            }
+            let assertion = ident.starts_with("assert")
+                || matches!(ident, "fail" | "subTest" | "skipTest" | "addCleanup");
+            if (matches!(receiver, "self" | "cls") && !assertion)
+                || module_aliases.contains(&receiver)
+            {
+                return true;
+            }
+            continue;
+        }
+        if !names.iter().any(|name| name == ident)
+            && !INERT_BUILTINS.contains(&ident)
+            && !PLAIN_CALLS.contains(&ident)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the test's file may build the class outside its test functions:
+/// module scope, a class body, `setUp`, a fixture or a helper names it
+/// (#18123 review). An instance built there can sit on the boundary and be
+/// asserted by a test that never calls the class, so the rows from the tests
+/// that do call it are not the input set. Unknown (not read) counts as named.
+fn file_names_class_outside_tests(test: &PythonTest, class: &str) -> bool {
+    test.constant_rebinding
+        .outside_test_names
+        .as_deref()
+        .is_none_or(|outside| outside.iter().any(|name| name == class))
+}
+
+/// Whether the test reads a value it did not build in its own body (#18123
+/// review): a parameter other than `self`/`cls` or a parametrize argname (a
+/// fixture), a `self.`/`cls.` attribute it does not call (built in
+/// `setUp`/`setup_method`), or an attribute of a name the body never binds
+/// and does not import (a module-level instance). A body that does not parse
+/// as one function counts as such a read.
+fn reads_value_built_elsewhere(test: &PythonTest, names: &[String]) -> bool {
+    let body = test.body_text.as_str();
+    let Ok(Mod::Module(module)) = parse_module_result(&test.file, body) else {
+        return true;
+    };
+    let (arguments, statements) = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => (function.args.as_ref(), &function.body),
+        [Stmt::AsyncFunctionDef(function)] => (function.args.as_ref(), &function.body),
+        _ => return true,
+    };
+    if arguments.vararg.is_some() || arguments.kwarg.is_some() {
+        return true;
+    }
+    let mut bound = BTreeSet::new();
+    for argument in arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+    {
+        let name = argument.def.arg.as_str();
+        if !matches!(name, "self" | "cls")
+            && !test
+                .parametrize_argnames
+                .iter()
+                .any(|argname| argname == name)
+        {
+            return true;
+        }
+        bound.insert(name.to_string());
+    }
+    bound_names(statements, &mut bound);
+    let bytes = body.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_ident(bytes[index]) || (index > 0 && !bytes[index - 1].is_ascii()) {
+            index += 1;
+            continue;
+        }
+        if index > 0 && is_ident(bytes[index - 1]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && (is_ident(bytes[index]) || !bytes[index].is_ascii()) {
+            index += 1;
+        }
+        if bytes[start].is_ascii_digit() || python_text_hides_code(body, start) {
+            continue;
+        }
+        // Only the root of an attribute chain: `x.attr`, never `.attr` itself.
+        if body[..start].trim_end().ends_with('.') || bytes.get(index) != Some(&b'.') {
+            continue;
+        }
+        let ident = &body[start..index];
+        if matches!(ident, "self" | "cls") {
+            let rest = &body[index + 1..];
+            let attribute_end = rest
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            if !rest[attribute_end..].trim_start().starts_with('(') {
+                return true;
+            }
+            continue;
+        }
+        let known = bound.contains(ident)
+            || names.iter().any(|name| name == ident)
+            || test.imports.iter().any(|import| import.alias == ident)
+            || INERT_BUILTINS.contains(&ident);
+        if !known {
+            return true;
+        }
+    }
+    false
+}
+
+fn leading(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}

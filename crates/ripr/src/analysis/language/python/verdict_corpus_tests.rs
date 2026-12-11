@@ -2990,6 +2990,87 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #17850: a constructor dunder is reached by building its class, so the
+/// boundary gate reads `Config(retries=...)` as the input to `self.retries`.
+#[test]
+fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let off_boundary = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let on_boundary =
+        format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    for (owner, line) in [(dataclass, 9), (init, 4)] {
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, off_boundary))?,
+            ExposureClass::WeaklyExposed,
+            "{owner}"
+        );
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
+            "{owner}"
+        );
+    }
+    // #18123 review: the rows are not the input set when the body replaces
+    // the constructed value before the guard, or when the test builds the
+    // class another way. Each test below goes red on the edit.
+    let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let replaced: [(&str, usize, &str); 3] = [
+        (
+            "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        self.retries = self.retries + 1\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            10,
+            "def test_bumped():\n    c = Config(retries=-1)\n    assert c.retries == 0\n",
+        ),
+        (
+            "class Config:\n    def __init__(self, retries=None):\n        if retries is None: retries = 0\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            5,
+            "def test_default():\n    c = Config(None)\n    assert c.retries == 0\n",
+        ),
+        (
+            "class Config:\n    def __init__(self, retries=3, extra=0):\n        retries, extra = extra, retries\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            5,
+            "def test_swapped():\n    c = Config(5, 0)\n    assert c.retries == 0\n",
+        ),
+    ];
+    for (owner, line, test) in replaced {
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, test))?,
+            ExposureClass::Exposed,
+            "{owner}"
+        );
+    }
+    for test in [
+        "def make(n):\n    return Config(n)\n\n\ndef test_factory():\n    c = Config(2)\n    assert c.retries == 2\n    assert make(0).retries == 0\n",
+        "class Sub(Config):\n    def __init__(self):\n        super().__init__(0)\n\n\ndef test_subclass():\n    assert Config(2).retries == 2\n    assert Sub().retries == 0\n",
+        // #18123 second review: the boundary instance is built outside the
+        // test body, in a setup hook, a fixture or at module level.
+        "import unittest\n\n\nclass TestConfig(unittest.TestCase):\n    def setUp(self):\n        self.cfg = Config(0)\n\n    def test_a(self):\n        self.assertEqual(Config(2).retries, 2)\n\n    def test_b(self):\n        self.assertEqual(self.cfg.retries, 0)\n",
+        "@pytest.fixture\ndef cfg():\n    return Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b(cfg):\n    assert cfg.retries == 0\n",
+        "CFG = Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b():\n    assert CFG.retries == 0\n",
+    ] {
+        assert_eq!(
+            classify_with_owner_source(plain, 4, old, &test_module(imports, test))?,
+            ExposureClass::Exposed,
+            "{test}"
+        );
+    }
+    // #18123 review: a method call on a non-ASCII receiver reads the whole
+    // name as the receiver (it used to slice inside `é` and panic), the same
+    // as on an ASCII receiver.
+    let listed = |receiver: &str| {
+        format!(
+            "{off_boundary}\n\ndef test_listed():\n    {receiver} = [Config(retries=2)]\n    {receiver}.append(Config(retries=5))\n    assert {receiver}[1].retries == 5\n"
+        )
+    };
+    assert_eq!(
+        classify_with_owner_source(init, 4, old, &test_module(imports, &listed("données")))?,
+        classify_with_owner_source(init, 4, old, &test_module(imports, &listed("items")))?,
+    );
+    Ok(())
+}
+
 /// #17853: the related call already places `now == deadline`; the finding is
 /// weak only because the `self.cache(...)` receiver is not tied to the owner
 /// class, so the next step must not ask for that boundary case again.
