@@ -2730,6 +2730,16 @@ fn use_attributes_cfg(attributes: &str) -> Option<UseCfg> {
         };
         rest = after;
         let attribute = attribute.trim();
+        // `cfg_attr(pred, cfg(..))` can expand to a gate that removes the
+        // import; this reader does not evaluate the expansion, so the binding
+        // is unsettled and refuses the alias (#14508 review).
+        if attribute
+            .strip_prefix("cfg_attr")
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+        {
+            state = UseCfg::Unsettled;
+            continue;
+        }
         let Some(predicate) = attribute
             .strip_prefix("cfg")
             .map(str::trim_start)

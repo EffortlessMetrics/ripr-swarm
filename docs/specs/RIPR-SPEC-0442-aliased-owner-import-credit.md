@@ -51,7 +51,9 @@ An import counts only when it compiles. A `use` under a constant-false
 `#[cfg(..)]` (`any()`, `not(test)`) binds nothing, so an outer binding stays
 in force; one under a predicate the reader cannot evaluate (`feature = ..`,
 `target_os = ..`) is not settled and withholds the alias like an unsupported
-nearer import. The attribute may sit on the `use` line or on lines before it.
+nearer import. A `#[cfg_attr(..)]` on the import is not expanded, so it is
+not settled either. The attribute may sit on the `use` line or on lines before
+it.
 
 An external import's module chain resolves as rustc does, following
 `#[path]`: the owner is credited when the chain compiles the owner's file,

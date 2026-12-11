@@ -24562,11 +24562,32 @@ fn given_direct_owner_alias_when_an_inner_import_is_cfg_gated_then_only_a_compil
     // #14508 review: the inner import binds `dt` only when it compiles. A
     // disabled inner owner import leaves the outer rival binding in force; an
     // enabled one credits the owner; a feature-gated one cannot be settled
-    // and withholds. The same pairs with the outer and inner modules swapped
+    // and withholds, as does a `cfg_attr` whose expansion is not evaluated.
+    // The same pairs with the outer and inner modules swapped
     // check that a disabled inner rival import does not withhold the owner.
     let lib_src = "pub mod rival;\n\npub fn owner(amount: i32) -> i32 { if amount >= 100 { amount - 10 } else { amount } }\n";
     let rival_src = "pub fn other(_amount: i32) -> i32 { 0 }\n";
-    let cases: [(&str, &str, &str, bool); 10] = [
+    let cases: [(&str, &str, &str, bool); 13] = [
+        // `cfg_attr` can expand to a gate that removes the import; it is not
+        // evaluated, so it withholds either way.
+        (
+            "rival::other",
+            "#[cfg_attr(all(), cfg(any()))] ",
+            "owner",
+            false,
+        ),
+        (
+            "rival::other",
+            "#[cfg_attr(all(), cfg(any()))]\n    ",
+            "owner",
+            false,
+        ),
+        (
+            "owner",
+            "#[cfg_attr(all(), cfg(any()))] ",
+            "rival::other",
+            false,
+        ),
         ("rival::other", "#[cfg(any())]\n    ", "owner", false),
         ("rival::other", "#[cfg(any())] ", "owner", false),
         ("rival::other", "#[cfg(not(test))]\n    ", "owner", false),
