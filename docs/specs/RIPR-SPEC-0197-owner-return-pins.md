@@ -2380,7 +2380,7 @@ admitting a nested `vec!` is an execution fact shared by every
 reaches the ordinary token rule and reads `weakly_exposed`, still a gap.
 
 Input separation (#18860). Each derived pin above (`vec![call][0]`, the
-`format!`/`to_string` rendering of the call, and the exact integer
+`format!` rendering of the call, and the exact integer
 projection) holds the call's own value, so it separates the two versions
 exactly where the bare call does. It is read through the same bare-call fold:
 a literal call at which the old and new owner fold to the same value
