@@ -987,7 +987,7 @@ fn is_comparison_operand_delimiter(ch: char) -> bool {
 /// `&&`/`||` or a closing bracket ends the operand.
 fn continues_computed_operand(rest: &str) -> bool {
     let rest = rest.trim_start();
-    rest.starts_with(['+', '-', '*', '/', '%', '^', '~', '(', '['])
+    rest.starts_with(['+', '-', '*', '/', '%', '^', '~', '@', '(', '['])
         || rest.starts_with("<<")
         || rest.starts_with(">>")
         || (rest.starts_with('&') && !rest.starts_with("&&"))
@@ -998,7 +998,7 @@ fn continues_computed_operand(rest: &str) -> bool {
 /// the right side of arithmetic or a bitwise operation.
 fn ends_computed_operand(prefix: &str) -> bool {
     let prefix = prefix.trim_end();
-    prefix.ends_with(['+', '-', '*', '/', '%', '^', '~'])
+    prefix.ends_with(['+', '-', '*', '/', '%', '^', '~', '@'])
         || prefix.ends_with("<<")
         || prefix.ends_with(">>")
         || (prefix.ends_with('&') && !prefix.ends_with("&&"))
@@ -1015,7 +1015,7 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
         .rfind(is_comparison_operand_delimiter)
         .map_or(0, |idx| idx + 1);
     let operand = left.get(start..)?.trim();
-    if operand.is_empty() {
+    if operand.is_empty() || is_cut_string_literal(operand) {
         return None;
     }
     let prefix = left.get(..start)?.trim_end();
@@ -1043,13 +1043,26 @@ fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<Str
         .find(is_comparison_operand_delimiter)
         .unwrap_or(unsigned.len());
     let operand = unsigned.get(..end)?.trim();
-    if operand.is_empty() {
+    if operand.is_empty() || is_cut_string_literal(operand) {
         return None;
     }
     if continues_computed_operand(unsigned.get(end..)?) {
         return None;
     }
     Some(format!("{sign}{operand}"))
+}
+
+/// Whether `operand` holds a quote but is not one whole string literal: the
+/// delimiter scan cut a literal such as `"a&&b"` apart, so it names nothing.
+fn is_cut_string_literal(operand: &str) -> bool {
+    let Some(quote) = operand.chars().find(|ch| matches!(ch, '"' | '\'')) else {
+        return false;
+    };
+    let whole = operand.len() >= 2
+        && operand.starts_with(quote)
+        && operand.ends_with(quote)
+        && !operand[1..operand.len() - 1].contains(quote);
+    !whole
 }
 
 /// Whether a `-` that follows `before` is a sign rather than subtraction.
