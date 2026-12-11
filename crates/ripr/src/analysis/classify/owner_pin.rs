@@ -11958,6 +11958,45 @@ pub(in crate::analysis) fn derived_fields_compare_by_value(
     })
 }
 
+/// A built-in derived Clone copies every scalar field of this single record.
+pub(super) fn derives_scalar_clone(name: &str, index: &RustIndex) -> bool {
+    if !closed_dispatch::compute_sources_closed(index)
+        || workspace_declares_trait(index, "Clone")
+        || workspace_declares_trait(index, "Default")
+        || index
+            .functions()
+            .iter()
+            .any(|f| f.name == "default" || f.name == "clone" && f.item.has_self_param)
+    {
+        return false;
+    }
+    let mut definitions = index.files().values().filter_map(|file| {
+        let source = &*file.data().source;
+        Some((local_type_equality(source, name)?, source))
+    });
+    let Some((record, source)) = definitions.next() else {
+        return false;
+    };
+    definitions.next().is_none()
+        && record.derives.iter().any(|d| d == "Clone")
+        && record.derives.iter().any(|d| d == "Default")
+        && !record.other_attributes
+        && !record.qualified_derives
+        && !record.generic_params
+        && !declaring_file_rebinds(source, "Clone", false, index)
+        && !declaring_file_rebinds(source, "Default", false, index)
+        && record.fields.iter().all(|field| {
+            !field.has_attributes
+                && (field.ty == "bool" || BUILTIN_INTEGERS.contains(&field.ty.as_str()))
+                && !declaring_file_rebinds(source, &field.ty, false, index)
+                && !targeted_name_is_alias(index, &field.ty)
+                && !index
+                    .files()
+                    .values()
+                    .any(|file| declares_type(&mask_comments_and_strings(&file.source), &field.ty))
+        })
+}
+
 /// Whether `type_name` also derives `Clone` (a hand-written `impl Clone`
 /// beside it is cfg-gated or otherwise not the one every build runs).
 fn derives_clone(type_name: &str, index: &RustIndex) -> bool {

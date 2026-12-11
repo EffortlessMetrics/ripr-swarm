@@ -165,7 +165,7 @@ fn literal_arguments(
         .collect()
 }
 
-fn integer_max(ty: &str) -> Option<u128> {
+pub(in crate::analysis::classify) fn integer_max(ty: &str) -> Option<u128> {
     Some(match ty {
         "u8" => u128::from(u8::MAX),
         "u16" => u128::from(u16::MAX),

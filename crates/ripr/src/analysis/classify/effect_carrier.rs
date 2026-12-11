@@ -841,6 +841,8 @@ pub(in crate::analysis) struct EffectStateCarrier<'a> {
     /// (`receive`, `add`, ...). Used with `binding_untouched_after_owner_call`
     /// (#6579 / #7688 review).
     owner_name: String,
+    callee_name: String,
+    derived_scalar_clone: OnceLock<bool>,
     /// Tokenized test bodies and their lazy initializer indexes, keyed by `(file, start_line, body hash)`.
     test_body_cache: TestBodyCache,
 }
@@ -1018,6 +1020,8 @@ impl<'a> EffectStateCarrier<'a> {
             any_method,
             mutating_readers,
             owner_name: owner.name.clone(),
+            callee_name,
+            derived_scalar_clone: OnceLock::new(),
             test_body_cache: RefCell::new(BTreeMap::new()),
         })
     }

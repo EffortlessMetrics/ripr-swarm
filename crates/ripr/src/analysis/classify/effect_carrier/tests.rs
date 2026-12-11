@@ -763,6 +763,70 @@ fn reads_receipt() {{
 }
 
 #[test]
+fn a_derived_clone_must_deliver_the_transferred_field_to_the_receipt() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust_effect_derived_clone_receipt/input");
+    let lib = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/rust_effect_derived_clone_receipt/input/src/lib.rs"
+    ));
+    let suite = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/rust_effect_derived_clone_receipt/input/tests/api.rs"
+    ));
+    let assertion = "assert_eq!(receipt, Receipt { remaining: 6 });";
+    let run = |lib: &str, suite: &str| {
+        let mut idx = index(&[(LIB, lib), ("tests/api.rs", suite)]);
+        idx.package_names
+            .insert("rust_effect_derived_clone_receipt".to_owned());
+        idx.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        let carrier = establish(&idx, "self.refresh_low_stock()");
+        assert!(carrier.is_some(), "fixture must have a bounded refresh");
+        let test = the_test(&idx);
+        carrier.is_some_and(|c| !handoffs::observers(test, &c).is_empty())
+    };
+    assert!(run(lib, suite));
+    assert!(run(
+        lib,
+        &suite.replace("restocked(inv.clone())", "restocked(inv)")
+    ));
+    for other in [
+        suite.replace(
+            "inv = restocked(inv.clone());\n    let receipt = inv.ship(0);",
+            "let receipt = inv.ship(0);\n    inv = restocked(inv.clone());",
+        ),
+        suite.replace(
+            "inv = restocked(inv.clone());",
+            "let other = Inventory::default();\n    inv = restocked(other.clone());",
+        ),
+        suite.replace("inv.receive(1);", "inv.receive(0);"),
+        suite.replace("if inv.is_low() {", "if false {"),
+        suite
+            .replace("inv.receive(5);", "inv.receive(20);")
+            .replace("remaining: 6", "remaining: 20"),
+        suite.replace("remaining: 6", "remaining: 10"),
+        suite.replace(
+            assertion,
+            "assert_eq!(Receipt { remaining: 4 }, Receipt { remaining: 6 });",
+        ),
+    ] {
+        assert!(!run(lib, &other), "{other}");
+    }
+    for other in [
+        lib.replace("#[derive(Default, Clone)]", "#[derive(Default)]")
+            + "impl Clone for Inventory { fn clone(&self) -> Self { Self::default() } }",
+        lib.to_owned() + "impl Inventory { fn clone(&self) -> Self { Self::default() } }",
+        lib.replace("remaining: self.stock", "remaining: 6"),
+        lib.replace("#[derive(Debug, PartialEq)]", "#[derive(Debug)]")
+            + "impl PartialEq for Receipt { fn eq(&self, _: &Self) -> bool { true } }",
+        lib.replace("stock: u32,", "stock: u32, audit: u32,")
+            .replace("remaining: self.stock", "remaining: self.audit"),
+    ] {
+        assert!(!run(&other, suite), "{other}");
+    }
+}
+
+#[test]
 fn static_observer_roots_may_carry_written_state() {
     let tests = |assertion: &str| {
         format!(
