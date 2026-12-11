@@ -12,7 +12,9 @@ use super::{arm_pattern_text, find_fat_arrow, same_pattern, without_comments};
 /// Whether the part of the one-line arm body on `current` that differs from
 /// its old line `before` is evaluated only on some runs of the arm: it sits
 /// in a branch, a closure, a short-circuit operand or a skipping combinator
-/// (`owner_pin::changed_part_evaluates_conditionally`). An old line that is
+/// (`owner_pin::changed_part_evaluates_conditionally`), or it sits inside a
+/// value-collapsing step such as `min` (`owner_pin::changed_part_may_collapse`),
+/// which can give one value for both versions. An old line that is
 /// not this arm with a readable body leaves the whole current body to that
 /// reading, so any conditional text in it refuses. An arm whose body did not
 /// change (a comment edit) is not conditional.
@@ -31,6 +33,17 @@ pub(super) fn arm_body_change_is_conditional(current: &str, before: &str) -> boo
         .and_then(|_| body(before));
     if old_body.as_deref() == Some(current_body.as_str()) {
         return false;
+    }
+    // #17871 (arm sibling of #17872): `Kind::A => cap.min(10)` to
+    // `cap.min(11)` at `cap == 3` returns 3 on both versions. A changed part
+    // inside a value-collapsing step is not confirmed by the arm's
+    // selection either. Nothing here evaluates the arm, so this refuses
+    // every such edit, including one the pinned input does separate.
+    if old_body
+        .as_deref()
+        .is_some_and(|old| super::super::owner_pin::changed_part_may_collapse(&current_body, old))
+    {
+        return true;
     }
     super::super::owner_pin::changed_part_evaluates_conditionally(
         &current_body,

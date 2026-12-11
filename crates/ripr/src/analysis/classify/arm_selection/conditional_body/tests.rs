@@ -87,3 +87,37 @@ fn an_unreadable_old_line_reads_the_whole_current_body() {
         );
     }
 }
+
+#[test]
+fn a_change_inside_a_value_collapsing_step_of_the_arm_body_is_unconfirmed() {
+    for (current, before) in [
+        // `cap.min(10)` to `cap.min(11)` returns `cap` on both versions for
+        // a small `cap`.
+        ("Kind::A => cap.min(11),", "Kind::A => cap.min(10),"),
+        (
+            "Kind::A => cap.saturating_sub(2),",
+            "Kind::A => cap.saturating_sub(1),",
+        ),
+        ("Kind::A => (cap + 2) % 4,", "Kind::A => (cap + 1) % 4,"),
+        // The step itself is added.
+        ("Kind::A => cap.min(10),", "Kind::A => cap,"),
+    ] {
+        assert!(arm_body_change_is_conditional(current, before), "{current}");
+    }
+    for (current, before) in [
+        // No collapsing step around the change.
+        ("Kind::A => cap + 11,", "Kind::A => cap + 10,"),
+        // The step is a sibling operand of the change.
+        ("Kind::A => cap.min(10) + 2,", "Kind::A => cap.min(10) + 1,"),
+        // A rewrite of the whole body is not localized.
+        (
+            "Kind::A => base.abs(),",
+            "Kind::A => if base < 0 { -base } else { base },",
+        ),
+    ] {
+        assert!(
+            !arm_body_change_is_conditional(current, before),
+            "{current}"
+        );
+    }
+}
