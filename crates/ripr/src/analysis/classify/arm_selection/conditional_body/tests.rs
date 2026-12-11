@@ -87,3 +87,26 @@ fn an_unreadable_old_line_reads_the_whole_current_body() {
         );
     }
 }
+
+#[test]
+fn a_rewrite_of_the_whole_body_is_not_conditional() {
+    for (current, before) in [
+        // `field_match_selector`'s direct record selector: every run of the
+        // arm evaluates the new body.
+        (
+            "Some(ms) => u64::try_from(ms.div_ceil(1000)).unwrap_or(u64::MAX).max(1),",
+            "Some(ms) => 1,",
+        ),
+        ("Kind::A => if strict { 10 } else { 21 },", "Kind::A => 7,"),
+    ] {
+        assert!(
+            !arm_body_change_is_conditional(current, before),
+            "{current}"
+        );
+    }
+    // An edit inside the fallback argument is still localized.
+    assert!(arm_body_change_is_conditional(
+        "Some(ms) => u64::try_from(ms).unwrap_or(2),",
+        "Some(ms) => u64::try_from(ms).unwrap_or(1),",
+    ));
+}
