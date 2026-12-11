@@ -1,0 +1,4 @@
+[package]
+name = "rust_tuple_struct_changed_operand_read_exposed_fixture"
+version = "0.0.0"
+edition = "2024"

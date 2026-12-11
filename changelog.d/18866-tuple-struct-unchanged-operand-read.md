@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust method that returns a tuple struct of its own type, such as `Size(n * 1024, n)` changed to `Size(n * 1024, n + 1)`, no longer reads `exposed` for a test that reads only an operand the edit left alone (`assert_eq!(Size::kb(2).0, 2048)`): the type name in the call path no longer counts as observing the change. The finding stays `weakly_exposed`; a read of the changed operand or of the whole result keeps its credit (#18866).
