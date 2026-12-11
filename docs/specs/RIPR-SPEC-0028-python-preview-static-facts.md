@@ -284,7 +284,10 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal. A local module import between the binding and use of a path name
+  can replace that binding in the conftest module. Such a use does not
+  establish the path, while a completed edit or a later binding can still
+  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not

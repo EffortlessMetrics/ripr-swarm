@@ -317,15 +317,10 @@ fn src_import_need(
             Err(_) => return SrcImportNeed::Unreadable,
         }
     }
-    let local = |head: &str| {
-        if head == "src" {
-            return false;
-        }
-        let module = format!("{head}.py");
-        dirs.iter()
-            .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+    let needs = |head: &str| {
+        packages.iter().any(|package| package == head)
+            || (head != "src" && local_module(&dirs, head))
     };
-    let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     let mut need = SrcImportNeed::None;
     for text in &texts {
         let Some(facts) = import_scan::scan(text) else {
@@ -437,6 +432,12 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
     dirs
 }
 
+fn local_module(dirs: &[std::path::PathBuf], head: &str) -> bool {
+    let module = format!("{head}.py");
+    dirs.iter()
+        .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+}
+
 /// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
 /// code adds the project's own `src` directory to `sys.path`
 /// (`sys.path.insert(0, "src")`, or `os.path.join(os.path.dirname(__file__),
@@ -453,10 +454,13 @@ fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     let Ok(target) = std::fs::canonicalize(project.join("src")) else {
         return false;
     };
-    conftest_dirs(&project, test_dir).iter().any(|dir| {
+    let dirs = conftest_dirs(&project, test_dir);
+    dirs.iter().any(|dir| {
         std::fs::read_to_string(dir.join("conftest.py"))
             .ok()
-            .and_then(|text| import_scan::scan(&text))
+            .and_then(|text| {
+                import_scan::scan_with_local_imports(&text, |head| local_module(&dirs, head))
+            })
             .is_some_and(|facts| {
                 facts.path_edits.iter().any(|edit| {
                     path_edit_target(&project, dir, edit)
