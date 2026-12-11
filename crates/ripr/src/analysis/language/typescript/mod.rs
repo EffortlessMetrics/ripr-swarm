@@ -97,6 +97,7 @@ mod deleted_lines_tests;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
+mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;
@@ -167,6 +168,7 @@ mod object_rows;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
+mod owner_export_line;
 #[cfg(test)]
 mod owner_path_tests;
 mod owners;
@@ -216,6 +218,7 @@ mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
 mod static_limit;
+mod static_require_binding;
 mod switch_return_witness;
 mod symbol_key_clone_guard;
 #[cfg(test)]
