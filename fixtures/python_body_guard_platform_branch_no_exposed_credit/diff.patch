@@ -1,0 +1,8 @@
+diff --git a/src/ages.py b/src/ages.py
+index 0000000..1111111 100644
+--- a/src/ages.py
++++ b/src/ages.py
+@@ -1,2 +1,2 @@
+ def is_adult(age):
+-    return age >= 18
++    return age > 18

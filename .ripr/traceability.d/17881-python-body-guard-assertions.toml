@@ -1,0 +1,18 @@
+# Reads a body guard no test sets as a conditional skip (#17881 item 4) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/body_guard_tests.rs::a_guard_the_test_does_not_set_is_read_with_its_condition",
+  "crates/ripr/src/analysis/language/python/body_guard_tests.rs::a_guarded_test_alone_does_not_credit_the_edit",
+  "crates/ripr/src/analysis/language/python/body_guard_tests.rs::an_unguarded_sibling_test_keeps_its_own_credit",
+  "crates/ripr/src/analysis/language/python/body_guard_tests.rs::a_branch_on_what_the_test_supplies_is_not_a_guard",
+  "crates/ripr/src/analysis/language/python/body_guard_tests.rs::honest_conditional_shapes_keep_their_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/body_guard.rs",
+]
+fixtures = [
+  "fixtures/python_body_guard_early_return_no_exposed_credit",
+  "fixtures/python_body_guard_platform_branch_no_exposed_credit",
+  "fixtures/python_body_guard_test_input_branch_control",
+]

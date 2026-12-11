@@ -1,0 +1,291 @@
+//! #17881 item 4: a guard in the test body that nothing in the test sets is
+//! read like a conditional skip, and a branch on something the test supplies
+//! keeps the test's credit.
+
+use super::body_guard::{GUARDED_ASSERTIONS, GUARDED_EXIT, body_guard};
+use super::owners_tests::{extract_owners, extract_tests};
+use super::*;
+use std::path::Path;
+
+const OWNER_NEW: &str = "def is_adult(age):\n    return age > 18\n";
+const OLD_LINE: &str = "    return age >= 18";
+const NEW_LINE: &str = "    return age > 18";
+const HEADER: &str =
+    "import os\nimport sys\nimport unittest\nimport pytest\nfrom src.ages import is_adult\n\n\n";
+
+fn class_with_tests(test_source: &str) -> Result<ExposureClass, String> {
+    let owners = extract_owners(Path::new("src/ages.py"), OWNER_NEW);
+    let tests = extract_tests(Path::new("tests/test_ages.py"), test_source);
+    classify_change_with_old(
+        Path::new("src/ages.py"),
+        2,
+        NEW_LINE,
+        Some(OLD_LINE),
+        &owners,
+        &tests,
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "expected a finding".to_string())
+}
+
+/// The guard of the one test `def test_threshold(<params>):` with `body`.
+fn guard_of(params: &str, body: &str) -> Result<Option<(&'static str, String)>, String> {
+    let source = format!("{HEADER}def test_threshold({params}):\n{body}\n");
+    let tests = extract_tests(Path::new("tests/test_ages.py"), &source);
+    let test = tests.first().ok_or("expected one test")?;
+    Ok(body_guard(test).map(|guard| (guard.control, guard.condition)))
+}
+
+fn function(body: &str) -> String {
+    format!("{HEADER}def test_threshold():\n{body}\n")
+}
+
+const DEAD_BODIES: [(&str, &str, &str); 9] = [
+    (
+        "    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "    if \"RUN_SLOW\" not in os.environ:\n        pytest.skip(\"slow\")\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "\"RUN_SLOW\" not in os.environ",
+    ),
+    (
+        "    if sys.platform != \"plan9\":\n        raise unittest.SkipTest(\"plan9 only\")\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform != \"plan9\"",
+    ),
+    (
+        "    if os.name == \"posix\":\n        return\n    else:\n        assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "os.name == \"posix\"",
+    ),
+    (
+        "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    // `if(` and `if<tab>` are the same keyword (review on #18189).
+    (
+        "    if(sys.platform == \"plan9\"):\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "    if\tsys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "    if HAVE_EXTRA:\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "HAVE_EXTRA",
+    ),
+    (
+        "    if sys.version_info >= (3, 99):\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.version_info >= (3, 99)",
+    ),
+];
+
+#[test]
+fn a_guard_the_test_does_not_set_is_read_with_its_condition() -> Result<(), String> {
+    for (body, control, condition) in DEAD_BODIES {
+        assert_eq!(
+            guard_of("", body)?,
+            Some((control, condition.to_string())),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_guarded_test_alone_does_not_credit_the_edit() -> Result<(), String> {
+    for (body, _, _) in DEAD_BODIES {
+        assert_eq!(
+            class_with_tests(&function(body))?,
+            ExposureClass::StaticUnknown,
+            "{body}"
+        );
+    }
+    // The unittest form of the audit repro.
+    let method = format!(
+        "{HEADER}class AgeTests(unittest.TestCase):\n    def test_threshold(self):\n        if not os.environ.get(\"RUN_SLOW\"):\n            return\n        self.assertTrue(is_adult(18))\n        self.assertFalse(is_adult(17))\n"
+    );
+    assert_eq!(class_with_tests(&method)?, ExposureClass::StaticUnknown);
+    Ok(())
+}
+
+#[test]
+fn an_unguarded_sibling_test_keeps_its_own_credit() -> Result<(), String> {
+    let source = format!(
+        "{}\n\ndef test_plain():\n    assert is_adult(18) is True\n",
+        function(DEAD_BODIES[0].0)
+    );
+    assert_eq!(class_with_tests(&source)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn a_branch_on_what_the_test_supplies_is_not_a_guard() -> Result<(), String> {
+    for (params, body) in [
+        // A parametrize argument or fixture.
+        (
+            "age, expected",
+            "    if expected is None:\n        assert is_adult(age) is False\n        return\n    assert is_adult(age) is expected",
+        ),
+        ("flag", "    if flag:\n        assert is_adult(18) is True"),
+        // A local the test computes, also through a loop or `with` target.
+        (
+            "",
+            "    result = is_adult(18)\n    if result is not None:\n        assert result is True",
+        ),
+        (
+            "",
+            "    for age in [18]:\n        if age:\n            assert is_adult(age) is True",
+        ),
+        // `self` and what hangs off it.
+        (
+            "self",
+            "    if self.enabled:\n        self.assertTrue(is_adult(18))",
+        ),
+        // A literal names nothing.
+        ("", "    if True:\n        assert is_adult(18) is True"),
+        // One branch always asserts.
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        ),
+        // A floor every supported interpreter is past.
+        (
+            "",
+            "    if sys.version_info >= (3, 8):\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if sys.version_info > (3, 6):\n        assert is_adult(18) is True",
+        ),
+        // An assertion outside the guard, before or beside it.
+        (
+            "",
+            "    assert is_adult(18) is True\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        ),
+        (
+            "",
+            "    assert is_adult(18) is True\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(17) is False",
+        ),
+        (
+            "",
+            "    with pytest.raises(TypeError):\n        is_adult(None)\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        ),
+        // A helper that may assert runs before the guard.
+        (
+            "",
+            "    check_ages()\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        ),
+        // A guarded exit nested in a block is not the test's top level.
+        (
+            "",
+            "    for age in [18]:\n        if not os.environ.get(\"RUN_SLOW\"):\n            return\n    assert is_adult(18) is True",
+        ),
+        // Binding forms the name scan does not read.
+        (
+            "",
+            "    if (mode := os.environ.get(\"MODE\")):\n        assert is_adult(18) is True",
+        ),
+        // No assertion at all behind the guard.
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        return\n    is_adult",
+        ),
+    ] {
+        assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
+    }
+    Ok(())
+}
+
+/// Review on #18189: an exit behind a condition on a test input, and a name
+/// the test sets through a call, are the test's own; a real guard next to
+/// them stays a guard.
+#[test]
+fn an_elif_exit_or_a_call_set_name_is_the_tests_own() -> Result<(), String> {
+    for (params, body) in [
+        (
+            "expected",
+            "    if sys.platform == \"win32\":\n        pass\n    elif expected is None:\n        return\n    assert is_adult(18) is expected",
+        ),
+        (
+            "monkeypatch",
+            "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "mp",
+            "    mp.setattr(sys, \"platform\", \"plan9\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    os.environ.update(RUN_SLOW=\"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    with mock.patch.dict(os.environ, {\"RUN_SLOW\": \"1\"}):\n        if os.environ.get(\"RUN_SLOW\"):\n            assert is_adult(18) is True",
+        ),
+        // A condition that calls the code under test is not an outside fact.
+        (
+            "",
+            "    if is_adult(18):\n        assert is_adult(19) is True",
+        ),
+        (
+            "",
+            "    with mock.patch(\"sys.platform\", \"plan9\"):\n        if sys.platform == \"plan9\":\n            assert is_adult(18) is True",
+        ),
+    ] {
+        assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
+    }
+    for (params, body, condition) in [
+        // The exit sits behind an outside condition alone.
+        (
+            "expected",
+            "    if sys.platform == \"plan9\":\n        return\n    elif expected is None:\n        pass\n    assert is_adult(18) is expected",
+            "sys.platform == \"plan9\"",
+        ),
+        // Reading a name does not set it.
+        (
+            "",
+            "    name = str(sys.platform)\n    if sys.platform == \"plan9\":\n        return\n    assert is_adult(18) is True",
+            "sys.platform == \"plan9\"",
+        ),
+        // Setting an unrelated name leaves the guard.
+        (
+            "monkeypatch",
+            "    monkeypatch.setattr(math, \"pi\", 3)\n    if sys.platform == \"plan9\":\n        return\n    assert is_adult(18) is True",
+            "sys.platform == \"plan9\"",
+        ),
+    ] {
+        assert_eq!(
+            guard_of(params, body)?,
+            Some((GUARDED_EXIT, condition.to_string())),
+            "{params}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
+    for body in [
+        "    result = is_adult(18)\n    if result is not None:\n        assert result is True",
+        "    if sys.version_info >= (3, 8):\n        assert is_adult(18) is True",
+        "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        "    assert is_adult(18) is True\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+    ] {
+        assert_eq!(
+            class_with_tests(&function(body))?,
+            ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    Ok(())
+}
