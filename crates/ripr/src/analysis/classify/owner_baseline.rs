@@ -29,13 +29,21 @@ use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::test_grip_evidence::{RangeChangeVisibility, owner_change_visibility};
+use crate::analysis::test_grip_evidence::{
+    RangeChangeVisibility, owner_change_visibility, same_wrapped_literal_count,
+};
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs};
 
-/// The base-side text of `owner`, a free function or a method of a named
+pub(in crate::analysis) enum OwnerBaseline {
+    AgreeingInputs(String),
+    EquivalentRangeCount,
+}
+
+/// Agreement evidence for `owner`, a free function or a method of a named
 /// self type, when `probe` is a predicate or return-value change on the one
-/// line the diff replaces inside it and the related `tests` assert the owner
-/// only where both versions agree. `None` for every other shape.
+/// line the diff replaces inside it. The two versions agree either at each
+/// asserted input or on the primitive range itself.
 ///
 /// The fold runs first, on the unverified line pairing: establishing the
 /// base-side item parses the whole file on both sides, and almost no probe
@@ -47,7 +55,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     changed: &ChangedFile,
     index: &RustIndex,
     modules: &ModuleDeclarations,
-) -> Option<String> {
+) -> Option<OwnerBaseline> {
     if !matches!(
         probe.family,
         ProbeFamily::Predicate | ProbeFamily::ReturnValue
@@ -64,31 +72,135 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         baseline,
         ..
     } = sole_replaced_line(owner, changed, line)?;
-    if !matches!(
+    let agreement = if matches!(
         owner_change_visibility(owner, &baseline, tests, false),
         RangeChangeVisibility::EveryAssertedInputAgrees(_)
     ) {
+        OwnerBaseline::AgreeingInputs(baseline)
+    } else if probe.family == ProbeFamily::ReturnValue
+        && same_wrapped_literal_count(&owner.body, &baseline)
+        && owner_keeps_count_prelude(owner, changed, index)
+    {
+        OwnerBaseline::EquivalentRangeCount
+    } else {
         return None;
-    }
+    };
     base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
-        .then_some(baseline)
+        .then_some(agreement)
+}
+
+/// A custom count without the implicit prelude can select a different range
+/// element type. Read the actual owner and its module declarations: a sibling
+/// module, comment, string or unrelated attribute cannot change this scope.
+fn owner_keeps_count_prelude(
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+) -> bool {
+    // The replaced count may also accompany removal of an attribute outside
+    // the function. In that case read the base declaration at its original
+    // line. A removed comment that merely mentions a flag is harmless.
+    if changed.removed_lines.iter().any(|line| {
+        ["no_implicit_prelude", "no_core", "prelude_import"]
+            .iter()
+            .any(|flag| line.text.contains(flag))
+    }) {
+        let Some(facts) = index.files().get(&owner.file) else {
+            return false;
+        };
+        let Some(lines) =
+            crate::analysis::diff::reconstruct_old_lines_with_origins(&facts.source, changed)
+        else {
+            return false;
+        };
+        let Some(at) = lines
+            .iter()
+            .position(|(origin, _)| *origin == Some(owner.start_line))
+        else {
+            return false;
+        };
+        let source = lines
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let old_owner = FunctionSummary {
+            start_line: at + 1,
+            ..owner.clone()
+        };
+        if !crate::analysis::syntax::SourceSnapshot::new(&source)
+            .declaration(&old_owner)
+            .is_some_and(|item| scope_keeps_count_prelude(item.syntax()))
+        {
+            return false;
+        }
+    }
+    let Some(declaration) = index
+        .source_syntax
+        .get(index, &owner.file)
+        .and_then(|snapshot| snapshot.declaration(owner))
+    else {
+        return false;
+    };
+    scope_keeps_count_prelude(declaration.syntax())
+        && crate::analysis::syntax::enclosing_module_files_where(
+            &owner.file,
+            |path| index.source_syntax.get(index, path)?.tree(),
+            |root| super::call_identity::manifest_confirms_crate_root(index, root),
+            |module| scope_keeps_count_prelude(module.syntax()),
+        )
+        .is_some()
+}
+
+fn scope_keeps_count_prelude(node: &SyntaxNode) -> bool {
+    fn names_flag(meta: ast::Meta, names: &[&str]) -> bool {
+        match meta {
+            ast::Meta::PathMeta(meta) => meta
+                .path()
+                .and_then(|path| path.as_single_name_ref())
+                .is_some_and(|path| names.contains(&path.text().trim_start_matches("r#"))),
+            ast::Meta::CfgAttrMeta(cfg) => cfg.metas().any(|meta| names_flag(meta, names)),
+            _ => false,
+        }
+    }
+    node.ancestors().all(|scope| {
+        !scope
+            .children()
+            .filter_map(ast::Attr::cast)
+            .filter_map(|attr| attr.meta())
+            .any(|meta| names_flag(meta, &["no_implicit_prelude", "no_core"]))
+            && !scope.children().filter_map(ast::Use::cast).any(|import| {
+                import
+                    .attrs()
+                    .filter_map(|attr| attr.meta())
+                    .any(|meta| names_flag(meta, &["prelude_import"]))
+            })
+    })
 }
 
 /// The weak infection that replaces a credited one when every related test
-/// asserts `owner` only at literal calls where it and `baseline` fold to the
-/// same value, while some small input does separate the two. `None` keeps
-/// the credited reading.
+/// asserts the owner where both versions agree, or when the changed count
+/// itself operates on an identical primitive range.
 pub(in crate::analysis) fn agreeing_inputs_infection(
     owner: &FunctionSummary,
-    baseline: &str,
+    baseline: &OwnerBaseline,
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
     index: &RustIndex,
 ) -> Option<StageEvidence> {
-    let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
-        owner_change_visibility(owner, baseline, tests, owner_has_other_callers)
-    else {
-        return None;
+    let reason = match baseline {
+        OwnerBaseline::EquivalentRangeCount if !owner_has_other_callers => {
+            "Both versions count the same primitive range after the endpoint literals are converted to their element type, so the return value is unchanged".to_owned()
+        }
+        OwnerBaseline::EquivalentRangeCount => return None,
+        OwnerBaseline::AgreeingInputs(baseline) => {
+            let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
+                owner_change_visibility(owner, baseline, tests, owner_has_other_callers)
+            else {
+                return None;
+            };
+            format!("Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `{call}`), so no test input reaches a difference")
+        }
     };
     // Last, since it scans the index: the bare call must name this owner.
     if another_definition_may_answer_the_name(owner, index) {
@@ -97,8 +209,6 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
     Some(StageEvidence::new(
         StageState::Weak,
         Confidence::Medium,
-        format!(
-            "Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `{call}`), so no test input reaches a difference"
-        ),
+        reason,
     ))
 }

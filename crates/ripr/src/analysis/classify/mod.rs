@@ -208,7 +208,9 @@ pub(in crate::analysis) use operand_pin::{
 pub(in crate::analysis) use out_parameter::{
     assertion_out_parameter, expression_writes_parameter, file_shadows_buffer_types,
 };
-pub(in crate::analysis) use owner_baseline::{agreeing_inputs_infection, sole_line_owner_baseline};
+pub(in crate::analysis) use owner_baseline::{
+    OwnerBaseline, agreeing_inputs_infection, sole_line_owner_baseline,
+};
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;

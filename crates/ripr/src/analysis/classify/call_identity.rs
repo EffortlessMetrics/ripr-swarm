@@ -4602,7 +4602,7 @@ fn renamed_path_places_another_function(
 /// file directly under `tests/`, `benches/` or `examples/` that automatic
 /// target discovery alone makes a root and no sibling root mounts. A synthetic index without manifest authority keeps the path
 /// shape alone, as the other crate-identity checks do (#7097).
-fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
+pub(super) fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
     let members = &index.member_crates;
     if !members.has_manifest_root() {
         return true;

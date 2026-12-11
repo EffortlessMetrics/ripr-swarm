@@ -24,6 +24,17 @@ fn findings(lib: &str, old: &str, test: &str) -> Result<Vec<Finding>, String> {
 
 /// [`findings`] for a change on 1-based `line` of `lib`.
 fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Finding>, String> {
+    findings_in_file("src/lib.rs", lib, line, old, test, &[])
+}
+
+fn findings_in_file(
+    path: &str,
+    lib: &str,
+    line: usize,
+    old: &str,
+    test: &str,
+    other: &[(&str, &str)],
+) -> Result<Vec<Finding>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repo = TempRepo {
@@ -42,7 +53,10 @@ fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Find
         "Cargo.toml",
         "[package]\nname = \"invisible\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", lib)?;
+    write(path, lib)?;
+    for &(file, source) in other {
+        write(file, source)?;
+    }
     write("tests/it.rs", test)?;
     let lines = lib.lines().collect::<Vec<_>>();
     let new = line
@@ -56,7 +70,7 @@ fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Find
             .collect::<String>()
     };
     let diff = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{}-{old}\n+{new}\n{}",
+        "diff --git a/{path} b/{path}\nindex 0000000..1111111 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{count} +1,{count} @@\n{}-{old}\n+{new}\n{}",
         context(0..line - 1),
         context(line..lines.len()),
         count = lines.len()
@@ -1493,6 +1507,178 @@ fn range_tails_refuse_wrapped_literals_and_keep_in_range_agreement() -> Result<(
             "{after}: {:?}",
             finding.ripr.infect
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_written_endpoint_that_converts_to_the_old_count_endpoint_is_no_infection() -> Result<(), String>
+{
+    for (old, new, expected) in [
+        ("(0..44u8)", "(0..300u8)", "44"),
+        ("(0..2)", "(0..4294967298)", "2"),
+        ("(0u8..44)", "(0u8..0x12c)", "44"),
+        ("(44u8..=45)", "(300u8..=45)", "2"),
+        ("(0..128i8)", "(0..384i8)", "0"),
+    ] {
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn f(_x: u8) -> u64 {{\n    {new}.count() as u64\n}}\n"
+        );
+        let test = format!(
+            "use invisible::f;\n#[test]\nfn witness() {{\n    assert_eq!(f(0), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, &format!("    {old}.count() as u64"), &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{old} -> {new}: {finding:?}"
+        );
+        assert!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("count the same primitive range"),
+            "{old} -> {new}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_separating_count_and_an_independent_oracle_keep_their_credit() -> Result<(), String> {
+    let lib = "#![allow(overflowing_literals)]\npub fn f(_x: u8) -> u32 {\n    (0..45u8).count() as u32\n}\npub fn other(x: u32) -> u32 {\n    x + 3\n}\n";
+    let test = "use invisible::{f, other};\n#[test]\nfn witness() {\n    assert_eq!(f(0), 45);\n    assert_eq!(other(1), 4);\n}\n";
+    for (line, old) in [(3, "    (0..44u8).count() as u32"), (6, "    x + 2")] {
+        let findings = findings_at(lib, line, old, test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    let equal = lib
+        .replace("(0..45u8)", "(0..44u8)")
+        .replace("_x: u8", "x: u8");
+    let equal_test = "use invisible::f;\n#[test]\nfn witness() { assert_eq!(f(44), 44); }\n";
+    let findings = findings_at(&equal, 3, "    (0..x).count() as u32", equal_test)?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_custom_count_without_the_prelude_can_infer_a_wider_endpoint() -> Result<(), String> {
+    let lib = "#![no_implicit_prelude]\nextern crate std;\ntrait Count { fn count(self) -> u64; }\nimpl Count for ::std::ops::Range<u64> { fn count(self) -> u64 { self.end } }\npub fn f(_x: u8) -> u64 {\n    (0..4294967298).count()\n}\n";
+    let test = "use invisible::f;\n#[test]\nfn witness() { assert_eq!(f(0), 4294967298); }\n";
+    let findings = findings_at(lib, 6, "    (0..2).count()", test)?;
+    let finding = return_value(&findings)?;
+    assert!(
+        !finding
+            .ripr
+            .infect
+            .summary
+            .contains("count the same primitive range"),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn only_prelude_attributes_in_the_count_owner_scope_can_defeat_its_agreement() -> Result<(), String>
+{
+    let old = "    (0..2).count() as u64";
+    let body = "pub fn f(_x: u8) -> u64 {\n    (0..4294967298).count() as u64\n}\n";
+    for (name, path, header, other, call, agrees) in [
+        (
+            "comment",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n// no_implicit_prelude\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "doc",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n/// no_core\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "string",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\nconst NOTE: &str = \"prelude_import\";\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "unrelated attribute argument",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n#[doc = \"no_implicit_prelude\"]\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "inline sibling",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n#[no_implicit_prelude] mod other {}\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "out-of-line sibling",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\nmod other;\n",
+            vec![("src/other.rs", "#![no_implicit_prelude]\n")],
+            "f",
+            true,
+        ),
+        (
+            "sibling declaration",
+            "src/selected.rs",
+            "",
+            vec![(
+                "src/lib.rs",
+                "#![allow(overflowing_literals)]\n#[no_implicit_prelude] mod other {}\npub mod selected;\n",
+            )],
+            "selected::f",
+            true,
+        ),
+        (
+            "enclosing declaration",
+            "src/selected.rs",
+            "extern crate core;\ntrait Count { fn count(self) -> u64; }\nimpl Count for self::core::ops::Range<u64> { fn count(self) -> u64 { self.end } }\n",
+            vec![("src/lib.rs", "#[no_implicit_prelude] pub mod selected;\n")],
+            "selected::f",
+            false,
+        ),
+    ] {
+        let lib = format!("{header}{body}");
+        let line = lib
+            .lines()
+            .position(|line| line.contains("4294967298"))
+            .ok_or_else(|| format!("{name}: the changed count line is missing"))?
+            + 1;
+        let test =
+            format!("use invisible::{call};\n#[test]\nfn witness() {{ assert_eq!(f(0), 2); }}\n");
+        let results = findings_in_file(path, &lib, line, old, &test, &other)?;
+        let finding = return_value(&results)?;
+        assert_eq!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("count the same primitive range"),
+            agrees,
+            "{name}: {finding:?}"
+        );
+        if agrees {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{name}: {finding:?}");
+        }
     }
     Ok(())
 }
