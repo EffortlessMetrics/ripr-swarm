@@ -68,3 +68,45 @@ fn replacement_names_record_the_documented_entry_forms() {
         ["ns.run"]
     );
 }
+
+#[test]
+fn object_assign_and_module_table_writes_are_replacements() {
+    // #17990.
+    let names = |source: &str| replaced_function_member_names(source);
+    assert_eq!(names("Object.assign(ns, { run: () => 6 });"), ["ns.run"]);
+    assert_eq!(
+        names("Object.assign(ns, { run() { return 6; }, 'walk': fake, skip });"),
+        ["ns.run", "ns.skip", "ns.walk"]
+    );
+    assert_eq!(
+        names("Object.assign(ns.default, { run: fake });"),
+        ["ns.run"]
+    );
+    assert_eq!(names("Object.assign(ns, fakes);"), ["ns.*"]);
+    assert_eq!(names("Object.assign(ns, { ...fakes });"), ["ns.*"]);
+    assert_eq!(names("Object.assign(ns, { [key]: fake });"), ["ns.*"]);
+    assert_eq!(
+        names("require.cache[require.resolve('../lib/calc')] = { exports: {} };"),
+        ["*"]
+    );
+    // The member assignment itself is recorded as well.
+    assert_eq!(
+        names("Module.prototype.require = function () {};"),
+        ["*", "Module.require"]
+    );
+    let nothing: [&str; 0] = [];
+    // A fresh target is ordinary code, and a one-argument call writes nothing.
+    assert_eq!(
+        names("const o = Object.assign({}, defaults, options);"),
+        nothing
+    );
+    assert_eq!(names("Object.assign(load(), { run: fake });"), nothing);
+    assert_eq!(names("Object.assign(ns);"), nothing);
+    assert_eq!(names("// Object.assign(ns, { run: fake });"), nothing);
+    // Dropping a table entry forces a fresh load of the real module.
+    assert_eq!(
+        names("delete require.cache[require.resolve('../lib/calc')];"),
+        nothing
+    );
+    assert_eq!(names("if (Module.prototype.require === real) {}"), nothing);
+}

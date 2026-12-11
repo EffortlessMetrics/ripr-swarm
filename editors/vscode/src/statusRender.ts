@@ -143,6 +143,12 @@ export function shouldInlineFirstUsefulAction(kind: RiprStatusKind): boolean {
     && kind !== 'gapNoAction';
 }
 
+/**
+ * Status-bar text. Every state has its own words: the icon and the theme
+ * background repeat the meaning, they never carry it alone (#17835), so the
+ * state reads the same for a screen reader, a color-blind user and a theme
+ * that draws the icons differently.
+ */
 export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulActionStatus): string {
   if (firstAction && shouldInlineFirstUsefulAction(kind)) {
     if (
@@ -150,7 +156,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'missing_required_artifact' ||
       firstAction.status === 'unchanged_after_attempt'
     ) {
-      return '$(warning) ripr: first action';
+      return '$(warning) ripr: first action needs attention';
     }
     if (
       firstAction.status === 'already_improved' ||
@@ -160,9 +166,9 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'acknowledged' ||
       firstAction.status === 'waived'
     ) {
-      return '$(pass) ripr: first action';
+      return '$(pass) ripr: no repair needed';
     }
-    return '$(lightbulb) ripr: first action';
+    return '$(lightbulb) ripr: first action ready';
   }
   switch (kind) {
     case 'disabled':
@@ -180,7 +186,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
     case 'serverFailed':
       return '$(warning) ripr: server failed';
     case 'circuitOpen':
-      return '$(error) ripr: circuit open';
+      return '$(error) ripr: server stopped';
     case 'starting':
       return '$(sync~spin) ripr: starting';
     case 'ready':
