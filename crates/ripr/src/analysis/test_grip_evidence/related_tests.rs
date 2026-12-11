@@ -698,7 +698,6 @@ fn match_direct_owner_alias_calls(
         && !owner.inherent_receiver
         && let Some(aliased) = context.tests_by_direct_owner_alias.get(&owner.name)
     {
-        let owner_module = owner.module_path.as_deref().unwrap_or("");
         let owner_is_crate_root = owner.crate_root_file.is_some();
         for entry in aliased {
             if only.is_some_and(|only| !only.contains(&entry.test_index)) {
@@ -710,7 +709,6 @@ fn match_direct_owner_alias_calls(
             let matches = direct_owner_alias_module_matches(
                 &entry.module_path,
                 entry.crate_relative,
-                owner_module,
                 owner_is_crate_root,
                 owner.crate_root_file.as_deref(),
                 indexed.test.file.as_path(),
@@ -754,12 +752,11 @@ fn match_direct_owner_alias_calls(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the alias spelling, the owner's module identity and the test crate unit are separate inputs; a struct would only rename them"
+    reason = "the alias spelling, the owner's file identity and the test crate unit are separate inputs; a struct would only rename them"
 )]
 fn direct_owner_alias_module_matches(
     alias_module: &str,
     alias_crate_relative: bool,
-    owner_module: &str,
     owner_is_crate_root: bool,
     owner_crate_root: Option<&str>,
     test_file: &Path,
@@ -767,10 +764,6 @@ fn direct_owner_alias_module_matches(
     owner_prefix: Option<&str>,
     index: &RustIndex,
 ) -> bool {
-    // `src/pricing/mod.rs` names `pricing`, but `module_path_for_index` keeps
-    // the file stem (`pricing/mod`); fold the leaf so the owner matches its
-    // `crate::pricing` import (#14508 review).
-    let owner_module = owner_module.strip_suffix("/mod").unwrap_or(owner_module);
     if alias_crate_relative {
         // `crate::` resolves against the crate that compiles the test file, so
         // compilation-unit identity must hold before the equality check.

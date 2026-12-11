@@ -416,8 +416,6 @@ impl<'a> CompactGripContext<'a> {
         {
             return false;
         }
-        let owner_module = super::module_path_for_index(self.index, owner_file);
-        let owner_module = owner_module.as_deref().unwrap_or("");
         let file_stem = module_stem(owner_file).unwrap_or_default();
         let owner_crate_root = if file_stem.is_empty() {
             crate_root_file_key(owner_file)
@@ -437,7 +435,6 @@ impl<'a> CompactGripContext<'a> {
                 && super::direct_owner_alias_module_matches(
                     &entry.module_path,
                     entry.crate_relative,
-                    owner_module,
                     owner_is_crate_root,
                     owner_crate_root.as_deref(),
                     test.test.file.as_path(),
