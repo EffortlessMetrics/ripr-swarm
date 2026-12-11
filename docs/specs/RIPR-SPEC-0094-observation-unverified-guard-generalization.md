@@ -1416,3 +1416,79 @@ indexed files conservatively withhold the bounded exception, including when
 they occur outside the receiver file. This is a workspace-wide unknown, not
 general expansion or alias support. Token confirmation retains its independent
 identity gates even when this kind-only exception refuses an assertion.
+
+## A shared constant in a proximity-only test (#18943)
+
+A `return_value` probe is confirmed by a token match (Part A). A crate constant
+the changed expression uses (`MIB` in `self.0 >= MIB`) is not scoped to the
+owner, so any related assertion naming it matched. That included a test related
+only by `same_test_file` or `same_module` with miss `no_call_path`: its
+assertion never calls or reaches the owner. The related-test relation keeps such
+a test crediting strength when it calls any unindexed lowercase function
+(`units.len()`), because that call may reach the owner through dispatch the
+index cannot see. This example read `exposed`:
+
+```rust
+pub const MIB: u64 = 1_048_576;
+pub fn is_at_least_mib(&self) -> bool { self.0 >= MIB }   // changed
+
+#[test] fn mib_constant() {            // same file, calls nothing indexed
+    let units = [1u64, 2];
+    assert_eq!(units.len() as u64 * MIB, 2_097_152);
+}
+#[test] fn is_at_least_mib_smoke() { let _ = Size::mib(2).is_at_least_mib(); }
+```
+
+Rule, for `ProbeFamily::ReturnValue`: when another related test reaches the
+owner by a call, a test related only by file or module cannot confirm
+observation through a shared constant-like token (upper-case name such as
+`MIB`, `MAX_ORDER`). Other shared names keep the same-file credit
+(#4486, #9167): a lower-case token may be the owner's own name or a value a
+same-file entry point carries to it. Its assertion keeps its strength but no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it. The summary then says the only assertion
+naming the changed expression's items sits in a test that reaches nothing.
+Convention identifies the constant (an upper-case token), not name resolution;
+a constant spelled in lower case keeps today's reading (fail-open limit). The
+rule uses the same opaque-macro allowances as the proximity strength rule
+(#7763, #9167) and leaves shared-variant probes to their own gate (#6297,
+#7063). Owner-call pins are untouched: they need a call of the owner, which a
+proximity-only test does not make. A proximity-only test that names a call
+path to the owner keeps its confirmation: it calls an indexed function with a
+name path to the owner (a same-file helper or wrapper, as in
+`assert_eq!(capped(30), LIMIT)` where `capped` calls the owner). Only that
+positive evidence counts. An unindexed lower-case call (`units.len()`) is not
+such a path, nor is an indexed helper with no name path to the owner, nor a
+name walk that is blind to the path (implicit trait dispatch for an owner such
+as `Default::default` or `Clone::clone`, a `macro_rules!` body naming the
+owner, a chain past the transitive depth): a blind walk would admit every test.
+
+Documented limits. When no related test reaches the owner by a call, the
+established reading is unchanged. The helper allowance is keyed by name and
+by call, not by what the assertion reads: a proximity test that calls a
+reaching helper but asserts only on the constant, or calls a different function
+sharing a reaching helper's name or the owner's own name (`String::new()` for
+an owner `Size::new`), keeps the reading it had before this rule (fail-open,
+unchanged). A test-only helper (declared inside the test module or under
+`#[cfg(test)]`), a helper called through an import alias (`use super::check as
+c`) or a local binding (`let c = check;`), and a helper that reaches the owner
+only through a macro or a chain past the transitive depth are not named paths,
+so such a test loses the constant-token confirmation (conservative:
+`weakly_exposed` even where it asserts on the helper's result). A qualified
+spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
+a type name (`Size`) is not constant-like and is not covered.
+
+The `predicate` family shares the confirmation path but is not extended:
+its infection stage needs a test input matching the changed boundary, and a
+constant boundary is never matched, so `self.0 >= MIB` stays `weakly_exposed`
+(weak infection) with boundary inputs, assertions or neither. That is pinned by
+the public-API tests; a future infection change that matches constant
+boundaries must revisit the predicate gate.
+
+Control: the same crate whose smoke test asserts
+`assert!(Size::mib(2).is_at_least_mib()); assert!(!Size(1).is_at_least_mib());`
+still reads `exposed`, as does a changed `mib` whose own test asserts
+`Size::mib(2).0 == 2 * MIB` beside the same proximity-only `mib_constant`.
+
+Static evidence only: a withheld confirmation says the syntax does not tie the
+assertion to the owner, not that the test would pass for a wrong value.

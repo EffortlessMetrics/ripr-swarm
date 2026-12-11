@@ -1,0 +1,8 @@
+[package]
+name = "return_value_proximity_constant_token_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "return_value_proximity_constant_token_fixture"
+path = "src/lib.rs"
