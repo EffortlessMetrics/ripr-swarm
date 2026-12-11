@@ -2363,10 +2363,10 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
 }
 
 /// The enclosing def a test calls to run a nested function's body.
-struct NestedReachRoot<'a> {
-    name: &'a str,
+pub(super) struct NestedReachRoot<'a> {
+    pub(super) name: &'a str,
     /// The innermost class of a method root; `None` for a module function.
-    class: Option<&'a str>,
+    pub(super) class: Option<&'a str>,
 }
 
 /// The outermost enclosing def of a nested function whose every enclosing
@@ -2376,7 +2376,7 @@ struct NestedReachRoot<'a> {
 /// `Box.render._name`. `None` when the owner is no nested function, the chain
 /// has an uncalled def, or a class path the qualified name does not follow
 /// (a def nested under a class nested in a function) leaves the root unknown.
-fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
     if owner.owner_kind != Some(OwnerKind::Function)
         || owner.qualified_name == owner.name
         || !owner.nested_called_by_parent
