@@ -12167,6 +12167,34 @@ fn whole_collection_compare_reads_expected_first_display_too() {
     assert!(oracle_compares_whole_collection(
         "assert {'a': 1} == build() and ok"
     ));
+    // An `or` or conditional after an `and` conjunct still bypasses the
+    // equality: `(== r and c) or d` (#18393 review).
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == build() and enabled or fallback"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == build() and enabled if flag else True"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1] == build() and len(build()) == 1"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1] == build() and ok, 'or else'"
+    ));
+    // An order- or multiplicity-erasing wrapper cannot observe a reorder
+    // (#18849 over-credit audit, case 18393-expected-first-set-masks-order).
+    assert!(!oracle_compares_whole_collection(
+        "assert {1, 2, 3} == set(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2, 3] == sorted(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {1: 1} == Counter(build())"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1, 2, 3] == list(build())"
+    ));
     // A non-literal operand still ends at the message or comment, so a call in
     // the tail does not supply the data operand.
     assert!(!oracle_compares_whole_collection(

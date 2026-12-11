@@ -421,6 +421,7 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
                 && !display_reads_other_data(display)
                 && leading_operand(right).is_some_and(|operand| {
                     leading_literal_display(operand).is_none()
+                        && !erases_order(operand)
                         && operand_names_data(&strip_string_prefixes(operand))
                 })
         })
@@ -430,20 +431,24 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
 /// The comparison operand `text` opens with: up to a depth-0 `,`, `;`,
 /// newline, `#` or `and`. `None` when a depth-0 comparison follows
 /// (`a == b == c` compares only its middle operand) or an `or` / conditional
-/// tail lets the assertion pass without the equality. A keyword counts at any
-/// identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
+/// tail lets the assertion pass without the equality, including one after an
+/// `and` (`== r and c or d` parses as `(== r and c) or d`). A keyword counts at
+/// any identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
 /// line continuation does not end the operand.
 fn leading_operand(text: &str) -> Option<&str> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut depth = 0usize;
+    // Where the operand ends once an `and` conjunct follows; later conjuncts
+    // may compare, but an `or` or conditional still bypasses the equality.
+    let mut and_at: Option<usize> = None;
     for (i, c) in text.char_indices() {
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             _ if depth > 0 => {}
             '\n' if text[..i].trim_end().ends_with('\\') => {}
-            ',' | ';' | '\n' | '#' => return Some(text[..i].trim()),
-            '=' | '!' | '<' | '>' => return None,
+            ',' | ';' | '\n' | '#' => return Some(text[..and_at.unwrap_or(i)].trim()),
+            '=' | '!' | '<' | '>' if and_at.is_none() => return None,
             _ if is_ident(c) && !text[..i].chars().next_back().is_some_and(is_ident) => {
                 let word_end = text[i..]
                     .char_indices()
@@ -451,15 +456,41 @@ fn leading_operand(text: &str) -> Option<&str> {
                     .map_or(text.len(), |(j, _)| i + j);
                 match &text[i..word_end] {
                     // `== r or x` and `== r if c else d` need not hold.
-                    "or" | "if" | "in" | "is" | "not" => return None,
-                    "and" => return Some(text[..i].trim()),
+                    "or" | "if" => return None,
+                    "in" | "is" | "not" if and_at.is_none() => return None,
+                    "and" => {
+                        and_at.get_or_insert(i);
+                    }
                     _ => {}
                 }
             }
             _ => {}
         }
     }
-    Some(text.trim())
+    Some(text[..and_at.unwrap_or(text.len())].trim())
+}
+
+/// Whether `operand` is wrapped in a call that erases order or multiplicity
+/// (`set(build())`), so the comparison cannot observe a reorder or duplicate.
+fn erases_order(operand: &str) -> bool {
+    let operand = operand.trim_start();
+    let operand = operand
+        .strip_prefix("await ")
+        .unwrap_or(operand)
+        .trim_start();
+    [
+        "set",
+        "frozenset",
+        "sorted",
+        "Counter",
+        "collections.Counter",
+    ]
+    .iter()
+    .any(|wrapper| {
+        operand
+            .strip_prefix(wrapper)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    })
 }
 
 /// `operand` without the `f`/`b`/`r`/`u` prefix letters of its (blanked)
