@@ -218,6 +218,9 @@ Test discovery:
   statically lacks pytest, and `medium` when its layout cannot be read
   statically (system site-packages included, ambiguous `lib/python3.X`); the
   fact rides as `suggested_verify_venv_pytest: present|missing|unknown`.
+  On Windows, a project `.venv/Scripts/python.exe` or `venv/Scripts/python.exe`
+  caps the suggested PATH pytest command at `medium` because PATH may select
+  a different interpreter from the project venv (#17657).
   With no project venv the command keeps PATH `python` at its existing
   confidence: a static producer cannot know whether system Python has pytest,
   and a runtime probe would make reports and goldens host-dependent, so
@@ -281,7 +284,10 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal. A local module import between the binding and use of a path name
+  can replace that binding in the conftest module. Such a use does not
+  establish the path, while a completed edit or a later binding can still
+  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not

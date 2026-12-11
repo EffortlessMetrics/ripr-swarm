@@ -1117,3 +1117,90 @@ fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<()
         ],
     )
 }
+
+/// Run the separator replacement through the production CLI, including test
+/// extraction and row substitution, using the same fixture as the other input classes.
+fn join_separator_class(join: &str, registration: &str) -> Result<String, String> {
+    let line = format!("  return words.join({join});");
+    let owner = format!(
+        "export function joinWords(words: string[], joiner?: string): string {{\n{line}\n}}\n"
+    );
+    let test = format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ joinWords }} from '../src/lib';\n{registration}\n"
+    );
+    let result = owner_finding(
+        "join-separator",
+        &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+        "src/lib.ts",
+        (2, &line.replace("'_'", "'-'")),
+        "joinWords",
+    )?;
+    Ok(result.class)
+}
+
+#[test]
+fn join_separator_must_appear_in_the_asserted_call_result() -> Result<(), String> {
+    for (join, args, expected, class_wanted) in [
+        ("joiner ?? '_'", "['a']", "'a'", "weakly_exposed"),
+        ("joiner ?? '_'", "['a','b'], '+'", "'a+b'", "weakly_exposed"),
+        ("joiner ?? '_'", "['a','b']", "'other'", "weakly_exposed"),
+        ("joiner ?? '_'", "['a','b']", "'a-b'", "exposed"),
+        ("joiner ?? '_'", "['a','b'], null", "'a_b'", "exposed"),
+        ("'_'", "[]", "''", "weakly_exposed"),
+        ("'_'", "['a','b']", "'a-b'", "exposed"),
+    ] {
+        let registration =
+            format!("it('joins', () => {{ expect(joinWords({args})).toBe({expected}); }});");
+        assert_eq!(
+            join_separator_class(join, &registration)?,
+            class_wanted,
+            "{registration}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn join_separator_undefined_only_selects_the_fallback_when_unshadowed() -> Result<(), String> {
+    let call = "expect(joinWords(['a','b'], undefined)).toBe('a-b');";
+    let registration = format!("it('joins', () => {{ {call} }});");
+    assert_eq!(
+        join_separator_class("joiner ?? '_'", &registration)?,
+        "exposed"
+    );
+    for shadowed in [
+        format!("it('joins', () => {{ const undefined = '+'; {call} }});"),
+        format!("const undefined = '+';\n{registration}"),
+    ] {
+        assert_eq!(
+            join_separator_class("joiner ?? '_'", &shadowed)?,
+            "weakly_exposed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn join_separator_tuple_rows_supply_the_array_separator_and_expected_value_together()
+-> Result<(), String> {
+    for (rows, wanted) in [
+        ("[[['a'],'a'],[[],'']]", "weakly_exposed"),
+        ("[[['a'],'a'],[['foo','bar'],'foo-bar']]", "exposed"),
+        ("[[['a'],'foo-bar'],[['foo','bar'],'a']]", "weakly_exposed"),
+    ] {
+        let registration = format!(
+            "it.each({rows})('joins', (words, expected) => {{ expect(joinWords(words)).toBe(expected); }});"
+        );
+        assert_eq!(
+            join_separator_class("joiner ?? '_'", &registration)?,
+            wanted,
+            "{registration}"
+        );
+    }
+    let split = "it.each([[['a'],null,'a'],[['a','b'],'+','a+b']])('joins', (words, sep, expected) => { expect(joinWords(words, sep)).toBe(expected); });";
+    assert_eq!(
+        join_separator_class("joiner ?? '_'", split)?,
+        "weakly_exposed"
+    );
+    Ok(())
+}

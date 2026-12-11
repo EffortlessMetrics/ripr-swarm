@@ -212,6 +212,13 @@ fn a_base_that_already_contains_head_names_that_cause_in_the_headline() -> Resul
             render_full_with_config(output, &config),
         ] {
             assert!(rendered.contains(headline), "{label}: {rendered}");
+            if (headline == CONTAINED || headline == EMPTY_DIFF)
+                && rendered.contains("submodule pointer changes")
+            {
+                return Err(format!(
+                    "{label}: skipped-file caveat on an empty range: {rendered}"
+                ));
+            }
             for other in [CONTAINED, EMPTY_DIFF, NO_LANGUAGE] {
                 if other != headline {
                     assert!(!rendered.contains(other), "{label}: {rendered}");
@@ -252,14 +259,16 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // #13036: a Git range whose base commit is HEAD is empty by
             // construction, so the headline names the empty diff.
             "Nothing to check: the diff against the comparison base is empty",
+            false,
         ),
         (
             &worktree,
             "Note: the working tree has no analyzable changed files against `HEAD`, so there was nothing to analyze.",
             "Nothing to check: no changed source file in a language ripr analyzes was available",
+            true,
         ),
     ];
-    for (output, expected, headline) in cases {
+    for (output, expected, headline, needs_caveat) in cases {
         for rendered in [
             render_with_config(output, &config),
             render_full_with_config(output, &config),
@@ -269,10 +278,9 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // not open with an all-clear style "No findings".
             assert!(rendered.contains(headline), "{rendered}");
             assert!(!rendered.contains("No findings:"), "{rendered}");
-            assert!(
-                rendered.contains("does NOT mean no behavior changed"),
-                "{rendered}"
-            );
+            if rendered.contains("submodule pointer changes") != needs_caveat {
+                return Err(format!("unexpected skipped-file caveat: {rendered}"));
+            }
             assert!(
                 !rendered.contains("contains no changed files"),
                 "{rendered}"
