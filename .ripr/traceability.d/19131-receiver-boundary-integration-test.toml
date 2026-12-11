@@ -1,0 +1,13 @@
+# Registers the integration-test receiver boundary tests (#19131) under RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/receiver_constructor_boundary.rs::an_integration_test_that_imports_the_type_exposes_the_relational_predicate",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::an_integration_test_beside_the_boundary_or_on_an_alike_edit_is_not_exposed",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::an_integration_test_on_its_own_or_a_renamed_type_is_not_exposed",
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value/tests.rs::only_the_typed_test_files_own_import_is_not_a_second_meaning",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs",
+]

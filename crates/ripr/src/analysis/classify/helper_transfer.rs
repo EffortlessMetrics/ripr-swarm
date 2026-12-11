@@ -1597,6 +1597,46 @@ pub(in crate::analysis) fn receivers_are_entry_type(
     })
 }
 
+/// #17810: the tuple field `field` (a bare index such as `0`) each receiver of
+/// `entry` on the call line `line` was constructed with, read through the one
+/// receiver-value authority ([`receiver_cell_value`]).
+///
+/// Whole-line fail closed: `None` unless every `.<entry>(` on the line has a
+/// receiver the test built as the entry's own impl type
+/// ([`receivers_are_entry_type`]) AND a constructor shape the authority reads
+/// exactly (`Type(<int>)`, or `Type::ctor(<int>)` for a unique `const fn`
+/// whose whole body is `Type(<product of its parameters>)`). A receiver that
+/// is a binding, a field, a chained call or an unreadable constructor refuses
+/// the line, so one readable call never vouches for an unreadable sibling.
+pub(in crate::analysis::classify) fn receiver_field_values_at_entry_calls(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+    line: &str,
+    field: &str,
+    binding: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    if !receivers_are_entry_type(index, test, entry, line) {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(line);
+    let needle = format!(".{}(", entry.name);
+    let mut values = Vec::new();
+    for (dot, _) in masked.match_indices(&needle) {
+        let receiver = receiver_expression(&masked, dot)?;
+        // #19131: `receivers_are_entry_type` above established each receiver's
+        // type through the owner-pin reader, in this test's file.
+        let cell = receiver_value::receiver_cell_value_typed_in(
+            &receiver,
+            index,
+            binding,
+            Some(&test.file),
+        )?;
+        values.push(project_receiver_field(&cell, field)?);
+    }
+    (!values.is_empty()).then_some(values)
+}
+
 /// The receiver expression ending at the `.` at `dot`: an identifier, or a
 /// bracketed constructor (`Pool::default()`, `Pool { .. }`) with its type
 /// path. `None` for a field or chained receiver (`a.b.grow(..)`,

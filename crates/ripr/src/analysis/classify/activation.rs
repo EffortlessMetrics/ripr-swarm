@@ -413,6 +413,186 @@ fn value_facts_for_test(
     facts
 }
 
+/// Provenance marker of a [`receiver_constructor_boundary_facts`] row; same-test
+/// pairing reads it to admit a zero-argument owner call (#17810).
+pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
+    " | receiver constructor stores ";
+
+/// #17810: a predicate over the receiver's own tuple field
+/// (`self.0 == 0` in `fn is_zero(&self)`) is reached by the value the test's
+/// receiver constructor stores (`ByteSize::b(0).is_zero()`). The receiver is
+/// the owner's input here, not an argument, so no argument row carries it.
+///
+/// Fail closed: the owner is an inherent method taking exactly `self` or
+/// `&self`; one side of the comparison is exactly `self.<tuple index>` and the
+/// other a plain decimal literal or a constant the owner's file declares once
+/// with a plain integer value (#9637); the constructed value is read only by the
+/// shared receiver-value authority (a same-crate tuple struct declared once,
+/// and a unique `const fn` constructor whose whole body is the evaluated
+/// `Self(<expr>)`), on a line where every owner call has an own-type
+/// receiver. The comparison (`==`, or since #9637 any of `!=`, `<`, `<=`, `>`,
+/// `>=` whose pre-edit form answers differently at equality) must be the
+/// owner's whole body, because the generic diversion rule declines a one-line
+/// owner. A constructor that
+/// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
+/// only a `1024` boundary. A fact is recorded only when the stored value
+/// equals the boundary exactly, and only for a line that carries exactly one
+/// owner call: a second owner call on the same physical line (two assertions,
+/// `a || b`) cannot be told apart from the first, so the line is refused.
+fn receiver_constructor_boundary_facts(
+    owner: &FunctionSummary,
+    left: &str,
+    right: &str,
+    before: Option<&str>,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<ValueFact> {
+    fn is_index(text: &str) -> Option<&str> {
+        text.strip_prefix("self.")
+            .filter(|field| !field.is_empty() && field.chars().all(|ch| ch.is_ascii_digit()))
+    }
+    let (field, boundary) = match (is_index(left.trim()), is_index(right.trim())) {
+        (Some(field), None) => (field, right.trim()),
+        (None, Some(field)) => (field, left.trim()),
+        _ => return Vec::new(),
+    };
+    let Some(boundary_value) = receiver_boundary_value(owner, boundary, index) else {
+        return Vec::new();
+    };
+    // The comparison is the owner's whole body: no earlier branch, return or
+    // `?` can take a receiver away from it.
+    let masked_body = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    let compact = |text: &str| text.split_whitespace().collect::<String>();
+    let Some(inner) = masked_body
+        .split_once('{')
+        .and_then(|(_, rest)| rest.trim_end().strip_suffix('}'))
+        .map(compact)
+    else {
+        return Vec::new();
+    };
+    let (left_compact, right_compact) = (compact(left), compact(right));
+    let Some(holds_at_boundary) =
+        comparison_holds_at_equality(&inner, &left_compact, &right_compact)
+    else {
+        return Vec::new();
+    };
+    // #9637: the stored value sits exactly on the boundary, so it tells the
+    // old comparison from the new one only when exactly one of them holds at
+    // equality (`>` against `>=`, `==` against `!=`). A relational comparison
+    // therefore needs its pre-edit text, over the same two operands; an
+    // equality keeps the #17810 reading when no such text is known, and is
+    // refused when the known old comparison held at equality too (`>= 0` to
+    // `== 0`).
+    let old_holds = before.and_then(|before| {
+        let masked = crate::analysis::language::mask_rust_comments_and_strings(before);
+        let old = compact(&masked);
+        let old = old.rsplit_once('{').map_or(old.as_str(), |(_, body)| body);
+        let old = old.strip_suffix('}').unwrap_or(old);
+        let old = old.strip_suffix(';').unwrap_or(old);
+        comparison_holds_at_equality(old, &left_compact, &right_compact)
+    });
+    let equality = inner.contains("==");
+    match old_holds {
+        Some(old_holds) if old_holds == holds_at_boundary => return Vec::new(),
+        None if !equality => return Vec::new(),
+        _ => {}
+    }
+    let plain_self = signature_parameter_texts(owner)
+        .first()
+        .is_some_and(|first| matches!(first.trim(), "self" | "&self"));
+    if !owner.item.has_self_param
+        || !plain_self
+        || !matches!(
+            owner.item.container,
+            crate::analysis::facts::FunctionContainer::Inherent { .. }
+        )
+    {
+        return Vec::new();
+    }
+    let mut facts = Vec::new();
+    for test in related_tests {
+        let binding = |name: &str| {
+            crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
+                .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
+                .filter(|_| let_governs_every_use(&test.body, name))
+        };
+        for call in test.body_calls() {
+            if call.name != owner.name {
+                continue;
+            }
+            if super::helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line) {
+                continue;
+            }
+            let owner_calls_on_line =
+                super::boundary_pairing::line_owner_call_count(test, call.line, owner);
+            if owner_calls_on_line != 1 {
+                continue;
+            }
+            let Some(values) = super::helper_transfer::receiver_field_values_at_entry_calls(
+                index, test, owner, &call.text, field, &binding,
+            ) else {
+                continue;
+            };
+            if values.contains(&boundary_value) {
+                facts.push(ValueFact {
+                    file: Some(test.file.clone()),
+                    line: call.line,
+                    text: format!("{}{RECEIVER_CONSTRUCTOR_MARKER}{boundary_value}", call.text),
+                    value: format!("{left} == {right}"),
+                    context: ValueContext::FunctionArgument,
+                });
+            }
+        }
+    }
+    facts
+}
+
+/// Whether `text` is exactly one comparison of the two compacted operands, in
+/// either order, and whether that comparison holds when they are equal
+/// (`==`, `>=`, `<=` do; `!=`, `>`, `<` do not). Equality is symmetric, so the
+/// operand order does not change the answer.
+fn comparison_holds_at_equality(text: &str, left: &str, right: &str) -> Option<bool> {
+    [
+        ("==", true),
+        (">=", true),
+        ("<=", true),
+        ("!=", false),
+        (">", false),
+        ("<", false),
+    ]
+    .into_iter()
+    .find(|(operator, _)| {
+        text == format!("{left}{operator}{right}") || text == format!("{right}{operator}{left}")
+    })
+    .map(|(_, holds)| holds)
+}
+
+/// The decimal value of a receiver-field comparison's other operand (#9637):
+/// a plain decimal literal as written, or a constant the owner's own file
+/// declares exactly once with a plain integer value (`KIB` with
+/// `pub const KIB: u64 = 1_024;`), through the shared named-constant lookup.
+/// A computed operand, an offset, an ambiguous or opaque constant and a
+/// constant declared in another file have no value here.
+fn receiver_boundary_value(
+    owner: &FunctionSummary,
+    boundary: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let plain = |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit());
+    if plain(boundary) {
+        return Some(boundary.to_string());
+    }
+    crate::analysis::value_resolution::constant_operand_name(boundary)?;
+    let constant = boundary_constant(owner, boundary, index)?;
+    if constant.offset != 0 || !constant.lookup.is_declared_once() {
+        return None;
+    }
+    let value = visible_operand(boundary, Some(&constant))?
+        .value
+        .replace('_', "");
+    plain(&value).then_some(value)
+}
+
 fn observed_discriminator_values(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -741,6 +921,17 @@ fn observed_discriminator_values(
     if equality_line_may_be_diverted(probe, owner, owner_source) {
         facts.retain(|fact| !fact.value.contains(" == "));
     }
+    // #17810: the receiver-field reading carries its own whole-body guard
+    // (the comparison is the owner's only expression), so it is added after
+    // the diversion rule above, which declines a one-line owner outright.
+    facts.extend(receiver_constructor_boundary_facts(
+        owner,
+        &left,
+        &right,
+        probe.before.as_deref(),
+        related_tests,
+        index,
+    ));
     facts
 }
 
@@ -12162,6 +12353,8 @@ fn looks_like_builder_method(line: &str) -> bool {
 
 #[cfg(test)]
 mod method_hop_rows;
+#[cfg(test)]
+mod receiver_boundary;
 
 #[cfg(test)]
 mod rebinding_scan;
