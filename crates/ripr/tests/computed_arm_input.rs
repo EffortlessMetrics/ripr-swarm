@@ -1,9 +1,11 @@
 #![cfg(feature = "lang-rust")]
-//! #15320: a changed `match` arm whose input is computed inside the owner stays
-//! `weakly_exposed` however good the tests are, because no test input can be
-//! matched against the arm. When a related test already pins the owner exactly,
-//! the check names `rust_computed_arm_input` instead of asking for another
-//! assertion; every control keeps its ordinary reading.
+//! #15320: a changed `match` arm whose input is computed inside the owner from
+//! the owner's own input, and whose value reaches the owner's returned result,
+//! cannot be matched statically against a test's input. When a related test
+//! already pins the owner exactly, the check names `rust_computed_arm_input`
+//! instead of asking for another assertion. An arm whose value goes elsewhere
+//! (logged, pushed), an input-independent scrutinee and every other control
+//! keep their ordinary reading.
 
 use ripr::domain::StaticLimitKind;
 use ripr::{
@@ -168,7 +170,7 @@ fn assert_computed_arm_limit(output: &CheckOutput) -> Result<(), String> {
         "{agent}"
     );
     assert!(
-        agent.contains("more tests will not change this static result"),
+        agent.contains("further tests will not change this static result"),
         "{agent}"
     );
     assert!(
@@ -323,5 +325,334 @@ fn a_guarded_computed_arm_or_a_tuple_of_plain_names_is_not_named() -> Result<(),
             Some(StaticLimitKind::RustComputedArmInput)
         );
     }
+    Ok(())
+}
+
+/// A diff replacing, in each `(after, before)` pair, the source line whose
+/// trimmed text is `after` with `before`, one hunk per pair.
+fn line_diff(source: &str, changes: &[(&str, &str)]) -> Result<String, String> {
+    let mut diff = String::from("--- a/src/lib.rs\n+++ b/src/lib.rs\n");
+    for (after, before) in changes {
+        let (index, raw) = source
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.trim() == *after)
+            .ok_or_else(|| format!("changed line not found: {after}"))?;
+        let indent = &raw[..raw.len() - raw.trim_start().len()];
+        let line = index + 1;
+        diff.push_str(&format!(
+            "@@ -{line} +{line} @@\n-{indent}{before}\n+{raw}\n"
+        ));
+    }
+    Ok(diff)
+}
+
+fn agent(output: &CheckOutput) -> Result<String, String> {
+    render_check(output, &OutputFormat::Agent)
+}
+
+/// The 1-based line of the source line whose trimmed text is `text`.
+fn line_of(source: &str, text: &str) -> Result<usize, String> {
+    source
+        .lines()
+        .position(|line| line.trim() == text)
+        .map(|index| index + 1)
+        .ok_or_else(|| format!("line not found: {text}"))
+}
+
+/// The candidate-current `match_arm` finding at `line` of `src/lib.rs`.
+fn arm_at(output: &CheckOutput, line: usize) -> Result<&ripr::domain::Finding, String> {
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| {
+            finding.probe.family == ProbeFamily::MatchArm
+                && finding.source_currentness == ripr::domain::SourceCurrentness::CandidateCurrent
+                && finding.probe.location.line == line
+        })
+        .ok_or_else(|| format!("no candidate-current match_arm finding at line {line}"))?;
+    assert!(
+        finding.probe.location.file.ends_with("src/lib.rs"),
+        "{:?}",
+        finding.probe.location.file
+    );
+    Ok(finding)
+}
+
+/// A computed arm whose value only feeds a log: the only assertion is on a
+/// constant, so a test on `log` is the real, closable gap.
+const LOG_ONLY: &str = "pub fn f(a: &str, b: &str, log: &mut Vec<u64>) -> u64 {
+    let r = match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x + y,
+        _ => 0,
+    };
+    log.push(r);
+    7
+}
+";
+
+#[test]
+fn an_arm_value_that_only_feeds_a_log_stays_an_ordinary_gap() -> Result<(), String> {
+    let source = with_tests(
+        LOG_ONLY,
+        "    #[test]\n    fn constant() {\n        let mut l = vec![];\n        assert_eq!(f(\"a\", \"b\", &mut l), 7);\n    }\n",
+    );
+    let diff = line_diff(
+        &source,
+        &[("(Ok(x), Ok(y)) => x + y,", "(Ok(x), Ok(y)) => x * y,")],
+    )?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let arm = arm_at(&output, 3)?;
+    assert_eq!(arm.class, ExposureClass::WeaklyExposed);
+    assert!(arm.exact_owner_pin().is_some(), "the 7 is exactly pinned");
+    assert_eq!(arm.static_limit_kind, None);
+    let text = agent(&output)?;
+    assert!(!text.contains("is computed inside the function"), "{text}");
+    assert!(
+        text.contains("src/lib.rs:3|"),
+        "a gap row for the arm: {text}"
+    );
+    assert!(
+        !text.contains("\ngaps=0") && !text.contains(" gaps=0"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_arm_value_returned_through_a_let_or_a_return_names_the_limit() -> Result<(), String> {
+    // `let r = match ..; r` as the tail, and `return match ..;` shapes.
+    let tail_let = "pub fn f(a: &str, b: &str) -> u64 {
+    let r = match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x + y,
+        _ => 0,
+    };
+    r
+}
+";
+    let returned = "pub fn f(a: &str, b: &str) -> u64 {
+    return match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x + y,
+        _ => 0,
+    };
+}
+";
+    let tail_match = "pub fn f(a: &str, b: &str) -> u64 {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x + y,
+        _ => 0,
+    }
+}
+";
+    for (case, body) in [
+        ("let tail", tail_let),
+        ("return", returned),
+        ("tail", tail_match),
+    ] {
+        let source = with_tests(
+            body,
+            "    #[test]\n    fn other_arm() {\n        assert_eq!(f(\"a\", \"b\"), 0);\n    }\n",
+        );
+        let diff = line_diff(
+            &source,
+            &[("(Ok(x), Ok(y)) => x + y,", "(Ok(x), Ok(y)) => x * y,")],
+        )?;
+        let output = Fixture::new(&source, &diff)?.check()?;
+        assert_eq!(
+            arm_at(&output, 3)?.static_limit_kind,
+            Some(StaticLimitKind::RustComputedArmInput),
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scrutinee_built_from_literals_alone_is_not_named() -> Result<(), String> {
+    let source = with_tests(
+        "pub fn g(n: u64) -> u64 {
+    match \"5\".parse::<u64>() {
+        Ok(x) => x * n,
+        Err(_) => 0,
+    }
+}
+",
+        "    #[test]\n    fn pinned() {\n        assert_eq!(g(2), 10);\n    }\n",
+    );
+    let diff = line_diff(&source, &[("Ok(x) => x * n,", "Ok(x) => x + n,")])?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let arm = arm_at(&output, 3)?;
+    assert_eq!(arm.static_limit_kind, None);
+    assert!(!agent(&output)?.contains("is computed inside the function"));
+    Ok(())
+}
+
+const STRSIM: &str = "pub fn generic_hamming<A, B>(a: A, b: B) -> Result<usize, String>
+where
+    A: IntoIterator,
+    B: IntoIterator,
+    A::Item: PartialEq<B::Item>,
+{
+    let (mut ita, mut itb) = (a.into_iter(), b.into_iter());
+    let mut count = 0;
+    loop {
+        match (ita.next(), itb.next()) {
+            (Some(x), Some(y)) => {
+                if x != y {
+                    count += 1;
+                }
+            }
+            (None, None) => return Ok(count),
+            _ => return Err(\"length\".to_string()),
+        }
+    }
+}
+";
+
+const STRSIM_PIN: &str = "    #[test]
+    fn one_difference() {
+        assert_eq!(Ok(1), generic_hamming(\"hamming\".chars(), \"hammers\".chars()));
+    }
+";
+
+#[test]
+fn an_arm_that_returns_its_value_names_the_limit() -> Result<(), String> {
+    let source = with_tests(STRSIM, STRSIM_PIN);
+    let diff = line_diff(
+        &source,
+        &[(
+            "(None, None) => return Ok(count),",
+            "(None, None) => return Ok(count + 1),",
+        )],
+    )?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let arm = arm_at(
+        &output,
+        line_of(&source, "(None, None) => return Ok(count),")?,
+    )?;
+    assert_eq!(
+        arm.static_limit_kind,
+        Some(StaticLimitKind::RustComputedArmInput),
+        "{}",
+        agent(&output)?
+    );
+    assert!(arm.exact_owner_pin().is_some());
+    Ok(())
+}
+
+const PLAIN_GAP: &str = "pub fn bump(n: u64) -> u64 {
+    n + 2
+}
+";
+
+#[test]
+fn an_ordinary_gap_beside_a_limited_arm_is_listed_and_routed_first() -> Result<(), String> {
+    let source = with_tests(
+        &format!("{SEMVER_HEAD}{PLAIN_GAP}"),
+        &format!(
+            "{OTHER_ARM_PIN}    #[test]\n    fn runs() {{\n        assert!(bump(1) > 0);\n    }}\n"
+        ),
+    );
+    let diff = line_diff(
+        &source,
+        &[
+            (CHANGED_ARM, "(Ok(x), Ok(y)) => y.cmp(&x),"),
+            ("n + 2", "n + 1"),
+        ],
+    )?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let arm_line = line_of(&source, CHANGED_ARM)?;
+    let gap_line = line_of(&source, "n + 2")?;
+    let arm = arm_at(&output, arm_line)?;
+    assert_eq!(
+        arm.static_limit_kind,
+        Some(StaticLimitKind::RustComputedArmInput)
+    );
+    let gap = output
+        .findings
+        .iter()
+        .find(|finding| {
+            finding.probe.location.line == gap_line
+                && finding.source_currentness == ripr::domain::SourceCurrentness::CandidateCurrent
+        })
+        .ok_or("no finding for `n + 2`")?;
+    assert_eq!(gap.static_limit_kind, None);
+    let text = agent(&output)?;
+    assert!(text.contains(" gaps=1 "), "{text}");
+    assert!(
+        text.contains(&format!("src/lib.rs:{gap_line}|")),
+        "the ordinary gap row: {text}"
+    );
+    let next = text
+        .lines()
+        .find(|line| line.starts_with("next="))
+        .ok_or("no next=")?;
+    assert!(
+        !next.contains(&arm.id),
+        "next= must not route to the limited arm: {text}"
+    );
+    assert!(
+        !text.lines().any(|line| line.starts_with("stop=")),
+        "an open gap is not a stop: {text}"
+    );
+    Ok(())
+}
+
+const SECOND_COMPUTED: &str = "pub fn mul_or_zero(a: &str, b: &str) -> u64 {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x * y,
+        _ => 0,
+    }
+}
+";
+
+const SECOND_PIN: &str = "    #[test]
+    fn unparsable_is_zero() {
+        assert_eq!(mul_or_zero(\"a\", \"b\"), 0);
+    }
+";
+
+#[test]
+fn two_limited_arms_each_get_a_record_and_one_true_stop() -> Result<(), String> {
+    let source = with_tests(
+        &format!("{SEMVER_HEAD}{SECOND_COMPUTED}"),
+        &format!("{OTHER_ARM_PIN}{SECOND_PIN}"),
+    );
+    let second_arm = "(Ok(x), Ok(y)) => x * y,";
+    let diff = line_diff(
+        &source,
+        &[
+            (CHANGED_ARM, "(Ok(x), Ok(y)) => y.cmp(&x),"),
+            (second_arm, "(Ok(x), Ok(y)) => x + y,"),
+        ],
+    )?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let semver_line = line_of(&source, CHANGED_ARM)?;
+    let second_line = line_of(&source, second_arm)?;
+    for line in [semver_line, second_line] {
+        assert_eq!(
+            arm_at(&output, line)?.static_limit_kind,
+            Some(StaticLimitKind::RustComputedArmInput)
+        );
+    }
+    let text = agent(&output)?;
+    assert!(text.contains(" gaps=0 "), "{text}");
+    for line in [semver_line, second_line] {
+        assert!(
+            text.lines()
+                .any(|row| row.starts_with(&format!("weakly_exposed|src/lib.rs:{line}|"))),
+            "{text}"
+        );
+    }
+    let stop = text
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .ok_or("no stop=")?;
+    assert!(stop.starts_with("stop=2 findings"), "{stop}");
+    assert!(
+        !stop.contains("`cmp_pre`") && !stop.contains("`mul_or_zero`"),
+        "{stop}"
+    );
+    assert!(stop.contains("further tests will not change"), "{stop}");
     Ok(())
 }

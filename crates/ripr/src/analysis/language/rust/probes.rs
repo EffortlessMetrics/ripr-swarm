@@ -285,12 +285,14 @@ pub(super) fn apply_rust_field_match_selector_limit(
 }
 
 /// #15320: a changed `match` arm whose input is computed inside the owner
-/// stays `weakly_exposed` however good the tests are, because no test input can
-/// be matched against the arm. When a related test already pins the owner
-/// exactly, that is not a missing assertion: name the arm-selection limit so
-/// no check surface sends a repair loop after another assertion. The class and
-/// every proof leg stay as they are; the repair-packet validator withholds the
-/// canonical gap for a typed limitation.
+/// (from a parameter, `self` or a local) and whose value reaches the owner's
+/// returned result cannot be matched statically against a test's input. When a
+/// related test already pins the owner exactly, another assertion would not
+/// change the static result: name the arm-selection limit so no check surface
+/// sends a repair loop after it. The gate lives in
+/// `classify::computed_arm_input`; an arm whose value goes anywhere else keeps
+/// its ordinary gap. The class and every proof leg stay as they are; the
+/// repair-packet validator withholds the canonical gap for a typed limitation.
 pub(super) fn apply_rust_computed_arm_input_limit(
     finding: &mut Finding,
     probe: &Probe,
@@ -339,7 +341,7 @@ pub(super) fn apply_rust_computed_arm_input_limit(
         "limitation_non_claim: named analyzer limitation only; no coverage, test adequacy, gap absence, or arm-selection proof".to_string(),
     ]);
     finding.recommended_next_step = Some(format!(
-        "`{}` already has an exact assertion, but the changed arm's input (`{scrutinee}`) is computed inside the function, so ripr cannot tell statically which arm a test selects. Make sure one exact assertion uses inputs that take this arm (add one if none does) and check that it fails on the base revision; more tests will not change this static result.",
+        "`{}` already has an exact assertion, but the changed arm's input (`{scrutinee}`) is computed inside the function, so ripr cannot tell statically which arm a test selects. Make sure one exact assertion uses inputs that take this arm (add one if none does) and check that it fails on the base revision; further tests will not change this static result.",
         owner.name
     ));
 }

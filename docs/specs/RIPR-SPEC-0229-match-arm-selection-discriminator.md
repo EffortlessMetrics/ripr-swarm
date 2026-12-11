@@ -810,8 +810,15 @@ and missing discriminator.
 
 A changed, unguarded arm whose scrutinee is computed inside the owner (a call
 or method call in a tuple or other expression) is outside every selector rule:
-no test input can be matched against it, so the finding stays `weakly_exposed`
-whatever the tests assert. When a contributing related test calls the owner
+ripr cannot match a test's input against it statically, so the finding stays
+`weakly_exposed` whatever the tests assert. The limit is named only when the
+scrutinee reads at least one owner parameter, `self` or local binding, and the
+arm's value reaches the owner's result: the arm body is `return ..`, or its
+`match` is the owner's tail expression, the operand of a `return`, or bound by
+`let NAME = match ..` where `NAME` is later the tail or a `return` operand. An
+arm whose value only feeds something else (a log, a stored field) keeps its
+ordinary gap, as does a scrutinee built only from literals and constants.
+When a contributing related test calls the owner
 directly with a `strong` oracle (`Finding::exact_owner_pin`) and the finding is
 candidate-current with reach `yes`, discrimination `weak` and no input-boundary
 discriminator, the producer names `rust_computed_arm_input`. It is set last, so

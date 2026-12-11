@@ -1845,3 +1845,37 @@ fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
     let none = body(computed, arm).replace("a: &str, b: &str", "");
     assert!(found(&none, arm).is_none());
 }
+
+#[test]
+fn computed_arm_input_needs_an_owner_input_and_a_returned_value() {
+    let arm = "(Ok(x), Ok(y)) => x + y,";
+    let computed = "(a.parse::<u32>(), b.parse::<u32>())";
+    let found = |text: &str| computed_arm_input(&arm_probe(arm, 3), &self::owner(text, "reason"));
+    let shaped = |before: &str, after: &str| {
+        format!(
+            "fn reason(a: &str, b: &str, log: &mut Vec<u32>) -> u32 {{\n{before}    match {computed} {{\n        {arm}\n        _ => 0,\n    }}{after}\n}}"
+        )
+    };
+    // The match is the tail expression.
+    assert!(found(&shaped("", "")).is_some());
+    // The value is returned through a `let`, bare or by `return`, but not
+    // when it only feeds a log or is shadowed before the return.
+    let bound = |after: &str| {
+        let text = shaped("    let r =", &format!(";{after}"));
+        text.replace("let r =    match", "let r = match")
+    };
+    assert!(found(&bound("\n    r")).is_some());
+    assert!(found(&bound("\n    if r > 1 { return r; }\n    0")).is_some());
+    assert!(found(&bound("\n    log.push(r);\n    7")).is_none());
+    assert!(found(&bound("\n    let r = 3;\n    r")).is_none());
+    // A scrutinee with no owner input reads the same on every call.
+    let literal = shaped("", "").replace(computed, "\"5\".parse::<u32>()");
+    assert!(found(&literal).is_none());
+    // The raw source is kept for display, strings included.
+    let shown =
+        shaped("", "").replace(computed, "\"5\".parse::<u32>().and(a.len().checked_sub(1))");
+    assert_eq!(
+        found(&shown).as_deref(),
+        Some("\"5\".parse::<u32>().and(a.len().checked_sub(1))")
+    );
+}

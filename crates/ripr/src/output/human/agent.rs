@@ -878,6 +878,27 @@ fn is_computed_arm_input(finding: &Finding) -> bool {
     finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
 }
 
+/// #15320: when several current findings carry the computed-arm-input limit,
+/// the one terminal `stop=` must be true for each record rather than name the
+/// selected finding's owner as if it were the only one.
+fn shared_computed_arm_stop(selected: Option<&Finding>, output: &CheckOutput) -> Option<String> {
+    if !selected.is_some_and(is_computed_arm_input) {
+        return None;
+    }
+    let count = output
+        .findings
+        .iter()
+        .filter(|finding| {
+            is_computed_arm_input(finding) && !finding.source_currentness.is_base_side()
+        })
+        .count();
+    (count > 1).then(|| {
+        format!(
+            "stop={count} findings are changed arms whose input is computed inside their function, so ripr cannot tell statically which arm a test selects. For each, make sure one exact assertion uses inputs that take that arm (add one if none does) and check that it fails on the base revision; further tests will not change these static results; static advisory, not runtime proof"
+        )
+    })
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -1138,7 +1159,9 @@ fn terminal_line(
             // shared human action (tests cannot close that limitation);
             // otherwise it names the documented co-located-test route. The
             // bounded records above carry the locations.
-            match triage.selected.and_then(unresolved_edge_stop) {
+            match shared_computed_arm_stop(triage.selected, output)
+                .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+            {
                 Some(stop) => format!("{stop}\n"),
                 None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
                     .to_string(),
