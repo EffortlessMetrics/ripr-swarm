@@ -54,6 +54,10 @@ pub(crate) struct ReExportIndex {
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
+    /// `export const M = local as T` (#17395): (module, `M`) -> `local`. `M`
+    /// is its own export binding, so star-ambiguity checks compare it as
+    /// `M`; only a finished resolution maps it to `local`'s owner.
+    value_aliases: HashMap<(String, String), String>,
     /// `export * from './source'` hops: (intermediate_module, star_source_module).
     /// A star re-export forwards every named export (never `default`) of the
     /// source module under its original name (#4103 under-credit: the star
@@ -279,6 +283,7 @@ impl ReExportIndex {
         known: &HashMap<PathBuf, ModuleExportFacts>,
     ) -> Self {
         let mut entries: HashMap<(String, String), (String, String)> = HashMap::new();
+        let mut value_aliases: HashMap<(String, String), String> = HashMap::new();
         let mut star_edges: HashSet<(String, String)> = HashSet::new();
         let mut namespace_exports: HashMap<(String, String), String> = HashMap::new();
         let mut local_exports: HashMap<String, HashSet<String>> = HashMap::new();
@@ -340,6 +345,9 @@ impl ReExportIndex {
             for (key, value) in file_facts.entries {
                 entries.entry(key).or_insert_with(|| value);
             }
+            for (key, local) in file_facts.value_aliases {
+                value_aliases.entry(key).or_insert(local);
+            }
             star_edges.extend(file_facts.star_edges);
             for (key, value) in file_facts.import_forwards {
                 import_forwards.entry(key).or_insert(value);
@@ -397,6 +405,7 @@ impl ReExportIndex {
         }
         let mut index = Self {
             entries,
+            value_aliases,
             star_edges,
             namespace_exports,
             local_exports,
@@ -1257,7 +1266,32 @@ impl ReExportIndex {
         self.resolve_export_with_context(module, name, hops, stack, mocked, ExportLookup::Owner)
     }
 
+    /// [`Self::resolve_export_binding`], then a value alias (#17395) maps to
+    /// the module binding it re-exports. Mapping only the finished result
+    /// keeps `export const M = local` a distinct binding inside star
+    /// ambiguity checks, as ECMAScript resolution does.
     fn resolve_export_with_context(
+        &self,
+        module: &str,
+        name: &str,
+        hops: usize,
+        stack: &mut Vec<(String, String)>,
+        mocked: &dyn Fn(&str) -> bool,
+        lookup: ExportLookup<'_>,
+    ) -> ExportResolution {
+        match self.resolve_export_binding(module, name, hops, stack, mocked, lookup) {
+            ExportResolution::Found(target_module, target_name) => {
+                let key = (target_module, target_name);
+                match self.value_aliases.get(&key) {
+                    Some(local) => ExportResolution::Found(key.0, local.clone()),
+                    None => ExportResolution::Found(key.0, key.1),
+                }
+            }
+            resolution => resolution,
+        }
+    }
+
+    fn resolve_export_binding(
         &self,
         module: &str,
         name: &str,
@@ -1342,7 +1376,7 @@ impl ReExportIndex {
             if hops >= MAX_REEXPORT_HOPS {
                 return ExportResolution::Unknown;
             }
-            return match self.resolve_export_with_context(
+            return match self.resolve_export_binding(
                 source,
                 original,
                 hops + 1,
@@ -1372,7 +1406,7 @@ impl ReExportIndex {
             if hops >= MAX_REEXPORT_HOPS {
                 return ExportResolution::Unknown;
             }
-            return match self.resolve_export_with_context(
+            return match self.resolve_export_binding(
                 source,
                 original,
                 hops + 1,
@@ -1413,14 +1447,8 @@ impl ReExportIndex {
             if name == "default" && !self.source_exports_name(source, name) {
                 return ExportResolution::NotFound;
             }
-            return match self.resolve_export_with_context(
-                source,
-                name,
-                hops + 1,
-                stack,
-                mocked,
-                lookup,
-            ) {
+            return match self.resolve_export_binding(source, name, hops + 1, stack, mocked, lookup)
+            {
                 // The forward asserts the source's `module.exports` is this
                 // module's: an unrecorded name is the source's own binding
                 // only when the source exports it (the whole value, an ES
@@ -1447,14 +1475,7 @@ impl ReExportIndex {
         }
         let mut found: Option<(String, String)> = None;
         for star_source in star_sources {
-            match self.resolve_export_with_context(
-                star_source,
-                name,
-                hops + 1,
-                stack,
-                mocked,
-                lookup,
-            ) {
+            match self.resolve_export_binding(star_source, name, hops + 1, stack, mocked, lookup) {
                 ExportResolution::NotFound => {}
                 ExportResolution::Unknown => return ExportResolution::Unknown,
                 ExportResolution::Found(target_module, target_name) => {
@@ -2513,6 +2534,11 @@ pub(crate) struct ModuleExportFacts {
     /// l` as `(module, M) -> (N, A_module)`.
     #[serde(default)]
     pub(crate) import_forwards: Vec<((String, String), (String, String))>,
+    /// `export const M = local as T` over a stable module binding (#17395),
+    /// as `(module, M) -> local`. Kept apart from `entries`: `M` is a
+    /// distinct export binding, unlike `export { local as M }`.
+    #[serde(default)]
+    pub(crate) value_aliases: Vec<((String, String), String)>,
     /// Top-level classes that extend a plain identifier (#15924).
     #[serde(default)]
     pub(crate) class_heritage: Vec<super::class_heritage::ClassHeritageFact>,
@@ -2542,6 +2568,12 @@ impl ModuleExportFacts {
             .saturating_add(self.plain_require_local.as_ref().map_or(0, String::len))
             .saturating_add(string_pair_bytes(&self.commonjs_entries))
             .saturating_add(string_pair_bytes(&self.import_forwards))
+            .saturating_add(
+                self.value_aliases
+                    .iter()
+                    .map(|((a, b), c)| a.len() + b.len() + c.len())
+                    .sum::<usize>(),
+            )
             .saturating_add(
                 self.class_heritage
                     .iter()
@@ -2631,6 +2663,7 @@ pub(crate) fn module_export_facts(
         rebound_classes: super::class_heritage::rebound_class_names(body, source),
         ..ModuleExportFacts::default()
     };
+    let mut stable_bindings = export_value_alias::StableBindings::default();
     for statement in body {
         let declaration = match statement {
             Statement::TSEnumDeclaration(declaration) => Some(declaration.as_ref()),
@@ -2758,6 +2791,20 @@ pub(crate) fn module_export_facts(
                         && variables.kind == oxc_ast::ast::VariableDeclarationKind::Const
                     {
                         for declarator in &variables.declarations {
+                            // `export const M = local as T` over a module
+                            // binding: a self-hop, as `export { local as M }`
+                            // records below (#17395).
+                            if let Some((exported, local)) =
+                                export_value_alias::exported_const_value_alias(
+                                    body,
+                                    &mut stable_bindings,
+                                    variables.kind,
+                                    declarator,
+                                )
+                            {
+                                let key = (module.clone(), exported.to_string());
+                                facts.value_aliases.push((key, local.to_string()));
+                            }
                             if let Some(exported) = declarator.id.get_binding_identifier()
                                 && let Some(Expression::Identifier(local)) = declarator
                                     .init
