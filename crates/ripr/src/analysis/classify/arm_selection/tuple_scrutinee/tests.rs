@@ -1,21 +1,77 @@
 use super::super::{ArmSelection, pattern_head};
 use super::*;
 
+fn names(scrutinee: &str) -> Option<Vec<(&str, Option<usize>)>> {
+    scrutinee_parameters(scrutinee).map(|components| {
+        components
+            .iter()
+            .map(|component| (component.name, component.projection))
+            .collect()
+    })
+}
+
 fn judge(pattern: &str, input: &str) -> ArmSelection {
     judge_alternative(&pattern_head(pattern), &tuple_input(input))
 }
 
 #[test]
 fn a_tuple_scrutinee_names_only_distinct_plain_parameters() {
-    assert_eq!(scrutinee_parameters("(a, b)"), Some(vec!["a", "b"]));
-    assert_eq!(scrutinee_parameters("(a,b,c)"), Some(vec!["a", "b", "c"]));
-    assert_eq!(scrutinee_parameters("(a)"), None);
-    assert_eq!(scrutinee_parameters("(a,)"), None);
-    assert_eq!(scrutinee_parameters("(a, a)"), None);
-    assert_eq!(scrutinee_parameters("(self, b)"), None);
-    assert_eq!(scrutinee_parameters("(a.1, b.1)"), None);
-    assert_eq!(scrutinee_parameters("(a, f(b))"), None);
-    assert_eq!(scrutinee_parameters("a"), None);
+    assert_eq!(names("(a, b)"), Some(vec![("a", None), ("b", None)]));
+    assert_eq!(
+        names("(a,b,c)"),
+        Some(vec![("a", None), ("b", None), ("c", None)])
+    );
+    assert_eq!(names("(a)"), None);
+    assert_eq!(names("(a,)"), None);
+    assert_eq!(names("(a, a)"), None);
+    assert_eq!(names("(self, b)"), None);
+    assert_eq!(names("(a, f(b))"), None);
+    assert_eq!(names("a"), None);
+}
+
+#[test]
+fn a_tuple_scrutinee_may_project_positional_fields() {
+    assert_eq!(
+        names("(a.1, b.1)"),
+        Some(vec![("a", Some(1)), ("b", Some(1))])
+    );
+    assert_eq!(
+        names("(a.0, a.1)"),
+        Some(vec![("a", Some(0)), ("a", Some(1))])
+    );
+    assert_eq!(names("(a.1, a.1)"), None);
+    assert_eq!(names("(a.x, b)"), None);
+    assert_eq!(names("(a.1.0, b)"), None);
+    assert_eq!(names("(a., b)"), None);
+    assert!(parameter_is_tuple(
+        "pub fn mul(a: (usize, Option<usize>), b: u8) -> u8 {",
+        "a"
+    ));
+    assert!(parameter_is_tuple("fn f(a: &(u8, u8)) {", "a"));
+    assert!(!parameter_is_tuple("fn f(a: &mut (u8, u8)) {", "a"));
+    assert!(!parameter_is_tuple("fn f(a: Pair) {", "a"));
+    assert!(!parameter_is_tuple("fn f(a: (u8, u8)) {", "b"));
+}
+
+#[test]
+fn a_projected_component_reads_the_tuple_literal_entry() {
+    assert_eq!(
+        call_tuple_input(
+            &["(3, None)", "(0, Some(0))"],
+            &[(0, Some(1)), (1, Some(1))]
+        ),
+        Some("(None, Some(0))".to_string())
+    );
+    // A non-literal argument keeps its projection, which reads as unreadable.
+    assert_eq!(
+        call_tuple_input(&["a", "(0, Some(0))"], &[(0, Some(1)), (1, Some(1))]),
+        Some("(a.1, Some(0))".to_string())
+    );
+    assert_eq!(
+        call_tuple_input(&["(3, None)"], &[(0, Some(5)), (0, None)]),
+        Some("((3, None).5, (3, None))".to_string())
+    );
+    assert_eq!(call_tuple_input(&["x"], &[(1, None), (0, None)]), None);
 }
 
 #[test]

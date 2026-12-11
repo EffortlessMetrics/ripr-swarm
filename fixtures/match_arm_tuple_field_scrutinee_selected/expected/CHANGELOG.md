@@ -1,0 +1,25 @@
+# Golden Output Changes
+
+## Pending — match_arm_tuple_field_scrutinee_selected (1)
+
+Reason:
+RIPR-SPEC-0229: #17419 step 4 projected tuple scrutinee fixture
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_field_scrutinee_selected --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — match_arm_tuple_field_scrutinee_selected (2)
+
+Reason:
+RIPR-SPEC-0229: base-side location wording from main
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_field_scrutinee_selected --reason "..."`
+
+Updated:
+- `expected/human.txt`
