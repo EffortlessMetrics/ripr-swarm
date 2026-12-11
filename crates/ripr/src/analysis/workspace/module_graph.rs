@@ -599,6 +599,17 @@ fn list_workspace_from(
                 if !escaping_scan_skips(&path) || (include_targets && entry.file_name() != ".git") {
                     pending.push(path);
                 }
+            } else if !file_type.is_file() {
+                // A FIFO, socket or device is never read: opening a FIFO
+                // blocks forever (#17443). One named like a source file or
+                // manifest leaves the listing incomplete, because its
+                // committed content may still declare another file, and an
+                // incomplete listing refuses the orphan verdict.
+                if path.file_name().is_some_and(|name| name == "Cargo.toml")
+                    || path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                {
+                    return None;
+                }
             } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
                 listing.manifest_dirs.push(lexical(&normalize(&dir)));
             } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
