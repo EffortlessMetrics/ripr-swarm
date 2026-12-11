@@ -1825,6 +1825,7 @@ fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
     let owner_of = |text: &str| self::owner(text, "reason");
     let found = |text: &str, expression: &str| {
         computed_arm_input(&arm_probe(expression, 3), &owner_of(text))
+            .map(|computed| computed.scrutinee)
     };
     assert_eq!(found(&body(computed, arm), arm).as_deref(), Some(computed));
     assert_eq!(
@@ -2009,9 +2010,40 @@ fn computed_arm_input_refuses_an_arm_that_diverges() {
         "0 => unimplemented!(),",
         "0 => { panic!(\"empty\") }",
         "0 => {\n            panic!(\"empty\")\n        }",
+        "0 => { eprintln!(\"x\"); panic!(\"empty\") }",
+        "0 => {\n            let m = 1;\n            std::unreachable!(\"{m}\")\n        }",
+        "0 => std::process::exit(2),",
     ] {
         assert!(found(arm).is_none(), "{arm}");
     }
+}
+
+/// #15320 review: inside a closure, `return` and the tail belong to the
+/// closure, so the arm's value is not the owner's result.
+#[test]
+fn computed_arm_input_refuses_a_match_inside_a_closure() {
+    let arm = "1 => return 1,";
+    let found = |text: &str, line: usize| {
+        computed_arm_input(&arm_probe("1 =>", line), &self::owner(text, "reason")).is_some()
+    };
+    let direct = "fn reason(a: &str) -> u32 {\n    match a.trim().len() {\n        1 => return 1,\n        _ => 0,\n    }\n}";
+    assert!(direct.contains(arm) && found(direct, 3));
+    let block = "fn reason(a: &str) -> u32 {\n    let g = || {\n        match a.trim().len() {\n            1 => return 1,\n            _ => 0,\n        }\n    };\n    let _ = g();\n    7\n}";
+    assert!(!found(block, 4));
+    let bare = "fn reason(a: &str) -> u32 {\n    let g = || match a.trim().len() {\n        1 => return 1,\n        _ => 0,\n    };\n    let _ = g();\n    7\n}";
+    assert!(!found(bare, 3));
+}
+
+/// #15320 review: the head line reported for a computed scrutinee is the line
+/// of the `match` block's opening brace.
+#[test]
+fn computed_arm_input_reports_the_match_head_line() -> Result<(), String> {
+    let text = "fn reason(a: &str, b: &str) -> u32 {\n    match (a.parse::<u32>(), b.parse::<u32>()) {\n        (Ok(x), Ok(y)) => x + y,\n        _ => 0,\n    }\n}";
+    let owner = self::owner(text, "reason");
+    let computed = computed_arm_input(&arm_probe("(Ok(x), Ok(y)) => x + y,", 3), &owner)
+        .ok_or("premise: the scrutinee is computed")?;
+    assert_eq!(computed.head_end_line, owner.start_line + 1);
+    Ok(())
 }
 
 /// #15320 review: a shorthand field names the field it reads.

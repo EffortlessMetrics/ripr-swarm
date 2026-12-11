@@ -357,23 +357,23 @@ pub(super) fn apply_rust_computed_arm_input_limit(
     if !crate::analysis::classify::arm_pattern_unchanged(probe, removed_arm_lines) {
         return;
     }
-    let Some(scrutinee) = crate::analysis::classify::computed_arm_input(probe, owner) else {
+    let Some(computed) = crate::analysis::classify::computed_arm_input(probe, owner) else {
         return;
     };
-    // A diff line in the owner before the arm (the match input, a binding
-    // that feeds it, or an earlier arm that takes inputs first) changes which
-    // inputs take the arm, so the existing pin says nothing about it: an
-    // ordinary gap. Without the diff the arm-pattern gate above has already
-    // returned.
+    // A diff line at or before the `match` head (the scrutinee itself, or a
+    // binding that feeds it) changes what selects every arm, so this is not
+    // the "only the arm changed" case the limit names: an ordinary gap.
+    // Without the diff the arm-pattern gate above has already returned.
     if changed.is_some_and(|changed| {
         changed
             .added_lines
             .iter()
             .chain(&changed.removed_lines)
-            .any(|line| (owner.start_line..probe.location.line).contains(&line.new_side_line))
+            .any(|line| (owner.start_line..=computed.head_end_line).contains(&line.new_side_line))
     }) {
         return;
     }
+    let scrutinee = computed.scrutinee;
     let scrutinee = scrutinee.split_whitespace().collect::<Vec<_>>().join(" ");
     let scrutinee = if scrutinee.chars().count() > 60 {
         format!("{}...", scrutinee.chars().take(57).collect::<String>())

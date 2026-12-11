@@ -150,7 +150,7 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
 pub(in crate::analysis) fn computed_arm_input(
     probe: &Probe,
     owner: &FunctionSummary,
-) -> Option<String> {
+) -> Option<ComputedArmInput> {
     if probe.family != ProbeFamily::MatchArm
         || probe.after.is_none()
         || probe.owner.as_ref() != Some(&owner.id)
@@ -173,7 +173,20 @@ pub(in crate::analysis) fn computed_arm_input(
         && contains_value_call(&mask_comments_and_strings(&raw.scrutinee))
         && scrutinee_reads_owner_input(&raw, owner)
         && arm_value_is_returned(&raw))
-    .then_some(raw.scrutinee_source)
+    .then(|| ComputedArmInput {
+        head_end_line: owner.start_line + raw.masked[..raw.brace].matches('\n').count(),
+        scrutinee: raw.scrutinee_source,
+    })
+}
+
+/// The computed scrutinee [`computed_arm_input`] found.
+pub(in crate::analysis) struct ComputedArmInput {
+    /// The scrutinee's text, comments blanked, for display.
+    pub(in crate::analysis) scrutinee: String,
+    /// The file line of the `match` head's opening brace. A diff line from the
+    /// owner's start through this line changed what the scrutinee computes
+    /// (the head itself, or a binding feeding it).
+    pub(in crate::analysis) head_end_line: usize,
 }
 
 /// #15320: whether an assertion's compared operand is the call of `owner`
@@ -654,6 +667,13 @@ fn scrutinee_reads_owner_input(raw: &RawMatch, owner: &FunctionSummary) -> bool 
 /// pushed or otherwise consumed elsewhere is not one a test's assertion on
 /// the owner's result observes, so that gap stays an ordinary test-side gap.
 fn arm_value_is_returned(raw: &RawMatch) -> bool {
+    // Inside a closure, `return` and the tail are the closure's, not the
+    // owner's. A `|` in the head of any block open at the match (a closure
+    // head; an or-pattern arm reads the same and is refused with it) or
+    // directly before the `match` keyword keeps the ordinary gap.
+    if inside_closure(&raw.masked[..raw.keyword]) {
+        return false;
+    }
     // The probe's expression stops at the arrow, so read the arm's line itself.
     let arm_line = raw.masked[raw.arm_offset..]
         .lines()
@@ -661,25 +681,30 @@ fn arm_value_is_returned(raw: &RawMatch) -> bool {
         .unwrap_or_default();
     if let Some(arrow) = find_fat_arrow(arm_line) {
         // An arm that produces no value (it panics, or leaves a loop) is not
-        // observed by an assertion on the owner's result: an ordinary gap.
+        // observed by an assertion on the owner's result: an ordinary gap. A
+        // block body is refused when a diverging macro appears anywhere in it.
         let produced = raw.masked[raw.arm_offset + arrow + 2..].trim_start();
-        let produced = produced.strip_prefix('{').map_or(produced, str::trim_start);
-        let first_word = produced
+        let body = if produced.starts_with('{') {
+            matching_close_brace(produced, 0).map_or(produced, |close| &produced[..=close])
+        } else {
+            produced.lines().next().unwrap_or_default()
+        };
+        let diverges = ["panic", "unreachable", "todo", "unimplemented"]
+            .iter()
+            .any(|name| {
+                whole_word_offsets(body, name)
+                    .into_iter()
+                    .any(|at| body[at + name.len()..].trim_start().starts_with('!'))
+            })
+            || !whole_word_offsets(body, "exit").is_empty()
+            || !whole_word_offsets(body, "abort").is_empty();
+        let first_word = body
+            .trim_start_matches('{')
+            .trim_start()
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .next()
             .unwrap_or_default();
-        if matches!(
-            first_word,
-            "panic"
-                | "unreachable"
-                | "todo"
-                | "unimplemented"
-                | "continue"
-                | "break"
-                | "bail"
-                | "assert"
-                | "debug_assert"
-        ) {
+        if diverges || matches!(first_word, "continue" | "break") {
             return false;
         }
         let body = &arm_line[arrow + 2..];
@@ -721,6 +746,30 @@ fn arm_value_is_returned(raw: &RawMatch) -> bool {
         return false;
     }
     binding_returned_bare(rest, &name) || binding_returned_by_return(rest, &name)
+}
+
+/// Whether masked text ends inside a closure: directly after a closure head
+/// (`|x| `, `|| `), or inside a block whose head holds a `|`.
+fn inside_closure(before: &str) -> bool {
+    if before.trim_end().ends_with('|') {
+        return true;
+    }
+    let mut depth = 0usize;
+    for (index, byte) in before.bytes().enumerate().rev() {
+        match byte {
+            b'}' => depth += 1,
+            b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                let head = &before[..index];
+                let start = head.rfind([';', '{', '}']).map_or(0, |at| at + 1);
+                if head[start..].contains('|') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether `rest` declares another `let [mut] name`, which would make a later

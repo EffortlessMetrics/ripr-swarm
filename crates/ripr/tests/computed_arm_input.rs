@@ -922,15 +922,7 @@ fn a_changed_match_input_keeps_the_ordinary_gap() -> Result<(), String> {
     for moved in [
         ("let t = b.trim();", "let t = a.trim();"),
         ("match t.parse::<u64>() {", "match a.parse::<u64>() {"),
-        // An earlier arm changed too: it takes its inputs first.
-        ("Ok(x) => x + 1,", "Ok(x) => x + 3,"),
     ] {
-        if moved.0.starts_with("Ok") {
-            let later = "Err(_) => 0,";
-            let (limit, _) = limit_for(head, test, &[moved, (later, "Err(_) => 1,")], later)?;
-            assert_eq!(limit, None, "{moved:?}");
-            continue;
-        }
         let (limit, text) = limit_for(head, test, &[moved, (arm, "Ok(x) => x + 2,")], arm)?;
         assert_eq!(limit, None, "{moved:?}");
         assert!(!text.contains("is computed inside the function"), "{text}");
@@ -993,6 +985,22 @@ fn an_arm_that_panics_keeps_its_ordinary_gap() -> Result<(), String> {
         );
     }
     assert!(!agent(&output)?.contains("is computed inside the function"));
+    // The same arm as a block that panics after a statement.
+    let block = head.replace(
+        arm,
+        "0 => {\n            eprintln!(\"blank\");\n            panic!(\"blank\")\n        }",
+    );
+    let source = with_tests(&block, test);
+    let diff = line_diff(&source, &[("panic!(\"blank\")", "panic!(\"empty\")")])?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    for finding in &output.findings {
+        assert_ne!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::RustComputedArmInput),
+            "{:?}",
+            finding.probe
+        );
+    }
     // Control: the value arm of the same owner names the limit.
     let (limit, _) = limit_for(head, test, &[("_ => 2,", "_ => 3,")], "_ => 2,")?;
     assert_eq!(limit, Some(StaticLimitKind::RustComputedArmInput));

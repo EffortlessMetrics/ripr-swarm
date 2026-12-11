@@ -14,6 +14,6 @@
   `Err(_)` keeps its ordinary gap, because the discriminating input no longer
   takes the arm. An assertion on a value derived from the call
   (`owner(..).len()`), a local bound only from literals (or a name reused for one), an arm that
-  panics, and a diff that also changes the owner before the arm keep their
-  ordinary gap
+  panics, a `match` inside a closure, and a diff that also changes the match
+  input or a binding before it keep their ordinary gap
   (#15320).
