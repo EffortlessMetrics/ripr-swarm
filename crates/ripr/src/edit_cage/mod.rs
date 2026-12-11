@@ -1654,10 +1654,17 @@ fn capture_repository_state(
     let ignored = ignored_inventory(&root, &policy)?;
 
     let python_tool_caches = policy.expects_python_tool_caches();
-    let (mut inventory, mut ambiguous) =
-        inventory_paths(&tracked, &untracked, &ignored, MAX_CAPTURE_PATHS, |path| {
-            python_tool_caches && is_python_tool_cache(path)
-        })?;
+    let typescript_runner_caches = policy.expects_typescript_test_runner_caches();
+    let (mut inventory, mut ambiguous) = inventory_paths(
+        &tracked,
+        &untracked,
+        &ignored,
+        MAX_CAPTURE_PATHS,
+        |path, ignored_path| {
+            (python_tool_caches && is_python_tool_cache(path))
+                || (typescript_runner_caches && ignored_path && is_ignored_vitest_cache_path(path))
+        },
+    )?;
     if trace_spans {
         trace_persist_latency(
             &format!("{span_prefix}_git_inventory"),
@@ -2073,13 +2080,11 @@ fn is_python_tool_cache(path: &str) -> bool {
 /// repository root or any package below it. Vitest 5 also creates one ignored
 /// non-executable file under `node_modules/.vitest/` on its first run.
 ///
-/// This exemption applies only to the post-verdict currentness recompute,
-/// never to the live edit cage: a cache written before the after phase is still
-/// refused, because the transformed-module cache is executable data. A cache
-/// written after the verdict cannot change the static evidence the receipt
-/// describes, which reads committed sources and tests.
+/// The post-verdict currentness recompute exempts these: a cache written after
+/// the verdict cannot change the static evidence the receipt describes, which
+/// reads committed sources and tests (#11534).
 fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bool {
-    if Path::new(path).ends_with("node_modules/.vitest/.vitest-secret-token") {
+    if is_vitest_secret_token(path) {
         return change.kind == AttemptPathChangeKind::Added
             && matches!(
                 &change.after_state,
@@ -2089,6 +2094,16 @@ fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bo
                 }) if !snapshot.executable
             );
     }
+    is_vitest_cache_dir_path(path)
+}
+
+fn is_vitest_secret_token(path: &str) -> bool {
+    Path::new(path).ends_with("node_modules/.vitest/.vitest-secret-token")
+}
+
+/// A file beneath `node_modules/.vite/` or `node_modules/.vitest-cache/` at
+/// any depth; the bare directory names never match.
+fn is_vitest_cache_dir_path(path: &str) -> bool {
     let components = path.split('/').collect::<Vec<_>>();
     components.windows(2).enumerate().any(|(index, pair)| {
         pair[0] == "node_modules"
@@ -2097,12 +2112,28 @@ fn is_typescript_test_runner_cache(path: &str, change: &AttemptPathChange) -> bo
     })
 }
 
+/// The live edit cage's Vitest exemption (#17725): running the focused test
+/// between `--phase before` and `continue`, as `check` itself suggests, writes
+/// these caches, and refusing them made the attempt terminal. Only paths Git
+/// already ignores qualify (the caller passes the ignored listing's flag), and
+/// tracked paths are never exempt; ordinary `node_modules/<pkg>/` files stay
+/// observed.
+///
+/// Accepted residual, the same trade as Python bytecode (#10801): the
+/// transformed-module cache is executable data, so an agent could plant
+/// transformed code there that a later Vitest run loads, invisible to the cage.
+/// The receipt reports static evidence read from committed sources and tests,
+/// which the cache cannot change; a test run remains separate proof.
+fn is_ignored_vitest_cache_path(path: &str) -> bool {
+    is_vitest_secret_token(path) || is_vitest_cache_dir_path(path)
+}
+
 fn inventory_paths(
     tracked: &[u8],
     untracked: &[u8],
     ignored: &[u8],
     max_paths: usize,
-    mut exempt_untracked_or_ignored: impl FnMut(&str) -> bool,
+    mut exempt_untracked_or_ignored: impl FnMut(&str, bool) -> bool,
 ) -> Result<(BTreeMap<String, bool>, bool), String> {
     let mut inventory = BTreeMap::new();
     let mut case_keys = BTreeSet::new();
@@ -2115,7 +2146,7 @@ fn inventory_paths(
     {
         let raw_path = raw_path?;
         let path = normalize_repo_relative_path(Path::new(&raw_path))?;
-        if !from_tracked && exempt_untracked_or_ignored(&path) {
+        if !from_tracked && exempt_untracked_or_ignored(&path, ignored_path) {
             continue;
         }
         if captured_paths >= max_paths {
@@ -3586,8 +3617,10 @@ impl EditCagePolicy {
     }
 
     /// A TypeScript or JavaScript repair is followed by the project's test run,
-    /// which writes Vitest caches. Only the post-verdict currentness reading
-    /// excludes them (see [`is_typescript_test_runner_cache`]).
+    /// which writes Vitest caches. The post-verdict currentness reading
+    /// excludes them (see [`is_typescript_test_runner_cache`]), and the live
+    /// cage leaves Git-ignored ones out of its inventory
+    /// (see [`is_ignored_vitest_cache_path`], #17725).
     pub(crate) fn expects_typescript_test_runner_caches(&self) -> bool {
         matches!(
             Path::new(self.selected_target.path())
