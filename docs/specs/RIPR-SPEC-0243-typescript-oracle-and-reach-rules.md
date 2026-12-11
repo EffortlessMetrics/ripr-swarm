@@ -327,7 +327,8 @@ reads its `prototype` other than as `X.prototype.method.call(...)` /
 `.apply(...)` or reads a computed member of one, uses `globalThis`, `global`,
 `window` or `self` as a value or reaches a built-in through one
 (`globalThis.fetch = ...` is ordinary), reads a `constructor`, `__proto__`,
-`getPrototypeOf` or `setPrototypeOf` member of anything, uses `stubGlobal`
+`getPrototypeOf` or `setPrototypeOf` member of anything other than as the
+value handed straight to `expect(...)`, uses `stubGlobal`
 other than as `x.stubGlobal("name", ...)` with an ordinary literal name, or
 reads `arguments`, withholds every table. `console` is the exception:
 declaring, spying on, aliasing or writing it (`vi.spyOn(console, "warn")`)

@@ -27,6 +27,7 @@ use oxc_ast::ast::{
     WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 use std::collections::{HashMap, HashSet};
 
@@ -350,6 +351,10 @@ pub(crate) struct TableUses {
     /// Span starts of references that only name a constructor
     /// (`expect.any(Object)`, `new Array(2)`, `x instanceof Array`).
     named_only: HashSet<u32>,
+    /// Span starts of member chains handed straight to `expect(...)`:
+    /// `expect(Object.getPrototypeOf(x))`, `expect(x.constructor)` compare a
+    /// value and keep nothing.
+    compared_only: HashSet<u32>,
     /// The file declares, spies on, aliases or writes `console`
     /// (`vi.spyOn(console, "warn")` is ordinary test code), so a table
     /// handed to a `console.*` call is no longer known to be only read.
@@ -743,6 +748,19 @@ impl<'a> Visit<'a> for UseVisitor {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         // `Array(3)`, `Object(value)` call the constructor.
         self.names_constructor(&it.callee);
+        if matches!(runtime_expression(&it.callee), Expression::Identifier(callee) if callee.name == "expect")
+        {
+            for argument in &it.arguments {
+                let compared = match argument.as_expression().map(runtime_expression) {
+                    Some(Expression::CallExpression(call)) => runtime_expression(&call.callee),
+                    Some(other) => other,
+                    None => continue,
+                };
+                if let Some(member) = compared.as_member_expression() {
+                    self.uses.compared_only.insert(member.span().start);
+                }
+            }
+        }
         if let Expression::StaticMemberExpression(member) = runtime_expression(&it.callee) {
             let names_only = match member.property.name.as_str() {
                 // `expect.any(Object)` and `expect(x).toBeInstanceOf(Array)`
@@ -777,7 +795,9 @@ impl<'a> Visit<'a> for UseVisitor {
                 }
                 return;
             }
-            if reaches_a_builtin_unnamed(member.property.name.as_str()) {
+            if reaches_a_builtin_unnamed(member.property.name.as_str())
+                && !self.uses.compared_only.contains(&member.span.start)
+            {
                 self.uses.dynamic_code = true;
             }
         }
@@ -881,7 +901,8 @@ impl<'a> Visit<'a> for UseVisitor {
         // `x.constructor`, `x.__proto__` and `Object.getPrototypeOf(x)` reach
         // a built-in without naming it; `vi.stubGlobal` read as a value
         // replaces globals out of sight.
-        let mut link = Some(it);
+        let compared = self.writing == 0 && self.uses.compared_only.contains(&it.span().start);
+        let mut link = (!compared).then_some(it);
         while let Some(member) = link {
             if member
                 .static_property_name()

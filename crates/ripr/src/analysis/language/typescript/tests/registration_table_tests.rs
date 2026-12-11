@@ -615,6 +615,8 @@ fn table_uses_allow_only_listed_reads() {
         "self['Obj' + 'ect'] = {};",
         "Array.prototype.valueOf().pop = () => {};",
         "const proto = Object.prototype;",
+        "expect((Object.getPrototypeOf([]).pop = () => 1)).toBeDefined();",
+        "expect(Object.getPrototypeOf(rows)).toBe(patch(Object.getPrototypeOf(rows)));",
     ] {
         assert_eq!(
             uses(&format!("{declared}{dynamic}\n")),
@@ -625,7 +627,7 @@ fn table_uses_allow_only_listed_reads() {
     // Naming a built-in without writing it withholds nothing.
     assert!(
         uses(&format!(
-            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nexpect(n).not.toBeInstanceOf(Object);\nconst filled = Array(3).fill(0);\n(globalThis as any).fetch = vi.fn();\nvi.stubGlobal('fetch', vi.fn());\nif (typeof window !== 'undefined') window.scrollTo(0, 0);\nconst own = Object.prototype.hasOwnProperty.call(n, 'length');\nconst self = [n];\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
+            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nexpect(n).not.toBeInstanceOf(Object);\nconst filled = Array(3).fill(0);\n(globalThis as any).fetch = vi.fn();\nvi.stubGlobal('fetch', vi.fn());\nif (typeof window !== 'undefined') window.scrollTo(0, 0);\nconst own = Object.prototype.hasOwnProperty.call(n, 'length');\nconst self = [n];\nexpect(Object.getPrototypeOf(n)).not.toBeNull();\nexpect(n.constructor).toBeDefined();\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
         ))
         .0
     );
