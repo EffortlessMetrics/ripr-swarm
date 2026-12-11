@@ -1235,8 +1235,9 @@ Candidates come from the first non-empty tier:
    in a file the adapter does not index) is not seen. It never moves the
    class, and a member a test does spell is not thereby observed. Nothing is
    named when a source was refused by a read limit or could not be read,
-   when workspace discovery stopped at its limit or passed over a symlink
-   or junction, when the removed row was the collection's last (its line
+   when workspace discovery stopped at its limit, passed over a symlink
+   or junction, or could not list a directory or read one of its entries,
+   when the removed row was the collection's last (its line
    is then the closing row), when the member is spelled elsewhere in the collection's own file (an
    in-source test), when a row holds an escape, a second token, a comment,
    a nested literal or a spread, when the literal's tail transforms it

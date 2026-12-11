@@ -684,8 +684,11 @@ impl TypeScriptAdapter {
             handwritten,
             excluded_file_patterns,
         );
-        let workspace_walk_complete =
-            ts_workspace_walk_is_complete(workspace_scan.truncated, workspace_scan.skipped_links);
+        let workspace_walk_complete = ts_workspace_walk_is_complete(
+            workspace_scan.truncated,
+            workspace_scan.skipped_links,
+            workspace_scan.unlisted_entries,
+        );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
             // #11767: a cut-short walk may never reach a file the diff itself

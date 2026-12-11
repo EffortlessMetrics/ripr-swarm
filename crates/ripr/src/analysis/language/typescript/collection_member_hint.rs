@@ -338,8 +338,13 @@ pub(crate) fn ts_unmentioned_member_sentence(
 }
 
 /// Whether workspace discovery reached every source: a walk cut short at its
-/// limit, or one that passed over a symlink or junction, may have missed a
-/// test that spells the member, so the hint stays off (#18940).
-pub(crate) fn ts_workspace_walk_is_complete(truncated: bool, skipped_links: usize) -> bool {
-    !truncated && skipped_links == 0
+/// limit, one that passed over a symlink or junction, or one that could not
+/// list a directory or read an entry may have missed a test that spells the
+/// member, so the hint stays off (#18940).
+pub(crate) fn ts_workspace_walk_is_complete(
+    truncated: bool,
+    skipped_links: usize,
+    unlisted_entries: usize,
+) -> bool {
+    !truncated && skipped_links == 0 && unlisted_entries == 0
 }

@@ -12,4 +12,6 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::removed_members_are_bounded_per_owner",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::the_finding_names_the_member_and_keeps_its_class",
   "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_cut_short_or_link_skipping_walk_is_not_complete",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::an_unreadable_source_turns_the_hint_off",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::an_unlistable_directory_turns_the_hint_off",
 ]

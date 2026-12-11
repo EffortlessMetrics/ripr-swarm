@@ -426,9 +426,82 @@ fn the_finding_names_the_member_and_keeps_its_class() -> Result<(), String> {
 
 #[test]
 fn a_cut_short_or_link_skipping_walk_is_not_complete() {
-    assert!(ts_workspace_walk_is_complete(false, 0));
-    assert!(!ts_workspace_walk_is_complete(true, 0));
-    assert!(!ts_workspace_walk_is_complete(false, 1));
+    assert!(ts_workspace_walk_is_complete(false, 0, 0));
+    assert!(!ts_workspace_walk_is_complete(true, 0, 0));
+    assert!(!ts_workspace_walk_is_complete(false, 1, 0));
+    assert!(!ts_workspace_walk_is_complete(false, 0, 1));
+}
+
+fn assert_no_member_hint(finding: &Finding) {
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No indexed source spells")),
+        "{:?}",
+        finding.missing
+    );
+}
+
+/// A test file the run could not decode might spell the member, so the run
+/// cannot say that no source does.
+#[test]
+fn an_unreadable_source_turns_the_hint_off() -> Result<(), String> {
+    let finding = member_finding_in(
+        "member-hint-undecodable",
+        &test_source("break"),
+        UNRELATED_WORDS,
+        |root| {
+            std::fs::write(
+                root.join("test/more.test.ts"),
+                b"const word = \"throw\"; // \xff\xfe\n",
+            )
+            .map_err(|err| err.to_string())
+        },
+    )?;
+    assert_no_member_hint(&finding);
+    Ok(())
+}
+
+/// A directory the walk cannot list might hold a test that spells the
+/// member. The hint assertion is skipped when the process can list the
+/// directory anyway (running as root).
+#[cfg(unix)]
+#[test]
+fn an_unlistable_directory_turns_the_hint_off() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut unlistable = false;
+    let mut private_dir = None;
+    let finding = member_finding_in(
+        "member-hint-unlistable",
+        &test_source("break"),
+        UNRELATED_WORDS,
+        |root| {
+            let private = root.join("private");
+            ts_write_file(
+                &private.join("more.test.ts"),
+                "const word = \"throw\";\nconst next = \"throws\";\n",
+            )?;
+            std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o300))
+                .map_err(|err| err.to_string())?;
+            unlistable = std::fs::read_dir(&private).is_err();
+            private_dir = Some(private);
+            Ok(())
+        },
+    );
+    if let Some(private) = private_dir {
+        // The helper's cleanup cannot remove a directory it cannot list.
+        let _ = std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700));
+        if let Some(root) = private.parent() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+    let finding = finding?;
+    if unlistable {
+        assert_no_member_hint(&finding);
+    }
+    Ok(())
 }
 
 /// A test behind a symlinked directory is not indexed, so the run cannot say
