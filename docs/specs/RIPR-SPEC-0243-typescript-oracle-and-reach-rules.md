@@ -157,6 +157,14 @@ populate a positive infection stage: the generic TypeScript preview infection
 stage remains unknown. Repair readiness remains subject to the shared packet
 validator and the available package and runner evidence.
 
+For #18074, the owner's module need not be exactly the owner. It must hold the
+owner as its one exported function, and every other top-level statement must be
+an inert declaration: an import, or a function, class, variable, type alias or
+interface declaration, optionally exported. Comments are allowed. A sibling
+whose text names the owner or `eval`, a statement that runs at load, a
+re-export list, a default export or an overload signature keeps the
+conservative verdict, because only this module can rebind the owner.
+
 `classifier.rs` decides the class in this order; the first match wins:
 
 1. no related test: `no_static_path`; reach, observe and discriminate are
