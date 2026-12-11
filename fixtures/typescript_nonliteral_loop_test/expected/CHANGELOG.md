@@ -247,3 +247,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_nonliteral_loop_test (22)
+
+Reason:
+RIPR-SPEC-0147: a scope ripr does not analyze by design, where nothing failed, carries recovery verify_separately instead of inspect_failure (#17623)
+
+Command:
+`cargo xtask goldens bless typescript_nonliteral_loop_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

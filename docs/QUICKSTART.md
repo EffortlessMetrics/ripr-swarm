@@ -83,7 +83,9 @@ Or install the published CLI with Cargo, which compiles from source:
 cargo install ripr
 ```
 
-Cargo requires Rust 1.95 or newer. Git must be available for the diff workflow.
+Cargo requires Rust 1.95 or newer and a C compiler (gcc or clang on Linux,
+the Xcode Command Line Tools on macOS, the MSVC Build Tools on Windows) for
+the allocator ripr links. Git must be available for the diff workflow.
 The editor installation below normally does not require Cargo.
 
 If Cargo refuses because ripr requires rustc 1.95, run `rustup update stable`.
@@ -839,7 +841,7 @@ line `ripr` prints. The common ones:
 
 | Symptom | Next step |
 | --- | --- |
-| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). Fix the reported build or download problem before retrying. |
+| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). A `cc` or `libmimalloc-sys` error means no C compiler was found; install one. Fix the reported build or download problem before retrying. |
 | ripr is installed, but repository setup fails. | Run `ripr doctor` and inspect its individual capability results. |
 | `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install has no `--worktree` and reads committed history only: commit the edit (or pass a patch with `--diff PATH`), then run `ripr check --base REF`. |
 | The wrong base is selected. | Use `--base REF` with an existing reference in this repository. |

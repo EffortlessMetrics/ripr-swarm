@@ -45,6 +45,15 @@ pub(super) struct PathEdit {
 
 /// Scan `source`, or `None` when the lexer rejects it.
 pub(super) fn scan(source: &str) -> Option<ImportFacts> {
+    scan_with_local_imports(source, |_| false)
+}
+
+/// Local imports can run code that replaces a conftest path variable before
+/// an edit uses it. Ordinary module scans only consume the import facts.
+pub(super) fn scan_with_local_imports(
+    source: &str,
+    is_local: impl Fn(&str) -> bool,
+) -> Option<ImportFacts> {
     let mut tokens = Vec::new();
     let mut possible_keys = Vec::new();
     for token in lex(source, Mode::Module) {
@@ -77,9 +86,13 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                 matches!(literal.value, ast::Constant::Str(key) if key == "pytest_plugins");
         }
     }
-    let vars = read_path_vars(&tokens);
+    let mut imports = Vec::new();
+    let mut edits = Vec::new();
     let mut at = 0;
     while at < tokens.len() {
+        let start = at;
+        let heads = facts.heads.len();
+        let dynamic = facts.dynamic.len();
         at = match &tokens[at] {
             // `yield from <expr>` is not an import; scan its expression.
             Tok::From if at > 0 && matches!(tokens[at - 1], Tok::Yield) => at + 1,
@@ -113,9 +126,7 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                             facts.dynamic.push(literal_argument_head(&tokens, at + 2));
                         }
                     }
-                    "sys" => facts
-                        .path_edits
-                        .extend(read_path_edits(&tokens, at + 1, &vars)),
+                    "sys" => edits.push(at + 1),
                     "settings" => {
                         facts.django_settings |= matches!(
                             (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
@@ -129,6 +140,23 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
             }
             _ => at + 1,
         };
+        if facts.heads[heads..].iter().any(|head| is_local(head))
+            || facts.dynamic[dynamic..]
+                .iter()
+                .any(|head| head.as_deref().is_none_or(&is_local))
+            || (matches!(tokens[start], Tok::From)
+                && matches!(tokens.get(start + 1), Some(Tok::Dot | Tok::Ellipsis)))
+        {
+            imports.push(start);
+        }
+    }
+    if !edits.is_empty() {
+        let vars = read_path_vars(&tokens, &imports);
+        for edit in edits {
+            facts
+                .path_edits
+                .extend(read_path_edits(&tokens, edit, &vars));
+        }
     }
     Some(facts)
 }
@@ -311,14 +339,14 @@ struct PathValue {
 }
 
 /// Module-level names bound once to a path expression
-/// (`ROOT = Path(__file__).resolve().parent.parent`), with the token position
-/// of the binding. A name bound more than once, inside a block, or to
+/// (`ROOT = Path(__file__).resolve().parent.parent`), with the token range
+/// where the binding can be used. A name bound more than once, inside a block, or to
 /// anything else maps to `None`.
-type PathVars = std::collections::HashMap<String, (usize, Option<PathValue>)>;
+type PathVars = std::collections::HashMap<String, (std::ops::Range<usize>, Option<PathValue>)>;
 
 /// Read the module's simple top-level path assignments, in order, so a later
 /// one may build on an earlier one (`SRC = ROOT / 'src'`).
-fn read_path_vars(tokens: &[Tok]) -> PathVars {
+fn read_path_vars(tokens: &[Tok], imports: &[usize]) -> PathVars {
     let trusted = trusted_path_names(tokens);
     let mut vars = PathVars::new();
     let mut indent = 0_usize;
@@ -349,7 +377,11 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
                 } else {
                     None
                 };
-                vars.insert(name.clone(), (at, value));
+                let end_of_binding = imports
+                    .get(imports.partition_point(|&import| import <= at))
+                    .copied()
+                    .unwrap_or(tokens.len());
+                vars.insert(name.clone(), (at + 1..end_of_binding, value));
                 at = end;
                 continue;
             }
@@ -676,11 +708,11 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                 "resolve" | "absolute" if attribute && call => {}
                 other => {
                     // A bound name is a base, so it must come first.
-                    // Only a binding that runs before this use counts.
-                    let Some((bound_at, Some(value))) = vars.get(other) else {
+                    // An intervening local import may have rebound the name.
+                    let Some((valid_at, Some(value))) = vars.get(other) else {
                         return None;
                     };
-                    if *bound_at >= use_at {
+                    if !valid_at.contains(&use_at) {
                         return None;
                     }
                     if based || from_file || ups > 0 || !parts.is_empty() {

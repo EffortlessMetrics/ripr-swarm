@@ -4119,6 +4119,7 @@ fn summarize_records_counts_all_categories() {
     assert_eq!(summary.static_limitation_total, 1);
     assert_eq!(summary.no_action_total, 6); // r3, r4, r6, r7, r8, r9 (repairability=no_action or kind NoAction*)
     assert_eq!(summary.missing_artifact_total, 1);
+    assert_eq!(summary.unknown_total, 0);
     assert_eq!(summary.projection_gate_candidate, 1);
     assert_eq!(summary.ripr_zero_target_count, 1);
     assert_eq!(summary.ripr_plus_target_count, 1);
@@ -4129,6 +4130,81 @@ fn summarize_records_counts_all_categories() {
     assert_eq!(summary.receipt_unchanged_after_attempt_total, 1);
     // r7: preview language_status, not eligible for gate/ripr counts → preview_ineligible
     assert_eq!(summary.preview_ineligible_total, 1);
+}
+
+#[test]
+fn summarize_records_buckets_partition_records_total() {
+    let record = |kind: &str, repairability: &str, scope: &str| GapRecord {
+        gap_id: format!("gap:{kind}:{repairability}:{scope}"),
+        kind: kind.to_string(),
+        repairability: repairability.to_string(),
+        scope: scope.to_string(),
+        ..GapRecord::default()
+    };
+    let cases = [
+        // (record, repairable, static_limitation, no_action, missing_artifact, unknown)
+        (
+            record("MissingValueAssertion", "repairable", "pr_local"),
+            [1, 0, 0, 0, 0],
+        ),
+        (
+            record("StaticLimitation", "analyzer_limitation", "pr_local"),
+            [0, 1, 0, 0, 0],
+        ),
+        (
+            record("StaticLimitation", "no_action", "pr_local"),
+            [0, 1, 0, 0, 0],
+        ),
+        (
+            record("NoActionInternal", "repairable", "repo_scoped"),
+            [0, 0, 1, 0, 0],
+        ),
+        (
+            record("MissingValueAssertion", "no_action", "repo_scoped"),
+            [0, 0, 1, 0, 0],
+        ),
+        (
+            record("Unknown", "unknown", "artifact_missing"),
+            [0, 0, 0, 1, 0],
+        ),
+        (
+            record("MissingArtifact", "repairable", "artifact_missing"),
+            [0, 0, 0, 1, 0],
+        ),
+        (
+            record(
+                "MissingSideEffectObserver",
+                "needs_human_design",
+                "pr_local",
+            ),
+            [0, 0, 0, 0, 1],
+        ),
+        (record("Unknown", "unknown", "pr_local"), [0, 0, 0, 0, 1]),
+        (record("", "", ""), [0, 0, 0, 0, 1]),
+    ];
+    let mut all = Vec::new();
+    for (record, expected) in cases {
+        let summary = summarize_records(std::slice::from_ref(&record));
+        let counts = [
+            summary.repairable_total,
+            summary.static_limitation_total,
+            summary.no_action_total,
+            summary.missing_artifact_total,
+            summary.unknown_total,
+        ];
+        assert_eq!(counts, expected, "{}", record.gap_id);
+        assert_eq!(counts.iter().sum::<usize>(), summary.records_total);
+        all.push(record);
+    }
+    let summary = summarize_records(&all);
+    assert_eq!(
+        summary.repairable_total
+            + summary.static_limitation_total
+            + summary.no_action_total
+            + summary.missing_artifact_total
+            + summary.unknown_total,
+        summary.records_total
+    );
 }
 
 #[test]
