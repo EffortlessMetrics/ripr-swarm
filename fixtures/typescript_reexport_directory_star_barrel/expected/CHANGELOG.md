@@ -430,3 +430,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_reexport_directory_star_barrel (37)
+
+Reason:
+RIPR-SPEC-0224: exposed finding with abstaining headline no longer says no discriminating test identified (#17145)
+
+Command:
+`cargo xtask goldens bless typescript_reexport_directory_star_barrel --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_reexport_directory_star_barrel (38)
+
+Reason:
+RIPR-SPEC-0224: exposed abstaining headline true on every path (#17145)
+
+Command:
+`cargo xtask goldens bless typescript_reexport_directory_star_barrel --reason "..."`
+
+Updated:
+- `expected/human.txt`
