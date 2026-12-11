@@ -3138,6 +3138,14 @@ fn classify_change_for_owner_inner<'a>(
         }
         if let Some(helper) = helper_callers
             .iter()
+            .find(|helper| std::ptr::eq(helper.candidate.test, test) && helper.import_time)
+        {
+            evidence.push(format!(
+                "helper_owner_call: module-level code calls {} at import time; the test imports its module through {} ({})",
+                owner.name, helper.caller, test.name
+            ));
+        } else if let Some(helper) = helper_callers
+            .iter()
             .find(|helper| std::ptr::eq(helper.candidate.test, test))
         {
             evidence.push(format!(

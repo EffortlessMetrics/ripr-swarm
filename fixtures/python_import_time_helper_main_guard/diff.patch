@@ -1,0 +1,6 @@
+--- a/src/mini.py
++++ b/src/mini.py
+@@ -4,2 +4,2 @@ PLURALS = []
+ def _irregular(singular, plural):
+-    PLURALS.insert(0, (singular, plural))
++    PLURALS.insert(0, (singular, singular))
