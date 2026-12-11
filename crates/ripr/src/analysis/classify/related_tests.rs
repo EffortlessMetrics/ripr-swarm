@@ -40,6 +40,7 @@ mod drop_dispatch;
 mod equality_dispatch;
 mod generic_sibling;
 mod implicit_dispatch;
+mod instantiation_sibling;
 mod into_dispatch;
 mod iterator_dispatch;
 mod operator_dispatch;
@@ -48,6 +49,7 @@ mod path_arg;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
+pub(in crate::analysis::classify) mod tuple_receiver;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
@@ -3344,8 +3346,15 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     let Some(facts) = index.files().get(file) else {
         return false;
     };
+    // A macro the file defines or calls in item position may splice an item
+    // that rebinds the crate name, unless every such macro is in view and
+    // none can emit a type-namespace binder (#17827).
     if facts.source.contains("include!")
-        || super::call_identity::source_may_splice_items(&facts.source, true)
+        || (super::call_identity::source_may_splice_items(&facts.source, true)
+            && !super::call_identity::local_macros_cannot_rebind_path_root(
+                &facts.source,
+                crate_name,
+            ))
     {
         return false;
     }
@@ -6103,23 +6112,78 @@ fn free_fn_returns_type(index: &RustIndex, name: &str, ty: &str) -> bool {
 }
 
 fn declared_return_names_type(function: &FunctionSummary, index: &RustIndex, ty: &str) -> bool {
+    declared_return_type(function, index, ty).is_some_and(|returned| {
+        let returned = returned.syntax().text().to_string();
+        let returned = returned.trim();
+        returned == "Self" || base_type_name(returned) == ty
+    })
+}
+
+/// A unique free `fn name` whose declared return type is a tuple of `arity`
+/// elements with `ty` at `position` (#17397): `fn bounded<T>(..) ->
+/// (Sender<T>, Receiver<T>)` types `s` in `let (s, _r) = bounded(1);`.
+fn free_fn_returns_tuple_element(
+    index: &RustIndex,
+    name: &str,
+    ty: &str,
+    element: (usize, usize),
+) -> bool {
+    free_fn_tuple_element_type(index, name, element).as_deref() == Some(ty)
+}
+
+/// The unqualified type name at `position` of the `arity`-tuple that the
+/// workspace's only `fn name` declares as its return type. The declaration
+/// checks are [`free_fn_returns_type`]'s: a free function with a body, not
+/// `async`, and no type parameter spelled like the element (`fn f<Sender>()`
+/// returns a type parameter, not the workspace `Sender`). A qualified or
+/// generic-parameter element, a different arity, a second declaration of the
+/// name or no index answer reads `None`.
+pub(in crate::analysis::classify) fn free_fn_tuple_element_type(
+    index: &RustIndex,
+    name: &str,
+    (position, arity): (usize, usize),
+) -> Option<String> {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let functions = index.functions();
+    let mut declarations = index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| functions.get(position));
+    let (Some(function), None) = (declarations.next(), declarations.next()) else {
+        return None;
+    };
+    if function.item.container != FunctionContainer::Free || function.item.has_self_param {
+        return None;
+    }
+    let returned = declared_return_type(function, index, "")?;
+    let element = tuple_receiver::tuple_type_element(&returned, position, arity)?;
+    let element = unqualified_annotation_type_name(&element.syntax().text().to_string())?;
+    declared_return_type(function, index, &element).map(|_| element)
+}
+
+/// The declared return type of an indexed, synchronous function with a body
+/// and no type parameter spelled `ty`; anything unknown fails closed.
+fn declared_return_type(
+    function: &FunctionSummary,
+    index: &RustIndex,
+    ty: &str,
+) -> Option<ast::Type> {
     if !function.item.has_body {
-        return false;
+        return None;
     }
     // Read the declared return type from the parsed signature: a textual
     // `->` search can land on a where-bound (`F: Fn() -> Self`) instead.
-    let Some(parse) = index.source_syntax.parse_fragment(&function.body) else {
-        return false;
-    };
+    let parse = index.source_syntax.parse_fragment(&function.body)?;
     let tree = parse.tree();
     let mut fns = tree.syntax().children().filter_map(ast::Fn::cast);
     let (Some(declared), None) = (fns.next(), fns.next()) else {
-        return false;
+        return None;
     };
     // Indexed bodies start at `fn` and omit qualifiers such as `async`, so
     // read the complete source declaration. Unknown/ambiguous fails closed.
     if super::function_declaration_is_async(function, index) != Some(false) {
-        return false;
+        return None;
     }
     // A type parameter named like the impl type is not that type.
     if ast::HasGenericParams::generic_param_list(&declared).is_some_and(|params| {
@@ -6130,14 +6194,9 @@ fn declared_return_names_type(function: &FunctionSummary, index: &RustIndex, ty:
             _ => false,
         })
     }) {
-        return false;
+        return None;
     }
-    let Some(returned) = declared.ret_type().and_then(|ret| ret.ty()) else {
-        return false;
-    };
-    let returned = returned.syntax().text().to_string();
-    let returned = returned.trim();
-    returned == "Self" || base_type_name(returned) == ty
+    declared.ret_type().and_then(|ret| ret.ty())
 }
 
 /// `Site<T>` -> `Site`: generic arguments never change the nominal head.
@@ -7176,6 +7235,10 @@ fn inherent_receiver_call_resolves_with(
     }
     let factory = |ty: &str, name: &str| {
         index.is_some_and(|index| {
+            if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
+                return !test_module_rebinds_free_function(index, test, name)
+                    && free_fn_returns_tuple_element(index, name, impl_type, element);
+            }
             if ty.is_empty() {
                 let head = name;
                 if test_module_rebinds_free_function(index, test, head) {
@@ -7243,7 +7306,18 @@ fn inherent_receiver_call_resolves_with(
     // #15277: the one `Deref` wrapper of the owner's type, read only when a
     // call is not otherwise resolved.
     let deref_wrapper = std::cell::OnceCell::new();
+    // #17959: `impl Conn<Closed>` defines the method too, so the receiver's
+    // generic arguments select it and the name `Conn` alone does not.
+    let instantiation = index.zip(owner).and_then(|(index, owner)| {
+        instantiation_sibling::InstantiationGate::for_owner(owner, index, &test.file)
+    });
     let resolve = |node: SyntaxNode, scope: Option<&SyntaxNode>, variant: &dyn Fn(&str) -> bool| {
+        if instantiation
+            .as_ref()
+            .is_some_and(|gate| !gate.admits(&node, scope))
+        {
+            return false;
+        }
         inherent_call_node_resolves(
             node.clone(),
             scope,
@@ -8199,6 +8273,12 @@ fn visible_receiver_binding_names_type(
                 })
                 .last();
             if let Some(binding) = binding {
+                // #17397: one element of a flat tuple pattern.
+                if let Some(ast::Pat::TuplePat(pattern)) = binding.pat() {
+                    return tuple_binding_names_type(
+                        &binding, &pattern, name, call, impl_type, factory,
+                    );
+                }
                 let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
                     return false;
                 };
@@ -8234,6 +8314,47 @@ fn visible_receiver_binding_names_type(
         }
     }
     false
+}
+
+/// Whether `name`, bound by one element of the flat tuple pattern of
+/// `binding`, has the owner's type: from the binding's own tuple annotation,
+/// or from a bare free-function initializer whose declared return type is a
+/// tuple with the owner's type at that position (see [`tuple_receiver`]).
+fn tuple_binding_names_type(
+    binding: &ast::LetStmt,
+    pattern: &ast::TuplePat,
+    name: &str,
+    call: &SyntaxNode,
+    impl_type: &str,
+    factory: &dyn Fn(&str, &str) -> bool,
+) -> bool {
+    if binding.let_else().is_some() {
+        return false;
+    }
+    let Some((position, arity)) = tuple_receiver::flat_tuple_position(pattern, name) else {
+        return false;
+    };
+    if let Some(annotation) = binding.ty() {
+        return tuple_receiver::tuple_type_element(&annotation, position, arity).is_some_and(
+            |element| {
+                unqualified_annotation_type_name(&element.syntax().text().to_string()).as_deref()
+                    == Some(impl_type)
+            },
+        );
+    }
+    let Some(head) = binding
+        .initializer()
+        .as_ref()
+        .and_then(tuple_receiver::bare_call_head)
+    else {
+        return false;
+    };
+    !enclosing_fn_binds(call, &head)
+        && !enclosing_module_binds(call, &head)
+        && factory(
+            &tuple_receiver::tuple_element_request(position, arity),
+            &head,
+        )
 }
 
 /// Whether `function` declares a plain parameter `name` whose whole type is

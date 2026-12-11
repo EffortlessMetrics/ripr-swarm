@@ -268,6 +268,12 @@ pub(crate) fn render_review_comments_json_with_scope(
     if selection.omitted_static_limited > 0 {
         scope_json["static_limited_omitted_seams"] = json!(selection.omitted_static_limited);
     }
+    // #18050: the strongly gripped part of the policy omissions was
+    // evaluated, so baseline diff may read an absent entry as resolved when
+    // it is the only policy omission. Emitted only when nonzero.
+    if selection.omitted_strongly_gripped > 0 {
+        scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
+    }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
         "tool": "ripr",

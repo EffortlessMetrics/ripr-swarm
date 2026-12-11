@@ -1683,6 +1683,11 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         findings
             .push("shards: guide help must remain optional and bound to native preparation".into());
     }
+    // A queue group with a failed shard is already red; stopping the sibling at
+    // once lets the hosted stop job cancel the gates and eject the entry.
+    if !shards.contains("      fail-fast: ${{ github.event_name == 'merge_group' }}\n") {
+        findings.push("shards: queue runs must stop the sibling shard on failure".to_owned());
+    }
     if !shards.contains("        shard: [1, 2]\n") {
         findings.push("shards: the matrix must stay shards 1 to 2".to_owned());
     }
@@ -1925,7 +1930,14 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
             SHARDED_TEST_COMMAND,
             "cargo nextest run --workspace --profile ci",
         ),
-        ("fail-fast: false", "continue-on-error: true"),
+        (
+            "fail-fast: ${{ github.event_name == 'merge_group' }}",
+            "continue-on-error: true",
+        ),
+        (
+            "fail-fast: ${{ github.event_name == 'merge_group' }}",
+            "fail-fast: false",
+        ),
         ("shard: [1, 2]", "shard: [1]"),
         ("-- verify-test-shards", "-- other-command"),
         ("            --require-native-list-supervision \\\n", ""),

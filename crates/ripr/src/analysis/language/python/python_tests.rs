@@ -1538,6 +1538,49 @@ fn is_unittest_class_accepts_bare_and_dotted_test_case_bases() -> Result<(), Str
     Ok(())
 }
 
+/// #17441: Django's test case classes are `unittest.TestCase` subclasses that
+/// Django's runner and plain unittest collect; a project base whose name only
+/// ends with one is not one of them.
+#[test]
+fn is_unittest_class_accepts_django_test_case_bases() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "tests/test_simple.py",
+            "from django.test import SimpleTestCase\nclass A(SimpleTestCase):\n    def test_a(self):\n        pass\n",
+        ),
+        (
+            "tests/test_dotted.py",
+            "import django.test\nclass B(django.test.TransactionTestCase):\n    def test_b(self):\n        pass\n",
+        ),
+        (
+            "tests/test_live.py",
+            "from django.test import LiveServerTestCase\nclass C(LiveServerTestCase):\n    def test_c(self):\n        pass\n",
+        ),
+        (
+            "tests/test_static.py",
+            "from django.contrib.staticfiles.testing import StaticLiveServerTestCase\nclass D(StaticLiveServerTestCase):\n    def test_d(self):\n        pass\n",
+        ),
+    ] {
+        let tests = extract_tests(Path::new(file), source);
+        if tests.first().map(|t| t.framework) != Some(PythonFramework::Unittest) {
+            return Err(format!(
+                "{file}: a Django test case base should mark unittest"
+            ));
+        }
+    }
+    let lookalike = extract_tests(
+        Path::new("tests/test_lookalike.py"),
+        "from helpers import MySimpleTestCase\nclass E(MySimpleTestCase):\n    def test_e(self):\n        pass\n",
+    );
+    if lookalike
+        .iter()
+        .any(|t| t.framework == PythonFramework::Unittest)
+    {
+        return Err("`MySimpleTestCase` must not read as a unittest base".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn is_unittest_class_accepts_isolated_asyncio_test_case_bases_only_by_name() -> Result<(), String> {
     for (file, source) in [
@@ -1934,6 +1977,43 @@ fn decorator_argument_line_belongs_to_the_decorated_function() -> Result<(), Str
         .ok_or_else(|| "no owner for module line".to_string())?;
     if after.name == "flaky" {
         return Err("a line after the function must not belong to it".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_line_owner_lookup_matches_divergent_spellings_of_the_same_file_only()
+-> Result<(), String> {
+    let source = "def flaky():\n    return 1\n";
+    let owners = extract_owners(Path::new("./src/svc.py"), source);
+    let mut other = extract_owners(Path::new("lib/svc.py"), source);
+    for owner in &mut other {
+        owner.name = "elsewhere".to_string();
+    }
+    let all: Vec<PythonOwner> = owners.into_iter().chain(other).collect();
+    // The same file under each spelling `normalized_path` folds together.
+    for spelling in [
+        "src/svc.py",
+        "./src/svc.py",
+        "src\\svc.py",
+        "././src/svc.py",
+    ] {
+        let owner = super::workspace::owner_for_changed_line(Path::new(spelling), 2, &all)
+            .ok_or_else(|| format!("no owner for `{spelling}`"))?;
+        if owner.name != "flaky" {
+            return Err(format!("`{spelling}` resolved to `{}`", owner.name));
+        }
+    }
+    // Same last segment, another directory: never folded together.
+    let elsewhere = super::workspace::owner_for_changed_line(Path::new("lib/svc.py"), 2, &all)
+        .ok_or_else(|| "no owner for lib/svc.py".to_string())?;
+    if elsewhere.name != "elsewhere" {
+        return Err(format!("lib/svc.py resolved to `{}`", elsewhere.name));
+    }
+    for unrelated in ["src/svc2.py", "svc.pyc", "src/other.py"] {
+        if super::workspace::owner_for_changed_line(Path::new(unrelated), 2, &all).is_some() {
+            return Err(format!("`{unrelated}` must not resolve to an owner"));
+        }
     }
     Ok(())
 }

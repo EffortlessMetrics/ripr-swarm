@@ -365,3 +365,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_assertion (31)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

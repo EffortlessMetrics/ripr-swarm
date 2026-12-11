@@ -45,13 +45,15 @@
 //! project files named above only. It never runs
 //! the interpreter or any code from the checkout.
 
+mod django_settings;
 mod import_scan;
+mod uv_workspace;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
 use crate::domain::{Finding, LanguageId};
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 const SUGGESTED: &str = "suggested_verify_command: ";
 const CONFIDENCE: &str = "suggested_verify_command_confidence: ";
@@ -134,6 +136,7 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
+    let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
     for finding in findings
         .iter_mut()
         .filter(|finding| finding.language == Some(LanguageId::Python))
@@ -143,6 +146,11 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             .iter()
             .find_map(|line| line.strip_prefix(TEST_FILE))
             .and_then(|file| nested_project_dir(root, file))
+            .filter(|dir| {
+                !*uv_members.entry(dir.clone()).or_insert_with(|| {
+                    uv_workspace::runs_in_the_root_venv(root, dir, root_decision.venv_python)
+                })
+            })
             .and_then(|dir| {
                 let foreign = relativize_to_project(&dir, &mut finding.evidence)?;
                 Some((dir, foreign))
@@ -150,6 +158,18 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             cap_unestablished_src_import(root, None, &mut finding.evidence);
+            let test_file = project_test_file(&finding.evidence, None);
+            django_settings::route_through_manage_py(
+                root,
+                test_file.as_deref(),
+                &[],
+                &mut finding.evidence,
+            );
+            django_settings::cap_unconfigured_django(
+                root,
+                test_file.as_deref(),
+                &mut finding.evidence,
+            );
             continue;
         };
         let decision = decisions
@@ -160,7 +180,33 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             cap_confidence(&mut finding.evidence, "medium");
         }
         cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
+        let test_file = project_test_file(&finding.evidence, Some(&dir));
+        django_settings::route_through_manage_py(
+            &root.join(&dir),
+            test_file.as_deref(),
+            &foreign,
+            &mut finding.evidence,
+        );
+        django_settings::cap_unconfigured_django(
+            &root.join(&dir),
+            test_file.as_deref(),
+            &mut finding.evidence,
+        );
     }
+}
+
+/// The finding's test file relative to the directory its command runs from:
+/// `nested_dir` (root-relative) is stripped when the file lies under it.
+fn project_test_file(evidence: &[String], nested_dir: Option<&str>) -> Option<PathBuf> {
+    let file = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(TEST_FILE))?;
+    let prefix = nested_dir.map(|dir| format!("{dir}/"));
+    let rebased = prefix
+        .as_deref()
+        .and_then(|prefix| file.strip_prefix(prefix))
+        .unwrap_or(file);
+    Some(PathBuf::from(rebased))
 }
 
 /// #15619: a pytest route run from `project` whose package lives under

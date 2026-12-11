@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `labels`
-  - infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim
-  - propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python discriminator claim
   - related test tests/test_labels.py:7 test_labels uses an unclassified oracle, not graded against this probe: self.assertListEqual(labels(), [1, 2])
 
 Weakness
-  - Static limit `opaque_custom_assertion_helper`: a related Python test uses a custom assertion helper such as `assert_*(...)`; the preview adapter cannot inspect the helper body or determine whether it already observes the changed discriminator
+  - Analysis limit (a custom assertion helper ripr cannot read): a related Python test uses a custom assertion helper such as `assert_*(...)`; the preview adapter cannot inspect the helper body or determine whether it already observes the changed discriminator
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

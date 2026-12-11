@@ -77,7 +77,9 @@ integrity digest covers the wire form.
 An envelope's filename and embedded identity bind the schema version, the
 analyzer identity, the normalized repository-relative path, and a hash of
 the source bytes. The workspace-root hash and the `tsconfig` alias-map
-digest are envelope-only admission checks. No mtime, ctime, or inode
+digest are envelope-only admission checks. Both hash the root's resolved
+identity, not its spelling, so a run from the root (`.`) and one from a
+package directory or with an absolute `--root` share envelopes (#17533). No mtime, ctime, or inode
 participates: a same-length rewrite with a restored modification time
 (`rsync -a`, `cp --preserve=timestamps`) misses and re-parses, mirroring
 the per-file cache contract the Rust adapter established (#2175/#3848).
