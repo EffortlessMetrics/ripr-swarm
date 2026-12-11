@@ -369,7 +369,10 @@ fn destructured_params(source: &str) -> Option<Vec<&str>> {
 }
 
 /// Whether the owner source can give `name` another value: a declaration,
-/// an assignment, an update, or a parameter default or rename.
+/// an assignment (plain, compound or shift), an update, or a parameter
+/// default or rename. Fail-closed: any use outside the parameter pattern
+/// and the returned JSX line counts, since a destructuring assignment
+/// (`[n] = ..`) or a statement before the return can rebind it.
 fn reassigned(source: &str, name: &str) -> bool {
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     source.match_indices(name).any(|(idx, _)| {
@@ -377,6 +380,10 @@ fn reassigned(source: &str, name: &str) -> bool {
         let after = source[idx + name.len()..].chars().next();
         if before.is_some_and(|ch| is_ident(ch) || ch == '.') || after.is_some_and(is_ident) {
             return false;
+        }
+        let in_pattern = in_params(source, idx);
+        if !in_signature(source, idx) && !on_returned_jsx_line(source, idx) {
+            return true;
         }
         let prefix = source[..idx].trim_end();
         let rest = source[idx + name.len()..].trim_start();
@@ -387,17 +394,53 @@ fn reassigned(source: &str, name: &str) -> bool {
         });
         let assigned = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
         let compound = [
-            "+=", "-=", "*=", "/=", "%=", "++", "--", "&&=", "||=", "??=", "**=",
+            "+=", "-=", "*=", "/=", "%=", "++", "--", "&&=", "||=", "??=", "**=", "<<=", ">>=",
+            ">>>=", "&=", "|=", "^=",
         ]
         .iter()
         .any(|op| rest.starts_with(op));
         let prefixed = prefix.ends_with("++") || prefix.ends_with("--");
         // `{ n: count }` renames the prop; `{ count: n }` binds `n` to
         // another prop.
-        let renamed = rest.starts_with(':') && !rest.starts_with("::") && in_params(source, idx);
-        let bound_by_rename = prefix.ends_with(':') && in_params(source, idx);
+        let renamed = rest.starts_with(':') && !rest.starts_with("::") && in_pattern;
+        let bound_by_rename = prefix.ends_with(':') && in_pattern;
         declared || assigned || compound || prefixed || renamed || bound_by_rename
     })
+}
+
+/// Whether `idx` falls inside the owner's parameter list (`({ n }: { n:
+/// number })`), pattern and type annotation alike.
+fn in_signature(source: &str, idx: usize) -> bool {
+    let Some(open) = source.find('(') else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (offset, ch) in source[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return idx > open && idx < open + offset;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `idx` is on the owner's `return <...` line, the only line whose
+/// reads arm selection evaluates.
+fn on_returned_jsx_line(source: &str, idx: usize) -> bool {
+    let start = source[..idx].rfind('\n').map_or(0, |pos| pos + 1);
+    let end = source[idx..]
+        .find('\n')
+        .map_or(source.len(), |pos| idx + pos);
+    source[start..end]
+        .trim_start()
+        .strip_prefix("return")
+        .is_some_and(|rest| rest.trim_start().starts_with('<'))
 }
 
 /// Whether `idx` falls inside the destructuring pattern of the owner's first

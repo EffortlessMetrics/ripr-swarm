@@ -1715,7 +1715,17 @@ the old source, the new source and a mutant of the changed line):
   only for comparisons (`===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`), `!`
   and truthiness of literals and shorthand-destructured props the owner never
   reassigns; a missing prop, a default, `&&`/`||`/`??` inside a condition,
-  or `0 && x` leaves it undecided and withholds the credit.
+  or `0 && x` leaves it undecided and withholds the credit. Any use of the
+  prop outside the parameter list and the returned line (a shift assignment
+  such as `n >>= 1`, a destructuring assignment `[n] = [9]`, a statement
+  before the return) counts as a reassignment.
+- the query's `screen` is the Testing Library import: a test body that
+  declares, destructures or takes a parameter named `screen` withholds the
+  credit (CodeRabbit on #18729).
+- text is compared whitespace-collapsed, as Testing Library's default
+  normalizer does, so an attribute such as `aria-label="Save  now"` still
+  counts as a spelling of `Save now`; a literal inside a tag's attribute
+  expression (`data-status={"9+"}`) is never rendered text.
 
 An owner expression on another line that computes the literal from inert
 props (`<>{n}+</>`) is a known residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`

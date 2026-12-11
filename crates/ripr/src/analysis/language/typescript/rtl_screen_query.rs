@@ -129,7 +129,9 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 continue;
             };
             let receiver_ok = match query.receiver {
-                QueryReceiver::Screen => screen_imported,
+                QueryReceiver::Screen => {
+                    screen_imported && !screen_rebound_in_body(&test.body_text)
+                }
                 QueryReceiver::Bare => {
                     render_imported && destructured_from_render(&test.body_text, query.name)
                 }
@@ -148,16 +150,20 @@ pub(crate) fn ts_rtl_screen_query_facts(
             // Every spelling of the literal on either line must be rendered
             // text: an attribute value (`aria-label="Save"`) names the element
             // for a `ByRole` query without counting as rendered text.
-            if old_line_text.matches(query.text.as_str()).count() != old_count
-                || line_text.matches(query.text.as_str()).count() != new_count
-            {
+            // Compare whitespace-collapsed text: Testing Library's default
+            // normalizer collapses runs in node text and accessible names, so
+            // `aria-label="Save  now"` still names the element "Save now".
+            let spellings = |text: &str| {
+                collapse_whitespace(text)
+                    .matches(query.text.as_str())
+                    .count()
+            };
+            if spellings(old_line_text) != old_count || spellings(line_text) != new_count {
                 continue;
             }
             // The literal must be rendered only by the changed line: any other
             // occurrence in the owner could still render it after the edit.
-            if owner_source.matches(query.text.as_str()).count()
-                != line_text.matches(query.text.as_str()).count()
-            {
+            if spellings(owner_source) != spellings(line_text) {
                 continue;
             }
             // A literal the test itself supplies (a sibling element in the
@@ -245,6 +251,25 @@ fn test_supplies_text(body: &str, text: &str) -> bool {
         });
         (holds_jsx && line.contains(text))
             || (!line.contains("expect(") && quoted.iter().any(|q| line.contains(q.as_str())))
+    })
+}
+
+/// Whether the test body can bind `screen` to something other than the
+/// Testing Library import: every use must read a member (`screen.getBy..`);
+/// a declaration, parameter or destructuring of `screen` shadows the import.
+fn screen_rebound_in_body(body: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    body.match_indices("screen").any(|(idx, _)| {
+        let before = body[..idx].chars().next_back();
+        let after = body[idx + "screen".len()..].chars().next();
+        if before.is_some_and(|ch| is_ident(ch) || ch == '.') || after.is_some_and(is_ident) {
+            return false;
+        }
+        // Inside a quoted string (`"screen"`) it is not a binding.
+        if before.is_some_and(|ch| matches!(ch, '"' | '\'' | '`')) {
+            return false;
+        }
+        after != Some('.')
     })
 }
 
@@ -392,12 +417,32 @@ fn scan_line(line: &str) -> Option<LineScan> {
     let mut skeleton = String::with_capacity(line.len());
     let bytes = line.as_bytes();
     let mut idx = 0;
+    // Inside an opening or closing tag (`<span data-x={"9+"}>`), with the
+    // brace depth of attribute expressions: no literal there is rendered.
+    let mut in_tag = false;
+    let mut tag_braces = 0usize;
     while idx < bytes.len() {
         let ch = bytes[idx];
+        if !in_tag
+            && ch == b'<'
+            && bytes
+                .get(idx + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'/')
+        {
+            in_tag = true;
+            tag_braces = 0;
+        } else if in_tag {
+            match ch {
+                b'{' => tag_braces += 1,
+                b'}' => tag_braces = tag_braces.saturating_sub(1),
+                b'>' if tag_braces == 0 => in_tag = false,
+                _ => {}
+            }
+        }
         if matches!(ch, b'"' | b'\'' | b'`') {
             let (value, rest) = string_literal_prefix(&line[idx..])?;
             let end = line.len() - rest.len();
-            let attribute = line[..idx].trim_end().ends_with('=');
+            let attribute = in_tag || line[..idx].trim_end().ends_with('=');
             let value = collapse_whitespace(&value);
             if attribute || value.is_empty() {
                 skeleton.push_str(&line[idx..end]);

@@ -21,5 +21,4 @@ Command:
 `cargo xtask goldens bless typescript_rtl_screen_query_helper_arm --reason "..."`
 
 Updated:
-- `expected/human.txt`
 - `expected/human-full.txt`

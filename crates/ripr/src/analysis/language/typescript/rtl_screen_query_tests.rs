@@ -178,7 +178,11 @@ fn get_by_text_on_another_arm_does_not_read_exposed() -> Result<(), String> {
         "  render(<Badge n={10} />);\n  expect(screen.getAllByRole(\"listitem\")).toHaveLength(1);",
     ] {
         let finding = badge_finding(&rtl_test(body))?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{body}: {finding:?}"
+        );
     }
     Ok(())
 }
@@ -193,7 +197,7 @@ fn get_by_text_on_a_literal_still_rendered_after_the_edit_does_not_read_exposed(
     let body =
         "  render(<Badge n={100} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let finding = badge_finding_for(badge, old_line, "\"10+\"", &rtl_test(body))?;
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 
@@ -201,7 +205,7 @@ fn get_by_text_on_a_literal_still_rendered_after_the_edit_does_not_read_exposed(
 fn unawaited_find_by_text_does_not_read_exposed() -> Result<(), String> {
     let body = "  render(<Badge n={10} />);\n  expect(screen.findByText(\"9+\")).toBeTruthy();";
     let finding = badge_finding(&rtl_test(body))?;
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 
@@ -325,7 +329,11 @@ fn text_supplied_outside_the_changed_arm_does_not_read_exposed() -> Result<(), S
         "  render(<Badge n={3} label={PLUS} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
     ] {
         let finding = badge_finding(&rtl_test(body))?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{body}: {finding:?}"
+        );
     }
     // A setup hook renders the literal before the test body runs.
     let hooked = format!(
@@ -335,14 +343,14 @@ fn text_supplied_outside_the_changed_arm_does_not_read_exposed() -> Result<(), S
         )
     );
     let finding = badge_finding(&hooked)?;
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     // A child component of the owner renders the literal.
     let badge = "export function Badge({ n }: { n: number }) {\n  return <span><Legend />{n > 9 ? \"10+\" : String(n)}</span>;\n}\n";
     let old_line = "  return <span><Legend />{n > 9 ? \"9+\" : String(n)}</span>;";
     let body =
         "  render(<Badge n={3} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let finding = badge_finding_for(badge, old_line, "\"10+\"", &rtl_test(body))?;
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 
@@ -360,9 +368,9 @@ fn an_accessible_name_from_an_attribute_does_not_read_exposed() -> Result<(), St
             "Submit",
             &rtl_test(body),
         )?;
-        assert_ne!(
+        assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{new_line}: {finding:?}"
         );
     }
@@ -388,7 +396,7 @@ fn an_unreadable_literal_on_either_line_does_not_read_exposed() -> Result<(), St
     let body =
         "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let finding = badge_finding_for(badge, old_line, "`${n}`", &rtl_test(body))?;
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 
@@ -520,9 +528,9 @@ fn another_arm_that_can_render_the_text_does_not_read_exposed() -> Result<(), St
             "  render(<Badge n={{{n}}} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();"
         );
         let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
-        assert_ne!(
+        assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{new_line}: {finding:?}"
         );
     }
@@ -538,4 +546,76 @@ fn another_arm_that_can_render_the_text_does_not_read_exposed() -> Result<(), St
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
+}
+
+/// CodeRabbit on #18729 (5e9369c4): four more shapes where the query finds
+/// its text on both sides of the edit. Each must stay weakly exposed.
+#[test]
+fn a_prop_write_a_shadowed_screen_or_a_non_text_source_does_not_read_exposed() -> Result<(), String>
+{
+    let old_line = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
+    let new_line = "  return <span>{n > 9 ? \"10+\" : String(n)}</span>;";
+    let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    // A write to the prop before the return (`n >>= 1` turns 18 into 9;
+    // `[n] = [9]` rebinds it) moves the test off the changed arm.
+    for write in ["n >>= 1;", "[n] = [9];"] {
+        let badge =
+            format!("export function Badge({{ n }}: {{ n: number }}) {{ {write}\n{new_line}\n}}\n");
+        let body = format!("  render(<Badge n={{18}} />);\n{query}");
+        let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{write}: {finding:?}"
+        );
+    }
+    let badge = format!("export function Badge({{ n }}: {{ n: number }}) {{\n{new_line}\n}}\n");
+    // A local `screen` shadows the Testing Library import.
+    let body = format!(
+        "  const screen = {{ getByText: (_t: string) => document.body }};\n  render(<Badge n={{10}} />);\n{query}"
+    );
+    let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    // The unshadowed import still reads exposed.
+    let body = format!("  render(<Badge n={{10}} />);\n{query}");
+    let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // An accessible name whose whitespace collapses to the queried name.
+    let body = "  render(<Badge n={10} />);\n  expect(screen.getByRole(\"button\", { name: \"Save now\" })).toBeInTheDocument();";
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <button aria-label=\"Save  now\">Continue</button>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <button aria-label=\"Save  now\">Save now</button>;",
+        "Continue",
+        &rtl_test(body),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    // A literal in an attribute expression is not rendered text.
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span data-status={\"10+\"}>9{\"+\"}</span>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <span data-status={\"9+\"}>9{\"+\"}</span>;",
+        "\"10+\"",
+        &rtl_test(&format!("  render(<Badge n={{10}} />);\n{query}")),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
+    let texts = |line: &str| scan_line(line).map(|scan| scan.texts);
+    assert_eq!(
+        texts("  return <span data-status={\"9+\"}>9{\"+\"}</span>;"),
+        Some(vec!["9".to_string(), "+".to_string()])
+    );
+    assert_eq!(
+        texts("  return <span>{n > 9 ? \"9+\" : \"few\"}</span>;"),
+        Some(vec!["9+".to_string(), "few".to_string()])
+    );
+    assert!(!screen_rebound_in_body(
+        "  expect(screen.getByText(\"x\")).toBeTruthy();"
+    ));
+    assert!(screen_rebound_in_body("  const screen = within(el);"));
+    assert!(screen_rebound_in_body("  ({ screen } = helpers);"));
 }
