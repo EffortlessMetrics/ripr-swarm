@@ -458,7 +458,8 @@ fn assert_abstains_naming(outcome: &Outcome, sites: &[&str]) -> Result<(), Strin
 fn definition_list_is_capped_and_ordered_by_path_then_numeric_line() -> Result<(), String> {
     // Seven production definitions: `src/a.rs` holds two (lines 9 and 10, so
     // a string sort would put `a.rs:10` first), `b`..`e` one each, and
-    // `src/parse.rs` the seventh.
+    // `src/parse.rs` the seventh. The test target's own helper is the eighth
+    // site; it sorts after `src/` and is counted in the summary.
     let lib = LIB.replace(
         "mod parse;",
         "mod a;\nmod b;\nmod c;\nmod d;\nmod e;\nmod parse;",
@@ -477,7 +478,8 @@ fn definition_list_is_capped_and_ordered_by_path_then_numeric_line() -> Result<(
             ("src/c.rs", single),
             ("src/d.rs", single),
             ("src/e.rs", single),
-            ("tests/test_comparator.rs", TEST_FILE),
+            ("tests/util/mod.rs", UTIL_UNRELATED),
+            ("tests/test_comparator.rs", UNRELATED_TEST_FILE),
         ],
         &[
             "src/parse.rs",
@@ -486,12 +488,13 @@ fn definition_list_is_capped_and_ordered_by_path_then_numeric_line() -> Result<(
             "src/c.rs",
             "src/d.rs",
             "src/e.rs",
+            "tests/util/mod.rs",
         ],
-        7,
+        8,
     )?;
     assert_eq!(outcome.classification, "static_unknown");
     let expected =
-        "(defined at src/a.rs:9, src/a.rs:10, src/b.rs:1, src/c.rs:1, src/d.rs:1, and 2 more)";
+        "(defined at src/a.rs:9, src/a.rs:10, src/b.rs:1, src/c.rs:1, src/d.rs:1, and 3 more)";
     let clash = outcome
         .missing
         .iter()
@@ -503,8 +506,12 @@ fn definition_list_is_capped_and_ordered_by_path_then_numeric_line() -> Result<(
         "{}",
         outcome.next_step
     );
-    // The two sites past the cap are summarised, not listed.
-    assert!(!clash.contains("src/e.rs") && !clash.contains("src/parse.rs"));
+    // The three sites past the cap are summarised, not listed.
+    assert!(
+        !clash.contains("src/e.rs")
+            && !clash.contains("src/parse.rs")
+            && !clash.contains("tests/util/mod.rs")
+    );
     Ok(())
 }
 
@@ -564,4 +571,29 @@ fn helper_under_src_tests_is_not_a_separate_target() -> Result<(), String> {
         2,
     )?;
     assert_abstains_naming(&outcome, &["src/parse.rs:", "src/tests/helpers.rs:3"])
+}
+
+#[test]
+fn library_crate_located_under_tests_creates_no_reach() -> Result<(), String> {
+    // A workspace-member library whose root is `tests/support/lib.rs` (no
+    // `src/`) holds a same-named function and its own test. Neither is a
+    // test of the changed private function, so the finding carries no
+    // related test and no credit class.
+    let manifest = format!("{MANIFEST}\n[workspace]\nmembers = [\"tests/support\"]\n");
+    let support_manifest = "[package]\nname = \"support\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"lib.rs\"\n";
+    let support_lib = "pub fn comparator(text: &str) -> usize {\n    text.len()\n}\n\n#[test]\nfn support_len() {\n    assert_eq!(comparator(\"12\"), 2);\n}\n";
+    let outcome = outcome_of(
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", LIB),
+            ("src/parse.rs", PARSE_HEAD),
+            ("tests/support/Cargo.toml", support_manifest),
+            ("tests/support/lib.rs", support_lib),
+        ],
+        &["src/parse.rs", "tests/support/lib.rs"],
+        2,
+    )?;
+    assert!(outcome.related.is_empty(), "{:?}", outcome.related);
+    assert_eq!(outcome.classification, "no_static_path");
+    Ok(())
 }

@@ -278,8 +278,9 @@ can only hint that a caller "may lead here" without changing anything.
   named limit `rust_integration_public_api_path_unresolved` (a test may reach
   this change through a call path ripr does not trace), the same class the
   analyzer already gives this shape when no test helper shares the name; it
-  is advisory and does not offer a repair start. The relation and row transfer rules above are
-  unchanged; the finding lands on the class the remaining evidence supports.
+  is advisory and does not offer a repair start. The relation and row
+  transfer rules above are unchanged; the finding lands on the class the
+  remaining evidence supports.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
