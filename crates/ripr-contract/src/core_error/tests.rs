@@ -265,3 +265,60 @@ fn check_failure_lookalike_message_stays_on_the_fallback() {
         super::ANALYSIS_FAILED_IDENTITY
     );
 }
+
+/// Every contract error type with a `Display` rendering is a
+/// `std::error::Error`, so a caller can propagate it with `?` into a boxed
+/// error and still read the same message. Each value comes from the real
+/// parser or validator that produces it.
+#[test]
+fn contract_errors_propagate_as_boxed_std_errors_with_their_message()
+-> Result<(), Box<dyn Error + Send + Sync>> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellation, WorkerError};
+    use crate::domain::{
+        CanonicalItemId, CompletedAnalysisSnapshotId, GitObjectId, example_preregistered_study,
+    };
+
+    fn boxed<T, E>(result: Result<T, E>) -> Result<String, Box<dyn Error + Send + Sync>>
+    where
+        E: Error + Send + Sync + 'static,
+    {
+        let propagate = || -> Result<T, Box<dyn Error + Send + Sync>> { Ok(result?) };
+        match propagate() {
+            Ok(_) => Err("the malformed input was accepted".into()),
+            Err(error) => Ok(error.to_string()),
+        }
+    }
+
+    let object_id = GitObjectId::parse("not-hex");
+    let direct = match &object_id {
+        Err(error) => error.to_string(),
+        Ok(_) => return Err("a non-hex object id was accepted".into()),
+    };
+    assert!(direct.starts_with("git candidate subject: malformed object ID"));
+    assert_eq!(boxed(object_id)?, direct);
+
+    assert_eq!(
+        boxed(CanonicalItemId::from_canonical_gap_id("  "))?,
+        "canonical item id must not be empty"
+    );
+    assert_eq!(
+        boxed(CompletedAnalysisSnapshotId::parse("  "))?,
+        "identity value must not be empty"
+    );
+
+    let mut study = example_preregistered_study();
+    study.schema_version = "not-a-study-version".to_string();
+    let refusal = study.validate();
+    let (code, direct) = match &refusal {
+        Err(error) => (error.code, error.to_string()),
+        Ok(()) => return Err("a study with a foreign schema version validated".into()),
+    };
+    assert!(direct.starts_with(&format!("{code}: ")));
+    assert_eq!(boxed(refusal)?, direct);
+
+    let worker: Result<(), WorkerError> = Err(WorkerError::Aborted(AnalysisCancellation {
+        kind: AnalysisAbortKind::Superseded,
+    }));
+    assert_eq!(boxed(worker)?, "analysis cancelled: Superseded");
+    Ok(())
+}

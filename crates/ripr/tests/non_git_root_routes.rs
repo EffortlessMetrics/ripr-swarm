@@ -850,3 +850,36 @@ fn doctor_agrees_with_itself_about_a_detected_but_disabled_language() -> Result<
     assert!(!doctor.contains("Before that: enable"), "{doctor}");
     Ok(())
 }
+
+/// #17408: Git says "must be run in a work tree" for a bare repository and
+/// for a non-bare repository whose `core.worktree` names a missing
+/// directory. Only the bare one is fixed by checking out a work tree, so
+/// the broken setting is named instead of the bare-repository route.
+#[test]
+fn a_broken_core_worktree_is_named_instead_of_a_bare_repository() -> Result<(), String> {
+    let dir = committed_project("broken-core-worktree", "base")?;
+    let missing = dir.0.join("no-such-work-tree");
+    git(
+        &dir.0,
+        &["config", "core.worktree", &missing.display().to_string()],
+    )?;
+    // Fixture: Git itself refuses the work tree and says the repository is
+    // not bare, the two facts the message is gated on.
+    assert_eq!(
+        git_text(&dir.0, &["rev-parse", "--is-bare-repository"])?,
+        "false"
+    );
+    let check = ripr(&dir.0, &["check", "--base", "HEAD"])?;
+    let out = text(&check);
+    assert_eq!(check.status.code(), Some(2), "{out}");
+    assert!(out.contains("`core.worktree` setting points at"), "{out}");
+    assert!(out.contains("config --unset core.worktree"), "{out}");
+    assert!(out.contains("no-such-work-tree"), "{out}");
+    assert!(!out.contains("bare Git repository"), "{out}");
+
+    // Control: once the setting is removed, the same check runs.
+    git(&dir.0, &["config", "--unset", "core.worktree"])?;
+    let check = ripr(&dir.0, &["check", "--base", "HEAD"])?;
+    assert!(!text(&check).contains("core.worktree"), "{}", text(&check));
+    Ok(())
+}

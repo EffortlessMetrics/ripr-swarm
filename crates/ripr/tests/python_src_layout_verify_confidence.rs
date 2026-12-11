@@ -320,6 +320,67 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
     Ok(())
 }
 
+/// Importing a local module can rebind an earlier conftest path variable
+/// through `sys.modules`. Timing matters: a completed edit keeps its string
+/// entry, and an assignment after the import establishes a fresh value.
+#[test]
+fn local_import_can_rebind_conftest_path_before_insertion() -> Result<(), String> {
+    let prelude = "import sys\nfrom pathlib import Path\n";
+    let bind = "ROOT = Path(__file__).resolve().parents[1]\n";
+    let edit = "sys.path.insert(0, str(ROOT / 'src'))\n";
+    let rootfix = "import sys\nfrom pathlib import Path\nsys.modules['conftest'].ROOT = Path(__file__).resolve().parents[1] / 'vendor'\n";
+    for (name, statements, expected) in [
+        ("between", format!("{bind}import rootfix\n{edit}"), "medium"),
+        (
+            "from import",
+            format!("{bind}from rootfix import Path\n{edit}"),
+            "medium",
+        ),
+        (
+            "path derived after import",
+            format!("{bind}import rootfix\nSRC = ROOT / 'src'\nsys.path.insert(0, str(SRC))\n"),
+            "medium",
+        ),
+        (
+            "before binding",
+            format!("import rootfix\n{bind}{edit}"),
+            "high",
+        ),
+        (
+            "after edit",
+            format!("{bind}{edit}import rootfix\n"),
+            "high",
+        ),
+        (
+            "stdlib import",
+            format!("{bind}import math\n{edit}"),
+            "high",
+        ),
+        (
+            "direct path",
+            format!("{bind}import rootfix\nsys.path.insert(0, 'src')\n"),
+            "high",
+        ),
+    ] {
+        let conftest = format!("{prelude}{statements}");
+        let (_guard, root) = materialize(
+            "src",
+            &[
+                ("tests/conftest.py", &conftest),
+                ("tests/rootfix.py", rootfix),
+                ("vendor/src/decoy.py", ""),
+            ],
+        )?;
+        let (command, confidence) = route(&root)?;
+        assert_eq!(
+            command, "python -m pytest tests/test_price.py::test_discount",
+            "{name}"
+        );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
 /// pytest also loads every intermediate `conftest.py` between the project and
 /// the test's directory. A bare import in `tests/conftest.py` fails collection
 /// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.

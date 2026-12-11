@@ -78,7 +78,7 @@ fn assert_reach_only(finding: &Finding, label: &str) {
         !finding
             .missing
             .iter()
-            .any(|line| line.contains("No Python test references")),
+            .any(|line| line.contains("ripr found no Python test that references")),
         "{label}: {:?}",
         finding.missing
     );
