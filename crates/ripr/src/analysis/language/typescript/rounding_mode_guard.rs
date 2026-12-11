@@ -250,6 +250,7 @@ pub(crate) fn observed_numeric_calls(
         // owner an input this reader never sees.
         let loop_rows = std::fs::read_to_string(root.join(&test.file))
             .ok()
+            .map(super::bounded_read::normalize_crlf)
             .and_then(|file| ts_enclosing_loop_rows(&file, &test.body_text));
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
         if !test_file_names_owner_only_outside_inert_text(
