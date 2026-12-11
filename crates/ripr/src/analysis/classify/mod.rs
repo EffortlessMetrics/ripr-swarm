@@ -59,6 +59,7 @@ mod mask_pin;
 mod match_transfer;
 mod nested_record_read;
 mod operand_pin;
+mod other_receiver_method;
 mod out_parameter;
 mod owner_baseline;
 mod owner_pin;

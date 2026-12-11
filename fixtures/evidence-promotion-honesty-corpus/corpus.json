@@ -26181,6 +26181,58 @@
       ]
     },
     {
+      "id": "rust_err_variant_field_whole_equality_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_err_variant_field_whole_equality",
+      "vector": "exact_equality_on_a_wrapped_variant_literal_pins_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_variant_field_whole_equality_other_variant",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_err_variant_field_whole_equality_other_variant",
+      "vector": "another_variant_sharing_the_field_name_must_not_promote_whole_equality",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_return_value_shared_name_beside_discarded_owner_value_stays_weak",
       "language": "rust",
       "tier": "pure",
