@@ -1,6 +1,6 @@
 {
   "schema": "ripr-mutation-spot-check-corpus-v1",
-  "note": "Pinned checkouts for .github/workflows/mutation-spot-check.yml. The first five are the recorded 2026-11-04 receipt; the rest widen the sample (small pure-logic crates, a proc-macro crate, a macro-heavy crate). Add mutants_args only to narrow a slow crate; the receipt records them.",
+  "note": "Pinned checkouts for .github/workflows/mutation-spot-check.yml. The first five are the recorded 2026-11-04 receipt; the rest widen the sample (small pure-logic crates, a proc-macro crate, a macro-heavy crate; adler, either, heck and pathdiff were added 2026-12-09 as crates no fix had been tuned on). Add mutants_args only to narrow a slow crate; the receipt records them.",
   "repos": [
     { "name": "rust-hex", "url": "https://github.com/KokaKiwi/rust-hex", "rev": "e25a8701f7f6b5ec4acedffcb4a45cfb69cc34eb" },
     { "name": "semver", "url": "https://github.com/dtolnay/semver", "rev": "280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe" },
@@ -10,6 +10,10 @@
     { "name": "fastrand", "url": "https://github.com/smol-rs/fastrand", "rev": "7a1cc2c69ebde6cb3442809213db3fe19a2cb0ba" },
     { "name": "humansize", "url": "https://github.com/LeopoldArkham/humansize", "rev": "be4ac44adcb8610dbcf7fc9e609c0f17b1bd32dd" },
     { "name": "indoc", "url": "https://github.com/dtolnay/indoc", "rev": "79ab4aa68838fd831e577e1e192161c718325e60" },
-    { "name": "itoa", "url": "https://github.com/dtolnay/itoa", "rev": "1577ed901354d0d7448ac162328f9dbf5183124c" }
+    { "name": "itoa", "url": "https://github.com/dtolnay/itoa", "rev": "1577ed901354d0d7448ac162328f9dbf5183124c" },
+    { "name": "adler", "url": "https://github.com/jonas-schievink/adler", "rev": "a94f525f62698d699d1fb3cc9112db8c35662b16" },
+    { "name": "either", "url": "https://github.com/rayon-rs/either", "rev": "1e4326df5972eb4a0ced66cb3b67fa0c5aca8493" },
+    { "name": "heck", "url": "https://github.com/withoutboats/heck", "rev": "252c1906cefefb8d13ecad7fce7b8f27ce6437e0" },
+    { "name": "pathdiff", "url": "https://github.com/Manishearth/pathdiff", "rev": "bf1ea6a5e528f6f244b93f533bf02229fd9ec45e" }
   ]
 }

@@ -1,0 +1,159 @@
+//! RIPR-SPEC-0243 / #17990: a CommonJS test file that swaps the changed
+//! function through `Object.assign`, the module table or the loader runs the
+//! substitute, so no owner-call relation is credited through that file.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const OWNER_NEW: &str = "function price(q) {\n  return q * 4;\n}\nmodule.exports = { price };\n";
+const DIFF: &str = "diff --git a/lib/calc.js b/lib/calc.js\n--- a/lib/calc.js\n+++ b/lib/calc.js\n@@ -1,4 +1,4 @@\n function price(q) {\n-  return q * 3;\n+  return q * 4;\n }\n module.exports = { price };\n";
+const HEAD: &str = "const test = require('node:test');\nconst assert = require('node:assert');\n";
+const REQUIRE: &str = "const calc = require('../lib/calc');\n";
+const TEST: &str = "test('price', () => {\n  assert.strictEqual(calc.price(2), 6);\n});\n";
+const LIMITATION: &str = "typescript_limitation: typescript_spy_fabricated_observer";
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// The class of the one finding, and whether it names the replaced-owner
+/// limitation, for a test file made of the runner requires and `rest`.
+fn read(rest: &str) -> Result<(String, bool), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = std::env::temp_dir();
+    fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    let root = parent.join(format!(
+        "ripr-js-owner-double-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"name":"calc","version":"1.0.0","scripts":{"test":"node --test"}}"#,
+    )?;
+    write_file(root, "lib/calc.js", OWNER_NEW)?;
+    write_file(root, "test/calc.test.js", &format!("{HEAD}{rest}"))?;
+    write_file(root, "change.diff", DIFF)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    assert_eq!(findings.len(), 1, "one changed owner: {report}");
+    let finding = findings.first().ok_or("missing finding")?;
+    // Fixture construction: the changed statement is the return on line 2 of
+    // the `price` owner.
+    assert_eq!(finding["probe"]["file"], "lib/calc.js", "{finding}");
+    assert_eq!(finding["probe"]["line"], 2, "{finding}");
+    assert_eq!(
+        finding["probe"]["owner"], "javascript:lib/calc.js::price",
+        "{finding}"
+    );
+    let class = finding["classification"]
+        .as_str()
+        .ok_or_else(|| format!("missing class: {finding}"))?;
+    let limited = finding["evidence"]
+        .as_array()
+        .ok_or_else(|| format!("missing evidence: {finding}"))?
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|line| line.starts_with(LIMITATION));
+    Ok((class.to_string(), limited))
+}
+
+fn withheld() -> (String, bool) {
+    ("weakly_exposed".to_string(), true)
+}
+
+fn exposed() -> (String, bool) {
+    ("exposed".to_string(), false)
+}
+
+#[test]
+fn object_assign_onto_the_required_module_withholds_the_relation() -> Result<(), String> {
+    for swap in [
+        "Object.assign(calc, { price: () => 6 });\n",
+        "Object.assign(calc, { price() { return 6; } });\n",
+        "const fakes = { price: () => 6 };\nObject.assign(calc, fakes);\n",
+        "Object.assign(calc, { ...{ price: () => 6 } });\n",
+    ] {
+        assert_eq!(
+            read(&format!("{REQUIRE}{swap}{TEST}"))?,
+            withheld(),
+            "{swap}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_table_or_loader_write_withholds_the_relation() -> Result<(), String> {
+    let table = format!(
+        "require.cache[require.resolve('../lib/calc')] = {{ exports: {{ price: () => 6 }} }};\n{REQUIRE}{TEST}"
+    );
+    assert_eq!(read(&table)?, withheld(), "{table}");
+    let loader = format!(
+        "const Module = require('node:module');\nconst real = Module.prototype.require;\nModule.prototype.require = function (id) {{\n  return id === '../lib/calc' ? {{ price: () => 6 }} : real.call(this, id);\n}};\n{REQUIRE}{TEST}"
+    );
+    assert_eq!(read(&loader)?, withheld(), "{loader}");
+    Ok(())
+}
+
+#[test]
+fn other_members_targets_and_table_deletes_stay_exposed() -> Result<(), String> {
+    // Controls: the real `price` still runs in each of these.
+    for rest in [
+        format!("{REQUIRE}{TEST}"),
+        format!("{REQUIRE}Object.assign(calc, {{ other: () => 6 }});\n{TEST}"),
+        format!(
+            "{REQUIRE}const opts = Object.assign({{}}, {{ price: 1 }}, {{ q: 2 }});\ntest('price', () => {{\n  assert.strictEqual(calc.price(opts.q), 6);\n}});\n"
+        ),
+        format!(
+            "const state = {{ price: 0 }};\n{REQUIRE}Object.assign(state, {{ price: 5 }});\n{TEST}"
+        ),
+        format!("delete require.cache[require.resolve('../lib/calc')];\n{REQUIRE}{TEST}"),
+        format!("{REQUIRE}// Object.assign(calc, {{ price: () => 6 }});\n{TEST}"),
+        "const { price } = require('../lib/calc');\ntest('price', () => {\n  assert.strictEqual(price(2), 6);\n});\n".to_string(),
+    ] {
+        assert_eq!(read(&rest)?, exposed(), "{rest}");
+    }
+    Ok(())
+}
