@@ -49,7 +49,9 @@ use super::repair_attempt::{
     RepairAttemptInventoryEntry, RepairAttemptManifest, inventory_repair_attempts,
 };
 use super::repair_card::{RepairCardInput, build_repair_card};
-use super::{CheckInput, check_workspace_with_config, check_workspace_worktree_with_config};
+use super::{
+    CheckInput, check_workspace_with_config_typed, check_workspace_worktree_with_config_typed,
+};
 
 /// Producer failure of the `ripr agent card` handoff, split into the two
 /// machine states an orchestrator branches on (#5007, RIPR-SPEC-0202):
@@ -163,11 +165,17 @@ pub(crate) struct SeamCardFacts<'a> {
 }
 
 /// Gather the live authorities for one classified seam and assemble its card.
+///
+/// `base` is the diff base the caller was given (`ripr repair --base`), used
+/// for the witness pass; `None` resolves the repository's default base. A
+/// base that does not resolve binds no witness; it is never replaced by the
+/// default base.
 pub(crate) fn repair_card_for_entry(
     entry: &ClassifiedSeam,
     root: &Path,
     config: &RiprConfig,
     candidate_seams: &[ClassifiedSeam],
+    base: Option<&str>,
 ) -> Result<RepairCardV1, AgentCardError> {
     let eligibility = repair_packet_eligibility(entry);
     let currentness =
@@ -179,6 +187,7 @@ pub(crate) fn repair_card_for_entry(
         eligibility.readiness.canonical_gap_id.as_deref(),
         candidate_seams,
         currentness == RepairCardSnapshotCurrentness::AcceptedDirtyDraft,
+        base,
     )
     .map_err(AgentCardError::witness_unavailable)?;
     let SeamWitnessBinding {
@@ -921,6 +930,7 @@ fn witness_for_seam(
     canonical_gap_id: Option<&str>,
     candidate_seams: &[ClassifiedSeam],
     worktree: bool,
+    base: Option<&str>,
 ) -> Result<SeamWitnessBinding, String> {
     // The expensive workspace check only feeds the canonical-gap match; with
     // no gap id the match cannot bind, so skip the analysis entirely.
@@ -929,6 +939,7 @@ fn witness_for_seam(
     }
     let input = CheckInput {
         root: root.to_path_buf(),
+        base: base.map(str::to_string),
         git_timeout: Some(super::default_cli_git_timeout()),
         ..Default::default()
     };
@@ -936,12 +947,33 @@ fn witness_for_seam(
     // tree. When the card's evidence has uncommitted edits, the witness pass
     // must read them too; a committed-history pass finds "0 findings" for a
     // gap `ripr check` reports and the card then says it has no witness.
-    let output = if worktree {
-        check_workspace_worktree_with_config(input, config)
+    let checked = if worktree {
+        check_workspace_worktree_with_config_typed(input, config)
     } else {
-        check_workspace_with_config(input, config)
-    }
-    .map_err(|error| format!("agent card could not run the witness analysis: {error}"))?;
+        check_workspace_with_config_typed(input, config)
+    };
+    let output = match checked {
+        Ok((output, _, _)) => output,
+        // #17670: the witness only enriches the card for a seam the caller
+        // already named; it is not the repair decision. When the comparison
+        // base does not resolve (no default base in the repository, such as
+        // a `trunk` branch without `origin/HEAD`, or a `ripr repair --base`
+        // whose ref the selection already warned about), bind no witness.
+        // An explicit base is never swapped for the default one, so the card
+        // never shows evidence from a comparison the caller did not ask for.
+        // Every other analysis failure still fails closed.
+        Err(error)
+            if error.check_failure_kind()
+                == Some(crate::core_error::CheckFailureKind::BaseUnresolvable) =>
+        {
+            return Ok(SeamWitnessBinding::default());
+        }
+        Err(error) => {
+            return Err(format!(
+                "agent card could not run the witness analysis: {error}"
+            ));
+        }
+    };
     Ok(SeamWitnessBinding {
         witness: witness_from_findings(&output.findings, entry, canonical_gap_id, candidate_seams),
         finding_gap_id: bound_finding_gap_id(

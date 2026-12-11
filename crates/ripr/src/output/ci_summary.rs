@@ -708,6 +708,8 @@ impl Summary {
 
     /// Lead with a carried repair start and its after phase (#3906).
     fn repair_start(&mut self, label: &str, command: &str) {
+        // #17620: the public `ripr repair` spelling `ripr check` prints.
+        let command = crate::output::evidence_record::displayed_repair_start(command);
         self.line(&format!("- {label}: `{command}`"));
         self.line(&format!(
             "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}"
@@ -1115,7 +1117,11 @@ impl Summary {
             &receipt_state,
             &format!("- Receipt state: `{receipt_state}`"),
         );
-        self.status_row(&next, &format!("- Safe next action command: `{next}`"));
+        let next_display = crate::output::evidence_record::displayed_repair_start(&next);
+        self.status_row(
+            &next,
+            &format!("- Safe next action command: `{next_display}`"),
+        );
         self.status_row(&warnings, &format!("- Warnings: `{warnings}`"));
         self.line("- Artifacts: `ripr/reports/start-here.json`, `ripr/reports/start-here.md` in the `ripr-reports` artifact");
         self.line("- Boundary: start-here is advisory first-run guidance only; gate decision remains separate pass/fail authority when configured.");
