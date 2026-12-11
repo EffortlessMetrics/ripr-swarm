@@ -67,6 +67,15 @@ fn unknown_argument_message(command: &str, arg: &str, pointer: &str) -> String {
              working tree). Run `{pointer}`."
         );
     }
+    // `ripr explain` prints prose only; its JSON twin is `ripr context` with
+    // the same selector (#17342). The bare refusal named no route to JSON.
+    if command == "explain" && arg == "--json" {
+        return format!(
+            "unknown {command} argument {arg:?}. `ripr explain` prints prose; for the same \
+             finding as JSON run `ripr context --at <finding-id>` (output is always JSON). \
+             Run `{pointer}`."
+        );
+    }
     // A switch given a value (`--quiet=false`, `--json=true`) is refused, but
     // "unknown argument" reads as if the flag did not exist. Say that it is a
     // switch and which two spellings work.
@@ -197,7 +206,7 @@ pub(crate) enum FlagPlacement {
 /// Flags a command documents only as a modifier of `--help`. The parser
 /// rejects them on their own (`ripr check --all`), so a placement example
 /// must not name one.
-const HELP_ONLY_FLAGS: &[&str] = &["--all"];
+pub(crate) const HELP_ONLY_FLAGS: &[&str] = &["--all"];
 
 /// The flag name of a typed option: `--root=.` names `--root`
 /// (RIPR-SPEC-0438 accepts the `--name=value` spelling after a command).
