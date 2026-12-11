@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/typescript_plain_class_entry_reach/input
 config: <cwd>/fixtures/typescript_plain_class_entry_reach/input/ripr.toml
 
-Summary: 5 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path, 4 unclear. 5 found, 0 suppressed by your settings
+Summary: 5 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 2 no test path, 3 unclear. 5 found, 0 suppressed by your settings
 
 Changed file(s) by language: typescript = 1
 
@@ -13,14 +13,14 @@ Analysis outcome: findings below (analysis complete)
 Start here:
   State: preview language, advisory only
   Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
-  File: src/serialize.ts:33
+  File: src/serialize.ts:23
   Language: typescript
   Language status: preview
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
   Why no path: no related test was found that reaches this change
-  Changed behavior: return keys.length * 2;
-  Missing check: No trusted TypeScript method receiver relation for `total`. Direct `new
+  Changed behavior: return keys.join('+');
+  Missing check: No trusted TypeScript method receiver relation for `describe`. Direct `new
     ClassName(...)` receiver calls are supported, but factories, dependency injection, mocked
     modules, prototype aliases, and dynamic property access stay ambiguous in preview
   Next step — TypeScript preview advisory: method receiver relation is missing context; use a direct
@@ -28,14 +28,14 @@ Start here:
     mocked modules, prototype aliases, and dynamic property access advisory
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach no: 0 related test(s) found for owner `total`
+    - reach no: 0 related test(s) found for owner `describe`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_plain_class_entry_reach/input --diff <cwd>/fixtures/typescript_plain_class_entry_reach/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:dfd14dba
-  ripr context --root <cwd>/fixtures/typescript_plain_class_entry_reach/input --diff <cwd>/fixtures/typescript_plain_class_entry_reach/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:dfd14dba
+  ripr explain --root <cwd>/fixtures/typescript_plain_class_entry_reach/input --diff <cwd>/fixtures/typescript_plain_class_entry_reach/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:a7379969
+  ripr context --root <cwd>/fixtures/typescript_plain_class_entry_reach/input --diff <cwd>/fixtures/typescript_plain_class_entry_reach/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:a7379969
   no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
@@ -55,8 +55,9 @@ Hidden:
     - src/serialize.ts:9 (unknown: static analysis limited); kind: predicate; reason: Related tests reach `compareKeys` only through same-module callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether…
     - src/serialize.ts:15 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `write` only through same-class callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test…
     - src/serialize.ts:19 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `order` only through same-class callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test…
-    - src/serialize.ts:23 (unknown: static analysis limited); kind: return_value; reason: Test `serialize orders object keys` imports `describe` through non-relative specifier `vitest`, which ripr did not resolve to a workspace file because no tsconfig.json or…
+    - src/serialize.ts:33 (no path); kind: return_value; reason: No trusted TypeScript method receiver relation for `total`. Direct `new ClassName(...)` receiver calls are supported, but factories, dependency injection, mocked modules,…
   Hidden classes:
+    no path = no test path was found
     unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json

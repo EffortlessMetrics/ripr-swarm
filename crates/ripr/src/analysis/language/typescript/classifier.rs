@@ -5594,7 +5594,7 @@ pub(super) fn observed_is_one_owner_call_spelling(
 }
 
 /// Test-runner modules whose imports cannot reach the owner.
-fn is_test_framework_source(source: &str) -> bool {
+pub(crate) fn is_test_framework_source(source: &str) -> bool {
     matches!(
         source,
         "vitest" | "@jest/globals" | "jest" | "bun:test" | "node:test" | "node:assert" | "assert"

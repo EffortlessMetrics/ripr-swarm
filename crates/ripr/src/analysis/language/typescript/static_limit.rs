@@ -485,6 +485,12 @@ pub(crate) fn alias_gap_for_unresolved_import(
             if is_relative_specifier(&import.source) {
                 continue;
             }
+            // Vitest/Jest imports are never workspace path aliases to a production owner
+            // (#16971; token coincidence such as `describe` from `vitest` vs a method
+            // named `describe` is not owner-plausible).
+            if super::classifier::is_test_framework_source(&import.source) {
+                continue;
+            }
             // Name-matched: the imported symbol must match the owner's name.
             // A default import records `imported: "default"`, which matches NO
             // owner by symbol name — it only plausibly targets the owner when

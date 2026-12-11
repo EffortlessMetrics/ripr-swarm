@@ -31,9 +31,9 @@ cargo xtask fixtures typescript_plain_class_entry_reach
 - The changes in `write`, `order` and `compareKeys` are related to the
   `serialize` test through the bounded module-entry relation and read
   `static_unknown`, not `no_static_path`.
-- The change in `describe` reads `static_unknown` with no related test:
-  the entry's call path does not run it, but the Vitest import of `describe`
-  from `vitest` names an unresolved alias gap (#16971).
+- The change in `describe` reads `no_static_path` with no related test:
+  the entry's call path does not run it, and a Vitest `describe` import is not
+  owner-plausible for the module method with the same name (#16971).
 - The change in `Counter.total` stays `no_static_path` with no related
   test: `count` constructs its parameter.
 

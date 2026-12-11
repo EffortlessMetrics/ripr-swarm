@@ -88,3 +88,45 @@ fn third_party_import_without_owner_name_match_stays_no_static_path() -> Result<
     assert_evidence_lacks(&finding, "typescript_path_alias_unresolved");
     Ok(())
 }
+
+/// Vitest's `describe` is not the same owner as a production method named `describe`
+/// (`fixtures/typescript_plain_class_entry_reach`).
+#[test]
+fn vitest_describe_import_does_not_trigger_alias_gap_for_describe_method() -> Result<(), String> {
+    let root = ts_unique_tempdir("vitest-describe-token-split")?;
+    ts_write_file(
+        &root.join("src/serialize.ts"),
+        "class Serializer {\n  describe(keys: string[]): string {\n    return keys.join('+');\n  }\n}\n",
+    )?;
+    ts_write_file(
+        &root.join("test/serialize.test.ts"),
+        "import { describe, it } from 'vitest';\n\ndescribe('serialize', () => {\n  it('orders', () => {});\n});\n",
+    )?;
+    let changed = ChangedFile {
+        path: PathBuf::from("src/serialize.ts"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 3,
+            text: "    return keys.join('+');".to_string(),
+            new_side_line: 3,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 3,
+            text: "    return keys.join(',');".to_string(),
+            new_side_line: 3,
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result?
+        .findings
+        .into_iter()
+        .find(|f| f.probe.location.line == 3)
+        .ok_or("expected finding on describe method")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_evidence_lacks(&finding, "typescript_path_alias_unresolved");
+    Ok(())
+}

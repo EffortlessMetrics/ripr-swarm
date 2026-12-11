@@ -92,23 +92,36 @@ fn expect_related(json: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn expect_unrelated(json: &str, label: &str) -> Result<(), String> {
+fn expect_no_static_path(json: &str, label: &str) -> Result<(), String> {
     if !json.contains("\"language\": \"typescript\"") {
         return Err(format!("{label}: typescript adapter must have run: {json}"));
     }
-    if !json.contains("\"related_tests_total\": 0") {
+    if !json.contains("\"classification\": \"no_static_path\"")
+        || !json.contains("\"related_tests_total\": 0")
+    {
         return Err(format!(
-            "{label}: the `#` import must not credit a related test: {json}"
+            "{label}: must read no_static_path with no related test: {json}"
         ));
     }
-    // #16971: a name-matched but unresolved non-relative import is `static_unknown`
-    // with `typescript_path_alias_unresolved`, not `no_static_path`; both mean
-    // the adapter did not relate the importing test to the changed owner.
-    let unresolved = json.contains("\"classification\": \"no_static_path\"")
-        || json.contains("\"classification\": \"static_unknown\"");
-    if !unresolved {
+    if json.contains("typescript_path_alias_unresolved") {
         return Err(format!(
-            "{label}: the `#` import must stay unresolved (no_static_path or static_unknown): {json}"
+            "{label}: must not emit alias-gap disclosure without owner-name match: {json}"
+        ));
+    }
+    Ok(())
+}
+
+/// Name-matched `#` or alias import that did not resolve (#16971).
+fn expect_alias_gap_unknown(json: &str, label: &str) -> Result<(), String> {
+    if !json.contains("\"language\": \"typescript\"") {
+        return Err(format!("{label}: typescript adapter must have run: {json}"));
+    }
+    if !json.contains("\"classification\": \"static_unknown\"")
+        || !json.contains("\"related_tests_total\": 0")
+        || !json.contains("typescript_path_alias_unresolved")
+    {
+        return Err(format!(
+            "{label}: name-matched unresolved `#` import must read static_unknown with typescript_path_alias_unresolved: {json}"
         ));
     }
     Ok(())
@@ -226,7 +239,7 @@ fn unpinnable_subpath_imports_stay_unresolved() -> Result<(), String> {
         ),
     ] {
         let subject = root_case(imports, specifier, &decoy)?;
-        expect_unrelated(&subject.json()?, label)?;
+        expect_alias_gap_unknown(&subject.json()?, label)?;
     }
     Ok(())
 }
@@ -252,7 +265,7 @@ fn a_target_escaping_the_importers_package_stays_unresolved() -> Result<(), Stri
         "packages/a/test/pricing.test.ts",
         "import { it, expect } from \"vitest\";\nimport { discountRate } from \"#pricing\";\n\nit(\"pro discount\", () => {\n  expect(discountRate(\"pro\")).toBe(0.1);\n});\n",
     )?;
-    expect_unrelated(&subject.json()?, "target escaping the importer's package")
+    expect_alias_gap_unknown(&subject.json()?, "target escaping the importer's package")
 }
 
 #[test]
@@ -297,7 +310,7 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
     )?;
     // A root source makes the workspace index read the outer manifest.
     subject.write("root.ts", "export const root = 1;\n")?;
-    expect_unrelated(&subject.json()?, "outer manifest's imports")?;
+    expect_alias_gap_unknown(&subject.json()?, "outer manifest's imports")?;
 
     // Same, through the nested package's own barrel.
     let subject = Subject::create(
@@ -314,7 +327,8 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
         "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
     )?;
     subject.write("root.ts", "export const root = 1;\n")?;
-    expect_unrelated(&subject.json()?, "nested barrel, outer manifest's imports")?;
+    // Test reaches through a relative barrel import, not a name-matched `#` specifier.
+    expect_no_static_path(&subject.json()?, "nested barrel, outer manifest's imports")?;
 
     // A nearer manifest that is not valid JSON hides the outer map too.
     let subject = Subject::create("packages/pricing", "{ not json", "#pricing")?;
@@ -323,7 +337,7 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
         "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
     )?;
     subject.write("root.ts", "export const root = 1;\n")?;
-    expect_unrelated(&subject.json()?, "invalid nearer manifest")
+    expect_alias_gap_unknown(&subject.json()?, "invalid nearer manifest")
 }
 
 #[test]
@@ -341,7 +355,7 @@ fn a_tsconfig_paths_key_takes_precedence_over_imports() -> Result<(), String> {
         "tsconfig.json",
         "{\"compilerOptions\":{\"paths\":{\"#pricing\":[\"./src/decoy.ts\"]}}}",
     )?;
-    expect_unrelated(&subject.json()?, "paths key names the decoy")
+    expect_alias_gap_unknown(&subject.json()?, "paths key names the decoy")
 }
 
 #[test]
