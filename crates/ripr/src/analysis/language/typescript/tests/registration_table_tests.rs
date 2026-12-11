@@ -600,6 +600,21 @@ fn table_uses_allow_only_listed_reads() {
         "Object.defineProperty(Array.prototype, Symbol.iterator, { value: function* () {} });",
         "Array.prototype.forEach = () => {};",
         "Array['prototype'].pop.call(rows);",
+        // The exemptions belong to `expect` only.
+        "const w = { any(o: any) { o.entries = () => []; } };\nw.any(Object);",
+        "const w = { toBeInstanceOf(o: any) { o.entries = () => []; } };\nw.toBeInstanceOf(Object);",
+        "const { stubGlobal } = vi;\nstubGlobal('Object', {});",
+        "const stub = vi.stubGlobal;",
+        "vi.stubGlobal(name, {});",
+        "vi.stubGlobal('globalThis', {});",
+        "({} as any).constructor.entries = () => [];",
+        "([] as any).__proto__[Symbol.iterator] = function* () {};",
+        "Object.getPrototypeOf([])[Symbol.iterator] = function* () {};",
+        "vi.spyOn(globalThis, 'Object');",
+        "window.Object.entries = () => [];",
+        "self['Obj' + 'ect'] = {};",
+        "Array.prototype.valueOf().pop = () => {};",
+        "const proto = Object.prototype;",
     ] {
         assert_eq!(
             uses(&format!("{declared}{dynamic}\n")),
@@ -610,7 +625,7 @@ fn table_uses_allow_only_listed_reads() {
     // Naming a built-in without writing it withholds nothing.
     assert!(
         uses(&format!(
-            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
+            "{declared}expect(rows[0]).toEqual(expect.any(Array));\nconst n = new Array(2);\nexpect(n).toBeInstanceOf(Array);\nconst is = n instanceof Object;\nconst typed: Array<Object> = [];\nexpect(n).not.toBeInstanceOf(Object);\nconst filled = Array(3).fill(0);\n(globalThis as any).fetch = vi.fn();\nvi.stubGlobal('fetch', vi.fn());\nif (typeof window !== 'undefined') window.scrollTo(0, 0);\nconst own = Object.prototype.hasOwnProperty.call(n, 'length');\nconst self = [n];\nconst list = Array.from(rows);\nObject.freeze(rows);\n"
         ))
         .0
     );

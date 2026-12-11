@@ -321,13 +321,20 @@ built-ins are trusted by name, so a file that declares or imports `Object`,
 `JSON`, `Array` or `console`, writes a member of one (`Object.entries = ...`),
 uses one as a value (`Object = ...`, `const O = Object`,
 `vi.spyOn(Object, "entries")`; naming the constructor in `expect.any(Array)`,
-`toBeInstanceOf(Array)`, `new Array(2)` or `x instanceof Object` is not such a
-use), reads its `prototype` or a computed member, names `globalThis`, `global`,
-`window` or `self`, calls `stubGlobal`, or reads `arguments`, withholds every
-table. `console` is the exception: declaring, spying on, aliasing or writing
-it (`vi.spyOn(console, "warn")`) withholds only the tables handed to a
-`console.*` call. A built-in replaced from another module or a setup file is
-not detected. For the row readings above the
+`expect(x).toBeInstanceOf(Array)`, `new Array(2)`, `Array(2)`,
+`x instanceof Object`, `typeof Object` or a type position is not such a use),
+reads its `prototype` other than as `X.prototype.method.call(...)` /
+`.apply(...)` or reads a computed member of one, uses `globalThis`, `global`,
+`window` or `self` as a value or reaches a built-in through one
+(`globalThis.fetch = ...` is ordinary), reads a `constructor`, `__proto__`,
+`getPrototypeOf` or `setPrototypeOf` member of anything, uses `stubGlobal`
+other than as `x.stubGlobal("name", ...)` with an ordinary literal name, or
+reads `arguments`, withholds every table. `console` is the exception:
+declaring, spying on, aliasing or writing it (`vi.spyOn(console, "warn")`)
+withholds only the tables handed to a `console.*` call. This is a screen,
+not a proof: a built-in replaced from another module or a setup file, or
+through a spelling built to hide it (`vm.runInThisContext`, a string
+assembled at run time), is outside the static model. For the row readings above the
 contents must also be untouched: the name is declared once in the file,
 iterated at most once, and its elements are reached no other way. `eval`,
 `Function` or a `with` statement anywhere in the file withholds every table.

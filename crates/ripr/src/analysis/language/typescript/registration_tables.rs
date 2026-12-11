@@ -429,17 +429,66 @@ impl TableUses {
     }
 }
 
-/// Some link of the member chain is `.prototype` or a computed property.
-fn names_prototype(member: &MemberExpression<'_>) -> bool {
+/// Names of the global object, through which any built-in can be replaced.
+const GLOBAL_OBJECTS: [&str; 4] = ["globalThis", "global", "window", "self"];
+
+/// The static property names of a member chain, innermost first; `None`
+/// when a link is computed with anything but a string literal.
+fn chain_links<'b>(member: &'b MemberExpression<'_>) -> Option<Vec<&'b str>> {
+    let mut links = Vec::new();
     let mut link = Some(member);
     while let Some(member) = link {
-        match member.static_property_name() {
-            Some("prototype" | "__proto__") | None => return true,
-            Some(_) => {}
-        }
+        links.push(member.static_property_name()?);
         link = runtime_expression(member.object()).as_member_expression();
     }
-    false
+    links.reverse();
+    Some(links)
+}
+
+/// A chain rooted at a trusted global can hand out or change the object its
+/// instances inherit from: it names `prototype` other than as
+/// `X.prototype.method.call` / `.apply`, or has a computed link.
+fn reaches_prototype(member: &MemberExpression<'_>, writing: bool) -> bool {
+    match chain_links(member) {
+        None => true,
+        Some(links) => {
+            links.contains(&"prototype")
+                && (writing || !matches!(links.as_slice(), ["prototype", _, "call" | "apply"]))
+        }
+    }
+}
+
+/// A chain rooted at the global object stays clear of the built-ins: its
+/// first link is an ordinary name (`globalThis.fetch`, `window.location`).
+fn global_member_is_ordinary(member: &MemberExpression<'_>) -> bool {
+    chain_links(member).is_some_and(|links| {
+        links.first().is_some_and(|first| {
+            !TRUSTED_GLOBALS.contains(first)
+                && !GLOBAL_OBJECTS.contains(first)
+                && !matches!(*first, "eval" | "Function" | "Reflect")
+        })
+    })
+}
+
+/// Member names that reach a built-in without naming it, or replace a
+/// global out of sight.
+fn reaches_a_builtin_unnamed(property: &str) -> bool {
+    matches!(
+        property,
+        "constructor" | "__proto__" | "getPrototypeOf" | "setPrototypeOf" | "stubGlobal"
+    )
+}
+
+/// `expect(x).toBeInstanceOf`, `expect(x).not.toBeInstanceOf`: the matcher
+/// hangs off a call of `expect`.
+fn hangs_off_expect(object: &Expression<'_>) -> bool {
+    match runtime_expression(object) {
+        Expression::StaticMemberExpression(member) => hangs_off_expect(&member.object),
+        Expression::CallExpression(call) => {
+            matches!(runtime_expression(&call.callee), Expression::Identifier(callee) if callee.name == "expect")
+        }
+        _ => false,
+    }
 }
 
 struct UseVisitor {
@@ -477,10 +526,7 @@ impl UseVisitor {
     fn entry(&mut self, name: &str) -> &mut NameUse {
         // Reached for every use of a name, a member chain's root included
         // (`arguments[2]`, `Function.prototype`).
-        if matches!(
-            name,
-            "eval" | "Function" | "arguments" | "globalThis" | "global" | "window" | "self"
-        ) {
+        if matches!(name, "eval" | "Function" | "arguments" | "stubGlobal") {
             self.uses.dynamic_code = true;
         }
         self.uses.names.entry(name.to_string()).or_default()
@@ -629,6 +675,16 @@ impl<'a> Visit<'a> for UseVisitor {
             // the built-in may be replaced where this pass cannot follow.
             self.uses.distrust(it.name.as_str());
         }
+        // The global object as a value: `vi.spyOn(globalThis, "Object")`.
+        if GLOBAL_OBJECTS.contains(&it.name.as_str())
+            && self
+                .uses
+                .names
+                .get(it.name.as_str())
+                .is_none_or(|uses| uses.declarations == 0)
+        {
+            self.uses.dynamic_code = true;
+        }
         let uses = self.entry(it.name.as_str());
         uses.container_touched = true;
         uses.contents_reached = true;
@@ -685,20 +741,44 @@ impl<'a> Visit<'a> for UseVisitor {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        // `Array(3)`, `Object(value)` call the constructor.
+        self.names_constructor(&it.callee);
         if let Expression::StaticMemberExpression(member) = runtime_expression(&it.callee) {
-            match member.property.name.as_str() {
-                // `expect.any(Object)`, `toBeInstanceOf(Array)` name the
-                // constructor and do nothing else with it.
-                "any" | "toBeInstanceOf" => {
-                    for argument in &it.arguments {
-                        if let Some(expression) = argument.as_expression() {
-                            self.names_constructor(expression);
-                        }
+            let names_only = match member.property.name.as_str() {
+                // `expect.any(Object)` and `expect(x).toBeInstanceOf(Array)`
+                // name the constructor and do nothing else with it.
+                "any" => {
+                    matches!(runtime_expression(&member.object), Expression::Identifier(object) if object.name == "expect")
+                }
+                "toBeInstanceOf" => hangs_off_expect(&member.object),
+                _ => false,
+            };
+            if names_only {
+                for argument in &it.arguments {
+                    if let Some(expression) = argument.as_expression() {
+                        self.names_constructor(expression);
                     }
                 }
-                // `vi.stubGlobal("Object", ...)` replaces a global by name.
-                "stubGlobal" => self.uses.dynamic_code = true,
-                _ => {}
+            }
+            // `vi.stubGlobal("fetch", mock)` replaces an ordinary global;
+            // any other use of `stubGlobal` may replace a built-in.
+            if member.property.name == "stubGlobal"
+                && matches!(
+                    it.arguments.first().and_then(|first| first.as_expression()).map(runtime_expression),
+                    Some(Expression::StringLiteral(name))
+                        if !TRUSTED_GLOBALS.contains(&name.value.as_str())
+                            && !GLOBAL_OBJECTS.contains(&name.value.as_str())
+                            && !matches!(name.value.as_str(), "eval" | "Function" | "Reflect")
+                )
+            {
+                self.visit_expression(&member.object);
+                for argument in &it.arguments {
+                    self.visit_argument(argument);
+                }
+                return;
+            }
+            if reaches_a_builtin_unnamed(member.property.name.as_str()) {
+                self.uses.dynamic_code = true;
             }
         }
         // `Object.keys(table).length`: the enumeration is a fresh array of
@@ -798,6 +878,19 @@ impl<'a> Visit<'a> for UseVisitor {
     }
 
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        // `x.constructor`, `x.__proto__` and `Object.getPrototypeOf(x)` reach
+        // a built-in without naming it; `vi.stubGlobal` read as a value
+        // replaces globals out of sight.
+        let mut link = Some(it);
+        while let Some(member) = link {
+            if member
+                .static_property_name()
+                .is_some_and(reaches_a_builtin_unnamed)
+            {
+                self.uses.dynamic_code = true;
+            }
+            link = runtime_expression(member.object()).as_member_expression();
+        }
         let Some((root, depth)) = member_root(it) else {
             walk::walk_member_expression(self, it);
             return;
@@ -805,8 +898,11 @@ impl<'a> Visit<'a> for UseVisitor {
         let writing = self.writing > 0;
         // `Object.entries = ...` replaces a built-in the rules trust, and
         // `Array.prototype` hands out the object every array inherits from.
-        if TRUSTED_GLOBALS.contains(&root) && (writing || names_prototype(it)) {
+        if TRUSTED_GLOBALS.contains(&root) && (writing || reaches_prototype(it, writing)) {
             self.uses.distrust(root);
+        }
+        if GLOBAL_OBJECTS.contains(&root) && !global_member_is_ordinary(it) {
+            self.uses.dynamic_code = true;
         }
         let reads_length = depth == 1 && it.static_property_name() == Some("length");
         let uses = self.entry(root);
@@ -849,6 +945,10 @@ impl<'a> Visit<'a> for UseVisitor {
             self.writing += 1;
             walk::walk_unary_expression(self, it);
             self.writing -= 1;
+        } else if it.operator == UnaryOperator::Typeof
+            && matches!(runtime_expression(&it.argument), Expression::Identifier(_))
+        {
+            // `typeof window` reads nothing.
         } else {
             walk::walk_unary_expression(self, it);
         }
