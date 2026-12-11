@@ -8,7 +8,7 @@
 # hand when an issue is opened or closed. `flaky = true` is required whenever the
 # title contains "flak". Closed issues stay so that `fixed` rows can name them.
 
-captured = "2026-12-10"
+captured = "2026-12-11"
 
 [[issue]]
 number = 12791
@@ -84,7 +84,7 @@ title = "test(ripr): de-flake the parallel-build test family — fixture git har
 
 [[issue]]
 number = 12805
-state = "open"
+state = "closed"
 flaky = true
 title = "Windows flake: issued_history tests intermittently fail with ERROR_ALREADY_EXISTS (os error 183) in the nightly advisory"
 
@@ -102,7 +102,7 @@ title = "Flaky: export_preserves_relative_analysis_root_identity fails with 'ins
 
 [[issue]]
 number = 9804
-state = "open"
+state = "closed"
 flaky = true
 title = "lsp: did_save_retries over-the-wire test flakes under full-suite load on Windows"
 
@@ -138,7 +138,7 @@ title = "fix(git): a cancelled analysis reports cancellation, not a refused-filt
 
 [[issue]]
 number = 14269
-state = "open"
+state = "closed"
 flaky = true
 title = "Flaky: harness_registry helper_trial_terminal_guard tests fail with \"guard-boundary control lost its one registered subject\""
 
@@ -162,7 +162,7 @@ title = "ci: vscode e2e flakes with ESRCH in \"cancel-active-tree terminates an 
 
 [[issue]]
 number = 16395
-state = "open"
+state = "closed"
 flaky = true
 title = "test(e2e): package_over_the_narrowing_threshold_runs_until_the_memory_guard uses a fixed 120 s wall that flakes under parallel cargo load"
 
