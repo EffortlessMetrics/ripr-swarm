@@ -1,0 +1,11 @@
+diff --git a/src/inRange.ts b/src/inRange.ts
+index 5a825ea..492eef9 100644
+--- a/src/inRange.ts
++++ b/src/inRange.ts
+@@ -3,5 +3,5 @@ export function inRange(value: number, minimum: number, maximum?: number): boole
+     maximum = minimum;
+     minimum = 0;
+   }
+-  return minimum <= value && value < maximum;
++  return minimum <= value && value <= maximum;
+ }
