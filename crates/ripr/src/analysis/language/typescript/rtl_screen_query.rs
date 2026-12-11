@@ -116,11 +116,20 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 && import.local == "screen"
                 && import.imported.as_deref() == Some("screen")
         });
+        // Every render in the body must be Testing Library's own: a
+        // project `render` (`../test-utils`) can wrap the tree in providers
+        // that put the queried text on screen (Graphite on #18729).
         let render_imported = test.imports_in_file.iter().any(|import| {
             is_testing_library_source(&import.source)
                 && !import.namespace
+                && import.local == "render"
                 && import.imported.as_deref() == Some("render")
-        });
+        }) && !rebound_in_body(&test.body_text, "render", '(')
+            && (!test.body_text.contains("rerender(")
+                || destructured_from_render(&test.body_text, "rerender"));
+        if !render_imported {
+            continue;
+        }
         for assertion in &test.assertions {
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 continue;
@@ -130,11 +139,9 @@ pub(crate) fn ts_rtl_screen_query_facts(
             };
             let receiver_ok = match query.receiver {
                 QueryReceiver::Screen => {
-                    screen_imported && !screen_rebound_in_body(&test.body_text)
+                    screen_imported && !rebound_in_body(&test.body_text, "screen", '.')
                 }
-                QueryReceiver::Bare => {
-                    render_imported && destructured_from_render(&test.body_text, query.name)
-                }
+                QueryReceiver::Bare => destructured_from_render(&test.body_text, query.name),
             };
             if !receiver_ok {
                 continue;
@@ -254,14 +261,15 @@ fn test_supplies_text(body: &str, text: &str) -> bool {
     })
 }
 
-/// Whether the test body can bind `screen` to something other than the
-/// Testing Library import: every use must read a member (`screen.getBy..`);
-/// a declaration, parameter or destructuring of `screen` shadows the import.
-fn screen_rebound_in_body(body: &str) -> bool {
+/// Whether the test body can bind `name` (`screen`, `render`) to something
+/// other than the Testing Library import: every use must be followed by
+/// `use_char` (`screen.getBy..`, `render(`); a declaration, parameter or
+/// destructuring of the name shadows the import.
+fn rebound_in_body(body: &str, name: &str, use_char: char) -> bool {
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
-    body.match_indices("screen").any(|(idx, _)| {
+    body.match_indices(name).any(|(idx, _)| {
         let before = body[..idx].chars().next_back();
-        let after = body[idx + "screen".len()..].chars().next();
+        let after = body[idx + name.len()..].chars().next();
         if before.is_some_and(|ch| is_ident(ch) || ch == '.') || after.is_some_and(is_ident) {
             return false;
         }
@@ -269,7 +277,7 @@ fn screen_rebound_in_body(body: &str) -> bool {
         if before.is_some_and(|ch| matches!(ch, '"' | '\'' | '`')) {
             return false;
         }
-        after != Some('.')
+        after != Some(use_char)
     })
 }
 

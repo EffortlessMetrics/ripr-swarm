@@ -613,9 +613,58 @@ fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
         texts("  return <span>{n > 9 ? \"9+\" : \"few\"}</span>;"),
         Some(vec!["9+".to_string(), "few".to_string()])
     );
-    assert!(!screen_rebound_in_body(
-        "  expect(screen.getByText(\"x\")).toBeTruthy();"
+    let screen = |body: &str| rebound_in_body(body, "screen", '.');
+    assert!(!screen("  expect(screen.getByText(\"x\")).toBeTruthy();"));
+    assert!(screen("  const screen = within(el);"));
+    assert!(screen("  ({ screen } = helpers);"));
+    assert!(!rebound_in_body(
+        "  render(<Badge n={10} />);",
+        "render",
+        '('
     ));
-    assert!(screen_rebound_in_body("  const screen = within(el);"));
-    assert!(screen_rebound_in_body("  ({ screen } = helpers);"));
+    assert!(rebound_in_body(
+        "  const render = renderWithTheme;",
+        "render",
+        '('
+    ));
+}
+
+/// Graphite on #18729 (b39b61e3): a project `render` can wrap the tree in
+/// providers that render the queried text, so only Testing Library's own
+/// `render`, unaliased and unshadowed, earns the credit.
+#[test]
+fn a_render_that_is_not_testing_librarys_does_not_read_exposed() -> Result<(), String> {
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n}\n";
+    let old_line = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
+    let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    let tl = "import { render, screen } from \"@testing-library/react\";\n";
+    for (imports, render) in [
+        (
+            "import { screen } from \"@testing-library/react\";\nimport { render } from \"../test-utils\";\n",
+            "  render(<Badge n={10} />);",
+        ),
+        (
+            "import { render as r, screen } from \"@testing-library/react\";\nimport { render } from \"../test-utils\";\n",
+            "  render(<Badge n={10} />);",
+        ),
+        (
+            tl,
+            "  const render = renderWithTheme;\n  render(<Badge n={10} />);",
+        ),
+        (
+            tl,
+            "  render(<Badge n={3} />);\n  rerender(<Badge n={10} />);",
+        ),
+    ] {
+        let source = format!(
+            "{imports}import {{ expect, test }} from \"vitest\";\nimport {{ Badge }} from \"./Badge\";\n\ntest(\"badge\", () => {{\n{render}\n{query}\n}});\n"
+        );
+        let finding = badge_finding_for(badge, old_line, "\"10+\"", &source)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{render}: {finding:?}"
+        );
+    }
+    Ok(())
 }

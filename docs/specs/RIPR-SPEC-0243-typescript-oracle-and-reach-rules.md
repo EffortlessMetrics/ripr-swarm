@@ -1721,7 +1721,11 @@ the old source, the new source and a mutant of the changed line):
   before the return) counts as a reassignment.
 - the query's `screen` is the Testing Library import: a test body that
   declares, destructures or takes a parameter named `screen` withholds the
-  credit (CodeRabbit on #18729).
+  credit (CodeRabbit on #18729). For either receiver, `render` is Testing
+  Library's own: imported unaliased from `@testing-library/*` and never
+  rebound in the body, with any `rerender` destructured from it. A project
+  `render` (`../test-utils`) can wrap the tree in providers that render the
+  text (Graphite on #18729).
 - text is compared whitespace-collapsed, as Testing Library's default
   normalizer does, so an attribute such as `aria-label="Save  now"` still
   counts as a spelling of `Save now`; a literal inside a tag's attribute
