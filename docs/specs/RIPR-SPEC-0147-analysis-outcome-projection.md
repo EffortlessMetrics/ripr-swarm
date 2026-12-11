@@ -229,6 +229,41 @@ exact voucher. Every other finding's rows keep the ordinary rule. A twin
 without an `exposed` replacement at that line, a moved or renamed one, and
 any other class keep the refusal.
 
+### Amendment (#18038): a run that checked no behavior says why
+
+When every changed Rust file in scope is test, bench or example code, or a
+loose file outside any `src` layout, the Rust adapter attaches one advisory
+`evidence_only_change` limitation to the complete `no_behavioral_candidates`
+outcome. It names the file count, the count per source role and a bounded file
+list, and its recovery says to rerun against a base before the production
+change. Any other changed Rust file in scope (a production file, even
+comment-only; an orphan module; an absent file; a non-UTF-8 name; a skipped
+generated file) or a bounded partition suppresses it, so an ordinary source-plus-test diff is unchanged. Like
+`verification_only_change` it does not make the analysis incomplete.
+
+Every format shows it: the JSON outcome lists it, human output replaces the
+`No findings` line with `Nothing to check: every changed Rust file in scope
+is test, bench or example code ...`, and the `github` and `missed-txt` streams print their advisory
+limitation lines. On a complete run with no findings, `check --format agent`
+prints one `note=<kind>|reason=...|recovery=...` line per advisory disclosure
+other than `requested_scope_excluded`, and its terminal `done=` says no changed
+production behavior was checked and points at the `note=` lines.
+
+### Amendment (#18053, #18055): every language, and inline test code
+
+A production Rust file whose changed lines all sit in inline test code
+(`#[test]` functions or inline `#[cfg(test)]` modules, plus the attribute,
+opening and closing lines of a module the diff added whole) is evidence for
+this disclosure; a removed line counts only when the new lines on both sides of
+it sit in one test module or one test function.
+The Python and TypeScript/JavaScript adapters attach `evidence_only_change`
+when every changed file they counted is a test file by their own rules. The
+pipeline keeps these records only when every language with changed files
+vouched for its files, no non-advisory limitation is present and no source
+file was deleted; otherwise it drops them, so a mixed-language diff with any
+unvouched change reads as before. Human output names "every changed source
+file in scope is test code" in place of the Rust-only wording.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus

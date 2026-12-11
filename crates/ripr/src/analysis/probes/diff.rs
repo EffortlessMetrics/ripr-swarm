@@ -2732,6 +2732,121 @@ fn changed_line_is_test_evidence(
     file_is_composed_test_evidence(index, path)
 }
 
+/// #18055: the number of changed lines in a production-role file when every
+/// changed line that could seed a probe sits in test code: inside a `#[test]`
+/// (or other evidence-role) function, or inside an inline `#[cfg(test)]`
+/// module, counting that module's own opening, closing and attribute lines.
+/// `None` when any such line is outside test code or no line was read, so the
+/// caller can say "only inline test code changed" without guessing. It reads
+/// the same per-line authority the probe loop uses to skip test lines.
+pub(crate) fn changed_lines_only_in_test_code(
+    index: &RustIndex,
+    changed: &ChangedFile,
+) -> Option<usize> {
+    let facts = find_file_facts(index, &changed.path)?;
+    if facts.used_lexical_fallback {
+        return None;
+    }
+    let ranges = inline_test_module_ranges(&facts.source);
+    let source_lines: Vec<&str> = facts.source.lines().collect();
+    // Lines that frame a test module the diff added whole: `mod tests {`,
+    // its closing brace, and the attribute lines directly above the `mod`
+    // line. A gate or `mod` line edited on a module that already existed is
+    // not framing: adding `#[cfg(test)]` to a production module removes it
+    // from non-test builds, which is a production change.
+    let added: BTreeSet<usize> = changed
+        .added_lines
+        .iter()
+        .map(|line| line.new_side_line)
+        .collect();
+    let mut framing = BTreeSet::new();
+    for range in ranges
+        .iter()
+        .filter(|range| range.requires_test && range.close_line != usize::MAX)
+    {
+        let mut first = range.open_line;
+        for _ in 0..MAX_ATTRIBUTE_LOOKBEHIND_LINES {
+            let above = first.saturating_sub(1);
+            let Some(text) = above.checked_sub(1).and_then(|at| source_lines.get(at)) else {
+                break;
+            };
+            if !text.trim_start().starts_with("#[") {
+                break;
+            }
+            first = above;
+        }
+        if (first..=range.close_line).all(|line| added.contains(&line)) {
+            framing.extend(first..range.open_line);
+            framing.insert(range.open_line);
+            framing.insert(range.close_line);
+        }
+    }
+    let in_test = |line: usize| changed_line_is_test_evidence(index, &changed.path, line, &ranges);
+    // An unclosed module (unbalanced braces) runs to the end of the file in
+    // `line_in_module_ranges`; a removed line is never vouched for by one.
+    let in_test_module = |line: usize| {
+        ranges.iter().any(|range| {
+            range.requires_test
+                && range.close_line != usize::MAX
+                && range.open_line < line
+                && line < range.close_line
+        })
+    };
+    let same_evidence_owner = |line: usize, before: usize| match (
+        find_owner_function(index, &changed.path, line),
+        find_owner_function(index, &changed.path, before),
+    ) {
+        (Some(owner), Some(other)) => {
+            owner.start_line == other.start_line && owner.end_line == other.end_line
+        }
+        _ => false,
+    };
+    let opens_test_module = |line: usize| {
+        ranges
+            .iter()
+            .any(|range| range.requires_test && range.open_line == line)
+    };
+    let mut counted = 0usize;
+    for added in &changed.added_lines {
+        let text = added.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = added.new_side_line;
+        if !framing.contains(&line) && !in_test(line) {
+            return None;
+        }
+        counted += 1;
+    }
+    // A removed line has no new-side home of its own: it sat between new
+    // lines `line - 1` and `line`. It was test code only when both neighbours
+    // sit inside one inline test module (or open and close it), or inside one
+    // test function, so a production item deleted just above a test module,
+    // or between two flat `#[test]` fns, is never read as test code.
+    for removed in &changed.removed_lines {
+        let text = removed.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = removed.new_side_line;
+        let before = line.saturating_sub(1);
+        let closes_test_module = ranges
+            .iter()
+            .any(|range| range.requires_test && range.close_line == line);
+        if before == 0 {
+            return None;
+        }
+        let inside_module = (in_test_module(line) || closes_test_module)
+            && (in_test_module(before) || opens_test_module(before));
+        let inside_test_fn = in_test(line) && in_test(before) && same_evidence_owner(line, before);
+        if !(inside_module || inside_test_fn) {
+            return None;
+        }
+        counted += 1;
+    }
+    (counted > 0).then_some(counted)
+}
+
 fn file_is_composed_test_evidence(index: &RustIndex, path: &Path) -> bool {
     let Some(facts) = find_file_facts(index, path) else {
         return false;

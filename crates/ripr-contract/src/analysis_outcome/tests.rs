@@ -266,10 +266,11 @@ fn exhaustive_limitation_wire_token(kind: AnalysisLimitationKind) -> &'static st
         AnalysisLimitationKind::VerificationOnlyChange => "verification_only_change",
         AnalysisLimitationKind::UnevaluatedCondition => "unevaluated_condition",
         AnalysisLimitationKind::RequestedScopeExcluded => "requested_scope_excluded",
+        AnalysisLimitationKind::EvidenceOnlyChange => "evidence_only_change",
     }
 }
 
-const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
+const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 14] = [
     AnalysisLimitationKind::CombinedHunkUnsupported,
     AnalysisLimitationKind::UnresolvedConflictMarkers,
     AnalysisLimitationKind::MalformedDiff,
@@ -283,6 +284,7 @@ const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
     AnalysisLimitationKind::VerificationOnlyChange,
     AnalysisLimitationKind::UnevaluatedCondition,
     AnalysisLimitationKind::RequestedScopeExcluded,
+    AnalysisLimitationKind::EvidenceOnlyChange,
 ];
 
 /// Fails to compile when an ordinal has no slot in
@@ -312,6 +314,7 @@ fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
         AnalysisLimitationKind::VerificationOnlyChange => const { listed_limitation_ordinal(10) },
         AnalysisLimitationKind::UnevaluatedCondition => const { listed_limitation_ordinal(11) },
         AnalysisLimitationKind::RequestedScopeExcluded => const { listed_limitation_ordinal(12) },
+        AnalysisLimitationKind::EvidenceOnlyChange => const { listed_limitation_ordinal(13) },
     }
 }
 
@@ -319,7 +322,7 @@ fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
 fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     use std::collections::BTreeSet;
 
-    const LIMITATION_KIND_COUNT: usize = 13;
+    const LIMITATION_KIND_COUNT: usize = 14;
     assert_eq!(ALL_ANALYSIS_LIMITATION_KINDS.len(), LIMITATION_KIND_COUNT);
     let ordinals: Vec<usize> = ALL_ANALYSIS_LIMITATION_KINDS
         .iter()
@@ -381,13 +384,15 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     }
 
     // The single owner of advisory-disclosure membership: only the two
-    // change-shape disclosures leave an outcome complete.
+    // change-shape disclosures and the requested-scope and evidence-only
+    // notes leave an outcome complete.
     for kind in ALL_ANALYSIS_LIMITATION_KINDS {
         let advisory = matches!(
             kind,
             AnalysisLimitationKind::EolOnlyChurn
                 | AnalysisLimitationKind::VerificationOnlyChange
                 | AnalysisLimitationKind::RequestedScopeExcluded
+                | AnalysisLimitationKind::EvidenceOnlyChange
         );
         assert_eq!(kind.is_advisory_disclosure(), advisory, "{kind:?}");
     }

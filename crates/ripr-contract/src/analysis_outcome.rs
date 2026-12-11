@@ -196,7 +196,10 @@ impl AnalysisLimitationKind {
     pub const fn is_advisory_disclosure(self) -> bool {
         matches!(
             self,
-            Self::EolOnlyChurn | Self::VerificationOnlyChange | Self::RequestedScopeExcluded
+            Self::EolOnlyChurn
+                | Self::VerificationOnlyChange
+                | Self::EvidenceOnlyChange
+                | Self::RequestedScopeExcluded
         )
     }
 
@@ -223,6 +226,7 @@ impl AnalysisLimitationKind {
             Self::ProducerFailure => "producer_failure",
             Self::EolOnlyChurn => "eol_only_churn",
             Self::VerificationOnlyChange => "verification_only_change",
+            Self::EvidenceOnlyChange => "evidence_only_change",
             Self::UnevaluatedCondition => "unevaluated_condition",
             Self::RequestedScopeExcluded => "requested_scope_excluded",
         }
@@ -243,6 +247,9 @@ impl AnalysisLimitationKind {
             Self::EolOnlyChurn => "some files changed only in line endings",
             Self::VerificationOnlyChange => {
                 "verifier-only contract or proof text changed; ripr does not evaluate it"
+            }
+            Self::EvidenceOnlyChange => {
+                "every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout)"
             }
             Self::UnevaluatedCondition => {
                 "a test or credited assertion sits under a condition static analysis cannot evaluate"
@@ -386,6 +393,13 @@ pub enum AnalysisLimitationKind {
     /// non-configurable skips and unsupported or failed files keep their own
     /// incomplete kinds.
     RequestedScopeExcluded,
+    /// #18038: every changed Rust file that could seed a probe is test, bench
+    /// or example code, or a loose file outside any `src` layout. ripr reads
+    /// those as test evidence for production code, not as behavior to check,
+    /// so the run seeded no candidate line. Like `VerificationOnlyChange` this
+    /// names why nothing was checked; the full changed scope was read, so it
+    /// may ride on a complete outcome.
+    EvidenceOnlyChange,
 }
 
 /// The next action associated with a producer-owned limitation.
