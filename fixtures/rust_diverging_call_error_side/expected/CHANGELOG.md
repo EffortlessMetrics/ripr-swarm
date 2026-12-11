@@ -159,3 +159,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_diverging_call_error_side (14)
+
+Reason:
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
+
+Command:
+`cargo xtask goldens bless rust_diverging_call_error_side --reason "..."`
+
+Updated:
+- `expected/human.txt`

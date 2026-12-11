@@ -615,3 +615,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_path_diagnostic_escaped (47)
+
+Reason:
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
+
+Command:
+`cargo xtask goldens bless error_path_diagnostic_escaped --reason "..."`
+
+Updated:
+- `expected/human.txt`
