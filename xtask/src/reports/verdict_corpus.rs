@@ -312,15 +312,6 @@ pub(crate) enum MutantOutcome {
     TestsPassed,
 }
 
-impl MutantOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::TestsFailed => "tests_failed",
-            Self::TestsPassed => "tests_passed",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Expected {

@@ -659,10 +659,18 @@ pub(crate) fn mutant_drift(
             "case `{case_id}` {what}: labeled tests_passed but the tests fail"
         )),
         (RunOutcome::TestsFailed { failing_tests }, MutantOutcome::TestsFailed) => {
-            // An aborted test binary names no failing test, so there is no
-            // name to hold the label to.
+            // A process kill (aborted binary) names no failing test; a test
+            // kill names exactly one. Either label is wrong when the runner
+            // reports the other kind.
             if failing_test.is_none() && !failing_tests.is_empty() {
                 drift.push(format!("case `{case_id}` {what}: labeled as a process kill, but the runner named a failing test"));
+            }
+            if let Some(label) = failing_test
+                && failing_tests.is_empty()
+            {
+                drift.push(format!(
+                    "case `{case_id}` {what}: labeled failing test `{label}`, but the runner named no failing test; relabel it as a process kill or fix the test command"
+                ));
             }
             if let Some(label) = failing_test
                 && !failing_tests.is_empty()

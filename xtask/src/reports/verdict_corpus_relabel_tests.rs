@@ -346,6 +346,16 @@ fn process_kill_drift_distinguishes_named_and_unnamed_failures() {
             .iter()
             .any(|line| line.contains("runner named a failing test"))
     );
+    // The inverse: a test-kill label whose rerun names no failing test.
+    let drift = mutant_drift(
+        "case",
+        "mutant",
+        MutantOutcome::TestsFailed,
+        Some("suite::test"),
+        &[failing(&[])],
+    );
+    assert_eq!(drift.len(), 1, "{drift:?}");
+    assert!(drift[0].contains("named no failing test"));
 }
 
 #[test]
@@ -407,17 +417,15 @@ fn mutant_drift_names_each_way_a_label_can_be_wrong() {
         &[failing(&["tests::b"])],
     );
     assert!(drift.iter().any(|d| d.contains("did not fail")));
-    // An aborted binary fails without naming a test; the outcome still counts.
-    assert!(
-        mutant_drift(
-            id,
-            "m",
-            MutantOutcome::TestsFailed,
-            Some("tests::a"),
-            &[failing(&[])]
-        )
-        .is_empty()
+    // An aborted binary fails without naming a test, so a named label is stale.
+    let drift = mutant_drift(
+        id,
+        "m",
+        MutantOutcome::TestsFailed,
+        Some("tests::a"),
+        &[failing(&[])],
     );
+    assert!(drift.iter().any(|d| d.contains("named no failing test")));
     // Does not compile: no runtime outcome.
     let drift = mutant_drift(
         id,
