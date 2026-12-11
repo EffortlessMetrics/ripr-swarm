@@ -1351,6 +1351,12 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "//! Prefer [`kb()`] over this.\n",
         "/// > Quoted: `kb()`.\n",
         "/// Intro.\n///\n/// - `kb()` in a list\n",
+        "/// See `crate::kb()` and [`self::kb`]: both are spans.\n",
+        // A backtick is not a Rust token, so the span is inert wherever the
+        // doc line sits: after a fence, inside one, indented.
+        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` is prose.\n",
+        "/// ```\n/// // old spelling: `kb()`\n/// let n = 4;\n/// ```\n",
+        "///     `kb()`\n",
     ];
     for comment in inert {
         assert!(!verdict("kb", &format!("{kb}{comment}")), "{comment}");
@@ -1362,10 +1368,9 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "///     kb(4);\n",
         "///\tkb(4);\n",
         "///  \tkb(4);\n",
-        // Any fence in the comment run above keeps the naming: tilde and
-        // long fences, a fence in a blockquote or a list item, a closed
-        // fence, and a doc block that a plain comment, an attribute or a
-        // blank line interrupts (rustdoc joins it).
+        // Fenced calls in every dress: tilde and long fences, a fence in
+        // a blockquote or a list item, and a doc block that a plain
+        // comment, an attribute or a blank line interrupts.
         "/// ~~~\n/// kb(4);\n/// ~~~\n/// `kb()`\n",
         "/// ````\n/// ```\n/// kb(4);\n",
         "/// > ```\n/// > kb(4);\n/// > ```\n",
@@ -1382,7 +1387,24 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "pub fn a() {} /// ```\n/// kb(4);\n/// ```\n",
         "pub const X: u8 = 1; /// ~~~\n/// kb(4);\n/// ~~~\n",
         "pub mod m { //! ```\n//! kb(4);\n//! ```\n}\n",
-        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` stays a naming.\n",
+        // A doc-line mention with no backtick before it keeps the naming,
+        // prose or not: the doc block around it is not read. So do a
+        // double backtick and a span that does not open at the path.
+        "/// See kb() for details.\n",
+        "//! Prefer kb() over this.\n",
+        "/// Use ``kb()`` here.\n",
+        "/// `let n = kb();`\n",
+        // Doctests the earlier block scan missed (#19141 review): an
+        // indented block under a quote or list marker, outer docs joined
+        // to inner ones, a fence spelled by escapes or fed by a macro.
+        "/// >     use c::*; kb(4);\n",
+        "/// -     kb(4);\n",
+        "/// 1.     use c::*; kb(4);\n",
+        "/// ```\n/// use c::*;\npub mod m {\n    //! kb(4);\n    //! ```\n}\n",
+        "#[doc = \"\\x60\\x60\\x60\"]\n/// kb(4);\n",
+        "macro_rules! mk { ($doc:expr) => {\n #[doc = $doc]\n /// kb(4);\n pub fn d() {}\n }; }\n",
+        // A `//`-leading line that closes a block comment is code.
+        "fn t() { /* a\n// */ kb(4); }\n",
         // A trailing comment, a block comment and a one-line string are
         // left as they were.
         "fn t() {} // kb(4)\n",
@@ -1400,7 +1422,7 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "pub fn g(x: f32) -> f32 { x as f32 }\n",
         "const SCALE: f32 = 1.0;\nstruct S { b: Vec<f32>, m: Map<u8, f32> }\n",
         "fn t(r: R) { let x: f32 = r.f32(); let y = <f32>::from(1u8); let z = f32::MAX; let w: f32; }\n",
-        "/// Returns an f32, or panics.\n",
+        "/// Returns an `f32`, or panics.\n",
     ];
     for source in type_positions {
         assert!(!verdict("f32", &format!("{f32_fn}{source}")), "{source}");
@@ -1448,6 +1470,8 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "fn g(a: f32, b: u8) {}\n",
         "struct S { a: [f32; 2] }\n",
         "fn g(a: &f32) {}\n",
+        // Doc prose without the backtick is not told from a doctest.
+        "/// Returns an f32, or panics.\n",
     ];
     for source in other_positions {
         assert!(verdict("f32", &format!("{f32_fn}{source}")), "{source}");

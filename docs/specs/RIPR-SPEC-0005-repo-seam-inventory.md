@@ -366,15 +366,17 @@ what test is missing and why:
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
   `strongly_gripped` from them (#5335). For a free function, a mention on a
-  plain `//` comment line, or on an unindented doc-comment line whose
-  comment run above holds no code fence, names nothing that can run, and a
-  primitive-type spelling with no call paren where a type stands (`-> f32`,
-  `as f32`, `x: f32 =`, `Vec<f32>`, `f32::MAX`) does not name a function
-  called `f32`; a call in any position (`x < f32()`), any turbofish
-  (`f32::<T>`), a spelling with a comment directly before or after it, a
-  doc line with a code fence anywhere in the comment run above it, an
-  indented doc line, a string, a block comment and every other position
-  still count (#19141). A test whose name or file matches
+  plain `//` comment line, or on a doc-comment line directly after one
+  opening backtick (`` /// See `kb()` ``, `` [`crate::kb()`] ``; a backtick is
+  not a Rust token, so such a name is never code, in or out of a doctest),
+  names nothing that can run, and a primitive-type spelling with no call
+  paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
+  `f32::MAX`) does not name a function called `f32`; a call in any position
+  (`x < f32()`), any turbofish (`f32::<T>`), a spelling with a comment
+  directly before or after it, every other doc-line mention (prose without
+  the backtick as much as a doctest call), a string, a block comment, a
+  comment trailing code and every other position still count (#19141). A
+  test whose name or file matches
   the owner keeps that proximity relation even when it also captures a call
   to a wrapper seam's converted callee: the callee call runs the callee, not
   the wrapper, so it must not lift a proximity test onto the callee-only

@@ -928,8 +928,8 @@ fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
 /// (`#[serde(default = "kb")]`) or passed to a non-transparent macro
 /// (`twice!("kb")`), which names a function by
 /// string. `"4.1 kb"` is prose: it has a space before the name. A mention
-/// followed by one of those tokens on a whole-line comment rustdoc never
-/// compiles is not a reference (see [`on_line_comment_that_cannot_run`]).
+/// followed by one of those tokens on a whole-line comment where it cannot
+/// run is not a reference (see [`on_line_comment_that_cannot_run`]).
 fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();
@@ -968,56 +968,38 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
 }
 
-/// Whether byte `at` of `source` sits on a whole-line comment that rustdoc
-/// never compiles (#19141): a plain `//` comment, or a `///` / `//!` doc line
-/// of prose. A doc line is prose only when it is not indented past the
-/// marker's separating space (an indented block is a doctest) and no line of
-/// the comment run above it holds a code fence. The run is every doc line,
-/// plain comment, attribute and blank line up to the nearest code line, the
-/// lines rustdoc joins into one doc block; a ``` or `~~~` anywhere in a line
-/// of it (leading, in a list item, in a blockquote or in a `#[doc = ..]`
-/// attribute) keeps the naming, closed or not. A code line bounds the run
-/// only when it ends in `;`, `}`, `{` or `,`, and a fence in that line (a
-/// doc comment trailing the code) keeps the naming as well; any other line (the tail of a
-/// multi-line attribute or of a block comment) keeps the naming too.
+/// Whether byte `at` of `source`, a mention the mask places outside code,
+/// sits on a whole-line comment where it cannot run (#19141):
 ///
-/// Fail closed: a trailing comment after code, a block comment, a string and
-/// any line this does not recognise answer `false`, so the mention keeps
-/// counting as a naming. The line is read by its text alone, so a line of a
-/// multi-line string literal that itself starts with `//` reads as a comment
-/// too; such a line is a comment in the source the string holds.
+/// - on a plain `//` comment line (`////` included), always. rustdoc never
+///   reads such a line, and inside a doctest it is a comment of the doctest.
+/// - on a `///` or `//!` doc line, only when one backtick opens the path the
+///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
+///   Rust token, so a name written directly after one is never code that
+///   compiles, whether the line is prose, sits inside a fenced or indented
+///   doctest, or is joined to a doc block this scan cannot see (an inner doc,
+///   a `#[doc = ..]` attribute, a macro). Nothing about the surrounding doc
+///   block is read, so nothing about it can be misread.
+///
+/// Fail closed: a doc-line mention with no backtick before it (prose such as
+/// `See kb() for details` as much as a doctest call), a double backtick, a
+/// trailing comment after code, a block comment and a string answer `false`,
+/// so the mention keeps counting as a naming. The line is read by its text
+/// alone, so a line of a multi-line string literal that itself starts with
+/// `//` reads as a comment too; such a line is a comment in the source the
+/// string holds.
 fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
     let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
     let line_end = source[at..]
         .find('\n')
         .map_or(source.len(), |newline| at + newline);
-    let Some(text) = doc_line_text(&source[line_start..line_end]) else {
+    if doc_line_text(&source[line_start..line_end]).is_none() {
         // Not a doc line: inert only when it is a plain `//` comment line.
         return source[line_start..line_end].trim_start().starts_with("//");
-    };
-    let indent = text.len() - text.trim_start().len();
-    if indent > 1 || text.starts_with('\t') {
-        return false;
     }
-    for line in source[..line_start].lines().rev() {
-        let trimmed = line.trim();
-        // A doc line, a `#[doc = "```"]` attribute, or a doc comment trailing
-        // the code line that bounds the run (`fn a() {} /// ```\n`, which
-        // rustdoc joins to the doc lines below it) opening a fence.
-        if trimmed.contains("```") || trimmed.contains("~~~") {
-            return false;
-        }
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
-            continue;
-        }
-        // Only a line that closes or continues an item (`;`, `}`, `{`, `,`
-        // before any trailing comment) bounds the run. Anything else may be
-        // the tail of a multi-line attribute or of a block comment
-        // (`)] // note`, `*/`), with the run going on above it, unread.
-        let code = trimmed.split("//").next().unwrap_or(trimmed).trim_end();
-        return code.ends_with([';', '}', '{', ',']);
-    }
-    true
+    let before_path = source[line_start..at]
+        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+    before_path.ends_with('`') && !before_path.ends_with("``")
 }
 
 /// The text after the `///` or `//!` marker when `line` is a doc-comment
