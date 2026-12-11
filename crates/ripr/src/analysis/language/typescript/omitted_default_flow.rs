@@ -2,19 +2,28 @@
 //! omits the option can be credited with observing it.
 //!
 //! The changed statement must run on every call that completes and its value
-//! must reach the returned result. The adapter reads only two closed shapes
-//! and refuses anything else:
+//! must reach the returned result. The adapter reads only a closed grammar and
+//! refuses anything else:
 //!
-//! - `return <expr with the ?? chain>;` as the owner's first `return`, at the
-//!   top level of the body;
-//! - `const NAME = <expr with the ?? chain>;` at the top level of the body,
-//!   whose `NAME` is declared once, never rebound, and read in the expression
-//!   of the owner's first `return`, which is also at the top level and after
-//!   the declaration.
+//! - the owner is neither `async` nor a generator (no `async`, `*`, `yield` or
+//!   `await` in its header or body), so the call returns the value itself;
+//! - the owner's first owner-level `return` is a statement of its own (the
+//!   previous significant character is `;`, `}` or the start of the body, so
+//!   never `if (..) return`, `else return`, `for (..) return` or a label) with
+//!   no newline between `return` and its expression;
+//! - `return <expr with the ?? chain>;` is that first `return` and the whole
+//!   returned expression (no comma operator, nothing after the chain);
+//! - `const NAME = <expr with the ?? chain>;` is a top-level statement whose
+//!   `NAME` is declared once, never rebound, and the returned expression of the
+//!   first `return`, after the declaration, is exactly `NAME`,
+//!   `NAME ? <a> : <b>` or `!NAME ? <a> : <b>`: the local itself, or a
+//!   conditional whose condition is the local or its negation. `?.` and `??`
+//!   after the name, calls, `+`, `as`, `typeof`, `void`, object/array/template
+//!   literals and a comma operator are not admitted.
 //!
 //! Nested blocks, loops, closures, `let`/`var`, an earlier `return`, a
-//! re-declaration, shadowing or destructuring binding of `NAME`, an
-//! assignment, and a read only behind `?`, `&&` or `||` all refuse.
+//! re-declaration, shadowing or destructuring binding of `NAME`, and an
+//! assignment all refuse.
 
 use super::mock_payload_guard::{identifier_offsets, is_identifier_part, owner_body_from_mask};
 use super::ts_mask_literals_and_comments;
@@ -49,7 +58,18 @@ fn reaches_result(owner_source: &str, line_text: &str, params: &[String]) -> Opt
     if starts.next().is_some() {
         return None;
     }
+    // An async or generator owner returns a Promise or Generator, not the value.
+    let header = &masked[..masked.len() - body.len()];
+    if header.contains('*') || !identifier_offsets(header, "async").is_empty() {
+        return None;
+    }
     let tree = Tree::new(text)?;
+    if ["yield", "await", "async"]
+        .iter()
+        .any(|word| !identifier_offsets(&tree.text, word).is_empty())
+    {
+        return None;
+    }
     if start >= tree.text.len() || !tree.enclosing(start).is_empty() {
         return None;
     }
@@ -62,11 +82,31 @@ fn reaches_result(owner_source: &str, line_text: &str, params: &[String]) -> Opt
         .filter(|at| !tree.in_function(*at))
         .collect();
     let first = *returns.first()?;
-    if starts_word(head, "return") {
-        let newline_after = tree.text[start + "return".len()..]
+    // The first `return` is a statement of its own, not the body of an `if`,
+    // `else`, loop or label, and its expression starts on the same line.
+    let previous = tree.text[..first].trim_end();
+    if !(previous.is_empty() || previous.ends_with([';', '}']))
+        || tree.text[first + "return".len()..]
             .trim_start_matches([' ', '\t'])
-            .starts_with(['\n', '\r']);
-        return (first == start && !newline_after).then_some(());
+            .starts_with(['\n', '\r'])
+    {
+        return None;
+    }
+    let lead = first + "return".len();
+    let end = tree.statement_end(lead);
+    let expression = tree.text[lead..end].trim();
+    if expression.is_empty()
+        || has_top_level(expression, ',')
+        || expression.contains("=>")
+        || !identifier_offsets(expression, "function").is_empty()
+        || !identifier_offsets(expression, "class").is_empty()
+    {
+        return None;
+    }
+    if starts_word(head, "return") {
+        // The changed statement is the whole first `return` statement.
+        let changed = head["return".len()..].trim().trim_end_matches(';').trim();
+        return (first == start && changed == expression).then_some(());
     }
     let rest = head.strip_prefix("const ")?;
     let name = rest.split_once('=')?.0.trim();
@@ -95,31 +135,47 @@ fn reaches_result(owner_source: &str, line_text: &str, params: &[String]) -> Opt
         }
         reads.push(at);
     }
-    // The owner's first `return` is at the top level, after the declaration,
-    // and its expression reads the local ahead of any conditional operator.
+    // The owner's first `return` is at the top level and after the declaration,
+    // and returns the local itself or a conditional on it or its negation.
     if !tree.enclosing(first).is_empty() || first < declaration {
         return None;
     }
-    let end = tree.statement_end(first + "return".len());
-    let expression = &tree.text[first + "return".len()..end];
-    if expression.trim().is_empty()
-        || expression.contains("=>")
-        || !identifier_offsets(expression, "function").is_empty()
-        || !identifier_offsets(expression, "class").is_empty()
-    {
+    let condition_at =
+        lead + (tree.text[lead..end].len() - tree.text[lead..end].trim_start().len());
+    let (read_at, conditional_only) = match expression.strip_prefix('!') {
+        Some(rest) => (
+            condition_at + (expression.len() - rest.trim_start().len()),
+            true,
+        ),
+        None => (condition_at, false),
+    };
+    if !reads.contains(&read_at) {
         return None;
     }
-    let lead = first + "return".len();
-    reads
-        .iter()
-        .any(|read| {
-            *read > lead
-                && *read < end
-                && !["?", "&&", "||"]
-                    .iter()
-                    .any(|operator| tree.text[lead..*read].contains(operator))
-        })
-        .then_some(())
+    let after = tree.text[read_at + name.len()..end].trim_start();
+    let admitted = if after.is_empty() {
+        !conditional_only
+    } else {
+        after.starts_with('?')
+            && !after.starts_with("?.")
+            && !after.starts_with("??")
+            && has_top_level(&after[1..], ':')
+    };
+    admitted.then_some(())
+}
+
+/// `true` when `target` occurs in `text` outside every bracket pair.
+fn has_top_level(text: &str, target: char) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if c == target && depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn starts_word(text: &str, word: &str) -> bool {
