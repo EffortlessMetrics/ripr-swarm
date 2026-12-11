@@ -97,6 +97,7 @@ mod deleted_lines_tests;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
+mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;
@@ -167,12 +168,16 @@ mod object_rows;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
+mod owner_export_line;
 #[cfg(test)]
 mod owner_path_tests;
 mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+mod prototype_methods;
+#[cfg(test)]
+mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
@@ -206,12 +211,14 @@ mod rounding_mode_guard;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_test_include;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
 mod static_limit;
+mod static_require_binding;
 mod switch_return_witness;
 mod table_loop_rows;
 mod table_rows;
@@ -738,6 +745,17 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        // #17394: files a runner config's include patterns name are tests too,
+        // so the code they call is not read as having no test path.
+        let runner_tests = runner_test_include::runner_included_test_files(
+            &workspace_files,
+            &source_cache,
+            is_test_file,
+        );
+        let is_test = |path: &Path| {
+            is_test_file(path)
+                || (!runner_tests.is_empty() && runner_tests.contains(&normalized_path(path)))
+        };
         // Normalized-key view of the cache so Phase 2 can look a changed
         // file's source up regardless of path-separator spelling (the
         // `parse_limit_for_file` convention).
@@ -875,7 +893,7 @@ impl TypeScriptAdapter {
                         Some(fact_prefetch::PrefetchRequest {
                             relative,
                             source,
-                            tests: is_test_file(relative)
+                            tests: is_test(relative)
                                 && !extraction_cache::test_extraction_in_memory(relative, source),
                         })
                     })
@@ -907,7 +925,7 @@ impl TypeScriptAdapter {
                 source,
                 &options.root,
                 alias_map_ref,
-            ) && (!is_test_file(relative)
+            ) && (!is_test(relative)
                 || extraction_cache::test_extraction_in_memory(relative, source));
             // An envelope is named by the normalized path, but a test
             // extraction embeds the exact one; a Unix filename with a literal
@@ -1018,7 +1036,7 @@ impl TypeScriptAdapter {
                 }
                 continue;
             }
-            if is_test_file(relative) {
+            if is_test(relative) {
                 // #10017: extraction is a pure function of (path, source) and
                 // is served from the content-keyed cache; the clone below is
                 // what snapshot promotion mutates, so promotion still reads
@@ -1328,7 +1346,7 @@ impl TypeScriptAdapter {
             // Skip test-file changes for finding generation; classifier
             // operates on production owners. Test file edits are still
             // counted in the file tally.
-            if is_test_file(&changed.path) {
+            if is_test(&changed.path) {
                 continue;
             }
             // Declaration files are counted but never probed: they are
@@ -2386,7 +2404,7 @@ fn conditional_gap_summary(
 ) -> Result<Option<AnalysisLimitation>, String> {
     let recovery = || {
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::VerifySeparately,
             CONDITIONAL_ASSERTION_CREDIT_RECOVERY,
         )
     };

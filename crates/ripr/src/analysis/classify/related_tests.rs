@@ -40,6 +40,7 @@ mod drop_dispatch;
 mod equality_dispatch;
 mod generic_sibling;
 mod implicit_dispatch;
+mod instantiation_sibling;
 mod into_dispatch;
 mod iterator_dispatch;
 mod operator_dispatch;
@@ -7301,7 +7302,18 @@ fn inherent_receiver_call_resolves_with(
     // #15277: the one `Deref` wrapper of the owner's type, read only when a
     // call is not otherwise resolved.
     let deref_wrapper = std::cell::OnceCell::new();
+    // #17959: `impl Conn<Closed>` defines the method too, so the receiver's
+    // generic arguments select it and the name `Conn` alone does not.
+    let instantiation = index.zip(owner).and_then(|(index, owner)| {
+        instantiation_sibling::InstantiationGate::for_owner(owner, index, &test.file)
+    });
     let resolve = |node: SyntaxNode, scope: Option<&SyntaxNode>, variant: &dyn Fn(&str) -> bool| {
+        if instantiation
+            .as_ref()
+            .is_some_and(|gate| !gate.admits(&node, scope))
+        {
+            return false;
+        }
         inherent_call_node_resolves(
             node.clone(),
             scope,

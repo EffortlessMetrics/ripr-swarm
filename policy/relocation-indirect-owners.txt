@@ -61,6 +61,8 @@ crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs
 crates/ripr/src/cli/commands/agent_card.rs
 crates/ripr/src/cli/commands/agent_card_tests.rs
 crates/ripr/src/cli/commands/agent_dispatch.rs
+crates/ripr/src/cli/commands/agent_finish_verify_command.rs
+crates/ripr/src/cli/commands/agent_finish_verify_command_tests.rs
 crates/ripr/src/cli/commands/agent_gap_packet.rs
 crates/ripr/src/cli/commands/agent_gap_packet_tests.rs
 crates/ripr/src/cli/commands/agent_no_movement_code_tests.rs

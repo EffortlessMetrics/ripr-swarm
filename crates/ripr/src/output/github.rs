@@ -352,22 +352,14 @@ pub(crate) fn render_with_config_anchored(
             *per_level.entry("notice").or_default() += 1;
             out.push_str(&complete_outcome_limitation_notice(outcome));
         }
-        let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
-            outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
-        });
-        if output.findings.is_empty() && no_scope && state_warnings.is_empty() {
-            // #13658: nothing was in scope (empty or unparseable --diff);
-            // "No static exposure findings" would read as an all-clear.
-            *per_level.entry("warning").or_default() += 1;
-            out.push_str("::warning title=ripr nothing analyzed::Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.\n");
-        } else if output.findings.is_empty()
-            && state_warnings.is_empty()
-            && crate::output::human::no_source_examined(output)
+        if let Some(message) = (state_warnings.is_empty())
+            .then(|| nothing_analyzed_message(output))
+            .flatten()
         {
-            // #13658: no analyzable source (for example a docs-only diff)
-            // examined no behavior, the human "Nothing to check" state.
             *per_level.entry("warning").or_default() += 1;
-            out.push_str("::warning title=ripr nothing analyzed::No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n");
+            out.push_str(&format!(
+                "::warning title=ripr nothing analyzed::{message}\n"
+            ));
         } else if output.findings.is_empty() && state_warnings.is_empty() {
             out.push_str("::notice title=ripr::No static exposure findings found\n");
         }
@@ -419,6 +411,31 @@ fn complete_outcome_limitation_notice(
     format!(
         "::notice title=ripr analysis limitations::{}\n",
         escape_data(&complete_outcome_limitation_message(outcome))
+    )
+}
+
+/// #13658: the not-clean "nothing analyzed" state of a complete run with no
+/// findings, shared by the `github` warning and the `missed-txt` comment
+/// (#17736) so the two formats cannot disagree on when an empty result is
+/// clean. `None` when the run examined source or produced findings.
+pub(crate) fn nothing_analyzed_message(output: &CheckOutput) -> Option<&'static str> {
+    if !output.findings.is_empty() {
+        return None;
+    }
+    let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+    });
+    if no_scope {
+        // Nothing was in scope (empty or unparseable --diff); "No static
+        // exposure findings" would read as an all-clear.
+        return Some(
+            "Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.",
+        );
+    }
+    // No analyzable source (for example a docs-only diff) examined no
+    // behavior, the human "Nothing to check" state.
+    crate::output::human::no_source_examined(output).then_some(
+        "No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.",
     )
 }
 
