@@ -43,6 +43,8 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod splat_length;
+
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::discriminators::{is_literal_python_model_field_value, python_string_literal_value};
 use super::guard_activation::{name_rebound_in_owner, owner_binding_lines};
@@ -155,6 +157,8 @@ pub(super) enum BoundaryActivation {
     /// so the finding fails closed; no repair target is named because the
     /// unread input may already sit on the boundary.
     UnreadInput,
+    /// A starred pytest table cannot settle the selected return.
+    UnplacedSplat,
 }
 
 /// Boundary activation evidence for one changed relational predicate.
