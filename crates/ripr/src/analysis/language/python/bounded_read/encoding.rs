@@ -40,15 +40,19 @@ fn encoding_error(declared: Option<&str>, detail: &str) -> CappedReadError {
 
 fn is_latin1(name: &str) -> bool {
     // CPython normalizes these codec families using the first twelve
-    // characters, including spellings such as iso-8859-1-unix.
+    // characters, including spellings such as iso-8859-1-unix. Its codec
+    // lookup also reads `.` like `_` (`iso.8859.1`, `iso.ir.100`), and the
+    // tokenizer accepts `iso-latin-1`.
     let prefix = name[..name.len().min(12)]
         .to_ascii_lowercase()
-        .replace('_', "-");
+        .replace(['_', '.'], "-");
     prefix.starts_with("latin-1-")
         || prefix.starts_with("iso-8859-1-")
+        || prefix.starts_with("iso-latin-1-")
         || matches!(
             prefix.as_str(),
             "latin-1"
+                | "iso-latin-1"
                 | "latin1"
                 | "latin"
                 | "iso-8859-1"

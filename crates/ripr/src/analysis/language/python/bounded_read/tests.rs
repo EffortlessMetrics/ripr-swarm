@@ -454,6 +454,24 @@ fn python_source_encoding_follows_the_first_two_physical_lines() -> Result<(), S
     let Err(_) = committed_source_capped(ambiguous.to_vec(), 256, 256) else {
         return Err("a Latin-1 declaration over non-ASCII bytes decoded".to_string());
     };
+    // CPython reads each of these as Latin-1: its codec lookup treats `.`
+    // like `_`, and its tokenizer accepts `iso-latin-1`.
+    for name in [
+        "iso.8859.1",
+        "ISO.8859.1",
+        "iso8859.1",
+        "ISO8859.1",
+        "iso.8859.1.1987",
+        "iso.ir.100",
+        "iso-latin-1",
+        "ISO-LATIN-1",
+    ] {
+        let mut source = format!("# coding: {name}\ns = '").into_bytes();
+        source.extend_from_slice(b"\xc3\xa9'\n");
+        let Err(_) = committed_source_capped(source, 256, 256) else {
+            return Err(format!("`{name}` over non-ASCII bytes decoded as UTF-8"));
+        };
+    }
     committed_source_capped(b"# coding: utf-8\ns = '\xc3\xa9'\n".to_vec(), 256, 256)
         .map_err(|error| format!("utf-8 declaration refused: {error:?}"))?;
     committed_source_capped(b"# coding: latin-1\ns = 2\n".to_vec(), 256, 256)
