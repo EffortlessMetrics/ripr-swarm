@@ -303,7 +303,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
     const PYTEST: &str = "suggested_verify_command: python -m pytest tests/test_w.py::T::test_x";
     const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
     type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], bool);
-    let cases: [Case; 10] = [
+    let cases: &[Case] = &[
         (
             "unittest-bare",
             UNITTEST,
@@ -322,7 +322,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
             UNITTEST,
             &[(
                 "tests/test_w.py",
-                "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\nfrom django.test import TestCase\n",
+                "import os\nimport django\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\ndjango.setup()\nfrom django.test import TestCase\n",
             )],
             false,
         ),
@@ -333,7 +333,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
                 ("tests/test_w.py", DJANGO),
                 (
                     "tests/__init__.py",
-                    "from django.conf import settings\nsettings.configure(DEBUG=True)\n",
+                    "import django\nfrom django.conf import settings\nsettings.configure(DEBUG=True)\ndjango.setup()\n",
                 ),
             ],
             false,
@@ -410,7 +410,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
             true,
         ),
     ];
-    for (tag, command, files, capped) in cases {
+    for &(tag, command, files, capped) in cases.iter().chain(DJANGO_17837_CASES) {
         let root = TempRoot::new(&format!("django-{tag}"))?;
         for (file, text) in files {
             let path = root.path().join(file);
@@ -447,6 +447,245 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// #17837: a read or a message is not a settings write, plain unittest also
+/// needs `django.setup()`, and pytest reads only the one configuration file
+/// it selects. Each capped case has a control beside it that stays `high`.
+/// One Django route case: tag, printed command, files written, capped.
+type DjangoCase = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    bool,
+);
+
+const DJANGO_17837_CASES: &[DjangoCase] = {
+    const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
+    const PYTEST: &str = "suggested_verify_command: python -m pytest tests/test_w.py::T::test_x";
+    const SETUP: &str = "import django\ndjango.setup()\nfrom django.test import TestCase\n";
+    const PYTEST_DJANGO: &str = "from django.test import TestCase\n";
+    &[
+        // 1. Reads and messages name the variable without writing it.
+        (
+            "unittest-environ-read",
+            UNITTEST,
+            &[(
+                "tests/test_w.py",
+                "import os\nimport django\nSETTINGS = os.environ[\"DJANGO_SETTINGS_MODULE\"]\ndjango.setup()\nfrom django.test import TestCase\n",
+            )],
+            true,
+        ),
+        (
+            "unittest-environ-get-and-message",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nif os.environ.get(\"DJANGO_SETTINGS_MODULE\") is None:\n    raise RuntimeError(\"DJANGO_SETTINGS_MODULE\")\nprint(os.getenv(\"DJANGO_SETTINGS_MODULE\"), \"DJANGO_SETTINGS_MODULE\" in os.environ)\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "unittest-environ-subscript-write",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nos.environ[\"DJANGO_SETTINGS_MODULE\"] = \"tests.settings\"\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "unittest-environ-update-write",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nos.environ.update({\"DEBUG\": \"1\", \"DJANGO_SETTINGS_MODULE\": \"tests.settings\"})\n",
+                ),
+            ],
+            false,
+        ),
+        // `os.putenv` leaves `os.environ`, which Django reads, unchanged.
+        (
+            "unittest-putenv",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nos.putenv(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
+        // A dict key outside `environ.update(` writes nothing.
+        (
+            "unittest-plain-dict-key",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "ENV = {\"DJANGO_SETTINGS_MODULE\": \"tests.settings\"}\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "pytest-conftest-environ-read",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/conftest.py",
+                    "import os\nassert os.environ[\"DJANGO_SETTINGS_MODULE\"]\n",
+                ),
+            ],
+            true,
+        ),
+        // 3. Plain unittest: named settings without `django.setup()`.
+        (
+            "unittest-settings-without-setup",
+            UNITTEST,
+            &[(
+                "tests/test_w.py",
+                "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\nfrom django.test import TestCase\n",
+            )],
+            true,
+        ),
+        (
+            "unittest-configure-without-setup",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/__init__.py",
+                    "from django.conf import settings\nsettings.configure(DEBUG=True)\n",
+                ),
+            ],
+            true,
+        ),
+        // `other.django.setup(` is not Django's.
+        (
+            "unittest-foreign-setup",
+            UNITTEST,
+            &[(
+                "tests/test_w.py",
+                "import os\nimport vendor\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\nvendor.django.setup()\nfrom django.test import TestCase\n",
+            )],
+            true,
+        ),
+        // Settings in the package, setup in the test module.
+        (
+            "unittest-settings-in-package-setup-in-module",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            false,
+        ),
+        // pytest-django sets Django up itself: no `django.setup()` needed.
+        (
+            "pytest-module-setdefault-without-setup",
+            PYTEST,
+            &[(
+                "tests/test_w.py",
+                "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\nfrom django.test import TestCase\n",
+            )],
+            false,
+        ),
+        // 2. pytest selects one configuration file; others are ignored.
+        (
+            "pytest-ini-wins-over-pyproject",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                ("pytest.ini", ""),
+                (
+                    "pyproject.toml",
+                    "[tool.pytest.ini_options]\nDJANGO_SETTINGS_MODULE = \"tests.settings\"\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "pytest-tox-section-wins-over-setup-cfg",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                ("tox.ini", "[pytest]\naddopts = -q\n"),
+                (
+                    "setup.cfg",
+                    "[tool:pytest]\nDJANGO_SETTINGS_MODULE = tests.settings\n",
+                ),
+            ],
+            true,
+        ),
+        // Control: a tox.ini without `[pytest]` is not selected.
+        (
+            "pytest-setup-cfg-when-tox-has-no-pytest-section",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                ("tox.ini", "[testenv]\ncommands = pytest\n"),
+                (
+                    "setup.cfg",
+                    "[tool:pytest]\naddopts = --ds=tests.settings\n",
+                ),
+            ],
+            false,
+        ),
+        // A configuration file in the test's own directory wins over the
+        // project's.
+        (
+            "pytest-nearer-config-wins",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                ("tests/pytest.ini", "[pytest]\naddopts = -q\n"),
+                (
+                    "pytest.ini",
+                    "[pytest]\nDJANGO_SETTINGS_MODULE = tests.settings\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "pytest-toml",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "pytest.toml",
+                    "[pytest]\nDJANGO_SETTINGS_MODULE = \"tests.settings\"\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "pyproject-native-tool-pytest",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"w\"\n\n[tool.pytest]\naddopts = [\"--ds\", \"tests.settings\"]\n",
+                ),
+            ],
+            false,
+        ),
+    ]
+};
 
 #[test]
 fn pytest_sections_name_django_settings_and_other_sections_do_not() {
