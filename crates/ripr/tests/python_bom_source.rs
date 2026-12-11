@@ -78,15 +78,23 @@ impl Repo {
         std::fs::write(&path, text).map_err(|error| error.to_string())
     }
 
+    /// `ripr check --base HEAD~1 --format json`, optionally under an
+    /// aggregate Python read budget of `budget` bytes.
+    fn check(&self, budget: Option<u64>) -> Result<Output, String> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command
+            .current_dir(&self.0)
+            .args(["check", "--base", "HEAD~1", "--format", "json"]);
+        if let Some(budget) = budget {
+            command.env("RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES", budget.to_string());
+        }
+        command.output().map_err(|error| error.to_string())
+    }
+
     /// Whether `ripr check` reports the workspace read budget exhausted when
     /// the aggregate budget is `budget` bytes.
     fn budget_exhausted(&self, budget: u64) -> Result<bool, String> {
-        let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .env("RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES", budget.to_string())
-            .args(["check", "--base", "HEAD~1", "--format", "json"])
-            .output()
-            .map_err(|error| error.to_string())?;
+        let output = self.check(Some(budget))?;
         Ok(String::from_utf8_lossy(&output.stdout).contains("workspace_read_budget_exhausted"))
     }
 
@@ -114,11 +122,7 @@ impl Repo {
 
     /// `(canonical_gap_id, classification)` of every finding, sorted.
     fn findings(&self) -> Result<Vec<(String, String)>, String> {
-        let output: Output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .args(["check", "--base", "HEAD~1", "--format", "json"])
-            .output()
-            .map_err(|error| error.to_string())?;
+        let output = self.check(None)?;
         let value: serde_json::Value =
             serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
         let findings = value
