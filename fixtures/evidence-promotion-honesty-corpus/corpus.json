@@ -12503,6 +12503,30 @@
       ]
     },
     {
+      "id": "rust_owner_pin_display_field_unprinted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/display_field_unprinted_control",
+      "vector": "owner_return_pin_display_rendering_does_not_print_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_predicate_pairing_reassigned_binding",
       "language": "rust",
       "tier": "pure",

@@ -313,7 +313,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
     .with_owner_caller_names(candidate_index.owner_caller_names())
-    .with_diff_touched(candidate_index.diff_touched());
+    .with_diff_touched(candidate_index.diff_touched())
+    .with_changed_line_counts(candidate_index.changed_line_counts());
     context.propagation_origin = propagation_origin;
     context.const_readers = const_readers;
     context.const_flow = const_flow;

@@ -2837,6 +2837,9 @@ impl RustAdapter {
             oracle_policy,
             changed_files,
             false,
+            // #18826: this entry cannot tell whether `changed_files` is the
+            // whole diff, so it does not claim so (no rendering credit).
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -2856,6 +2859,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
+        diff_is_whole: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -3566,6 +3570,14 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
+                // #18826: every changed file, for the Display rendering gate.
+                // `None` when the pipeline set a section aside before this
+                // adapter ran: its per-file counts would read that file as
+                // unchanged.
+                .with_changed_line_counts(
+                    diff_is_whole
+                        .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
+                )
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))

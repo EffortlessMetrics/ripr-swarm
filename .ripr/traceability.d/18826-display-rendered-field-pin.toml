@@ -1,0 +1,35 @@
+# An exact Display rendering of the built value pins a changed integer field
+# the type's one Display impl prints (#18826, RIPR-SPEC-0225 decision 13).
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/tests/display_field_pin.rs::exact_display_string_of_the_built_value_is_exposed",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_formatters_that_do_not_print_the_field_by_value",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_weak_or_unrelated_test_shapes",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_second_display_impl_of_the_type",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_requires_the_expected_string_to_equal_one_rendering",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_renders_escaped_braces_and_refuses_a_template_without_the_field",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_printed_field_the_closed_reader_cannot_evaluate",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_an_expected_panic_test",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_changes_another_line_of_the_constructor",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_the_template",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_reorders_the_arguments",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_what_the_formatter_prints",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_the_struct_definition",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_diff_that_changes_only_the_field_line",
+  "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_is_exposed_when_the_diff_leaves_it_alone",
+  "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_refuses_when_the_same_diff_changes_its_template",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_change_to_an_unrelated_declared_file",
+  "crates/ripr/tests/display_field_pin.rs::display_in_a_second_file_refuses_when_the_diff_changes_an_unrelated_line_of_it",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_scope_dropped_the_changed_display_file",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_scope_that_drops_nothing",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_the_to_string_spelling",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_file_a_cfg_may_drop",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_display_impl_outside_the_owner_crate",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_sibling_initialized_on_the_replaced_line",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",
+  "crates/ripr/src/analysis/pipeline.rs",
+]

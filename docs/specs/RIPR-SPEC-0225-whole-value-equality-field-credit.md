@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #7858 (fields of a returned array element; decision 9)
+- #18826 (exact `Display` rendering of the built value; decision 13)
 
 Linked PRs:
 
@@ -542,6 +543,87 @@ rejected alternative. Any can be reversed later without touching the rest.
     at the test's input. Known limit: an owner whose initializer reads a
     local, or a test that reaches the owner through a helper, keeps the gap.
 
+13. **An exact `Display` rendering of the built value (2026-12-10,
+    #18826).** `assert_eq!(format!("{}", T::new(1, 2, 3)), "1.2.3")` (or
+    the same through a plain non-`mut` `let name = T::new(..);` whose name
+    the test mentions only in the binding and in that one assertion) pins a changed integer field when all of
+    these hold, and otherwise the gap stays: the owner is already admitted by this spec's whole-value
+    gates (so `T` has derived `PartialEq`, one unwrapped struct-literal
+    tail); the diff changes the owner's one line and no other line of it
+    (the old constructor is then the new one with that line swapped back; an
+    earlier changed `let` would pair the new binding with the old field
+    line); the diff changes no line of any file holding `T`'s definition or its
+    `Display` impl other than that one constructor line (a changed
+    template, argument order, printed field or field type would make the
+    "before" rendering a mix of the old constructor and the new formatter;
+    any other changed line of those files, comments included, refuses, and
+    a diff whose per-file line counts were not computed credits nothing, and
+    the counts are computed only when the adapter sees every section of the
+    diff: a `--path`/`--exclude`/`scope` filter that dropped a section, a
+    ripr-artifact or Git LFS pointer file set aside, a generator-header skip,
+    a parser limitation, or a deleted, binary, submodule, symlink or truncated
+    section leaves the counts absent, since a file the adapter never saw would
+    read as unchanged; the constructor's own file must also be counted at
+    exactly one added and one removed line before any other file is trusted
+    to read as unchanged);
+    `T` has exactly one `Display` impl, the standard one,
+    uncfg-gated, in a parsed file (and no cfg may drop, as a whole, a file
+    holding the impl or `T`'s definition: a gated `mod display;` on the
+    chain that compiles it or an inner `#![cfg(..)]` refuses, since the impl
+    read is then not known to be the one the test's build compiles; every
+    such file must also compile into the one crate target the constructor's
+    file does, so an impl in a stray file of another target is not read as
+    the type's), whose
+    `fmt` is only
+    `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
+    `}}` are literal braces), every argument spelled exactly `self.<field>`
+    (or `&self.<field>`) and every such field a primitive integer; `T` is
+    declared once, has no competing `to_string`, and `write!` is not
+    rebound (a `#[macro_use]` or the nightly `decl_macro` feature name anywhere in
+    the workspace refuses, and so does
+    a `macro_rules` whose defined name is not a plain identifier, such as
+    `macro_rules! $name` inside another macro or a raw `r#write`, since either can define a
+    `write!` the rebinding scan does not see; both are read as raw text, so
+    a mention in a comment refuses too; a glob import from outside the
+    crate and the standard library in the formatter's file is refused by
+    the related-test glob checks and again here). A printed field whose
+    current line names the changed field as a whole word is not read as
+    unchanged: that covers a sibling initialized on the replaced line, and
+    also withholds when a sibling's own line merely mentions the changed
+    field. The `.to_string()` spelling is not credited (2026-12-11
+    publication review): method resolution may pick a `to_string` other than
+    `ToString`'s, so the assertion passes on both versions. A trait in scope
+    with a by-value `to_string(self)` and a blanket impl wins over
+    `ToString::to_string(&self)` with no impl naming `T`, and an inherent
+    `to_string` may be written by a macro or sit in a file the index skips.
+    Four review rounds tried a per-type check, two workspace hazard scans
+    and a parser-backed allowlist of the test's file; each still credited a
+    test that could not notice the change (a re-export behind an attribute,
+    a dependency whose library is named `core`, a local `mod core;`, a
+    macro-written inherent method). Ruling these out needs the call
+    resolved, which this analysis does not do, while `format!("{}", ..)`
+    names `Display` itself. Crediting `.to_string()` stays open on #18826.
+    The text is then rendered exactly: every printed field is read
+    by the closed owner subset for the call's literal arguments on the old
+    and the new constructor (the changed field from the diff, the others
+    from their unchanged initializers, a shorthand `minor,` reading as
+    `minor: minor`; the shared initializer reader now reads the shorthand
+    for this spec's other closed-field rules too), each value is printed in decimal into the template, and
+    the expected operand, a plain string literal, must equal exactly one of
+    the two renderings while the renderings differ (the convention of
+    `ClosedChange::pin_discriminates`: the old or the new value, either
+    direction). An expected text equal to neither rendering, an empty one,
+    a printed field the closed reader cannot evaluate, a `Display` that
+    does not print the field, reads it conditionally, through an expression
+    or by delegation, a flagged or `{:?}` placeholder, `assert_ne!`,
+    `contains`, `starts_with`, a `{:?}`/derived-`Debug` rendering, a value
+    not built by the changed owner, a test that expects a panic and a call
+    whose arguments make the two versions agree stay `weakly_exposed`.
+    Derived `Debug` is not credited (its output is not modelled). The
+    repo-wide seam audit has no second version, so it credits nothing here.
+    Tests are read as they stand in the current tree: a test the same diff
+    adds or edits is the subject, with no separate "before" reading of it.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.
@@ -664,6 +746,16 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   fixtures `fixtures/rust_err_variant_field_whole_equality` (credited) and
   `fixtures/rust_err_variant_field_whole_equality_other_variant` (control),
   with their honesty-corpus rows.
+- Decision 13: `crates/ripr/tests/display_field_pin.rs` (the exact
+  `format!("{}")`, reversed and `let`-bound renderings read
+  `exposed`, and so do escaped-brace templates and the new-side rendering;
+  an expected text equal to neither rendering, a template without the field,
+  an unevaluable printed field, a `should_panic` test, a second changed line
+  in the constructor, formatters that skip, condition, delegate, flag or
+  compute the field, weak assertion shapes, a `{:?}` rendering, agreeing
+  arguments, a literal-built value, another type, a second `Display`, a
+  `Display` file a cfg may drop and every `.to_string()` spelling keep the
+  gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
@@ -687,6 +779,10 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `an_unwrapped_ok_tail_with_early_err_returns_pins_its_field`. Decision 7
   adds `expected_item_literal` in `expected_binding.rs`, covered by
   `an_expected_helper_or_default_base_reads_as_its_literal`.
+
+- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 13's
+  formatter reading and exact rendering (`display_pin`, `DisplayPin::pins_rendering`), consumed by
+  `establish_whole_value_field` and `admits_candidate` in `owner_pin.rs`.
 
 - `crates/ripr/src/analysis/classify/element_field_pin.rs`: decision 9
   (`observes_returned_element_field`), consumed in

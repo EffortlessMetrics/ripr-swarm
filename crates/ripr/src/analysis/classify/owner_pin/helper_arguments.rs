@@ -216,6 +216,27 @@ pub(super) fn rendered_template_call<'a>(operand: &'a str, expected: &str) -> Op
     (!middle.is_empty() && middle != "NaN").then_some(call)
 }
 
+/// #18826: the call inside `operand` when it renders the call's value through
+/// `Display` as `format!("{}", <call>)` with exactly that template, and
+/// `expected` is a plain string literal. Which `Display` impl the call's type
+/// has is the caller's question; this reads only the spelling. `{:?}` and
+/// every other template or flag refuse. `<call>.to_string()` is not read:
+/// method resolution may pick a `to_string` other than `ToString`'s (a
+/// blanket-implemented trait with a by-value `to_string(self)`, an inherent
+/// method a macro writes), which nothing short of resolving the call rules
+/// out, while `format!("{}", ..)` names `Display` itself.
+pub(super) fn display_rendered_call<'a>(operand: &'a str, expected: &str) -> Option<&'a str> {
+    string_contents(expected)?;
+    let inner = operand
+        .trim()
+        .strip_prefix("format!")?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let (template, call) = template_and_call(inner)?;
+    (string_contents(template)? == "{}").then_some(call)
+}
+
 /// The template and the one argument of a `format!` argument list. The
 /// wrapped call must be the whole statement: text chained after the
 /// closing parenthesis (`format!(..).len().to_string()`) leaves `inner`
@@ -255,7 +276,7 @@ fn template_and_call(inner: &str) -> Option<(&str, &str)> {
 
 /// The decoded text of a plain `"..."` literal whose only escapes are `\"`
 /// and `\\`.
-fn string_contents(text: &str) -> Option<String> {
+pub(super) fn string_contents(text: &str) -> Option<String> {
     let inner = text.trim().strip_prefix('"')?.strip_suffix('"')?;
     let mut decoded = String::with_capacity(inner.len());
     let mut chars = inner.chars();

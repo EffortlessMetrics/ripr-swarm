@@ -46,6 +46,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Tests the diff adds or changes (#8387); ranking only. `None`
     /// (unit-test contexts) ranks nothing first.
     pub diff_touched: Option<&'a super::DiffTouchedTests>,
+    /// #18826: every changed file's line counts; `None` credits no Display
+    /// rendering.
+    pub changed_line_counts: Option<&'a super::ChangedLineCounts>,
     /// #9173: the probe sits in a root build script no package source mounts,
     /// so no package test can call it; only changes the `no_static_path`
     /// guidance text.
@@ -146,6 +149,7 @@ impl<'a> ProbeContext<'a> {
             test_value_facts: None,
             refusal_memo: super::RefusalMemo::default(),
             owner_pin_syntax: None,
+            changed_line_counts: None,
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
@@ -227,6 +231,15 @@ impl<'a> ProbeContext<'a> {
         diff_touched: &'a super::DiffTouchedTests,
     ) -> Self {
         self.diff_touched = Some(diff_touched);
+        self
+    }
+
+    /// Share the diff's per-file changed line counts (#18826).
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<&'a super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
         self
     }
 

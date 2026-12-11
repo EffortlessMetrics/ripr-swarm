@@ -76,6 +76,22 @@ pub(in crate::analysis) fn is_display_fmt_owner(owner: &FunctionSummary) -> bool
     matches!(fmt_owner(owner), Some((FmtTrait::Display, _)))
 }
 
+/// #18826: whether `fmt`, a `Display::fmt` owner, is the one formatter a
+/// `{}` placeholder of its self type runs: the type is
+/// declared exactly once, no inherent `to_string` competes with `Display`, and
+/// no `macro_rules!` or non-std `use` rebinds `write!`.
+pub(in crate::analysis) fn display_dispatch_is_unambiguous(
+    index: &RustIndex,
+    fmt: &FunctionSummary,
+) -> bool {
+    is_display_fmt_owner(fmt)
+        && FmtContext::new(index, fmt).is_some_and(|context| {
+            context.type_declared_once
+                && !context.competing_to_string
+                && !context.shadowed_macros.contains(&"write")
+        })
+}
+
 /// Cheap lexical prefilter for the candidate index: the body may format.
 pub(super) fn body_may_dispatch_fmt(body: &str) -> bool {
     ["format", "write", "print", "to_string"]

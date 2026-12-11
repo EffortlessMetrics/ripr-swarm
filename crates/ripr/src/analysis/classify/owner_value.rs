@@ -664,6 +664,58 @@ impl ClosedChange {
         )
     }
 
+    /// #18826: the plain value the two versions return for `call` (the
+    /// lowered `name(1, 2, 3)`), as `(before, after)`. `None` is "no
+    /// evidence": an argument outside the subset or a value that is not a
+    /// plain integer.
+    pub(super) fn plain_values(&self, name: &str, call: &str) -> Option<(i128, i128)> {
+        let arguments = call_arguments(call, name)?;
+        match (self.before.run(&arguments)?, self.after.run(&arguments)?) {
+            (Outcome::Plain(before), Outcome::Plain(after)) => Some((before, after)),
+            _ => None,
+        }
+    }
+
+    /// #18826: an initializer the diff does not change, for a field another
+    /// field's rendering is read with: the one line of the owner's body after
+    /// its opening brace that initializes `field`, standing in for both
+    /// versions. Zero or several such lines (a wrapped signature that names the
+    /// parameter, a repeated initializer) leave it unread, and so does a line
+    /// that also initializes `changed`, the field the diff edits: that line is
+    /// the replaced one, so its current text is not the old initializer.
+    pub(super) fn read_unchanged_field(
+        definition: &str,
+        name: &str,
+        field: &str,
+        field_ty: &str,
+        changed: &str,
+    ) -> Option<Self> {
+        let lines: Vec<&str> = definition.lines().collect();
+        let item = lines
+            .iter()
+            .position(|line| line.contains(&format!("fn {name}")))?;
+        let open = (item..lines.len()).find(|at| lines[*at].contains('{'))?;
+        let mut initializers = lines
+            .iter()
+            .enumerate()
+            .skip(open + 1)
+            .filter(|(_, line)| field_initializer(line, field, false).is_some());
+        let (Some((at, line)), None) = (initializers.next(), initializers.next()) else {
+            return None;
+        };
+        if line_names_field(line, changed) {
+            return None;
+        }
+        Self::read_field(
+            definition,
+            name,
+            at,
+            line.trim().trim_end_matches(',').trim_end(),
+            field,
+            field_ty,
+        )
+    }
+
     /// The owner as it stands, standing in for both versions when there is no
     /// diff (the repo-wide audit, #12394 item 3): a literal the current owner
     /// provably does not return is unpinned.
@@ -833,6 +885,18 @@ fn substitute(text: &str, bindings: &[(String, String)]) -> String {
     out
 }
 
+/// Whether `line` spells `field` as a whole word anywhere: the line may
+/// initialize it, explicitly or by shorthand. Over-reads a mention inside
+/// another initializer, which only refuses.
+fn line_names_field(line: &str, field: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(field).any(|(at, name)| {
+        let (before, after) = line.split_at(at);
+        let after = after.strip_prefix(name).unwrap_or(after);
+        !before.ends_with(word) && !after.starts_with(word)
+    })
+}
+
 /// The text of `field`'s initializer on `line`: after `field:` up to the
 /// top-level `,` or the bracket that closes the literal. A line with a string,
 /// a char, a comment or a second mention of the field is not read.
@@ -857,7 +921,16 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
             found = Some(&rest[1..]);
         }
     }
-    let rest = found?;
+    // #18826: a shorthand initializer (`minor,`) is `minor: minor`.
+    let Some(rest) = found else {
+        let shorthand = line.trim().trim_end_matches(',').trim();
+        // A bare name with no `,` may continue on the next line (`patch` /
+        // `: major,`), so it reads as shorthand only where an unterminated
+        // end is allowed.
+        let terminated = may_end_unterminated || line.trim_end().ends_with(',');
+        return (shorthand == field && is_identifier(field) && terminated)
+            .then(|| field.to_string());
+    };
     let mut depth = 0usize;
     // The initializer must end on this line. Reaching the end of the line
     // without a top-level `,` or closing bracket means the expression may

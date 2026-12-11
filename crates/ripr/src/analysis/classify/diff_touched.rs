@@ -69,5 +69,37 @@ impl DiffTouchedTests {
     }
 }
 
+/// How many lines the diff adds and removes in each file, over every changed
+/// file (#18826). A rendering credit reads the old constructor, struct and
+/// `Display` impl as the new ones with one line swapped back, which holds only
+/// when the diff changes no other line of any file those sources live in.
+#[derive(Clone, Debug, Default)]
+pub(in crate::analysis) struct ChangedLineCounts {
+    by_file: BTreeMap<String, (usize, usize)>,
+}
+
+impl ChangedLineCounts {
+    pub(in crate::analysis) fn from_changed_files<'a>(
+        files: impl IntoIterator<Item = &'a ChangedFile>,
+    ) -> Self {
+        let mut by_file: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for file in files {
+            let counts = by_file.entry(normalize_path(&file.path)).or_default();
+            counts.0 += file.added_lines.len();
+            counts.1 += file.removed_lines.len();
+        }
+        Self { by_file }
+    }
+
+    /// The `(added, removed)` line counts of `file`; `(0, 0)` for a file the
+    /// diff does not touch.
+    pub(in crate::analysis) fn counts(&self, file: &Path) -> (usize, usize) {
+        self.by_file
+            .get(&normalize_path(file))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests;
