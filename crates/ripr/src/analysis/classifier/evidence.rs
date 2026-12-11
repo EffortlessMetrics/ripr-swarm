@@ -3363,19 +3363,74 @@ fn transitive_caller_names(
     owner: &FunctionSummary,
     index: &crate::analysis::facts::RustIndex,
 ) -> std::collections::BTreeSet<(Option<String>, String)> {
+    transitive_caller_names_with(owner, index, &callers_by_call_name(index))
+}
+
+/// Positions in `index.functions()` of the functions holding a call fact of
+/// each name, ascending. `call_names_function` is false unless the call's
+/// name equals the callee's, so only these functions can reach a callee of
+/// that name. Built once per index and shared by every owner's walk (#13754).
+type CallersByCallName = std::collections::HashMap<String, Vec<usize>>;
+
+fn callers_by_call_name(index: &RustIndex) -> CallersByCallName {
+    let mut by_name = CallersByCallName::new();
+    for (position, function) in index.functions().iter().enumerate() {
+        for call in &function.calls {
+            let positions = by_name.entry(call.name.clone()).or_default();
+            if positions.last() != Some(&position) {
+                positions.push(position);
+            }
+        }
+    }
+    by_name
+}
+
+/// [`transitive_caller_names`] over a prebuilt [`callers_by_call_name`] of
+/// the same `index`. Each depth visits only functions that hold a call
+/// named like a frontier function, in index order, so the callers and the
+/// order they are found in match a scan of every function.
+fn transitive_caller_names_with(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    by_call_name: &CallersByCallName,
+) -> std::collections::BTreeSet<(Option<String>, String)> {
+    let functions = index.functions();
     let mut callers = std::collections::BTreeSet::new();
     let mut visited = std::collections::HashSet::from([&owner.id]);
     let mut frontier = vec![owner];
     for _ in 0..MAX_CALLER_DEPTH {
+        let mut frontier_by_name: std::collections::HashMap<&str, Vec<&FunctionSummary>> =
+            std::collections::HashMap::new();
+        for callee in &frontier {
+            frontier_by_name
+                .entry(callee.name.as_str())
+                .or_default()
+                .push(callee);
+        }
+        let mut candidates = frontier_by_name
+            .keys()
+            .filter_map(|name| by_call_name.get(*name))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        candidates.dedup();
         let mut next = Vec::new();
-        for function in index.functions().iter() {
+        for function in candidates
+            .into_iter()
+            .filter_map(|position| functions.get(position))
+        {
             if visited.contains(&function.id) {
                 continue;
             }
             let reaches = function.calls.iter().any(|call| {
-                frontier
-                    .iter()
-                    .any(|callee| call_names_function(call, callee, function))
+                frontier_by_name
+                    .get(call.name.as_str())
+                    .is_some_and(|callees| {
+                        callees
+                            .iter()
+                            .any(|callee| call_names_function(call, callee, function))
+                    })
             });
             if reaches {
                 visited.insert(&function.id);
@@ -3406,6 +3461,9 @@ type OwnerCallerSets = BTreeMap<usize, BTreeSet<(Option<String>, String)>>;
 pub(in crate::analysis) struct OwnerCallerNames {
     index_identity: SyncMemo<Option<(usize, usize, u64)>>,
     by_owner_slot: SyncMemo<OwnerCallerSets>,
+    /// [`callers_by_call_name`] of the bound index, built on the first walk
+    /// and shared by every later walk against that index (#13754).
+    by_call_name: SyncMemo<Option<std::sync::Arc<CallersByCallName>>>,
     /// Walks the memo ran, so a test can tell a hit from a recompute.
     #[cfg(test)]
     walks: SyncMemo<usize>,
@@ -3474,7 +3532,20 @@ impl OwnerCallerNames {
         {
             *self.walks.borrow_mut() += 1;
         }
-        transitive_caller_names(owner, index)
+        // Only reached after `slot_key` bound this memo to `index`, so the
+        // shared reverse map always describes the index being walked.
+        let cached = self.by_call_name.borrow().clone();
+        let by_call_name = match cached {
+            Some(by_call_name) => by_call_name,
+            None => {
+                let built = std::sync::Arc::new(callers_by_call_name(index));
+                self.by_call_name
+                    .borrow_mut()
+                    .get_or_insert_with(|| std::sync::Arc::clone(&built))
+                    .clone()
+            }
+        };
+        transitive_caller_names_with(owner, index, &by_call_name)
     }
 
     /// How many times the memo walked callers instead of serving a hit.
