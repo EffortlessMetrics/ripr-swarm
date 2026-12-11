@@ -3167,7 +3167,10 @@ fn analyze_related_assertions(
                     owner_pinned,
                     owner_bound,
                 );
-                proximity_token_named_expression |= unwithheld;
+                // #17875: a shared name read off another type's method is
+                // refused below for that reason, not for the token.
+                proximity_token_named_expression |= unwithheld
+                    && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
             }
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the

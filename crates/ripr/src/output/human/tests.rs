@@ -4961,6 +4961,24 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
 }
 
+// #17693: a TypeScript limit raised from the changed production code is not
+// cleared by a test change, so the triage line must not say "rerun". A
+// test-side kind (MockedModule above) keeps the rerun wording.
+#[test]
+fn preview_limited_safe_action_says_test_cannot_clear_production_side_limit() {
+    let mut finding = typescript_preview_finding(false);
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("missing_actionability_fields: "));
+    finding.static_limit_kind = Some(crate::domain::StaticLimitKind::DynamicDispatch);
+    let rendered = render(&single_finding_output(finding));
+
+    assert!(rendered.contains(
+        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n"
+    ), "{rendered}");
+    assert!(!rendered.contains("resolve the limitation and rerun preview evidence"));
+}
+
 // Guard against over-crediting the limitation arm: the same blocked
 // packet WITHOUT a structured static-limit kind is not framed as a named
 // limitation; it gets the terminal closed-packet line (e.g. a strong-oracle
