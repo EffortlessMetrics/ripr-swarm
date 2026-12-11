@@ -281,3 +281,60 @@ fn metadata_toml_refuses_fifo_and_device_instead_of_blocking() -> Result<(), Str
     assert!(err.to_string().contains("is not a regular file"), "{err}");
     Ok(())
 }
+
+/// A user-named input that is not a regular file is refused before it is
+/// opened, so a FIFO at that path cannot block the read forever (#19301).
+#[cfg(unix)]
+#[test]
+fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String> {
+    let path = temp_file("regular-fifo", b"")?;
+    let fifo = path.with_file_name("fifo");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    // A FIFO with no writer blocks `open` forever; run the reads on a
+    // thread so a regression fails the test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = fifo.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send((
+            read_regular_input(&probe).map_err(|err| err.to_string()),
+            read_regular_artifact_text(&probe).map_err(|err| err.to_string()),
+        ));
+    });
+    let (text, artifact) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|err| format!("reading a FIFO as a user-named input blocked: {err}"))?;
+    for outcome in [text, artifact] {
+        let err = outcome.err().ok_or("a FIFO must be refused")?;
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.contains("is not a regular file"), "{err}");
+    }
+    Ok(())
+}
+
+/// The control for the case above: a regular file is still read, and the
+/// artifact reader still decodes the UTF-16 mark a shell redirect writes.
+#[test]
+fn a_user_named_input_reads_a_regular_file() -> Result<(), String> {
+    let path = temp_file("regular-ok", b"plain text")?;
+    assert_eq!(
+        read_regular_input(&path).map_err(|err| err.to_string())?,
+        "plain text"
+    );
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(
+        "plain text"
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes()),
+    );
+    let path = temp_file("regular-utf16", &utf16)?;
+    assert_eq!(
+        read_regular_artifact_text(&path).map_err(|err| err.to_string())?,
+        "plain text"
+    );
+    Ok(())
+}

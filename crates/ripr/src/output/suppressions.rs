@@ -1373,7 +1373,7 @@ fn load_check_suppression_policy_on(
     windows: bool,
 ) -> Result<Vec<SuppressionEntry>, String> {
     let display = crate::output::path::human_path_text(&path.to_string_lossy(), windows);
-    let text = crate::bounded_input::read_to_string(path)
+    let text = crate::bounded_input::read_regular_input(path)
         .map_err(|err| format!("failed to read suppression policy `{display}`: {}; pass an existing TOML file as `--suppression-policy`", crate::bounded_input::read_failure_detail(&err)))?;
     let (entries, violations) = parse_suppressions_manifest(&text);
     if violations.is_empty() {

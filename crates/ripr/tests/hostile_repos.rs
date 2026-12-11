@@ -3459,3 +3459,99 @@ fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String
     assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }
+
+/// #19301: a user-named input that is not a regular file blocked the read
+/// forever, so the command never answered. `--suppression-policy`,
+/// `annotations --comments` and the file `annotations --check` compares
+/// against are read with a reader that refuses a FIFO, device or socket
+/// before opening it, so each run ends with the refusal named in the
+/// message.
+#[cfg(unix)]
+#[test]
+fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String> {
+    let scratch = Scratch::new("fifoin")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+
+    let fifo = |name: &str| -> Result<PathBuf, String> {
+        let path = root.join(name);
+        let _ = fs::remove_file(&path);
+        plant_fifo(&path)?;
+        Ok(path)
+    };
+    let as_str = |path: &Path| -> Result<&str, String> {
+        path.to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    };
+
+    let policy = fifo("policy.toml")?;
+    let ran = ripr(
+        &root,
+        &["check", "--suppression-policy", as_str(&policy)?],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo suppression policy")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO suppression policy\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let comments = fifo("comments.json")?;
+    let ran = ripr(
+        &root,
+        &["annotations", "--comments", as_str(&comments)?],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo comments packet")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO comments packet\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let out = fifo("annotations.txt")?;
+    let ran = ripr(
+        &root,
+        &["annotations", "--out", as_str(&out)?, "--check"],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo annotations output")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO annotations output\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// The control for the case above: the same readers take a regular file, so
+/// the refusal above is about the file type and not about the path.
+#[test]
+fn a_regular_comments_packet_is_still_read() -> Result<(), String> {
+    let scratch = Scratch::new("regularin")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let comments = root.join("comments.json");
+    fs::write(&comments, "{\"comments\":[]}\n").map_err(|e| format!("write failed: {e}"))?;
+    let ran = ripr(
+        &root,
+        &[
+            "annotations",
+            "--comments",
+            comments.to_str().unwrap_or_default(),
+        ],
+        &[],
+    )?;
+    assert_sane(&ran, "regular comments packet")?;
+    if ran.code != Some(0) || !ran.stdout.contains("RIPR annotations") {
+        return Err(format!(
+            "expected the annotations command to read the regular packet\n{:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    Ok(())
+}

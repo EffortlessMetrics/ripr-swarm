@@ -74,7 +74,7 @@ fn render_annotations(
     // One direct read determines presence: `NotFound` is the intended
     // optional-comments-file state; every other I/O failure (permission
     // denied, directory input, invalid UTF-8) stays an explicit error.
-    let text = match crate::bounded_input::read_artifact_text(&comments_path) {
+    let text = match crate::bounded_input::read_regular_artifact_text(&comments_path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound && options.comments_explicit => {
             return Err(format!(
@@ -205,7 +205,7 @@ fn check_annotations(
         println!("RIPR annotations skipped: {} is missing", options.comments);
         return Ok(());
     }
-    let actual = crate::bounded_input::read_to_string(path).map_err(|err| {
+    let actual = crate::bounded_input::read_regular_input(path).map_err(|err| {
         format!(
             "missing or unreadable {}: {}; run `ripr annotations` to write it",
             options.out,

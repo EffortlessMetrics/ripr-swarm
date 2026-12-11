@@ -20,6 +20,10 @@
 //! Fixed-path reads of checkout-supplied artifacts (`read_metadata_toml`,
 //! `read_repository_artifact`) are the exception: nothing legitimate puts a
 //! FIFO or device there, so they refuse non-regular files (#15275).
+//! A user-named input that has no legitimate FIFO form uses
+//! `read_regular_input` or `read_regular_artifact_text` instead: it refuses a
+//! FIFO, device or socket before opening it, so the command answers with the
+//! cause instead of waiting for a writer that never comes.
 
 use std::io::Read;
 use std::path::Path;
@@ -36,6 +40,48 @@ pub(crate) const MAX_CLI_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 /// Bounded replacement for `std::fs::read_to_string` on a user-named input.
 pub(crate) fn read_to_string(path: impl AsRef<Path>) -> std::io::Result<String> {
     read_to_string_with_limit(path, MAX_CLI_INPUT_BYTES)
+}
+
+/// Bounded read of a user-named input that has to be a regular file.
+///
+/// The readers that admit a FIFO do so for `--diff <(git diff ...)`, where a
+/// process substitution is a FIFO by design. A user-named input with no such
+/// form uses this one instead: it refuses anything that is not a regular file
+/// before opening it, because a FIFO opened for reading blocks until a
+/// writer appears, so the command would wait forever without an answer. The
+/// refusal names the cause and the fix.
+pub(crate) fn read_regular_input(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let path = path.as_ref();
+    refuse_non_regular(path)?;
+    read_to_string_with_limit(path, MAX_CLI_INPUT_BYTES)
+}
+
+/// [`read_regular_input`] for a user-named artifact that a shell redirect may
+/// have written, decoding a UTF-16 byte-order mark the way
+/// [`read_artifact_text`] does.
+pub(crate) fn read_regular_artifact_text(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let path = path.as_ref();
+    refuse_non_regular(path)?;
+    read_artifact_text(path)
+}
+
+/// Refuse a path that is not a regular file, before it is opened.
+///
+/// `metadata` follows symlinks, so a link to a FIFO or a device is refused
+/// too. A directory keeps the shared directory cause, so the message names
+/// the mistake instead of the host errno.
+fn refuse_non_regular(path: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.is_dir() {
+        return Err(directory_error());
+    }
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "is not a regular file (FIFO, device or socket); pass a regular file",
+        ));
+    }
+    Ok(())
 }
 
 /// Byte cap for repository metadata TOML (`ripr.toml`, `Cargo.toml`,
