@@ -394,6 +394,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
             1,
         )],
     ),
+    (
+        // `ripr check --format repo-seams-json`, the repository seam
+        // inventory, and its refusal form.
+        "repo-seams",
+        &[producer(
+            "crates/ripr/src/output/repo_seams.rs",
+            "pub(crate) const REPO_SEAMS_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
 ];
 
 /// Which value inside `fixture_path` a contract validates.
@@ -1096,6 +1106,18 @@ const CONTRACTS: &[VerificationContract] = &[
             "protocol_digest",
             "non_claims",
         ],
+    },
+    // `ripr check --format repo-seams-json` (#17458, #17932). The fixture is
+    // a real capture with a portable root: every seam kind, span-less `match`
+    // keyword seam and an owner opt-out disclosure. The producer-byte authority is
+    // `repo_seams_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-seams.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-seams.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["required_discriminator.kind", "expected_sink.kind"],
     },
 ];
 

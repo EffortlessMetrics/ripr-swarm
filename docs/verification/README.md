@@ -60,6 +60,7 @@ Machine-readable schemas live under `schemas/`:
 | [`schemas/ripr/check-timeout-refusal.schema.json`](../../schemas/ripr/check-timeout-refusal.schema.json) | `ripr check --json` `analysis_timeout` refusal with input context (refusal generation 0.3, RIPR-SPEC-0241 amendment #10796). |
 | [`schemas/ripr/agent-brief.schema.json`](../../schemas/ripr/agent-brief.schema.json) | Agent brief full and opt-in lossless range profiles. |
 | [`schemas/ripr/doctor.schema.json`](../../schemas/ripr/doctor.schema.json) | `ripr doctor --json` environment report: detected languages, unanalyzed source, preview-language gaps, config defaults, cache, test surfaces, and the Perl preview. |
+| [`schemas/ripr/repo-seams.schema.json`](../../schemas/ripr/repo-seams.schema.json) | `ripr check --format repo-seams-json` repository seam inventory: the producer identity envelope and the Rust production seams it recorded, each with its kind, location, owner, required discriminator and expected sink; also its refusal form. |
 | [`schemas/ripr/repair-assurance.schema.json`](../../schemas/ripr/repair-assurance.schema.json) | Design-only `RepairAssuranceV1` envelope and the producer-owned command-spec and execution-result shapes. |
 | [`schemas/ripr/rust-repair-trust-corpus.schema.json`](../../schemas/ripr/rust-repair-trust-corpus.schema.json) | Authorized Rust repair attempt corpus of record. |
 | [`schemas/ripr/ripr-intervention-study.schema.json`](../../schemas/ripr/ripr-intervention-study.schema.json) | Preregistration-only matched RIPR intervention-study protocol. |

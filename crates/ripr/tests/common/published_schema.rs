@@ -361,6 +361,14 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            SEAM_ID_PATTERN => {
+                let lowercase_hex = text
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+                if text.len() != 16 || !lowercase_hex {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             LONG_FLAG_PATTERN => {
                 let mut rest = text.strip_prefix("--").unwrap_or("").chars();
                 if !rest.next().is_some_and(|first| first.is_ascii_lowercase()) {
@@ -406,7 +414,7 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
             }
             other => {
                 return Err(format!(
-                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {AFTER_PHASE_COMMAND_PATTERN:?}, {WORKFLOW_PACKET_PATH_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?}, {UNIX_MS_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
+                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {SEAM_ID_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {AFTER_PHASE_COMMAND_PATTERN:?}, {WORKFLOW_PACKET_PATH_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?}, {UNIX_MS_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
                 ));
             }
         }
@@ -419,6 +427,8 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
 pub const SHA256_DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 /// A bare lowercase-hex SHA-256 digest.
 pub const HEX_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
+/// A repo seam id: 16 lowercase hex digits (FNV-1a 64-bit).
+pub const SEAM_ID_PATTERN: &str = "^[0-9a-f]{16}$";
 /// Unanchored at the end: a long flag is `--` then a lowercase letter, then
 /// anything.
 pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
@@ -523,6 +533,7 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
                     Some(
                         SHA256_DIGEST_PATTERN
                             | HEX_DIGEST_PATTERN
+                            | SEAM_ID_PATTERN
                             | LONG_FLAG_PATTERN
                             | AFTER_PHASE_COMMAND_PATTERN
                             | WORKFLOW_PACKET_PATH_PATTERN

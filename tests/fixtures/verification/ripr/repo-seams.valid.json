@@ -1,0 +1,398 @@
+{
+  "schema_version": "0.3",
+  "artifact": {
+    "analysis": {
+      "base_revision": null,
+      "command": "ripr check --format repo-seams-json",
+      "format": "repo-seams-json",
+      "input_identity": "input:v4:fnv1a64:91f95a336326ed2d",
+      "mode": "draft",
+      "profile": "draft",
+      "worktree": "clean"
+    },
+    "canonicalization": "raw_json_placeholder_v1",
+    "content_sha256": "sha256:dd31928fffa69af720cdabcc9f51a13bb9efa1733b551f65a2f288a08c2b2715",
+    "generated_at": "unix_ms:1796827098484",
+    "kind": "repo_seams",
+    "producer": {
+      "tool": "ripr",
+      "version": "0.11.0"
+    },
+    "repository": {
+      "head": "95d0dfae79e312acc6566957c76d58438c8676a9",
+      "root": "/workspace/repo"
+    },
+    "schema_version": "1",
+    "snapshot_identity": "snapshot:input:v4:fnv1a64:91f95a336326ed2d;revision:95d0dfae79e312acc6566957c76d58438c8676a9"
+  },
+  "scope": "repo",
+  "owner_opt_outs": {
+    "owners": [
+      "src/lib.rs::skipped"
+    ],
+    "reason": "owner_mutants_skip",
+    "seam_ids": [
+      "a904b7c15395cce5"
+    ],
+    "withheld": 1
+  },
+  "seams": [
+    {
+      "seam_id": "d183c08082649b5f",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 4,
+      "column": 31,
+      "end_line": 4,
+      "end_column": 37,
+      "owner": "src/lib.rs::over",
+      "expression": "a > 10",
+      "required_discriminator": {
+        "kind": "boundary_value",
+        "description": "a > 10"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "e64402886c9f4cab",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 4,
+      "column": 31,
+      "end_line": 4,
+      "end_column": 37,
+      "owner": "src/lib.rs::over",
+      "expression": "a > 10",
+      "required_discriminator": {
+        "kind": "return_value",
+        "description": "a > 10"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "50f3555f151012b9",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 6,
+      "column": 8,
+      "end_line": 6,
+      "end_column": 13,
+      "owner": "src/lib.rs::check",
+      "expression": "a < 0",
+      "required_discriminator": {
+        "kind": "boundary_value",
+        "description": "a < 0"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "ca94adf0490be7d0",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 6,
+      "column": 16,
+      "end_line": 6,
+      "end_column": 34,
+      "owner": "src/lib.rs::check",
+      "expression": "return Err(E::Neg)",
+      "required_discriminator": {
+        "kind": "return_value",
+        "description": "return Err(E::Neg)"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "77e888fcc03c7e4c",
+      "kind": "error_variant",
+      "file": "src/lib.rs",
+      "line": 6,
+      "column": 23,
+      "end_line": 6,
+      "end_column": 34,
+      "owner": "src/lib.rs::check",
+      "expression": "Err(E::Neg)",
+      "required_discriminator": {
+        "kind": "error_variant",
+        "description": "E::Neg"
+      },
+      "expected_sink": {
+        "kind": "error_channel"
+      }
+    },
+    {
+      "seam_id": "c19600f043db5430",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 7,
+      "column": 5,
+      "end_line": 7,
+      "end_column": 14,
+      "owner": "src/lib.rs::check",
+      "expression": "Ok(a * 2)",
+      "required_discriminator": {
+        "kind": "return_value",
+        "description": "Ok(a * 2)"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "996b829042ca14e2",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 9,
+      "column": 31,
+      "end_line": 9,
+      "end_column": 61,
+      "owner": "src/lib.rs::build",
+      "expression": "Acc { count: a, total: a + 1 }",
+      "required_discriminator": {
+        "kind": "return_value",
+        "description": "Acc { count: a, total: a + 1 }"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "51ca14a4297778c9",
+      "kind": "field_construction",
+      "file": "src/lib.rs",
+      "line": 9,
+      "column": 37,
+      "end_line": 9,
+      "end_column": 45,
+      "owner": "src/lib.rs::build",
+      "expression": "count: a",
+      "required_discriminator": {
+        "kind": "field_value",
+        "description": "count: a"
+      },
+      "expected_sink": {
+        "kind": "output_field"
+      }
+    },
+    {
+      "seam_id": "51c68ea429745f40",
+      "kind": "field_construction",
+      "file": "src/lib.rs",
+      "line": 9,
+      "column": 47,
+      "end_line": 9,
+      "end_column": 59,
+      "owner": "src/lib.rs::build",
+      "expression": "total: a + 1",
+      "required_discriminator": {
+        "kind": "field_value",
+        "description": "total: a + 1"
+      },
+      "expected_sink": {
+        "kind": "output_field"
+      }
+    },
+    {
+      "seam_id": "2a0c04dc54a75900",
+      "kind": "field_construction",
+      "file": "src/lib.rs",
+      "line": 10,
+      "column": 37,
+      "end_line": 10,
+      "end_column": 52,
+      "owner": "src/lib.rs::impl Acc::bump",
+      "expression": "self.count += 1",
+      "required_discriminator": {
+        "kind": "field_value",
+        "description": "count"
+      },
+      "expected_sink": {
+        "kind": "output_field"
+      }
+    },
+    {
+      "seam_id": "3609a883a3527020",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 12,
+      "owner": "src/lib.rs::pick",
+      "expression": "match a",
+      "required_discriminator": {
+        "kind": "match_arm_taken",
+        "description": "match a"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "360d2c83a3558643",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 12,
+      "column": 49,
+      "end_line": 12,
+      "end_column": 61,
+      "owner": "src/lib.rs::pick",
+      "expression": "0 =>",
+      "required_discriminator": {
+        "kind": "match_arm_taken",
+        "description": "0 =>"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "35f8ab83a3440206",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 12,
+      "column": 62,
+      "end_line": 12,
+      "end_column": 79,
+      "owner": "src/lib.rs::pick",
+      "expression": "1 | 2 =>",
+      "required_discriminator": {
+        "kind": "match_arm_taken",
+        "description": "1 | 2 =>"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "35fc2f83a3471829",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 12,
+      "column": 80,
+      "end_line": 12,
+      "end_column": 90,
+      "owner": "src/lib.rs::pick",
+      "expression": "_ =>",
+      "required_discriminator": {
+        "kind": "match_arm_taken",
+        "description": "_ =>"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "8a086c98ab34e278",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 13,
+      "column": 28,
+      "end_line": 13,
+      "end_column": 33,
+      "owner": "src/lib.rs::notify",
+      "expression": "a > 3",
+      "required_discriminator": {
+        "kind": "boundary_value",
+        "description": "a > 3"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "16fa06409633c92f",
+      "kind": "call_presence",
+      "file": "src/lib.rs",
+      "line": 13,
+      "column": 36,
+      "end_line": 13,
+      "end_column": 42,
+      "owner": "src/lib.rs::notify",
+      "expression": "log(a)",
+      "required_discriminator": {
+        "kind": "call_site",
+        "description": "log(a)"
+      },
+      "expected_sink": {
+        "kind": "side_effect"
+      }
+    },
+    {
+      "seam_id": "10569a4e96dad51f",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 17,
+      "column": 8,
+      "end_line": 17,
+      "end_column": 13,
+      "owner": "src/lib.rs::save",
+      "expression": "a > 3",
+      "required_discriminator": {
+        "kind": "boundary_value",
+        "description": "a > 3"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "985f3ddde9eba095",
+      "kind": "call_presence",
+      "file": "src/lib.rs",
+      "line": 18,
+      "column": 9,
+      "end_line": 18,
+      "end_column": 18,
+      "owner": "src/lib.rs::save",
+      "expression": "v.push(a)",
+      "required_discriminator": {
+        "kind": "call_site",
+        "description": "v.push(a)"
+      },
+      "expected_sink": {
+        "kind": "side_effect"
+      }
+    },
+    {
+      "seam_id": "5a48386f484f5e2c",
+      "kind": "side_effect",
+      "file": "src/lib.rs",
+      "line": 18,
+      "column": 9,
+      "end_line": 18,
+      "end_column": 18,
+      "owner": "src/lib.rs::save",
+      "expression": "v.push(a)",
+      "required_discriminator": {
+        "kind": "effect",
+        "description": "v.push(a)"
+      },
+      "expected_sink": {
+        "kind": "side_effect"
+      }
+    },
+    {
+      "seam_id": "cb3779ee9aeea8f1",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 22,
+      "column": 8,
+      "end_line": 22,
+      "end_column": 13,
+      "owner": "src/lib.rs::shout",
+      "expression": "a > 5",
+      "required_discriminator": {
+        "kind": "boundary_value",
+        "description": "a > 5"
+      },
+      "expected_sink": {
+        "kind": "side_effect"
+      }
+    }
+  ]
+}
