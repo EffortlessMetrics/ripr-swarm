@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_equal_partial_expected.rs|Command::new|1|typescript-preview|#17983: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare toEqual expected literals that hold a matcher or a spread of the value under test with literals that pin the changed field; no shell, network, or user-repository mutation.
