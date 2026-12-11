@@ -782,13 +782,21 @@ read as item-preserving by name, so the names must be the compiler's own:
   cannot show is std's own item: a `use` leaf that binds one of those names
   unless it is the unrenamed std item itself (`use std::fmt::Debug;`,
   `use core::hash::{Hash, Hasher};`), an `extern crate` that binds one or
-  renames a crate to `std`/`core`, a `mod std`/`mod core`/`mod alloc`, or a
-  `#[macro_use] extern crate` of a crate other than `std`, `core` and `alloc`.
-  The deriving file must also hold no glob import rooted outside `std`, `core`,
-  `crate`, `self` and `super`, and a `crate`/`self`/`super` glob in it is
-  admitted only while no indexed file holds a foreign glob it could relay. A
-  file with no syntax tree declines. A derive spelled or imported through
-  `alloc::` declines.
+  renames a crate to `std`/`core`, a `mod std` or `mod core`, a
+  `#[macro_use] extern crate` (also under `cfg_attr`) of a crate other than
+  `std` and `core`, or a `Cargo.toml` above an indexed file that keys a
+  dependency as `std` or `core` (`core = { package = ".." }`). A `use` whose
+  path holds anything but plain ASCII identifiers (a comment between its
+  tokens, a non-ASCII segment) counts as such a binding, because the scan
+  cannot say what it binds. The scan covers every indexed file, including
+  benches, examples and other tests that could not reach the deriving crate;
+  that is wider than needed and only ever declines. The deriving file must
+  also hold no glob import rooted outside `std`, `core`, `crate`, `self` and
+  `super`, and a `crate`/`self`/`super` glob in it is admitted only while no
+  indexed file holds a foreign glob it could relay. A file with no syntax
+  tree, or an index with no workspace root to read manifests from, declines.
+  A derive spelled with a leading `::`, or spelled or imported through
+  `alloc::`, declines.
 
 Custom derives, any unknown (proc-macro) attribute, a `cfg_attr` introducing
 anything outside the list, `path` and `macro_use` still decline. A plain `cfg`
@@ -802,7 +810,7 @@ attribute declines. An ancestor `cfg_attr` of the declaration (for example
 `#![cfg_attr(not(feature = "std"), no_std)]`) declines only when it can gate or
 remap the item; a plain `cfg` ancestor declines. A sibling `extern crate NAME
 [as ALIAS];` declines only when the name it binds equals the entry type's, or
-when it is `#[macro_use]`. A test-file import is admitted beyond the owner's
+when its attributes mention `macro_use` (directly or under `cfg_attr`). A test-file import is admitted beyond the owner's
 data types only when it cannot bind the entry type's name and cannot bring a
 trait carrying the entry method into scope: a non-glob import rooted at `std`,
 `core` or `alloc` (not rebound locally) of a module, function, constant, known std
@@ -818,11 +826,12 @@ probed before the inherent `&self` method. One glob form is admitted (#19134):
 `use crate::NAME::*` or `use self::NAME::*` at the root scope of an
 integration-test crate root file, where `mod NAME;` in that file resolves to
 exactly one indexed file and that file can supply neither a trait nor the entry
-type's name. It must declare no trait, no module, no `extern crate`, no macro,
-no item-position macro call, no `use` with a visibility and no item of the
-entry type's name, under attributes of the list above only. Its private imports
-are not visible to the parent's glob. A glob of the library, of a dependency,
-of a deeper path, or in any other scope declines.
+type's name. It must parse, and declare no trait, no module, no `extern crate`,
+no macro, no item-position macro call, no `include!`-family call, no `use` with
+a visibility and no item of the entry type's name at any depth, under
+attributes of the list above only. Its private imports are not visible to the
+parent's glob. A glob of the library, of a dependency, of a deeper path, in any
+other scope, or in a file that is not the sole root of its test crate declines.
 
 Receiver bindings (#19134). A receiver is a plain top-level `let` of the test
 body (or an established helper parameter) whose name no other pattern in the
@@ -836,12 +845,15 @@ Other targets (#19134). The macro-rebinding scan behind the receiver route
 reads only the files that can be compiled into a crate with the test file: those
 whose resolved module ancestry shares a crate root with it, plus every file
 whose ancestry is unresolved. The scan of module declarations behind the entry's
-module path reads only files under `src/`. A bench, an example, a fuzz target or
-a build script is its own crate, so its `macro_rules!`, imports and
+module path, which has no test file to anchor it, skips root-package files
+whose path has no `src/` directory component. A bench, an example, a fuzz
+target or a build script is its own crate, so its `macro_rules!`, imports and
 item-position macro calls (`criterion_group!`, `fuzz_target!`) cannot bind a
 name in the test's crate or declare a library module. Both narrowings are off
 (every indexed file is read, as before) when the package holds a `#[path]`
-remap or an `include!`, or when the test file's own ancestry is unresolved.
+remap, an `include!`, a module mounted from outside its directory or a
+remapped test module, and the first also when the test file's own ancestry is
+unresolved.
 
 Not covered (#19134 row 6): a type of the entry type's name in a module that a
 custom `cfg` disables in a plain `cargo test`, with imports gated on the same

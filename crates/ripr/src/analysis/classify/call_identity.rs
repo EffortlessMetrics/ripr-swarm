@@ -2501,11 +2501,14 @@ struct EntryMacroBindings {
 }
 
 /// Flatten one `use` tree into `(segments, is_glob, rename)` leaves. A path
-/// that is not plain identifiers yields no segments, which reads as foreign.
+/// with a segment that is not a plain ASCII identifier (a comment between its
+/// tokens, a non-ASCII name, generics) sets `unreadable`: the caller cannot
+/// tell what it binds and must refuse.
 fn collect_use_leaves(
     tree: &ra_ap_syntax::ast::UseTree,
     prefix: &[String],
     out: &mut Vec<(Vec<String>, bool, Option<String>)>,
+    unreadable: &mut bool,
 ) {
     use ra_ap_syntax::{AstNode, ast::HasName};
     let mut segments = prefix.to_vec();
@@ -2520,16 +2523,15 @@ fn collect_use_leaves(
         for segment in text.split("::").filter(|segment| !segment.is_empty()) {
             let segment = segment.trim_start_matches("r#");
             if !super::helper_transfer::is_identifier(segment) {
-                segments.clear();
-                segments.push(String::new());
-                break;
+                *unreadable = true;
+                return;
             }
             segments.push(segment.to_string());
         }
     }
     if let Some(list) = tree.use_tree_list() {
         for child in list.use_trees() {
-            collect_use_leaves(&child, &segments, out);
+            collect_use_leaves(&child, &segments, out, unreadable);
         }
         return;
     }
@@ -2580,10 +2582,12 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
             }
         } else if let Some(item) = ast::Use::cast(node) {
             let mut leaves = Vec::new();
+            let mut unreadable = false;
             match item.use_tree() {
-                Some(tree) => collect_use_leaves(&tree, &[], &mut leaves),
-                None => found.rebinds = true,
+                Some(tree) => collect_use_leaves(&tree, &[], &mut leaves, &mut unreadable),
+                None => unreadable = true,
             }
+            found.rebinds |= unreadable;
             for (segments, glob, rename) in leaves {
                 let root = segments.first().map(String::as_str).unwrap_or("");
                 let std_rooted = DERIVE_ROOTS.contains(&root);
@@ -2634,7 +2638,28 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
         .call_identity_memos
         .entry_prelude_macro_shape
         .get_or_init(|| {
-            let mut rebinds = false;
+            // Cargo can bind `core` (or, in a `no_std` crate, `std`) to
+            // another package: `core = { package = "my_macros" }`. No source
+            // file shows that, so the manifests above each indexed file are
+            // read; an index with no workspace root cannot rule it out.
+            let mut rebinds = match index.drop_in_manifests.root() {
+                Some(root) => {
+                    let directories: BTreeSet<&Path> = index
+                        .files()
+                        .iter()
+                        .filter_map(|(file, _)| file.parent())
+                        .collect();
+                    directories.into_iter().any(|directory| {
+                        let probe = directory.join("lib.rs");
+                        DERIVE_ROOTS.iter().any(|krate| {
+                            crate::analysis::facts::rebound_assertion_roots::manifest_rebinds_root(
+                                root, &probe, krate,
+                            )
+                        })
+                    })
+                }
+                None => true,
+            };
             let mut external_glob = false;
             for (file, _) in index.files().iter() {
                 let found = index
@@ -2727,9 +2752,10 @@ fn data_declaration_name_is_unambiguous_with(
             if !extern_crates_by_name {
                 return false;
             }
+            // Textual, so `#[cfg_attr(all(), macro_use)]` counts too.
             let has_macro_use = extern_crate
                 .attrs()
-                .any(|attr| attr.simple_name().as_deref() == Some("macro_use"));
+                .any(|attr| attr.syntax().text().to_string().contains("macro_use"));
             let bound = extern_crate
                 .rename()
                 .map(|rename| {

@@ -1142,6 +1142,18 @@ fn a_rebound_derive_name_keeps_the_entry_unrelated() -> Result<(), String> {
             lib_with_derive("use crate::shapes::Debug;\n", "Debug"),
         ),
         (
+            "comment inside the import path",
+            lib_with_derive("use my_macros::/**/Clone;\n", "Clone"),
+        ),
+        (
+            "non-ASCII segment in the import path",
+            lib_with_derive("use my_macros::\u{fc}n\u{ef}::Clone;\n", "Clone"),
+        ),
+        (
+            "cfg_attr macro_use extern crate beside the type",
+            format!("#[cfg_attr(all(), macro_use)]\nextern crate my_macros;\n{LIB}"),
+        ),
+        (
             "derive name imported through alloc",
             lib_with_derive("extern crate alloc;\nuse alloc::fmt::Debug;\n", "Debug"),
         ),
@@ -1159,6 +1171,23 @@ fn a_rebound_derive_name_keeps_the_entry_unrelated() -> Result<(), String> {
         "use my_macros::Clone;\n#[derive(Clone)]\npub struct Shape;\n",
     )?;
     assert_still_unrelated(&repo, "rebinding in another library file")?;
+    // Cargo binds `core` to another package; no source file shows it.
+    for (label, lib) in [
+        (
+            "qualified derive through a dependency renamed to core",
+            lib_with_derive("", "core::clone::Clone"),
+        ),
+        (
+            "derive name imported from a dependency renamed to core",
+            lib_with_derive("use core::Clone;\n", "Clone"),
+        ),
+    ] {
+        let repo = TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?.with_file(
+            "Cargo.toml",
+            "[package]\nname = \"verreq\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\ncore = { package = \"my_macros\", path = \"../my_macros\" }\n\n[workspace]\n",
+        )?;
+        assert_still_unrelated(&repo, label)?;
+    }
     // The rebinding and a derive sit in the test file.
     let tests = format!(
         "use my_macros::Clone;\n#[derive(Clone)]\nstruct Local;\n{}",
@@ -1430,7 +1459,7 @@ fn a_glob_of_the_test_crates_own_trait_free_module_keeps_the_entry_route() -> Re
     for (label, util) in [
         (
             "helper functions and private imports",
-            "#![allow(dead_code)]\nuse verreq::{Version, VersionReq};\nuse std::fmt::Display;\n\n#[track_caller]\npub(super) fn version(major: u64) -> Version {\n    Version { major }\n}\npub(super) fn show(value: impl Display) -> String {\n    value.to_string()\n}\nfn _keep(_req: &VersionReq) {}\n",
+            "use verreq::{Version, VersionReq};\nuse std::fmt::Display;\n\n#[track_caller]\npub(super) fn version(major: u64) -> Version {\n    Version { major }\n}\npub(super) fn show(value: impl Display) -> String {\n    value.to_string()\n}\nfn _keep(_req: &VersionReq) {}\n",
         ),
         ("empty module", ""),
     ] {
