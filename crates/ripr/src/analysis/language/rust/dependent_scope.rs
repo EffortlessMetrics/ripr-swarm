@@ -1206,11 +1206,30 @@ impl NarrowedScope {
             #[cfg(test)]
             MAIN_TOKEN_BUILDS.with(|builds| builds.set(builds.get() + 1));
             let mut tokens = WithheldTokens::default();
-            for (id, facts) in files.values().enumerate() {
+            // Each file's token scan reads only its own bytes, so a batch is
+            // scanned on the rayon workers and folded here in file order;
+            // batching caps the scanned token sets alive at once at
+            // ADMISSION_BATCH_FILES (a file count, not a byte bound).
+            let sources = files.values().collect::<Vec<_>>();
+            let token = cancellation::current_token();
+            let mut id = 0usize;
+            for batch in sources.chunks(ADMISSION_BATCH_FILES) {
                 cancellation::checkpoint()?;
-                let id = u32::try_from(id)
-                    .map_err(|err| format!("dependent scope: too many main files: {err}"))?;
-                tokens.insert_scanned(id, FileTokens::scan(facts.source.as_bytes()));
+                let scanned: Vec<Result<FileTokens, String>> = batch
+                    .par_iter()
+                    .map(|facts| {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            cancellation::checkpoint()?;
+                            Ok(FileTokens::scan(facts.source.as_bytes()))
+                        })
+                    })
+                    .collect();
+                for file_tokens in scanned {
+                    let file_id = u32::try_from(id)
+                        .map_err(|err| format!("dependent scope: too many main files: {err}"))?;
+                    tokens.insert_scanned(file_id, file_tokens?);
+                    id += 1;
+                }
             }
             self.main_tokens = Some(MainTokens {
                 files: files.len(),
