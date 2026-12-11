@@ -1301,6 +1301,13 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
             "block initializer discarding the owner call",
             "let mut amount = tax(1); amount = { let x = 0; tax(2); 0 }; assert_eq!(amount, 0);",
         ),
+        (
+            // #17998: a block initializer is no longer read as the owner's
+            // result, even when its tail is the owner call; the missed credit
+            // is deliberate (see `value_from_owner`).
+            "block tail is the owner call",
+            "let amount = { tax(100) }; assert_eq!(amount, 90);",
+        ),
     ] {
         assert!(bound(body).is_empty(), "{label}: {body}");
     }
@@ -1336,10 +1343,6 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
         (
             "compound write on another receiver",
             "let amount = tax(100); other.amount += 1; assert_eq!(amount, 90);",
-        ),
-        (
-            "block tail is the owner call",
-            "let amount = { tax(100) }; assert_eq!(amount, 90);",
         ),
         (
             "quoted loop",
