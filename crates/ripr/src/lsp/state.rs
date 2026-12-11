@@ -3341,8 +3341,11 @@ pub(super) struct PersistedTimestamps {
     /// place after the analysis started always shows it.
     pub(super) changed: Option<SystemTime>,
     /// Creation (birth) time where the platform reports it. On Windows,
-    /// which has no change time in std, a file copied into place keeps the
-    /// source's write time but gets a new creation time.
+    /// which has no change time in std, an ordinary copy keeps the source's
+    /// write time but gets a new creation time. This is a best-effort
+    /// heuristic there: a same-volume move, or a tool that copies creation
+    /// times too, keeps both old timestamps and is not detected (#18070
+    /// route (a), producer-captured bytes, would close that).
     pub(super) created: Option<SystemTime>,
 }
 
