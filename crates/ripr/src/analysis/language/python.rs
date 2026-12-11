@@ -321,6 +321,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod line_index;
 mod loop_walk;
 mod match_alternatives;
@@ -453,6 +454,8 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+/// The adapter's test-file authority, for partial-diff ordering (#17396).
+pub(in crate::analysis::language) use source_utils::is_test_file as is_python_test_file;
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;

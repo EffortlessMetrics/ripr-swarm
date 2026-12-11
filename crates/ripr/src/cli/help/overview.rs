@@ -146,7 +146,7 @@ Editor & Agent:
   ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json   [advanced]
   ripr agent status --root . [--json]   [advanced]
   ripr agent review-summary --root . [--json]   [advanced]
-  ripr swarm queue [--root .] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--language python] [--top 10]
+  ripr swarm queue [--root .] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--language NAME] [--top 10]
   ripr swarm ingest [--root .] --result target/ripr/workflow/agent-result.json
   ripr plus (--repo-exposure-summary target/ripr/reports/repo-exposure-summary.json|--gap-ledger target/ripr/reports/gap-decision-ledger.json) [--check]
 

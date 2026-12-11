@@ -47,7 +47,7 @@ pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attri
 // #16977: the MCP empty-scope hint names a deletion-only diff through the
 // same wording owner as the stderr disclosure.
 pub(crate) use diff_intake_disclosure::{
-    deletion_only_scope_sentence, deletion_only_scope_sentence_for,
+    deleted_files_scope_fact, deletion_only_scope_sentence, deletion_only_scope_sentence_for,
 };
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
@@ -85,6 +85,7 @@ mod sort;
 #[cfg(test)]
 mod source_role_corpus;
 pub(crate) mod stale_raised_type_pin;
+mod submodule_worktree_note;
 pub(crate) mod summary;
 mod sync_memo;
 mod syntax;
@@ -102,6 +103,7 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
+pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
     is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
@@ -225,7 +227,8 @@ pub(crate) use seam_inventory::{
     inventory_seams_at_with_config, inventory_stub_choices, locate_seam_file_at_with_config,
     prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repair_widens_cut,
     repo_exposure_seam_limit, scoped_file_seams, seam_kind_for_probe_family,
-    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
+    with_shared_complete_preparation, workspace_cache_key_and_production_files_at_with_config,
+    workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 #[cfg(test)]
@@ -252,6 +255,7 @@ pub(crate) use workspace::apply_module_graph_evidence;
 pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
+pub(crate) use workspace::declared_crate_root_paths_from_manifest;
 pub(crate) use workspace::is_declared_cargo_test_surface;
 pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
