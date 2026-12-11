@@ -693,6 +693,18 @@ impl ClassifiedProbeEvidence {
                 "matches",
             ],
         );
+        // #17347: an owner that casts its enum receiver is folded at each
+        // asserted variant's declared discriminant.
+        let receiver_discriminants = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .and_then(|owner| {
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverDiscriminants::beside_owner(
+                    &file.source,
+                    owner,
+                )
+            });
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -711,6 +723,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
             assertion_macros_rebound,
@@ -1804,6 +1817,19 @@ impl ClassifiedProbeEvidence {
                         owner_reach
                             .get_or_init(|| proximity_reach.owner_reach(&owner.name))
                             .assertion_pins_other_function(owner, test, assertion, &text)
+                    })
+                },
+                assertion_reads_other_receiver_method: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let text = assertion_text_with_local_initializers(
+                            context.index,
+                            test,
+                            &assertion.text,
+                            owner,
+                        );
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
                     })
                 },
                 closed_constant_call: &|test, assertion, path| {
@@ -2935,13 +2961,24 @@ impl ClassifiedProbeEvidence {
             .iter()
             .any(|(test, _)| crate::analysis::extract::has_saturated_line(test.calls.iter()));
 
-        // A file or module link can hide a real call through an entry point.
-        // Report only that reach was not established for this assertion-free row.
+        // A file, module or name-token link can hide a real call through an
+        // entry point. Report only that reach was not established for this
+        // assertion-free row (#18012): `has no assertion` would name a test
+        // that never reaches the owner as the one to inspect, beside reach
+        // text saying no test is seen calling it. Later NoAssertion-keyed
+        // passes (refusal_miss forwarded callback, oracles unread assertion
+        // macro) intentionally skip these rows, matching SameTestFile and
+        // SameModule.
         for test in &mut related_tests {
             if test.miss == Some(RelatedTestMiss::NoAssertion)
                 && matches!(
                     test.relation_reason,
-                    Some(RelationReason::SameTestFile | RelationReason::SameModule)
+                    Some(
+                        RelationReason::SameTestFile
+                            | RelationReason::SameModule
+                            | RelationReason::OwnerNamedTest
+                            | RelationReason::WeakTokenSubstring
+                    )
                 )
                 && !implicit_dispatch_tests.contains(&(test.file.clone(), test.name.clone()))
             {
