@@ -67,14 +67,18 @@ impl DisplayPin {
         let Some(counts) = counts else {
             return false;
         };
-        self.sources.iter().all(|file| {
-            let expected = if normalize_path(file) == normalize_path(owner_file) {
-                (1, 1)
-            } else {
-                (0, 0)
-            };
-            counts.counts(file) == expected
-        })
+        // The constructor's own file must be seen with its one replaced line
+        // before an absent file is trusted to read as unchanged: a path that
+        // does not key the counts (`(0, 0)`) refuses here.
+        counts.counts(owner_file) == (1, 1)
+            && self.sources.iter().all(|file| {
+                let expected = if normalize_path(file) == normalize_path(owner_file) {
+                    (1, 1)
+                } else {
+                    (0, 0)
+                };
+                counts.counts(file) == expected
+            })
     }
 
     /// Whether `expected` (a string literal) equals exactly one of the two

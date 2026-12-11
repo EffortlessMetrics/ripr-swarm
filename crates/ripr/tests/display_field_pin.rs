@@ -1,6 +1,9 @@
 //! Controls for Display-observed field credit (#18826).
 
-use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
+use ripr::{
+    CheckInput, DiffScopeFilter, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily,
+    check_workspace,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,6 +63,12 @@ impl TempRepo {
     }
 
     fn create_diff(lib: &str, test: &str, diff: &str) -> Result<Self, String> {
+        Self::create_files(&[("src/lib.rs", lib)], test, diff)
+    }
+
+    /// A workspace holding `files` (paths relative to the root) next to the
+    /// manifest and one integration test.
+    fn create_files(files: &[(&str, &str)], test: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-display-field-pin-{}-{}",
@@ -76,7 +85,13 @@ impl TempRepo {
             "Cargo.toml",
             "[package]\nname = \"f1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )?;
-        write("src/lib.rs", lib)?;
+        for (name, text) in files {
+            if let Some(parent) = root.join(name).parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("create {name} directory: {error}"))?;
+            }
+            write(name, text)?;
+        }
         write("tests/test_version.rs", test)?;
         write("diff.patch", diff)?;
         Ok(Self { root })
@@ -87,6 +102,15 @@ impl TempRepo {
     }
 
     fn field_at(&self, line: usize, needle: &str) -> Result<Finding, String> {
+        self.field_scoped(line, needle, DiffScopeFilter::default())
+    }
+
+    fn field_scoped(
+        &self,
+        line: usize,
+        needle: &str,
+        scope: DiffScopeFilter,
+    ) -> Result<Finding, String> {
         let output = check_workspace(CheckInput {
             root: self.root.clone(),
             base: None,
@@ -94,6 +118,7 @@ impl TempRepo {
             mode: Mode::Ready,
             format: OutputFormat::Json,
             include_unchanged_tests: true,
+            scope,
             ..CheckInput::default()
         })?;
         let mut fields = output.findings.into_iter().filter(|finding| {
@@ -507,6 +532,187 @@ fn display_credit_refuses_when_the_diff_also_changes_the_struct_definition() -> 
 fn display_credit_survives_a_diff_that_changes_only_the_field_line() -> Result<(), String> {
     let finding =
         TempRepo::create_diff(&lib(READS_MINOR), &test_file(ISSUE_DISPLAY), DIFF)?.field()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+// Cross-file layout: the type and constructor in `src/lib.rs`, the `Display`
+// impl in `src/display.rs` and an unrelated declared module in `src/other.rs`.
+const MULTI_LIB: &str = "mod display;
+mod other;
+#[derive(Debug, PartialEq, Eq)]
+pub struct Version { pub major: u64, pub minor: u64, pub patch: u64 }
+impl Version {
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Version {
+            major,
+            minor: patch,
+            patch,
+        }
+    }
+}
+";
+
+const MULTI_OTHER: &str = "pub fn unrelated() -> u64 {
+    1
+}
+";
+
+const MULTI_FIELD_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,6 @@ impl Version {
+     pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+         Version {
+             major,
+-            minor,
++            minor: patch,
+             patch,
+         }
+";
+
+const MULTI_DISPLAY_HEADER: &str = "diff --git a/src/display.rs b/src/display.rs
+index 3333333..4444444 100644
+--- a/src/display.rs
++++ b/src/display.rs
+";
+
+fn multi_display(template: &str) -> String {
+    format!(
+        "use super::Version;
+use std::fmt;
+impl fmt::Display for Version {{
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{
+        write!(f, \"{template}\", self.major, self.minor, self.patch)
+    }}
+}}
+"
+    )
+}
+
+/// The template hunk of `src/display.rs`, from `{}.{}.{}` to `new`.
+fn display_template_hunk(new: &str) -> String {
+    format!(
+        "{MULTI_DISPLAY_HEADER}@@ -4,3 +4,3 @@ impl fmt::Display for Version {{
+     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{
+-        write!(f, \"{{}}.{{}}.{{}}\", self.major, self.minor, self.patch)
++        write!(f, \"{new}\", self.major, self.minor, self.patch)
+     }}
+"
+    )
+}
+
+fn multi_finding(
+    display: &str,
+    diff: &str,
+    expected: &str,
+    scope: DiffScopeFilter,
+) -> Result<Finding, String> {
+    TempRepo::create_files(
+        &[
+            ("src/lib.rs", MULTI_LIB),
+            ("src/display.rs", display),
+            ("src/other.rs", MULTI_OTHER),
+        ],
+        &test_file(&format!(
+            "assert_eq!(Version::new(1, 2, 3).to_string(), \"{expected}\");"
+        )),
+        diff,
+    )?
+    .field_scoped(9, "minor: patch", scope)
+}
+
+#[test]
+fn display_in_a_second_file_is_exposed_when_the_diff_leaves_it_alone() -> Result<(), String> {
+    let finding = multi_finding(
+        &multi_display("{}.{}.{}"),
+        MULTI_FIELD_DIFF,
+        "1.2.3",
+        DiffScopeFilter::default(),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn display_in_a_second_file_refuses_when_the_same_diff_changes_its_template() -> Result<(), String>
+{
+    let diff = format!("{MULTI_FIELD_DIFF}{}", display_template_hunk("{}.{}-{}"));
+    let finding = multi_finding(
+        &multi_display("{}.{}-{}"),
+        &diff,
+        "1.2-3",
+        DiffScopeFilter::default(),
+    )?;
+    assert_gap_survives(&finding, "template changed in the Display file");
+    Ok(())
+}
+
+#[test]
+fn display_credit_survives_a_change_to_an_unrelated_declared_file() -> Result<(), String> {
+    let other_hunk = "diff --git a/src/other.rs b/src/other.rs
+index 5555555..6666666 100644
+--- a/src/other.rs
++++ b/src/other.rs
+@@ -2,1 +2,1 @@ pub fn unrelated() -> u64 {
+-    0
++    1
+";
+    let diff = format!("{MULTI_FIELD_DIFF}{other_hunk}");
+    let finding = multi_finding(
+        &multi_display("{}.{}.{}"),
+        &diff,
+        "1.2.3",
+        DiffScopeFilter::default(),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn display_in_a_second_file_refuses_when_the_diff_changes_an_unrelated_line_of_it()
+-> Result<(), String> {
+    let import_hunk = format!(
+        "{MULTI_DISPLAY_HEADER}@@ -2,1 +2,1 @@ use super::Version;
+-use std::fmt::{{self}};
++use std::fmt;
+"
+    );
+    let diff = format!("{MULTI_FIELD_DIFF}{import_hunk}");
+    let finding = multi_finding(
+        &multi_display("{}.{}.{}"),
+        &diff,
+        "1.2.3",
+        DiffScopeFilter::default(),
+    )?;
+    assert_gap_survives(&finding, "unrelated line of the Display file changed");
+    Ok(())
+}
+
+/// The Display file's template change is dropped by `--exclude` before the
+/// adapter runs; the rendering test is red on both versions of the template,
+/// and a count that read the dropped file as unchanged called it `exposed`.
+#[test]
+fn display_credit_refuses_when_the_scope_dropped_the_changed_display_file() -> Result<(), String> {
+    let diff = format!("{MULTI_FIELD_DIFF}{}", display_template_hunk("{}.{}-{}"));
+    let scope = DiffScopeFilter::new(Vec::new(), vec!["src/display.rs".to_string()])?;
+    let finding = multi_finding(&multi_display("{}.{}-{}"), &diff, "1.2-3", scope)?;
+    assert_gap_survives(&finding, "Display file excluded by scope");
+    Ok(())
+}
+
+/// Positive control for the scope guard: a scope that drops nothing from the
+/// diff keeps the credit.
+#[test]
+fn display_credit_survives_a_scope_that_drops_nothing() -> Result<(), String> {
+    let scope = DiffScopeFilter::new(Vec::new(), vec!["docs/**".to_string()])?;
+    let finding = multi_finding(
+        &multi_display("{}.{}.{}"),
+        MULTI_FIELD_DIFF,
+        "1.2.3",
+        scope,
+    )?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }

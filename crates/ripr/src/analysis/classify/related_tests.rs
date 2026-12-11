@@ -421,12 +421,13 @@ impl RelatedTestCandidateIndex {
         &self.diff_touched
     }
 
-    /// Record every changed file's line counts (#18826).
+    /// Record every changed file's line counts (#18826); `None` when the diff
+    /// the adapter saw is not the whole diff.
     pub(in crate::analysis) fn with_changed_line_counts(
         mut self,
-        counts: super::ChangedLineCounts,
+        counts: Option<super::ChangedLineCounts>,
     ) -> Self {
-        self.changed_line_counts = Some(counts);
+        self.changed_line_counts = counts;
         self
     }
 

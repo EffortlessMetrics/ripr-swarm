@@ -1713,6 +1713,19 @@ fn run_pipeline_for_diff_text_with_language_config(
             languages,
         )?;
     limitations.extend(generator_header_skip);
+    // #18826: whether the adapter sees every section of the diff. A section
+    // the scope, the artifact or LFS partitions, the generator-header skip or
+    // the parser set aside is not in `changed_files`, so the adapter cannot
+    // tell that file was edited; a credit that reads an unseen file as
+    // unchanged must refuse. Any limitation or non-text section also clears it.
+    let diff_is_whole = limitations.is_empty()
+        && deleted_file_count == 0
+        && binary_paths.is_empty()
+        && submodule_file_count == 0
+        && symlink_file_count == 0
+        && truncated_file_sections == 0
+        && out_of_scope.count == 0
+        && own_artifact_files.is_empty();
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1754,6 +1767,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
+                diff_is_whole,
                 languages,
                 rust_config,
                 language_config,
