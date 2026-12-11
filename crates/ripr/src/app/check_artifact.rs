@@ -201,8 +201,10 @@ pub(crate) fn load_for_reuse(
 ) -> Result<CheckArtifactV2, crate::core_error::CoreError> {
     // Bounded, and phrased without the host errno (#9851): `not found` for a
     // missing file, a plain cause for a directory, then the command that
-    // writes the artifact.
-    let text = crate::bounded_input::read_to_string(path).map_err(|err| {
+    // writes the artifact. The artifact is the file `--from` names, so it is
+    // read through the regular-file reader: a FIFO at that path would block
+    // the read until some other process opened the write end (#19227).
+    let text = crate::bounded_input::read_regular_input(path).map_err(|err| {
         let detail = crate::bounded_input::read_failure_detail(&err);
         let message = if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -590,7 +592,7 @@ fn analysis_options_identity(
 ) -> Result<AnalysisOptionsIdentity, String> {
     let perl_facts_content_hash = match perl_facts_path {
         Some(path) => {
-            let text = crate::bounded_input::read_to_string(path).map_err(|err| {
+            let text = crate::bounded_input::read_regular_input(path).map_err(|err| {
                 format!(
                     "recorded Perl facts packet {} no longer exists or is unreadable: {}; restore \
                      that packet, or regenerate the artifact with `ripr check --write-artifact`",

@@ -429,7 +429,10 @@ fn refuse_with_stale_cleanup(
 
 fn load_pr_evidence(repo: &Path, relative: &str) -> PrEvidenceInput {
     let path = repo.join(relative);
-    let Ok(text) = crate::bounded_input::read_to_string(&path) else {
+    // The evidence file is one the user names, so it is read through the
+    // regular-file reader: a FIFO at that path would block the read until
+    // some other process opened the write end (#19227).
+    let Ok(text) = crate::bounded_input::read_regular_input(&path) else {
         return PrEvidenceInput {
             value: None,
             state: InputState::Missing,

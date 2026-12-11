@@ -211,7 +211,9 @@ fn missing_custom_receipt_verify_error_names_no_unrelated_producer() -> Result<(
 }
 
 /// #4480: a character device reports length 0, so the old metadata
-/// pre-check let the unbounded read run forever on `/dev/zero`.
+/// pre-check let the unbounded read run forever on `/dev/zero`. The device is
+/// now refused as a non-regular file before it is opened, so no byte of it is
+/// read.
 #[cfg(unix)]
 #[test]
 fn read_agent_verify_snapshot_refuses_endless_device() -> Result<(), String> {
@@ -219,7 +221,8 @@ fn read_agent_verify_snapshot_refuses_endless_device() -> Result<(), String> {
         return Err("an endless device snapshot must be refused".to_string());
     };
     assert!(
-        error.contains("exceeds") && error.contains("byte input limit"),
+        error.contains("read agent verify before snapshot /dev/zero failed")
+            && error.contains("not a regular file"),
         "unexpected error: {error}"
     );
     Ok(())

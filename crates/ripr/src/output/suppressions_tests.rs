@@ -875,8 +875,9 @@ owner = "repo-owner"
     );
 }
 
-/// #4480: an explicit `--suppression-policy` naming an endless device
-/// must fail at the shared input cap instead of reading forever.
+/// #4480: an explicit `--suppression-policy` naming an endless device must
+/// fail closed. The device is refused as a non-regular file before it is
+/// opened, so it is never read.
 #[cfg(unix)]
 #[test]
 fn load_check_suppression_policy_refuses_endless_device() -> Result<(), String> {
@@ -885,7 +886,7 @@ fn load_check_suppression_policy_refuses_endless_device() -> Result<(), String> 
         .ok_or("an endless suppression policy input must be an error")?;
     assert!(
         err.contains("failed to read suppression policy `/dev/zero`")
-            && err.contains("byte input limit"),
+            && err.contains("not a regular file"),
         "{err}"
     );
     Ok(())
