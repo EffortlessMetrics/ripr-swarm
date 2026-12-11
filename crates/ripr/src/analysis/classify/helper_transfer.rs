@@ -732,6 +732,35 @@ pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
             == 1
 }
 
+/// Whether `callee_name` is one function for the production chain (#18829).
+///
+/// Same-named definitions that live only in integration-test targets (plain
+/// files under `tests/`) are other entities: such a target compiles as its
+/// own crate, so its helper `comparator` can never be the private
+/// `fn comparator` of `src/`, and a production caller cannot name it either.
+/// When exactly one definition remains outside those targets and it is
+/// private to its crate, that definition is the only one a production caller
+/// can bind, so the name is unique for chain resolution. A public definition
+/// stays ambiguous (a test target may import it under the same name), as
+/// does any unreadable placement: every other shape keeps
+/// [`callee_is_unique`].
+pub(crate) fn callee_is_unique_in_production_chain(callee_name: &str, index: &RustIndex) -> bool {
+    if callee_is_unique(callee_name, index) {
+        return true;
+    }
+    if callee_name.is_empty() {
+        return false;
+    }
+    let mut outside_test_targets = index.functions().iter().filter(|function| {
+        function.name == callee_name
+            && !super::call_identity::is_plain_integration_test_file(index, &function.file)
+    });
+    let (Some(only), None) = (outside_test_targets.next(), outside_test_targets.next()) else {
+        return false;
+    };
+    super::call_identity::owner_is_private_to_its_crate(index, only)
+}
+
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
 /// scope (#7088): `test_call_is_shadowed` asks this once per callee, not once
 /// per wrapper call.
@@ -1137,7 +1166,7 @@ pub(crate) fn resolve_chain(
             "helper chain from `{callee_name}` exceeds the {MAX_HELPER_HOPS}-hop bound"
         ));
     }
-    if !callee_is_unique(callee_name, index) {
+    if !callee_is_unique_in_production_chain(callee_name, index) {
         return stopped(uniqueness_stop_edge(callee_name));
     }
     if visited.contains(&callee_name.to_string()) {

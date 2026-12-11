@@ -1,0 +1,19 @@
+# A test-target helper sharing a private production function's name (#18829).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/helper_name_clash_test_target.rs::test_target_helper_with_the_production_name_does_not_make_it_ambiguous",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::two_production_functions_with_one_name_still_abstain_and_name_both",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::same_file_unit_test_keeps_its_reach_to_the_private_function",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::unrelated_test_helper_creates_no_reach",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::public_production_function_keeps_the_shared_name_ambiguous",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::definition_list_is_capped_and_ordered_by_path_then_numeric_line",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::path_attribute_mount_of_a_tests_file_keeps_the_abstention",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::include_of_a_tests_file_keeps_the_abstention",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::helper_under_src_tests_is_not_a_separate_target",
+  "crates/ripr/tests/helper_name_clash_test_target.rs::library_crate_located_under_tests_creates_no_reach",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::callee_is_unique_in_production_chain",
+  "crates/ripr/src/analysis/classifier.rs::definition_sites",
+]

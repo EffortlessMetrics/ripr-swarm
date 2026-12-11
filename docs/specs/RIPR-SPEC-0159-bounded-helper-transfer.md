@@ -260,6 +260,27 @@ can only hint that a caller "may lead here" without changing anything.
   enter that hop; bind the hop like extras already bind wrappers
   (`tests_call_function`). Bare unresolved `parse(...)` still enters
   (#7268 / #7080).
+  A same-named definition in a plain integration-test target (a file under
+  `tests/` of a package that compiles every file in place) is another
+  entity, not a second candidate: that target is its own crate, so its
+  helper `comparator` cannot be the private `fn comparator` of `src/`, and
+  a production caller cannot name it. When exactly one definition remains
+  outside such targets and it is private to its crate, chain resolution
+  treats the name as unique (#18829). A `pub` definition, two production
+  definitions, or an unreadable placement keep the refusal. The refusal
+  names its definitions as `path:line` (ordered by path then numeric line,
+  forward slashes, at most five listed then `and N more`) and its next step
+  asks for a full path call or a rename of one same-named function, not a
+  disambiguation the user cannot perform. A test file mounted into the
+  production crate by `#[path]` or `include!`, and a helper under `src/`,
+  are not separate targets and keep the refusal. For the issue's shape, once
+  the false name clash is removed the finding reads `no_static_path` with the
+  named limit `rust_integration_public_api_path_unresolved` (a test may reach
+  this change through a call path ripr does not trace), the same class the
+  analyzer already gives this shape when no test helper shares the name; it
+  is advisory and does not offer a repair start. The relation and row
+  transfer rules above are unchanged; the finding lands on the class the
+  remaining evidence supports.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
