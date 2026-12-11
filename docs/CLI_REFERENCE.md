@@ -1080,9 +1080,22 @@ files and print human `Wrote ...` status lines to stdout. `baseline create
 writing a file.
 
 Examples:
-  ripr baseline create --from target/ripr/reports/gate-decision.json
+  # 1. record a decision, then checkpoint it (review the file before committing)
+  ripr gate check --base origin/main --mode visible-only
+  ripr baseline create --from target/ripr/reports/gate-decision.json --out .ripr/gate-baseline.json
+  # 2. enforce it: only new policy-eligible gaps block
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # 3. track debt movement, then summarize progress toward RIPR Zero
   ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
+  ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
+  # 4. drop resolved entries after a burn-down PR
   ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+`create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
+entry, and `ripr zero status` then warns about missing review metadata. No
+command sets them: edit .ripr/gate-baseline.json and set `owner` and
+`review_after` (YYYY-MM-DD) under each entry's `review` object
+(docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata).
 ```
 
 ### baseline-create
@@ -2666,9 +2679,14 @@ when that is the case. `pass` is reachable only in an enforcing mode
 found.
 
 Examples:
-  ripr gate
-  ripr gate evaluate --pr-guidance PATH
-  ripr gate check --base origin/main
+  # reproduce the CI gate locally; commit first, it reads committed history only
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # same run once the PR carries the waiver label (default ripr-waive; acknowledgeable mode)
+  ripr gate check --base origin/main --label ripr-waive
+  # record a decision without blocking, as the input for `ripr baseline create`
+  ripr gate check --base origin/main --mode visible-only
+  # evaluate guidance you already have
+  ripr gate evaluate --pr-guidance target/ripr/review/comments.json --mode visible-only
 ```
 
 ### help

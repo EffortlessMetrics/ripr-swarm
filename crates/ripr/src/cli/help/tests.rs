@@ -281,8 +281,9 @@ fn every_command_help_renders_its_catalog_example() -> Result<(), String> {
 }
 
 /// #9864: richer hand-written example sections are not replaced by the
-/// one-line catalog field. `check` owns the only hand-written `Examples:`
-/// sections today; both must render byte-identical to their constants.
+/// one-line catalog field. `check` owns hand-written `Examples:` sections
+/// that must render byte-identical to their constants (`gate` and `baseline`
+/// also carry hand-written examples, checked in cli_help_hierarchy).
 #[test]
 fn hand_written_examples_survive_the_catalog_renderer() {
     assert_eq!(

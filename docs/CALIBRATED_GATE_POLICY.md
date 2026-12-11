@@ -151,6 +151,13 @@ Copyable generated-CI adoption examples live in
 external repository; do not fork the generated workflow just to change gate
 mode.
 
+To reproduce a generated-CI gate decision locally, run `ripr gate check --base
+origin/main --mode baseline-check --baseline .ripr/gate-baseline.json`; see
+[Reproduce the CI gate locally](ADOPTING_IN_CI.md#reproduce-the-ci-gate-locally).
+`gate check` produces its own PR guidance and does not take the calibration
+inputs above; supply those through `ripr review-comments` and `ripr gate
+evaluate`.
+
 The baseline create, diff, and shrink-only update workflow lives in
 [Baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md). Use that workflow
 before moving from visible decisions to `baseline-check`.
