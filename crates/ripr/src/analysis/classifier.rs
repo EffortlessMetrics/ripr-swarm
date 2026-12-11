@@ -1038,22 +1038,38 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     }
 }
 
+/// Most definition sites a clash message lists before summarising the rest.
+const MAX_LISTED_DEFINITION_SITES: usize = 5;
+
 /// ` (defined at a.rs:1, b.rs:2)` for the workspace functions named `name`,
-/// so a clash names both definitions (#18829). Empty when none is indexed.
+/// so a clash names the definitions (#18829). Sites order by path then
+/// numeric line, use forward slashes, and past
+/// `MAX_LISTED_DEFINITION_SITES` end with `and N more`. Empty when none is
+/// indexed.
 fn definition_sites(index: &RustIndex, name: &str) -> String {
-    let mut sites: Vec<String> = index
+    let mut sites: Vec<(String, usize)> = index
         .functions()
         .iter()
         .filter(|function| function.name == name)
-        .map(|function| format!("{}:{}", function.file.display(), function.start_line))
+        .map(|function| (super::normalize_path(&function.file), function.start_line))
         .collect();
     sites.sort_unstable();
     sites.dedup();
     if sites.is_empty() {
-        String::new()
-    } else {
-        format!(" (defined at {})", sites.join(", "))
+        return String::new();
     }
+    let mut listed: Vec<String> = sites
+        .iter()
+        .take(MAX_LISTED_DEFINITION_SITES)
+        .map(|(path, line)| format!("{path}:{line}"))
+        .collect();
+    if sites.len() > MAX_LISTED_DEFINITION_SITES {
+        listed.push(format!(
+            "and {} more",
+            sites.len() - MAX_LISTED_DEFINITION_SITES
+        ));
+    }
+    format!(" (defined at {})", listed.join(", "))
 }
 
 /// #7080: a helper chain refused only because an entry name is not unique

@@ -433,3 +433,135 @@ fn public_production_function_keeps_the_shared_name_ambiguous() -> Result<(), St
     assert!(names_clash(&outcome), "{:?}", outcome.missing);
     Ok(())
 }
+
+/// Asserts the abstention: `static_unknown` with the clash message naming
+/// both the production definition and the helper that is still compiled into
+/// the production crate.
+fn assert_abstains_naming(outcome: &Outcome, sites: &[&str]) -> Result<(), String> {
+    assert_eq!(outcome.classification, "static_unknown");
+    let clash = outcome
+        .missing
+        .iter()
+        .find(|line| line.contains("is not a unique function"))
+        .ok_or("no clash line")?;
+    for site in sites {
+        assert!(clash.contains(site), "{site} missing from {clash}");
+        assert!(
+            outcome.next_step.contains(site),
+            "{site} missing from next step"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn definition_list_is_capped_and_ordered_by_path_then_numeric_line() -> Result<(), String> {
+    // Seven production definitions: `src/a.rs` holds two (lines 9 and 10, so
+    // a string sort would put `a.rs:10` first), `b`..`e` one each, and
+    // `src/parse.rs` the seventh.
+    let lib = LIB.replace(
+        "mod parse;",
+        "mod a;\nmod b;\nmod c;\nmod d;\nmod e;\nmod parse;",
+    );
+    let a = format!(
+        "{}mod one {{ pub fn comparator(i: &str) -> usize {{ i.len() }} }}\nmod two {{ pub fn comparator(i: &str) -> usize {{ i.len() }} }}\n",
+        "//\n".repeat(8)
+    );
+    let single = "fn comparator(input: &str) -> usize {\n    input.len()\n}\n";
+    let outcome = outcome_of(
+        &[
+            ("src/lib.rs", &lib),
+            ("src/parse.rs", PARSE_HEAD),
+            ("src/a.rs", &a),
+            ("src/b.rs", single),
+            ("src/c.rs", single),
+            ("src/d.rs", single),
+            ("src/e.rs", single),
+            ("tests/test_comparator.rs", TEST_FILE),
+        ],
+        &[
+            "src/parse.rs",
+            "src/a.rs",
+            "src/b.rs",
+            "src/c.rs",
+            "src/d.rs",
+            "src/e.rs",
+        ],
+        7,
+    )?;
+    assert_eq!(outcome.classification, "static_unknown");
+    let expected =
+        "(defined at src/a.rs:9, src/a.rs:10, src/b.rs:1, src/c.rs:1, src/d.rs:1, and 2 more)";
+    let clash = outcome
+        .missing
+        .iter()
+        .find(|line| line.contains("is not a unique function"))
+        .ok_or("no clash line")?;
+    assert!(clash.contains(expected), "{clash}");
+    assert!(
+        outcome.next_step.contains(expected),
+        "{}",
+        outcome.next_step
+    );
+    // The two sites past the cap are summarised, not listed.
+    assert!(!clash.contains("src/e.rs") && !clash.contains("src/parse.rs"));
+    Ok(())
+}
+
+#[test]
+fn path_attribute_mount_of_a_tests_file_keeps_the_abstention() -> Result<(), String> {
+    // `#[path]` compiles `tests/util/mod.rs` into the production crate, so
+    // that helper can be the production function's name clash.
+    let lib = format!("#[path = \"../tests/util/mod.rs\"]\nmod util;\n{LIB}");
+    assert!(lib.contains("#[path = \"../tests/util/mod.rs\"]"));
+    let outcome = outcome_of(
+        &[
+            ("src/lib.rs", &lib),
+            ("src/parse.rs", PARSE_HEAD),
+            ("tests/util/mod.rs", UTIL_CALLING_API),
+            ("tests/test_comparator.rs", TEST_FILE),
+        ],
+        &["src/parse.rs", "tests/util/mod.rs"],
+        2,
+    )?;
+    assert_abstains_naming(&outcome, &["src/parse.rs:", "tests/util/mod.rs:3"])
+}
+
+#[test]
+fn include_of_a_tests_file_keeps_the_abstention() -> Result<(), String> {
+    let lib = format!("{LIB}\ninclude!(\"../tests/inc.rs\");\n");
+    assert!(lib.contains("include!(\"../tests/inc.rs\");"));
+    let inc = "fn comparator(text: &str) -> usize {\n    text.len()\n}\n";
+    let outcome = outcome_of(
+        &[
+            ("src/lib.rs", &lib),
+            ("src/parse.rs", PARSE_HEAD),
+            ("tests/inc.rs", inc),
+            ("tests/test_comparator.rs", TEST_FILE),
+        ],
+        &["src/parse.rs", "tests/inc.rs"],
+        2,
+    )?;
+    assert_abstains_naming(&outcome, &["src/parse.rs:", "tests/inc.rs:1"])
+}
+
+#[test]
+fn helper_under_src_tests_is_not_a_separate_target() -> Result<(), String> {
+    // `src/tests/helpers.rs` is mounted by `#[cfg(test)] mod tests;` inside
+    // the production crate, so `under_tests_dir` excludes it from the
+    // separate-target rule and this candidate leaves its class unchanged:
+    // the observed class is the `static_unknown` abstention.
+    let lib = format!("{LIB}\n#[cfg(test)]\nmod tests;\n");
+    let outcome = outcome_of(
+        &[
+            ("src/lib.rs", &lib),
+            ("src/parse.rs", PARSE_HEAD),
+            ("src/tests/mod.rs", "mod helpers;\n"),
+            ("src/tests/helpers.rs", UTIL_CALLING_API),
+            ("tests/test_comparator.rs", TEST_FILE),
+        ],
+        &["src/parse.rs", "src/tests/helpers.rs"],
+        2,
+    )?;
+    assert_abstains_naming(&outcome, &["src/parse.rs:", "src/tests/helpers.rs:3"])
+}
