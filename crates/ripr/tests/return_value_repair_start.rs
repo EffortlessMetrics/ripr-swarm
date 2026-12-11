@@ -1793,6 +1793,7 @@ fn long_literal_gap_round_trips_through_explain_repair_and_receipt() -> Result<(
             "cargo test",
             "--status",
             "not_run",
+            "--json",
         ])?;
         assert!(receipt.status.success(), "{}", text(&receipt));
         let written: serde_json::Value =

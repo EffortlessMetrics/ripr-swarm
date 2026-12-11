@@ -39,6 +39,11 @@ pub const PYTHON_PARSE_FAILURE_RECOVERY: &str =
 /// is shared with oversized diffs, which have a different human explanation.
 pub const TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY: &str =
     "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.";
+/// Recovery text for a Python source file whose syntax error sits on a
+/// Python 3.14 `except A, B:` clause without parentheses (PEP 758): valid
+/// Python the preview parser does not read yet, so "fix the file" would be
+/// wrong advice (#17648). The editor marks the file with this text too.
+pub const PYTHON_PEP758_EXCEPT_RECOVERY: &str = "The file uses Python 3.14 `except A, B:` without parentheses (PEP 758), which the preview parser does not read yet, so the file was not analyzed. `except (A, B):` is equivalent and is read; re-run the analysis after changing it, or treat this file as unanalyzed.";
 /// The TypeScript/JavaScript producer reports a parse failure as a
 /// `language_scope_unsupported` limitation (not a `producer_failure`), so the
 /// editor keys on this text together with that kind (#13371).
@@ -296,6 +301,8 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare_handwritten_files",
             Self::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+            Self::VerifySeparately => "verify_separately",
+            Self::EditSource => "edit_source",
         }
     }
 
@@ -312,6 +319,8 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare hand-written files",
             Self::DeclarePreviewExcludedPatterns => "declare preview exclusion patterns",
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
+            Self::VerifySeparately => "check these changes another way",
+            Self::EditSource => "edit the file or diff as described",
         }
     }
 }
@@ -415,6 +424,16 @@ pub enum AnalysisRecoveryKind {
     /// A file name that marks generated code stays excluded even when its
     /// exact path is declared; the only route is renaming the file.
     RenameGeneratedMarkedSource,
+    /// Nothing failed: ripr does not analyze this scope by design (a language
+    /// it does not read, verifier-only text, a condition static analysis
+    /// cannot evaluate), so the changes need another check, such as their
+    /// own tests or the verifier the detail names (#17623).
+    VerifySeparately,
+    /// Nothing failed: the changed file is out of reach until the repository
+    /// or the diff input changes (a module no Cargo target compiles, an
+    /// unresolvable `#[path]`, a non-UTF-8 file name, a binary or Git LFS
+    /// pointer source). The recovery detail names the edit (#17623).
+    EditSource,
 }
 
 /// Portable identities of the exact inputs an outcome describes.

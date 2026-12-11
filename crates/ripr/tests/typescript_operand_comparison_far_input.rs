@@ -1,0 +1,293 @@
+//! RIPR-SPEC-0246 rule 11 as amended for #17885: a comparison written as a
+//! whole operand of a returned expression or a field value keeps `exposed`
+//! only when a tested input makes the old and the new comparison differ.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// One owner body with `>= BOUND` on exactly one line, the same body with
+/// `> BOUND`, and the unified diff between them.
+struct Change {
+    old: String,
+    new: String,
+    diff: String,
+}
+
+fn change(body: &str) -> Result<Change, String> {
+    change_with_tail(body, "")
+}
+
+/// `tail` is more module code after the owner, with no `>=` of its own.
+fn change_with_tail(body: &str, tail: &str) -> Result<Change, String> {
+    let old = format!("export function f(a: number, ok = true) {{\n{body}\n}}\n{tail}");
+    let changed: Vec<usize> = old
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains(">="))
+        .map(|(index, _)| index)
+        .collect();
+    let [changed] = changed.as_slice() else {
+        return Err(format!("the body needs `>=` on exactly one line: {body}"));
+    };
+    let new = old.replacen(">=", ">", 1);
+    assert_ne!(old, new, "the seeded change must differ");
+    let count = old.lines().count();
+    let mut diff = format!(
+        "diff --git a/src/f.ts b/src/f.ts\n--- a/src/f.ts\n+++ b/src/f.ts\n@@ -1,{count} +1,{count} @@\n"
+    );
+    for (index, (before, after)) in old.lines().zip(new.lines()).enumerate() {
+        if index == *changed {
+            diff.push_str(&format!("-{before}\n+{after}\n"));
+        } else {
+            diff.push_str(&format!(" {before}\n"));
+        }
+    }
+    Ok(Change { old, new, diff })
+}
+
+impl Workspace {
+    fn new(change: &Change, assertion: &str) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = std::env::temp_dir();
+        fs::create_dir_all(&parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+        let root = parent.join(format!(
+            "ripr-ts-operand-comparison-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+        let workspace = Self(root);
+        let root = &workspace.0;
+        write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+        write_file(
+            root,
+            "package.json",
+            r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
+        )?;
+        assert!(change.old.contains(">="), "fixture construction");
+        write_file(root, "src/f.ts", &change.new)?;
+        write_file(
+            root,
+            "test/f.test.ts",
+            &format!(
+                "import {{ expect, test }} from 'vitest';\nimport {{ f }} from '../src/f';\ntest('t', () => {{\n  {assertion}\n}});\n"
+            ),
+        )?;
+        write_file(root, "change.diff", &change.diff)?;
+        Ok(workspace)
+    }
+
+    fn finding(&self) -> Result<Value, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(["check", "--quiet", "--format", "json", "--root"])
+            .arg(&self.0)
+            .arg("--diff")
+            .arg(self.0.join("change.diff"))
+            .output()
+            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        let findings = report["findings"]
+            .as_array()
+            .ok_or_else(|| format!("missing findings: {report}"))?;
+        assert_eq!(findings.len(), 1, "one changed owner: {report}");
+        let finding = findings.first().ok_or("missing finding")?.clone();
+        // Fixture construction: the one test calls the owner directly and
+        // extraction sees a strong assertion.
+        assert_eq!(finding["probe"]["file"], "src/f.ts", "{finding}");
+        assert_eq!(
+            finding["related_tests"][0]["relation_reason"], "direct_owner_call",
+            "{finding}"
+        );
+        assert_eq!(
+            finding["related_tests"][0]["oracle_strength"], "strong",
+            "{finding}"
+        );
+        Ok(finding)
+    }
+}
+
+fn finding_for(body: &str, assertion: &str) -> Result<Value, String> {
+    Workspace::new(&change(body)?, assertion)?.finding()
+}
+
+fn class_of(finding: &Value) -> Result<&str, String> {
+    finding["classification"]
+        .as_str()
+        .ok_or_else(|| format!("missing class: {finding}"))
+}
+
+/// `(owner body, assertion far from the boundary, assertion at the boundary)`.
+/// The far assertion passes on the code before and after the change; the
+/// boundary assertion fails after it.
+const SHAPES: [(&str, &str, &str); 9] = [
+    (
+        "  return {\n    n: a,\n    ok: a >= 18,\n  };",
+        "expect(f(50)).toEqual({ n: 50, ok: true });",
+        "expect(f(18)).toEqual({ n: 18, ok: true });",
+    ),
+    (
+        "  return {\n    n: a,\n    ok: a >= 18,\n  };",
+        "expect(f(50)).toMatchObject({ ok: true });",
+        "expect(f(18)).toMatchObject({ ok: true });",
+    ),
+    (
+        "  return {\n    n: a,\n    ok: a >= 18,\n  };",
+        "expect(f(50).ok).toBe(true);",
+        "expect(f(18).ok).toBe(true);",
+    ),
+    (
+        "  return { ok: a >= 1 };",
+        "expect(f(50)).toEqual({ ok: true });",
+        "expect(f(1)).toEqual({ ok: true });",
+    ),
+    (
+        "  return a >= 1 && a < 100;",
+        "expect(f(50)).toBe(true);",
+        "expect(f(1)).toBe(true);",
+    ),
+    (
+        "  return ok && a >= 1;",
+        "expect(f(50)).toBe(true);",
+        "expect(f(1)).toBe(true);",
+    ),
+    (
+        "  return !(a >= 1);",
+        "expect(f(50)).toBe(false);",
+        "expect(f(1)).toBe(false);",
+    ),
+    (
+        "  return Boolean(a >= 1);",
+        "expect(f(50)).toBe(true);",
+        "expect(f(1)).toBe(true);",
+    ),
+    (
+        "  return [a >= 1];",
+        "expect(f(50)).toEqual([true]);",
+        "expect(f(1)).toEqual([true]);",
+    ),
+];
+
+#[test]
+fn an_input_both_comparisons_treat_alike_does_not_expose_the_operand_edit() -> Result<(), String> {
+    for (body, far, _) in SHAPES {
+        let finding = finding_for(body, far)?;
+        assert_eq!(class_of(&finding)?, "weakly_exposed", "{body} / {far}");
+        let missing = finding["missing"].to_string();
+        assert!(
+            missing.contains("only turns the comparison `")
+                && missing.contains("the two comparisons treat alike"),
+            "the limitation names the comparison: {missing}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_input_at_the_boundary_keeps_the_operand_edit_exposed() -> Result<(), String> {
+    for (body, _, at_boundary) in SHAPES {
+        let finding = finding_for(body, at_boundary)?;
+        assert_eq!(class_of(&finding)?, "exposed", "{body} / {at_boundary}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_argument_the_reader_cannot_evaluate_keeps_the_ladder_result() -> Result<(), String> {
+    // A computed argument is not a plain numeric literal, so the rule does
+    // not know which side of the boundary it falls on and removes nothing.
+    let finding = finding_for(
+        "  return ok && a >= 1;",
+        "expect(f(Number('50'))).toBe(true);",
+    )?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_comparison_that_is_not_a_whole_operand_keeps_the_ladder_result() -> Result<(), String> {
+    // `a + 1 >= 18` compares `a + 1`, not `a`: an input of 17 separates the
+    // two comparisons although 17 itself is on one side of both `a >= 18`
+    // and `a > 18`.
+    let finding = finding_for("  return ok && a + 1 >= 18;", "expect(f(17)).toBe(true);")?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result() -> Result<(), String> {
+    // `f(5)` also runs `f(3)` and `f(1)`, and `1` separates `a >= 1` from
+    // `a > 1`: the test returns true before the change and false after it,
+    // although the written argument 5 is on one side of both comparisons.
+    let assertion = "expect(f(5)).toBe(true);";
+    for (body, tail) in [
+        // The owner calls itself.
+        ("  return a >= 1 && (a < 3 || f(a - 2));", ""),
+        // The owner hands itself on as a callback.
+        ("  return a >= 1 && (a < 3 || [a - 2].every(f));", ""),
+        // A helper in the same file calls the owner back.
+        (
+            "  return a >= 1 && (a < 3 || step(a));",
+            "function step(a: number): boolean {\n  return f(a - 2);\n}\n",
+        ),
+    ] {
+        let finding = Workspace::new(&change_with_tail(body, tail)?, assertion)?.finding()?;
+        assert_eq!(class_of(&finding)?, "exposed", "{body}");
+    }
+    // Control: a helper that never calls the owner back does not make the
+    // owner re-entrant, so the far input still does not expose the edit.
+    let finding = Workspace::new(
+        &change_with_tail(
+            "  return a >= 1 && other(a);",
+            "function other(a: number): boolean {\n  return a < 100;\n}\n",
+        )?,
+        "expect(f(50)).toBe(true);",
+    )?
+    .finding()?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand() -> Result<(), String> {
+    // `ok &&` on the line above makes `a >= 18` a whole operand, but the
+    // changed line alone cannot tell that from `base +` above it, where the
+    // comparison would be `(base + a) >= 18`. The operand rule leaves it.
+    let finding = finding_for(
+        "  return (\n    ok &&\n    a >= 18\n  );",
+        "expect(f(50)).toBe(true);",
+    )?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    Ok(())
+}

@@ -161,9 +161,13 @@ When `no_scope_provided` is true, a note is appended after the
 "No diff-derived mutation exposure probes found." line. The note names what
 was actually established (#4012):
 
-- Established-but-empty range (a base was resolved and compared, e.g. the
-  default base): the note names the compared base instead of claiming no
-  scope was provided:
+- When Git identifies the committed comparison as empty (HEAD equals the
+  base or is its merge base), the headline explains that no files changed
+  in that range (#17440). Bounded output for the default base omits the
+  skipped-file note after the next action. Full output and explicit-base
+  output retain the range note without the caveat.
+- When a base was compared but only the analyzer's zero file count is known,
+  the note names the compared base and explains which changes it can omit:
 
 ```
 Note: `<base>...HEAD` has no analyzable changed files, so there was nothing to analyze. The compared base was `<base>`. Deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.
@@ -199,7 +203,8 @@ same edit. The note does not change the exit code or pass/fail status.
 ### JSON output (`--json`)
 
 When `no_scope_provided` is true, an additive `scope_disclosures` array is
-emitted after `findings`. It is absent when `no_scope_provided` is false.
+emitted after `findings`. It is absent when `no_scope_provided` is false,
+except for a deletion-only Git range (#17931, below).
 No schema version bump is required per the additive field policy in
 [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SCHEMA.md).
 
@@ -232,6 +237,14 @@ When changed files were analyzed (real analyzed-empty), `scope_disclosures` is a
 The `why` string is advisory prose, not an identity or a stable machine key;
 consumers use the structured `base` and `scope_status` fields instead.
 
+Deletion-only Git range (#17931): when an explicit base's range only deletes
+files, nothing is analyzed, so one entry with `scope_status`
+`deleted_files_not_analyzed` and `category` `deleted_files_disclosure` names
+the deleted-file count and first path. It is emitted only when the loader read
+a Git range; a `--diff` file gets no entry. Consumers that filter on
+`no_scope_provided` are unaffected. A deletion-only run with no scope
+provided keeps `no_scope_provided` and names the deleted files in its `why`.
+
 ### Explicit base with an empty range (#9033)
 
 An explicit `--base <ref>` counts as provided scope, so `no_scope_provided`
@@ -252,10 +265,11 @@ Note: `<base>...HEAD` has no analyzable changed files, so there was nothing to a
 A working-tree read (`--worktree`) names `the working tree has no analyzable
 changed files against `<base>`` instead of the range.
 
-For qualifying empty Git ranges, human-full retains the range explanation and
-caveat. Bounded human output shortens the note to the caveat only when
-`no_scope_provided` is true and a base exists, because the triage line already
-names the comparison (#9922). Explicit `--base` and `--worktree` provide scope
+For qualifying empty Git ranges, human-full retains the range explanation.
+Working-tree reads and committed comparisons that can include skipped files
+retain the caveat. When the caveat applies, bounded human output prints it
+on its own if `no_scope_provided` is true and a base exists, because the
+triage line already names the comparison (#9922). Explicit `--base` and `--worktree` provide scope
 and keep the full note for those qualifying empty ranges. GitHub and JSON
 retain their existing `no_scope_provided`-gated disclosures; explicit-base
 empty ranges do not add the GitHub no-scope annotation or JSON
@@ -327,15 +341,24 @@ quotes a pointer line (a raw-string fixture, a docstring) also changes other
 lines, so it stays analyzed. LFS files in no routed language keep their
 existing handling.
 
-A well-formed diff whose only sections are binary or file-mode changes (no
-`@@` hunk) keeps the `malformed_diff` limitation token in JSON for schema
-stability, with the detail `The diff is well formed but contains only binary
+A well-formed diff whose only sections are file-mode changes changes no
+byte. It is a complete empty scope that exits 0, with the stderr note that
+the diff changes only binary files or file modes, so the `ripr` pre-commit
+hook does not refuse a `chmod +x` commit (#17359). A well-formed diff whose
+only sections are binary or file-mode changes, with at least one binary
+section (no `@@` hunk), keeps the `malformed_diff` limitation token in JSON
+for schema stability, with the detail `The diff is well formed but contains only binary
 or file-mode changes, so no text hunk was analyzed.` Its plain-word label in
 the human `check` limitation line, the editor incomplete-scope sentence and
 the task-first summary is `the diff has only binary or file-mode changes`,
 never `the diff could not be parsed`; input with no parseable section keeps
 the parse label. The stderr zero-findings hedge and the label share one
-classification, `AnalysisLimitation::is_non_text_only` (#15862). A section
+classification, `AnalysisLimitation::is_non_text_only` (#15862). The
+`--diff` zero-findings hedge ("if the diff file is not a valid unified diff")
+also stays silent for any complete empty-scope outcome, such as a
+deletion-only or mode-only patch: the pipeline has already named why nothing
+was analyzed, and garbage input carries `malformed_diff` instead. An empty
+`--diff` input gets its own stderr line saying the diff is empty (#17359). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`
@@ -381,7 +404,7 @@ parse label.
 | Output | Schema impact | Notes |
 | --- | --- | --- |
 | Human text `Note:` line | None | Additive; absent when scope was provided, except the narrower explicit-base empty-range note (#9033); does not change exit code |
-| JSON `scope_disclosures[]` | Additive field | Absent when scope was provided (including an explicit base with an empty range); no schema version bump |
+| JSON `scope_disclosures[]` | Additive field | Absent when scope was provided (including an explicit base with an empty range), except a deletion-only Git range, which gets one `deleted_files_not_analyzed` entry (#17931); no schema version bump |
 
 ## Acceptance Examples
 
@@ -391,9 +414,10 @@ parse label.
 2. **Scope provided, empty**: `ripr check --base origin/main` produces 0 probes
    → existing "No diff-derived mutation exposure probes found." message, plus
    (#9033) the narrower human-only note that `origin/main...HEAD` has no
-   analyzable changed files and that this does NOT mean no behavior changed;
+   analyzable changed files, with the skipped-file caveat only when Git's
+   revisions leave room for omitted changes;
    NO `Note: no analysis scope was provided` guidance; NO `scope_disclosures`
-   in JSON.
+   in JSON unless the range only deletes files (#17931).
 3. **Scope provided via diff**: `ripr check --diff comment.diff` produces 0
    probes → no disclosure and no range note: the supplied diff, not a Git
    range, was analyzed, even when `--base` is also given
@@ -423,7 +447,7 @@ parse label.
 - `crates/ripr/src/output/json::tests::json_guidance_recommends_pilot_not_mode_fast`
 - `crates/ripr/tests/cli_smoke.rs::check_mode_fast_alone_on_empty_range_names_compared_base_smoke` (#4012: empty established range names the base, never claims no scope)
 - `crates/ripr/tests/cli_smoke.rs::check_bare_run_on_changed_files_shows_no_scope_disclosure_smoke` (#4012: bare run that analyzed changed files emits no disclosure in any form)
-- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_keeps_no_scope_note_only` (SPEC-0112 intent preserved: clean tree keeps disclosure-only output; wording updated to the #4012 base-naming form)
+- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_names_the_empty_range` (#4012, #17440: the clean range names its base and omits working-tree and skipped-file warnings)
 - `crates/ripr/tests/cli_smoke.rs::check_with_base_scope_does_not_show_no_scope_disclosure_smoke` (explicit `--base HEAD`: no "no analysis scope was provided" disclosure, and the empty range is named as having no analyzable changed files)
 - `crates/ripr/tests/cli_smoke.rs::check_diff_file_with_base_does_not_report_a_git_range_note` (#9033: `--diff empty.patch --base HEAD` in both human formats)
 - `crates/ripr/tests/cli_smoke.rs::check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed` (#9033: a deletion-only range never gets a "no behavior changed" assurance)
