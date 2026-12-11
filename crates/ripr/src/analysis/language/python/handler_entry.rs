@@ -501,8 +501,16 @@ fn line_stores_subscript(line: &str, table: &str) -> bool {
                                 && operator.chars().all(|ch| "+-*/%&|^<>@".contains(ch))
                                 && !matches!(operator, "<" | ">")
                         });
+                        // `TABLE[k], other = ..`, `TABLE[k]: int = ..` and
+                        // `(TABLE[k]) = ..` store as well. A `,`, `:`, `)`
+                        // or `]` followed by any assignment sign is read as
+                        // a store; a keyword argument in a call that only
+                        // reads the table over-reads, which keeps credit.
+                        let target_list = after.starts_with([',', ':', ')', ']'])
+                            && assignment_sign_follows(after);
                         return plain
                             || augmented
+                            || target_list
                             || after.starts_with('[')
                             || after.starts_with('.');
                     }
@@ -511,6 +519,19 @@ fn line_stores_subscript(line: &str, table: &str) -> bool {
             }
         }
         true
+    })
+}
+
+/// Whether `text` holds a `=` that is not part of `==`, `!=`, `<=` or `>=`.
+fn assignment_sign_follows(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        *byte == b'='
+            && bytes.get(index + 1) != Some(&b'=')
+            && !matches!(
+                index.checked_sub(1).and_then(|before| bytes.get(before)),
+                Some(b'=' | b'!' | b'<' | b'>')
+            )
     })
 }
 
