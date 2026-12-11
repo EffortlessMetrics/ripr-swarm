@@ -2372,6 +2372,83 @@ fn user_type_between_owner_and_caller_abstains() -> Result<(), String> {
     Ok(())
 }
 
+/// The `user_type_between_owner_and_caller_abstains` shape with the callee's
+/// return type and body parameterized (#7666). `extras` follow the tests so
+/// the changed `mode` body stays on line 10; `banner` names std `String` by
+/// its full path so a shadow of `String` touches only the callee. `head`
+/// shares line 1 with the first item, so a leading `use` keeps every line.
+fn shadowed_std_return_finding(
+    return_type: &str,
+    body: &str,
+    old_body: &str,
+    extras: &str,
+    head: &str,
+) -> Result<Value, String> {
+    let source = format!(
+        "{head}#[derive(Clone, PartialEq, Debug)]\npub struct Mode(u8);\n\nimpl std::fmt::Display for Mode {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        if self.0 == 1 {{ write!(f, \"fast\") }} else {{ write!(f, \"\") }}\n    }}\n}}\n\nfn mode() -> {return_type} {{\n    {body}\n}}\n\npub fn banner() -> std::string::String {{\n    format!(\"{{}}\", mode())\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn banner_check() {{\n        assert!(!banner().is_empty());\n    }}\n}}\n{extras}"
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,3 @@ impl std::fmt::Display for Mode {{\n fn mode() -> {return_type} {{\n-    {old_body}\n+    {body}\n }}\n"
+    );
+    family_finding(&source, &diff, "return_value")
+}
+
+#[test]
+fn shadowed_std_return_type_in_a_weak_oracle_hop_abstains() -> Result<(), String> {
+    // #7666: the callee's return type is compared as text, so a name that
+    // resolves to a user type with a deciding `Display` must not pass as std.
+    for (label, return_type, extras, head) in [
+        ("type alias", "String", "\ntype String = Mode;\n", ""),
+        (
+            "renaming import of a user type",
+            "String",
+            "\nmod m {\n    pub use super::Mode;\n}\n",
+            "use self::m::Mode as String; ",
+        ),
+        (
+            "same-named workspace struct",
+            "String",
+            "\nmod other {\n    pub struct String;\n}\n",
+            "",
+        ),
+    ] {
+        let finding =
+            shadowed_std_return_finding(return_type, "Mode(2 - 1)", "Mode(1)", extras, head)?;
+        assert_abstains_through_hop(&finding, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn unshadowed_std_return_type_in_a_weak_oracle_hop_keeps_its_gap() -> Result<(), String> {
+    // Controls for #7666: a real std `String`, spelled bare or with an
+    // explicit std/alloc path, still keeps the weak oracle's gap.
+    for (label, return_type) in [
+        ("bare String", "String"),
+        ("std path", "std::string::String"),
+        ("rooted std path", "::std::string::String"),
+        ("alloc path", "alloc::string::String"),
+    ] {
+        let finding = shadowed_std_return_finding(
+            return_type,
+            "format!(\"{}\", 2 - 1)",
+            "format!(\"{}\", 1)",
+            "\nextern crate alloc;\n",
+            "",
+        )?;
+        assert_eq!(
+            relation_of(&finding, "banner_check"),
+            Some("helper_owner_call"),
+            "{label}: {finding}"
+        );
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{label}: {finding}"
+        );
+    }
+    Ok(())
+}
+
 // #6926: a helper called inside an `Arc<Mutex<T>>::lock().await` closure is
 // not a forwarding tail, so the wrapper's pin must not credit the owner.
 #[test]

@@ -1961,3 +1961,68 @@ fn enclosing_scopes_distinguish_one_line_modules() {
     );
     assert_eq!(scopes(source, 1, "grow"), Some(Vec::new()));
 }
+
+/// #7666: the std string/scalar return rule fails closed when the matched std
+/// name resolves to a workspace item, and keeps explicit std paths.
+#[test]
+fn std_return_rule_fails_closed_on_a_shadowed_std_name() -> Result<(), String> {
+    use crate::analysis::facts::OwnedRustIndex;
+    let std_return = |return_type: &str, extras: &str| -> Result<bool, String> {
+        let source = format!(
+            "pub struct Mode(u8);\nfn mode() -> {return_type} {{\n    todo!()\n}}\n{extras}"
+        );
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
+            std::path::Path::new("src/lib.rs"),
+            &source,
+        )?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        let index = RustIndex::from_owned(OwnedRustIndex {
+            functions: facts.functions.clone(),
+            files: [(PathBuf::from("src/lib.rs"), facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    for (return_type, extras) in [
+        ("String", ""),
+        ("&str", ""),
+        ("u32", ""),
+        ("std::string::String", ""),
+        ("::std::string::String", ""),
+        ("alloc::string::String", ""),
+        ("String", "use std::string::String;\n"),
+        ("String", "mod tests { use super::*; }\n"),
+    ] {
+        if !std_return(return_type, extras)? {
+            return Err(format!("expected std for {return_type} | {extras}"));
+        }
+    }
+    for (return_type, extras) in [
+        ("String", "type String = Mode;\n"),
+        ("String", "use crate::m::Mode as String;\n"),
+        ("String", "use crate::m::String;\n"),
+        ("String", "use ext::*;\n"),
+        ("String", "struct String;\n"),
+        ("String", "enum String {}\n"),
+        ("&str", "type str = Mode;\n"),
+        ("&'static str", "type str = Mode;\n"),
+        ("u32", "type u32 = Mode;\n"),
+        ("std::string::String", "use crate::m as std;\n"),
+        (
+            "std::string::String",
+            "mod std { pub type String = super::Mode; }\n",
+        ),
+        ("alloc::string::String", "mod alloc {}\n"),
+        ("::std::string::String", "mod std {}\n"),
+    ] {
+        if std_return(return_type, extras)? {
+            return Err(format!("expected shadow for {return_type} | {extras}"));
+        }
+    }
+    Ok(())
+}

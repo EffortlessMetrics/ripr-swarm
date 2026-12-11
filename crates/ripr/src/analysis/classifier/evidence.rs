@@ -1023,6 +1023,7 @@ impl ClassifiedProbeEvidence {
                         chain,
                         &context.related_tests,
                         effect_family,
+                        context.index,
                     )
                     && if effect_family {
                         !chain_passes_effect_target_to_observed_hops(

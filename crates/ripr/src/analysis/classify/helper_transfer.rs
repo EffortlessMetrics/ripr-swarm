@@ -2414,9 +2414,10 @@ pub(crate) fn hop_reach_keeps_weak_oracle_gap(
         crate::domain::RelationReason,
     )],
     effect_family: bool,
+    index: &RustIndex,
 ) -> bool {
     let hops = observed_hops(chain, related_tests);
-    if !caller_oracles_are_all_weak(owner, hops, related_tests) {
+    if !caller_oracles_are_all_weak(owner, hops, related_tests, index) {
         return false;
     }
     // An effect family takes the exception only when every observed hop is
@@ -2456,6 +2457,7 @@ fn caller_oracles_are_all_weak(
         &crate::analysis::facts::TestSummary,
         crate::domain::RelationReason,
     )],
+    index: &RustIndex,
 ) -> bool {
     use crate::analysis::facts::FunctionSourceRole;
     use crate::domain::{OracleKind, RelationReason};
@@ -2469,7 +2471,7 @@ fn caller_oracles_are_all_weak(
                 || hop.receiver.is_some()
                 || (!hop.through_macro
                     && !callee.is_some_and(|callee| {
-                        returns_std_scalar_or_string(&callee.body)
+                        returns_unshadowed_std_scalar_or_string(callee, index)
                             && caller_carries_callee_as_data(&hop.caller.body, &callee.name)
                     }))
         })
@@ -2604,6 +2606,65 @@ fn plain_call(expr: &ra_ap_syntax::ast::Expr) -> bool {
     }
 }
 
+/// [`returns_std_scalar_or_string`] for an indexed function, failing closed
+/// when the matched std name is shadowed in scope (#7666). The return type is
+/// compared as text, so `type String = Mode;`, a `struct`/`enum`/`union`
+/// named like it in the workspace, or `use crate::m::Mode as String;` /
+/// `use crate::x::String;` / a glob import in the function's file would pass
+/// a user type with a deciding `Display`, `Clone`, `From` or `Add` impl as
+/// std. An explicit `std::` / `::std::` / `alloc::` path names the std item
+/// itself and passes unless its root segment is rebound in the file.
+fn returns_unshadowed_std_scalar_or_string(function: &FunctionSummary, index: &RustIndex) -> bool {
+    if !returns_std_scalar_or_string(&function.body) {
+        return false;
+    }
+    let Some(returned) = super::owner_pin::declared_return_type(&function.body) else {
+        return false;
+    };
+    let returned: String = returned.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let Some(file) = index.files().get(&function.file) else {
+        return false;
+    };
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&file.source);
+    let scopes = scopes_enclosing_fn(&masked, function.start_line, &function.name);
+    let bound_in_file = |name: &str| {
+        super::owner_pin::workspace_type_name_count(name, index) != 0
+            || file_use_binds_name(&file.source, name, scopes.as_deref())
+    };
+    if let Some(path) = returned.strip_prefix("::") {
+        // A leading `::` is the extern prelude: only a crate named `std`.
+        return path.split("::").next().is_some_and(|root| {
+            matches!(root, "std" | "alloc") && !file_declares_module(&masked, root)
+        });
+    }
+    if returned.contains("::") {
+        return returned.split("::").next().is_some_and(|root| {
+            matches!(root, "std" | "alloc")
+                && !bound_in_file(root)
+                && !file_declares_module(&masked, root)
+        });
+    }
+    // `&str` and `&'static str` name `str`, which `type str = Mode;` rebinds.
+    let core = returned.trim_start_matches('&');
+    let core = core.strip_prefix("'static").unwrap_or(core);
+    !bound_in_file(core)
+}
+
+/// Whether `masked` declares a module named `name` (`mod std {..}`), which
+/// would redirect a `std::` path in its scope.
+fn file_declares_module(masked: &str, name: &str) -> bool {
+    super::owner_pin::whole_word_offsets(masked, "mod")
+        .into_iter()
+        .any(|offset| {
+            masked[offset + 3..]
+                .trim_start()
+                .strip_prefix(name)
+                .is_some_and(|after| {
+                    !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                })
+        })
+}
+
 /// Whether `body`'s declared return type is a std string or scalar
 /// (`&str`, `&'static str`, `String`, `char`, an integer or a float), so
 /// `format!`, `to_string`, `clone` and `+ "lit"` on the value run std code
@@ -2638,6 +2699,10 @@ fn returns_std_scalar_or_string(body: &str) -> bool {
         "&str"
             | "&'staticstr"
             | "String"
+            | "std::string::String"
+            | "::std::string::String"
+            | "alloc::string::String"
+            | "::alloc::string::String"
             | "char"
             | "u8"
             | "u16"
@@ -2985,19 +3050,8 @@ pub(crate) fn chain_forwards_return_to_observed_hops(
 /// both fail closed. The owner and every hop caller declare a std data return
 /// type no workspace type or import shadows.
 fn hops_carry_owner_string_data(owner_name: &str, hops: &[HelperHop], index: &RustIndex) -> bool {
-    let std_data_return = |function: &FunctionSummary| {
-        super::owner_pin::declared_return_type(&function.body).is_some_and(|returned| {
-            let returned = returned.trim();
-            returns_std_scalar_or_string(&function.body)
-                && super::owner_pin::workspace_type_name_count(returned, index) == 0
-                && !index.files().get(&function.file).is_some_and(|file| {
-                    let masked =
-                        crate::analysis::language::mask_rust_comments_and_strings(&file.source);
-                    let scopes = scopes_enclosing_fn(&masked, function.start_line, &function.name);
-                    file_use_binds_name(&file.source, returned, scopes.as_deref())
-                })
-        })
-    };
+    let std_data_return =
+        |function: &FunctionSummary| returns_unshadowed_std_scalar_or_string(function, index);
     let owners: Vec<&FunctionSummary> = index
         .functions()
         .iter()
