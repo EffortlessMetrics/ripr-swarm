@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod deprecation;
 mod diagnostic;
+mod inert_sections;
 pub(crate) mod language_detection;
 mod model;
 #[cfg(test)]
@@ -68,15 +69,15 @@ use overrides::discover_workspace_crates;
 #[cfg(feature = "lang-python")]
 pub(crate) use preview_excluded::is_probable_fixture_or_data_path;
 pub(crate) use preview_excluded::path_matches_preview_excluded_patterns;
-#[cfg(test)]
-pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 pub(crate) use python::{
-    PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS, detect_python_project,
-    is_declared_handwritten_python_path, is_detectable_excluded_python_path,
+    PYTEST_CONFIG_FILE_NAMES, PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS,
+    detect_python_project, is_declared_handwritten_python_path, is_detectable_excluded_python_path,
     is_detectable_generated_python_path, is_detectable_python_source_name,
     is_python_excluded_dir_everywhere, python_project_marker_name, python_source_dir_marker_name,
     root_contains_detectable_python, source_dir_contains_detectable_python,
 };
+#[cfg(test)]
+pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
     declared_python_handwritten_under, is_python_dir_pruned_from_repo_discovery,
@@ -684,8 +685,10 @@ fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
 enum UnavailablePython {
     /// No `ripr.toml`: refuse and name the missing feature.
     Refuse,
-    /// A `ripr.toml` without a language list: keep the configured Rust run;
-    /// changed Python files stay named in the unavailable-adapter limitation.
+    /// A `ripr.toml` without a language list: keep the configured Rust run
+    /// and leave Python out of the effective set, but record it in
+    /// `uncompiled_configured` so the diff pipeline names changed Python
+    /// files in a `language_adapter_unavailable` limitation (#17502).
     Skip,
 }
 
@@ -704,7 +707,18 @@ fn add_detected_preview_languages(
             if !config.languages.enabled.contains(&LanguageId::Python) {
                 config.languages.enabled.push(LanguageId::Python);
             }
-        } else if unavailable_python == UnavailablePython::Refuse {
+        } else if unavailable_python == UnavailablePython::Skip {
+            if !config
+                .languages
+                .uncompiled_configured
+                .contains(&LanguageId::Python)
+            {
+                config
+                    .languages
+                    .uncompiled_configured
+                    .push(LanguageId::Python);
+            }
+        } else {
             return Err(
                 "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or set `[languages] enabled = [\"rust\"]` in `ripr.toml` to keep Python preview disabled"
                     .to_string(),
@@ -738,10 +752,59 @@ pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
     if detect_python_project(root) && LanguageId::Python.is_available() {
         detected.push(LanguageId::Python);
     }
-    if detect_typescript_project(root) || init_child_dir_holds_typescript_source(root) {
+    if detect_typescript_project(root)
+        || init_child_dir_holds_typescript_source(root)
+        || init_holds_manifestless_javascript_source(root)
+    {
         detected.push(LanguageId::TypeScript);
     }
     detected
+}
+
+/// JavaScript source at the root or directly in an immediate child directory
+/// of a root that is neither a Cargo nor a Python project (#17787), such as a
+/// node:test tree with no `package.json`. `ripr doctor` detects that tree as
+/// JavaScript and tells the user to enable it, so `init` writing `["rust"]`
+/// there made the two disagree. Like [`init_child_dir_holds_typescript_source`]
+/// it applies only to the file `init` writes, never to no-config detection,
+/// and tooling configs (`eslint.config.js`) and generated names never count.
+/// Beside a `Cargo.toml` or Python markers, stray scripts and static assets
+/// keep the previous reading.
+fn init_holds_manifestless_javascript_source(root: &Path) -> bool {
+    if !LanguageId::TypeScript.is_available()
+        || root.join("Cargo.toml").is_file()
+        || detect_python_project(root)
+    {
+        return false;
+    }
+    let holds_source = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|files| {
+            files.flatten().any(|file| {
+                file.file_type().is_ok_and(|kind| kind.is_file())
+                    && file
+                        .file_name()
+                        .to_str()
+                        .is_some_and(is_detectable_package_source_name)
+            })
+        })
+    };
+    if holds_source(root) {
+        return true;
+    }
+    let Ok(children) = std::fs::read_dir(root) else {
+        return false;
+    };
+    children
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                !(name.starts_with('.')
+                    || name == "docs"
+                    || is_typescript_excluded_dir_everywhere(name))
+            })
+        })
+        .any(|entry| holds_source(&entry.path()))
 }
 
 /// TypeScript source sitting directly in an immediate child directory of
@@ -982,9 +1045,20 @@ fn parse_config_diagnostic_with(
             crate::bounded_input::MAX_METADATA_TOML_BYTES / (1024 * 1024)
         ))));
     }
-    let (raw, warnings) = keys.deserialize(text)?;
+    let (raw, mut warnings) = keys.deserialize(text)?;
+    let sections = inert_sections::LanguageSections::of(&raw);
     let mut config = RiprConfig::from_raw(raw, text, uncompiled)?;
-    config.deprecation_warnings = warnings;
+    if config.languages_enabled_explicit {
+        let languages = &config.languages;
+        let listed: Vec<LanguageId> = languages
+            .enabled
+            .iter()
+            .chain(&languages.uncompiled_configured)
+            .copied()
+            .collect();
+        warnings.extend(sections.warnings(&listed));
+    }
+    config.load_warnings = warnings;
     Ok(config)
 }
 
@@ -1565,10 +1639,12 @@ fn parse_languages_enabled(
             other => {
                 return Err(format!(
                     "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
-                    near_value_hint(
-                        other,
-                        &["rust", "typescript", "javascript", "python", "perl"]
-                    )
+                    suggest::language_abbreviation(other)
+                        .map(|name| format!(" ({})", suggest::suggestion_line(name)))
+                        .unwrap_or_else(|| near_value_hint(
+                            other,
+                            &["rust", "typescript", "javascript", "python", "perl"]
+                        ))
                 ));
             }
         };
@@ -2296,13 +2372,7 @@ fn assign_severity(
 /// `perl_lsp` is one edit from both `perllsp` and `perl-lsp`, and the distance
 /// tie would otherwise go to whichever is listed first.
 fn near_value_hint(value: &str, accepted: &[&'static str]) -> String {
-    let normalized = value.trim().to_ascii_lowercase();
-    let hyphenated = normalized.replace(['_', ' '], "-");
-    accepted
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == hyphenated)
-        .or_else(|| suggest::did_you_mean(&normalized, accepted))
+    suggest::near_value(value, accepted)
         .map(|nearest| format!(" ({})", suggest::suggestion_line(nearest)))
         .unwrap_or_default()
 }

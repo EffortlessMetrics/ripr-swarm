@@ -451,7 +451,11 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
     ));
     out.push_str(&format!("- skipped: {}\n", report.summary.skipped));
     out.push_str(&format!("- blocked: {}\n", report.summary.blocked));
-    out.push_str("- default: inline comments are off\n\n");
+    // #17809: under `Mode: inline` the default line read as a contradiction.
+    if report.mode != CommentMode::Inline {
+        out.push_str("- default: inline comments are off\n");
+    }
+    out.push('\n');
 
     if !report.operations.is_empty() {
         out.push_str("Planned operations:\n");
