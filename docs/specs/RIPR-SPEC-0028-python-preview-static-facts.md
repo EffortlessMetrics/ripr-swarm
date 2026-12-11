@@ -2761,6 +2761,10 @@ that calls a reader with a number, bool, `None` or container literal argument
 is not followed, since the key it selects is not a string row key. Matching
 the 2026-12 independent corpus, the reflective, bool-key and scalar-receiver
 table fixtures keep `static_unknown`.
+The reader link is a heuristic: it does not model package-init shadowing (an
+`__init__` or sibling module that rebinds the name a reader resolves), so the
+reach is a weak relation only. The table facts and reader scan are computed
+once per file and table per run, shared by every changed row of that table.
 A table no function reads, a reader no test reaches, a
 shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with

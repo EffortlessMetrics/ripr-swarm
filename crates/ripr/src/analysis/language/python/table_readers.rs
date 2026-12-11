@@ -40,10 +40,79 @@ use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, 
 use super::table_reads::unsafe_table_uses_iterated;
 use super::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// One module-scope literal table statement of a file.
+struct TableSpan {
+    name: String,
+    first: usize,
+    last: usize,
+    /// Indexes into the run's `owners` of the readers, once computed.
+    readers: Option<Vec<usize>>,
+}
+
+/// Parse-derived facts of one file, built once per run.
+struct FileTables {
+    module: ast::ModModule,
+    facts: ModuleBindingFacts,
+    reflective: bool,
+    tables: Vec<TableSpan>,
+}
+
+/// Per-run memo of table readers (#16975). Every changed row of one table
+/// shares one parse, one binding-facts walk and one reader scan instead of
+/// repeating them per changed line.
+#[derive(Default)]
+pub(super) struct TableReaderMemo {
+    files: HashMap<PathBuf, Option<FileTables>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files parsed into [`FileTables`] on this thread, for the memo test.
+    pub(super) static FILE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl TableReaderMemo {
+    fn file(&mut self, owner: &PythonOwner, source: &str) -> Option<&mut FileTables> {
+        self.files
+            .entry(owner.file.clone())
+            .or_insert_with(|| {
+                #[cfg(test)]
+                FILE_BUILDS.with(|builds| builds.set(builds.get() + 1));
+                let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+                    return None;
+                };
+                let text = SourceText::new(source);
+                let tables = module
+                    .body
+                    .iter()
+                    .filter_map(|stmt| table_name_at(&text, stmt))
+                    .map(|(name, first, last)| TableSpan {
+                        name,
+                        first,
+                        last,
+                        readers: None,
+                    })
+                    .collect();
+                Some(FileTables {
+                    facts: ModuleBindingFacts::of(source, &module.body),
+                    reflective: REFLECTIVE_SPELLINGS
+                        .iter()
+                        .any(|spelling| mentions_identifier(source, spelling)),
+                    module,
+                    tables,
+                })
+            })
+            .as_mut()
+    }
+}
 
 /// The module-scope table whose literal contains `line`, when it is a stable
-/// binding: the table name and the same-file functions that read it.
+/// binding: the same-file functions that read it.
 pub(super) fn table_readers<'o>(
+    memo: &mut TableReaderMemo,
     owner: &PythonOwner,
     line: usize,
     source: &str,
@@ -53,32 +122,68 @@ pub(super) fn table_readers<'o>(
     if !owner.is_module_owner() {
         return Vec::new();
     }
-    let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+    let Some(file) = memo.file(owner, source) else {
         return Vec::new();
     };
-    let text = SourceText::new(source);
-    let Some((table, first_line)) = module
-        .body
-        .iter()
-        .find_map(|stmt| table_name_at(&text, stmt, line))
+    let FileTables {
+        module,
+        facts,
+        reflective,
+        tables,
+    } = file;
+    let Some(span) = tables
+        .iter_mut()
+        .find(|span| span.first <= line && line <= span.last)
     else {
         return Vec::new();
     };
-    if !ModuleBindingFacts::of(source, &module.body).bound_once(&table) {
+    let indexes = span.readers.get_or_insert_with(|| {
+        table_reader_indexes(
+            owner,
+            source,
+            owners,
+            all_tests,
+            module,
+            facts,
+            *reflective,
+            &span.name,
+            span.first,
+        )
+    });
+    indexes.iter().filter_map(|&at| owners.get(at)).collect()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one table's facts, resolved once per run"
+)]
+fn table_reader_indexes(
+    owner: &PythonOwner,
+    source: &str,
+    owners: &[PythonOwner],
+    all_tests: &[PythonTest],
+    module: &ast::ModModule,
+    facts: &ModuleBindingFacts,
+    reflective: bool,
+    table: &str,
+    first_line: usize,
+) -> Vec<usize> {
+    if !facts.bound_once(table) {
         return Vec::new();
     }
     // A file or test that rebinds, writes or names the table can change what
     // any reader sees. A reflective file elsewhere that never names it does
     // not: reach is still real, and the finding stays weak.
-    if owner.foreign_writes.may_rewrite_named(&table, &owner.file)
-        || REFLECTIVE_SPELLINGS
-            .iter()
-            .any(|spelling| mentions_identifier(source, spelling))
+    if owner.foreign_writes.may_rewrite_named(table, &owner.file)
+        || reflective
         || !unsafe_table_uses_iterated(source, &|word| word == table, Some(first_line)).is_empty()
         || owner.foreign_writes.may_replace_reader_code()
-        || all_tests
-            .iter()
-            .any(|test| test.constant_rebinding.attributes.contains(&table))
+        || all_tests.iter().any(|test| {
+            test.constant_rebinding
+                .attributes
+                .iter()
+                .any(|attribute| attribute == table)
+        })
     {
         return Vec::new();
     }
@@ -89,22 +194,22 @@ pub(super) fn table_readers<'o>(
             Stmt::AsyncFunctionDef(function) => (&function.name, &function.args, &function.body),
             _ => continue,
         };
-        if !reads_table(args, body, &table, &text_for_range(source, stmt.range())) {
+        if !reads_table(args, body, table, &text_for_range(source, stmt.range())) {
             continue;
         }
-        if let Some(reader) = owners.iter().find(|candidate| {
+        if let Some(at) = owners.iter().position(|candidate| {
             candidate.file == owner.file
                 && candidate.name == name.as_str()
                 && helper_owner_is_unique_top_level_function(candidate, owners)
         }) {
-            readers.push(reader);
+            readers.push(at);
         }
     }
     readers
 }
 
-/// The name a literal table statement binds when `line` falls inside it.
-fn table_name_at(text: &SourceText<'_>, stmt: &Stmt, line: usize) -> Option<(String, usize)> {
+/// The name and line span of a literal table statement.
+fn table_name_at(text: &SourceText<'_>, stmt: &Stmt) -> Option<(String, usize, usize)> {
     let (target, value) = match stmt {
         Stmt::Assign(assign) => match assign.targets.as_slice() {
             [target] => (target, assign.value.as_ref()),
@@ -126,7 +231,7 @@ fn table_name_at(text: &SourceText<'_>, stmt: &Stmt, line: usize) -> Option<(Str
     }
     let first = line_for_range_start(text, stmt.range());
     let last = line_for_range_end(text, stmt.range());
-    (first <= line && line <= last).then(|| (name.id.to_string(), first))
+    Some((name.id.to_string(), first, last))
 }
 
 /// Whether a function's own scope loads the bare name `table` without binding

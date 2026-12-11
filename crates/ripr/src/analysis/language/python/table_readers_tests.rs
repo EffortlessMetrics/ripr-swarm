@@ -174,3 +174,37 @@ fn a_reader_that_aliases_or_removes_rows_is_not_followed() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn every_changed_row_of_one_table_shares_one_parse_and_reader_scan() -> Check {
+    use super::table_readers::{FILE_BUILDS, TableReaderMemo, table_readers};
+    let source = format!(
+        "RULES = [\n    (\"a\", \"b\"),\n    (\"c\", \"d\"),\n    (\"e\", \"f\"),\n]\n{READER}"
+    );
+    let file = Path::new("hostile/settings.py");
+    let owners = extract_owners(file, &source);
+    let tests = extract_tests(Path::new("tests/test_settings.py"), TEST);
+    let module = owners
+        .iter()
+        .find(|owner| owner.is_module_owner())
+        .ok_or("module owner")?;
+    FILE_BUILDS.with(|builds| builds.set(0));
+    let mut memo = TableReaderMemo::default();
+    for line in [2, 3, 4, 2, 3, 4] {
+        let readers = table_readers(&mut memo, module, line, &source, &owners, &tests);
+        ensure(
+            readers.len() == 1 && readers[0].name == "plural",
+            &format!("line {line} must reach the one reader: {}", readers.len()),
+        )?;
+    }
+    let outside = table_readers(&mut memo, module, 9, &source, &owners, &tests);
+    ensure(
+        outside.is_empty(),
+        "a line outside the table has no readers",
+    )?;
+    let builds = FILE_BUILDS.with(std::cell::Cell::get);
+    ensure(
+        builds == 1,
+        &format!("one file build per run, saw {builds}"),
+    )
+}
