@@ -580,8 +580,10 @@ fn a_prop_write_a_shadowed_screen_or_a_non_text_source_does_not_read_exposed() -
     );
     let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    // The unshadowed import still reads exposed.
-    let body = format!("  render(<Badge n={{10}} />);\n{query}");
+    // The unshadowed import still reads exposed, comments naming both aside.
+    let body = format!(
+        "  // render the badge, then read the screen\n  render(<Badge n={{10}} />);\n{query}"
+    );
     let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     // An accessible name whose whitespace collapses to the queried name.
@@ -624,6 +626,12 @@ fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
     assert!(!testing_library_names_rebound(
         "import {\n  render,\n  screen,\n} from \"@testing-library/react\";\ntest(\"shows on screen\", () => {\n  render(<Badge />);\n  screen.getByText(\"x\");\n});\n"
     ));
+    // Comments never bind: a reviewer note on #18729 found `// render the
+    // badge` withholding credit for the whole file.
+    assert!(!testing_library_names_rebound(
+        "// render the badge and check it shows on screen\n/* screen\n   render */\ntest(\"x\", () => {\n  render(<Badge />); // then render again\n  screen.getByText(\"x\");\n});\n"
+    ));
+    assert_eq!(strip_block_comments("a /* b */ c /* d"), "a   c /* d");
     assert!(testing_library_names_rebound(
         "describe(\"badge\", () => {\n  const screen = { getByText: () => document.body };\n});\n"
     ));
@@ -695,12 +703,39 @@ fn a_screen_shadowed_by_an_enclosing_scope_does_not_read_exposed() -> Result<(),
     let source = "import { render, screen } from \"@testing-library/react\";\nimport { describe, expect, test } from \"vitest\";\nimport { Badge } from \"./Badge\";\n\ndescribe(\"badge\", () => {\n  const screen = { getByText: (_t: string) => document.body };\n\n  test(\"renders\", () => {\n    render(<Badge n={10} />);\n    expect(screen.getByText(\"9+\")).toBeInTheDocument();\n  });\n});\n";
     let finding = badge_finding_for(badge, old_line, "\"10+\"", source)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    // The same describe without the shadow still reads exposed.
+    // The same describe without the shadow, with comments that name both,
+    // still reads exposed.
     let source = source.replace(
         "  const screen = { getByText: (_t: string) => document.body };\n",
-        "",
+        "  // render the badge, then read it off the screen\n  /* render screen */\n",
     );
     let finding = badge_finding_for(badge, old_line, "\"10+\"", &source)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (c5c02a4a): JSX decodes character references, so
+/// `aria-label="Save&#32;now"` still names the button "Save now" and
+/// `9&#43;` still renders "9+".
+#[test]
+fn a_character_reference_on_the_line_does_not_read_exposed() -> Result<(), String> {
+    assert!(has_character_reference("aria-label=\"Save&#32;now\""));
+    assert!(has_character_reference("<b>9&#x2B;</b>"));
+    assert!(has_character_reference("<b>a &amp; b</b>"));
+    assert!(!has_character_reference("{ok && <b>9+</b>}"));
+    let body = "  render(<Badge n={10} />);\n  expect(screen.getByRole(\"button\", { name: \"Save now\" })).toBeInTheDocument();";
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <button aria-label=\"Save&#32;now\">Continue</button>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <button aria-label=\"Save&#32;now\">Save now</button>;",
+        "Continue",
+        &rtl_test(body),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let body =
+        "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <b>9&#43;</b>;\n}\n";
+    let finding = badge_finding_for(badge, "  return <b>9+</b>;", "&#43;", &rtl_test(body))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }

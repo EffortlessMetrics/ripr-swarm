@@ -1720,7 +1720,7 @@ the old source, the new source and a mutant of the changed line):
   such as `n >>= 1`, a destructuring assignment `[n] = [9]`, a statement
   before the return) counts as a reassignment.
 - the query's `screen` is the Testing Library import: code in the test file
-  outside its imports that declares, destructures, takes a parameter named or
+  outside its imports, comments and single-line string contents that declares, destructures, takes a parameter named or
   keys a mock with `screen` (a test body, an enclosing `describe`, a
   `vi.mock` factory) withholds the credit (CodeRabbit on #18729). For either receiver, `render` is Testing
   Library's own: imported unaliased from `@testing-library/*` and never
@@ -1730,7 +1730,9 @@ the old source, the new source and a mutant of the changed line):
 - text is compared whitespace-collapsed, as Testing Library's default
   normalizer does, so an attribute such as `aria-label="Save  now"` still
   counts as a spelling of `Save now`; a literal inside a tag's attribute
-  expression (`data-status={"9+"}`) is never rendered text.
+  expression (`data-status={"9+"}`) is never rendered text. A character
+  reference (`&#32;`, `&amp;`) on either line or in the owner withholds the
+  credit, since JSX decodes it in text and attribute strings.
 
 An owner expression on another line that computes the literal from inert
 props (`<>{n}+</>`) is a known residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`

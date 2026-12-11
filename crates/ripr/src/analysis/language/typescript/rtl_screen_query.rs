@@ -86,6 +86,15 @@ pub(crate) fn ts_rtl_screen_query_facts(
     if renders_other_component(owner_source, &owner.name) {
         return facts;
     }
+    // JSX decodes character references in text and attribute strings
+    // (`aria-label="Save&#32;now"`, `9&#43;`), so the source spelling is not
+    // the rendered text or accessible name (CodeRabbit on #18729).
+    if [old_line_text, line_text, owner_source]
+        .iter()
+        .any(|text| has_character_reference(text))
+    {
+        return facts;
+    }
     // An unreadable literal on either line leaves its texts unknown, and an
     // edit that changes more than rendered text (an added attribute or
     // expression) can supply the literal some other way.
@@ -124,9 +133,8 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 && !import.namespace
                 && import.local == "render"
                 && import.imported.as_deref() == Some("render")
-        }) && !rebound_in_body(&test.body_text, "render", '(')
-            && (!test.body_text.contains("rerender(")
-                || destructured_from_render(&test.body_text, "rerender"));
+        }) && (!test.body_text.contains("rerender(")
+            || destructured_from_render(&test.body_text, "rerender"));
         if !render_imported {
             continue;
         }
@@ -138,9 +146,10 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 continue;
             };
             let receiver_ok = match query.receiver {
-                QueryReceiver::Screen => {
-                    screen_imported && !rebound_in_body(&test.body_text, "screen", '.')
-                }
+                // A rebinding of `screen` or `render` anywhere in the file
+                // (comments and strings aside) already set
+                // `screen_query_unsafe_in_file`.
+                QueryReceiver::Screen => screen_imported,
                 QueryReceiver::Bare => destructured_from_render(&test.body_text, query.name),
             };
             if !receiver_ok {
@@ -304,10 +313,34 @@ pub(crate) fn testing_library_names_rebound(source: &str) -> bool {
             }
             continue;
         }
-        code.push_str(&blank_line_strings(line));
+        let line = blank_line_strings(line);
+        // A `//` comment (`// render the badge`) is not a binding; strings
+        // are already blanked, so a `//` in a URL literal is gone.
+        code.push_str(
+            line.split_once("//")
+                .map_or(line.as_str(), |(code, _)| code),
+        );
         code.push('\n');
     }
+    let code = strip_block_comments(&code);
     rebound_in_body(&code, "screen", '.') || rebound_in_body(&code, "render", '(')
+}
+
+/// `code` without its `/* ... */` comments; an unclosed one is kept, which
+/// can only withhold more credit.
+fn strip_block_comments(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(open) = rest.find("/*") {
+        let Some(close) = rest[open + 2..].find("*/") else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push(' ');
+        rest = &rest[open + 2 + close + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `line` with the contents of each string literal that closes on the same
@@ -331,6 +364,19 @@ fn blank_line_strings(line: &str) -> String {
         chars.nth(line[idx + 1..idx + 1 + len].chars().count());
     }
     out
+}
+
+/// Whether `text` holds an HTML character reference (`&#32;`, `&#x2B;`,
+/// `&amp;`): `&`, an optional `#`, alphanumerics, then `;`.
+fn has_character_reference(text: &str) -> bool {
+    text.match_indices('&').any(|(idx, _)| {
+        let rest = &text[idx + 1..];
+        let rest = rest.strip_prefix('#').unwrap_or(rest);
+        let name_len = rest
+            .find(|ch: char| !ch.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        name_len > 0 && rest[name_len..].starts_with(';')
+    })
 }
 
 fn is_testing_library_source(source: &str) -> bool {
