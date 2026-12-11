@@ -570,14 +570,19 @@ pub(crate) fn attribute_preserves_source_items(attr_text: &str) -> bool {
 }
 
 /// [`attribute_preserves_source_items`] widened for the inherent-entry
-/// identity guards only (#19134): it also accepts attributes that provably
-/// cannot add, remove, rename or replace items. Those are the std builtin
-/// derives (`Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`,
+/// identity guards only (#19134): it also accepts, by spelling, the std
+/// builtin derives (`Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`,
 /// `PartialOrd`, `Ord`, `Hash`, bare or `core::`/`std::` qualified) and the
-/// item-preserving builtins `non_exhaustive`, `track_caller`, `repr(..)`,
+/// built-in attributes `non_exhaustive`, `track_caller`, `repr(..)`,
 /// `inline`, `cold`, `must_use` and `automatically_derived`. Custom derives
-/// and any unknown (proc-macro) attribute still refuse. Other consumers keep
-/// the narrower list because they answer different questions.
+/// and any unknown (proc-macro) attribute still refuse.
+///
+/// This reads text, not name resolution. A built-in attribute cannot be
+/// rebound (rustc rejects the use, E0659), but `derive` and the derive names
+/// are prelude macros an import can rebind, so the caller must separately
+/// establish that they are std's
+/// (`call_identity::entry_prelude_macros_are_std`). Other consumers keep the
+/// narrower list because they answer different questions.
 pub(crate) fn attribute_preserves_entry_items(attr_text: &str) -> bool {
     attribute_preserves_items_with(attr_text, true)
 }

@@ -112,6 +112,17 @@ index 1111111..2222222 100644
         Ok(Self { root, changed_line })
     }
 
+    /// Add one more file below the crate root (#19134 controls).
+    fn with_file(self, relative: &str, text: &str) -> Result<Self, String> {
+        let path = self.root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create {relative} directory failed: {error}"))?;
+        }
+        std::fs::write(&path, text).map_err(|error| format!("write {relative} failed: {error}"))?;
+        Ok(self)
+    }
+
     /// Every finding the changed line produced.
     fn findings(&self) -> Result<Vec<Finding>, String> {
         let output = check_workspace(CheckInput {
@@ -1062,4 +1073,465 @@ fn imports_that_can_rebind_or_redirect_stay_unrelated() -> Result<(), String> {
         assert_no_exposed(&findings);
     }
     Ok(())
+}
+
+fn assert_still_unrelated(repo: &TempRepo, label: &str) -> Result<(), String> {
+    let findings = repo.findings()?;
+    assert!(call_related(&findings).is_empty(), "{label}: {findings:?}");
+    assert_no_exposed(&findings);
+    Ok(())
+}
+
+const DERIVED_LIB_MARKER: &str = "pub struct VersionReq";
+
+fn lib_with_derive(prefix: &str, derive: &str) -> String {
+    format!(
+        "{prefix}{}",
+        LIB.replace(
+            DERIVED_LIB_MARKER,
+            &format!("#[derive({derive})]\n{DERIVED_LIB_MARKER}")
+        )
+    )
+}
+
+/// #19134 review blocker: `derive` and the derivable trait names are prelude
+/// macros, so an import, a `#[macro_use] extern crate`, a foreign glob or a
+/// local `mod std` can bind them to a procedural macro that emits a trait
+/// carrying the entry method. Each shape keeps the entry unrelated, wherever
+/// in the workspace the rebinding sits.
+#[test]
+fn a_rebound_derive_name_keeps_the_entry_unrelated() -> Result<(), String> {
+    for (label, lib) in [
+        (
+            "imported derive macro",
+            lib_with_derive("use my_macros::Clone;\n", "Clone"),
+        ),
+        (
+            "derive macro imported under another builtin name",
+            lib_with_derive("use my_macros::Shape as Debug;\n", "Debug"),
+        ),
+        (
+            "re-exported derive macro",
+            lib_with_derive("pub use my_macros::Hash;\n", "Hash"),
+        ),
+        (
+            "imported `derive` attribute",
+            lib_with_derive("use my_macros::derive;\n", "Clone"),
+        ),
+        (
+            "macro_use extern crate",
+            lib_with_derive("#[macro_use]\nextern crate my_macros;\n", "Clone"),
+        ),
+        (
+            "extern crate renamed to a std root",
+            lib_with_derive("extern crate my_macros as core;\n", "core::clone::Clone"),
+        ),
+        (
+            "local mod std behind a qualified derive",
+            lib_with_derive(
+                "mod std { pub mod clone { pub use my_macros::Clone; } }\n",
+                "std::clone::Clone",
+            ),
+        ),
+        (
+            "foreign glob in the deriving file",
+            lib_with_derive("use my_macros::*;\n", "Clone"),
+        ),
+        (
+            "derive name imported from a crate path",
+            lib_with_derive("use crate::shapes::Debug;\n", "Debug"),
+        ),
+        (
+            "derive name imported through alloc",
+            lib_with_derive("extern crate alloc;\nuse alloc::fmt::Debug;\n", "Debug"),
+        ),
+    ] {
+        let repo = TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?;
+        assert_still_unrelated(&repo, label)?;
+    }
+    // The rebinding sits in another library file.
+    let repo = TempRepo::create(
+        &lib_with_derive("mod shapes;\n", "Clone"),
+        &api_tests(LITERAL_RECEIVER),
+    )?
+    .with_file(
+        "src/shapes.rs",
+        "use my_macros::Clone;\n#[derive(Clone)]\npub struct Shape;\n",
+    )?;
+    assert_still_unrelated(&repo, "rebinding in another library file")?;
+    // The rebinding and a derive sit in the test file.
+    let tests = format!(
+        "use my_macros::Clone;\n#[derive(Clone)]\nstruct Local;\n{}",
+        api_tests(LITERAL_RECEIVER)
+    );
+    assert_still_unrelated(
+        &TempRepo::create(LIB, &tests)?,
+        "rebinding in the test file",
+    )?;
+    // A `crate::` glob in the deriving file can relay a foreign glob.
+    let repo = TempRepo::create(
+        &lib_with_derive("mod shapes;\nuse crate::shapes::*;\n", "Clone"),
+        &api_tests(LITERAL_RECEIVER),
+    )?
+    .with_file("src/shapes.rs", "pub use my_macros::*;\n")?;
+    assert_still_unrelated(&repo, "crate glob relaying a foreign glob")
+}
+
+/// The positive twins of the rebinding controls: std's own items under their
+/// own names leave a builtin derive as std's.
+#[test]
+fn std_imports_of_derive_names_keep_the_entry_route() -> Result<(), String> {
+    for (label, lib) in [
+        (
+            "std::fmt::Debug imported beside derive(Debug)",
+            lib_with_derive("use std::fmt::Debug;\n", "Debug"),
+        ),
+        (
+            "core::hash::{Hash, Hasher} beside derive(Hash)",
+            lib_with_derive("use core::hash::{Hash, Hasher};\n", "Hash"),
+        ),
+        (
+            "extern crate alloc and a function named alloc",
+            lib_with_derive(
+                "extern crate alloc;\nuse crate::alloc::alloc::alloc;\n",
+                "Clone",
+            ),
+        ),
+    ] {
+        assert_related(
+            &TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?,
+            label,
+        )?;
+    }
+    Ok(())
+}
+
+/// #19134 row 1 (semver's `#[cfg(feature = "serde")] mod serde;`): a gate on an
+/// out-of-line module declaration cannot redefine the entry. A gate on an
+/// inline module or on another item still refuses.
+#[test]
+fn a_gated_out_of_line_module_keeps_the_entry_route() -> Result<(), String> {
+    let lib = format!("#[cfg(feature = \"serde\")]\nmod serde;\n{LIB}");
+    let repo = TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?
+        .with_file("src/serde.rs", "pub fn unrelated() {}\n")?;
+    assert_related(&repo, "gated out-of-line module")?;
+    for (label, lib) in [
+        (
+            "gated inline module",
+            format!("#[cfg(feature = \"serde\")]\nmod serde {{ pub fn unrelated() {{}} }}\n{LIB}"),
+        ),
+        (
+            "inner gate written inside an inline module",
+            format!("mod serde {{ #![cfg(feature = \"serde\")] }}\n{LIB}"),
+        ),
+        (
+            "gated function",
+            format!("#[cfg(feature = \"serde\")]\npub fn unrelated() {{}}\n{LIB}"),
+        ),
+        (
+            "gated import",
+            format!("#[cfg(feature = \"serde\")]\nuse std::fmt;\n{LIB}"),
+        ),
+    ] {
+        assert_still_unrelated(
+            &TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?,
+            label,
+        )?;
+    }
+    Ok(())
+}
+
+fn receiver_test(statements: &str) -> String {
+    format!(
+        "#[test]
+fn caret_matches_a_newer_version() {{
+    let req = VersionReq {{
+        comparators: vec![Comparator {{ major: 1 }}],
+    }};
+{statements}}}
+"
+    )
+}
+
+const OTHER_MATCHER: &str = "struct Other;
+impl Other {
+    fn matches(&self, _version: &Version) -> bool {
+        true
+    }
+}
+";
+
+/// #19134 row 4: a `for`, `match`, `if let` or nested `let` that does not bind
+/// the receiver's name leaves the receiver's top-level `let` in force.
+#[test]
+fn control_flow_that_does_not_rebind_the_receiver_keeps_the_entry_route() -> Result<(), String> {
+    for (label, statements) in [
+        (
+            "for loop over inputs",
+            "    for major in [5u64, 6] {\n        assert!(req.matches(&Version { major }));\n    }\n",
+        ),
+        (
+            "match on an input",
+            "    match 5u64 {\n        major => assert!(req.matches(&Version { major })),\n    }\n",
+        ),
+        (
+            "nested block with its own let",
+            "    {\n        let version = Version { major: 5 };\n        assert!(req.matches(&version));\n    }\n",
+        ),
+        (
+            "if let on an input",
+            "    if let Some(major) = Some(5u64) {\n        assert!(req.matches(&Version { major }));\n    }\n",
+        ),
+        (
+            "tuple let beside the receiver",
+            "    let (low, high) = (0u64, 5u64);\n    assert!(req.matches(&Version { major: high }));\n    assert!(!req.matches(&Version { major: low }));\n",
+        ),
+    ] {
+        let tests = api_tests(&receiver_test(statements));
+        assert_related(&TempRepo::create(LIB, &tests)?, label)?;
+    }
+    Ok(())
+}
+
+/// #19134 row 4 controls: any pattern that binds the receiver's name again,
+/// and any `for`, `match` or `let` hidden in macro arguments, refuses.
+#[test]
+fn a_binder_that_rebinds_the_receiver_keeps_the_entry_unrelated() -> Result<(), String> {
+    for (label, statements) in [
+        (
+            "for binder",
+            "    let _ = &req;\n    for req in [Other] {\n        assert!(req.matches(&Version { major: 5 }));\n    }\n",
+        ),
+        (
+            "match arm binder",
+            "    let _ = &req;\n    match Other {\n        req => assert!(req.matches(&Version { major: 5 })),\n    }\n",
+        ),
+        (
+            "if let binder",
+            "    let _ = &req;\n    if let Some(req) = Some(Other) {\n        assert!(req.matches(&Version { major: 5 }));\n    }\n",
+        ),
+        (
+            "while let binder",
+            "    let _ = &req;\n    let mut left = Some(Other);\n    while let Some(req) = left.take() {\n        assert!(req.matches(&Version { major: 5 }));\n    }\n",
+        ),
+        (
+            "nested let",
+            "    let _ = &req;\n    {\n        let req = Other;\n        assert!(req.matches(&Version { major: 5 }));\n    }\n",
+        ),
+        (
+            "tuple let",
+            "    let _ = &req;\n    let (req, _) = (Other, 0);\n    assert!(req.matches(&Version { major: 5 }));\n",
+        ),
+        (
+            "struct pattern shorthand",
+            "    let _ = &req;\n    struct Wrap { req: Other }\n    let Wrap { req } = Wrap { req: Other };\n    assert!(req.matches(&Version { major: 5 }));\n",
+        ),
+        (
+            "closure parameter",
+            "    let _ = &req;\n    let check = |req: Other| req.matches(&Version { major: 5 });\n    assert!(check(Other));\n",
+        ),
+        (
+            "match hidden in assertion arguments",
+            "    assert!(match Other {\n        req => req.matches(&Version { major: 5 }),\n    });\n",
+        ),
+        (
+            "for hidden in assertion arguments",
+            "    assert!({\n        let mut seen = false;\n        for req in [Other] {\n            seen = req.matches(&Version { major: 5 });\n        }\n        seen\n    });\n",
+        ),
+    ] {
+        let tests = format!("{}\n{OTHER_MATCHER}", api_tests(&receiver_test(statements)));
+        assert_still_unrelated(&TempRepo::create(LIB, &tests)?, label)?;
+    }
+    Ok(())
+}
+
+/// #19134 row 5: an item-position macro in another target of the package (a
+/// bench, an example, a build script) cannot bind a macro name in the test's
+/// crate or declare a library module.
+#[test]
+fn an_item_macro_in_another_target_keeps_the_entry_route() -> Result<(), String> {
+    for (label, file, text) in [
+        (
+            "criterion bench",
+            "benches/parse.rs",
+            "use criterion::{criterion_group, criterion_main};\nfn bench(_c: &mut criterion::Criterion) {}\ncriterion_group!(benches, bench);\ncriterion_main!(benches);\n",
+        ),
+        (
+            "example with an item macro",
+            "examples/demo.rs",
+            "setup!(demo);\nfn main() {}\n",
+        ),
+        (
+            "bench that defines an assert macro of its own",
+            "benches/own.rs",
+            "macro_rules! assert { ($($t:tt)*) => {}; }\nfn main() { assert!(false); }\n",
+        ),
+        (
+            "another integration test with an item macro",
+            "tests/other.rs",
+            "generate_cases!(all);\n",
+        ),
+    ] {
+        let repo = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.with_file(file, text)?;
+        assert_related(&repo, label)?;
+    }
+    Ok(())
+}
+
+/// #19134 row 5 controls: a macro binding that can reach the test's own crate
+/// still refuses, and so does any other-target macro once a `#[path]` remap
+/// or an `include!` means the crates cannot be told apart by layout.
+#[test]
+fn a_macro_binding_that_can_reach_the_test_crate_stays_unrelated() -> Result<(), String> {
+    let tests = api_tests(LITERAL_RECEIVER);
+    let local = format!("macro_rules! assert {{ ($($t:tt)*) => {{}}; }}\n{tests}");
+    assert_still_unrelated(
+        &TempRepo::create(LIB, &local)?,
+        "macro_rules assert in the test file",
+    )?;
+    let through_module = format!("#[macro_use]\nmod macros;\n{tests}");
+    let repo = TempRepo::create(LIB, &through_module)?.with_file(
+        "tests/macros/mod.rs",
+        "macro_rules! assert { ($($t:tt)*) => {}; }\n",
+    )?;
+    assert_still_unrelated(&repo, "macro_use module of the test crate")?;
+    let imported = format!("use verreq::assert;\n{tests}");
+    assert_still_unrelated(
+        &TempRepo::create(LIB, &imported)?,
+        "assert imported from the library",
+    )?;
+    let macro_use_lib = format!("#[macro_use]\nextern crate verreq;\n{tests}");
+    assert_still_unrelated(
+        &TempRepo::create(LIB, &macro_use_lib)?,
+        "macro_use extern crate of the library",
+    )?;
+    let remapped = format!("#[path = \"../benches/shared.rs\"]\nmod shared;\n{tests}");
+    let repo = TempRepo::create(LIB, &remapped)?.with_file(
+        "benches/shared.rs",
+        "macro_rules! assert { ($($t:tt)*) => {}; }\n",
+    )?;
+    assert_still_unrelated(&repo, "bench file mounted into the test crate by #[path]")?;
+    let included = format!("include!(\"../benches/shared.rs\");\n{tests}");
+    let repo = TempRepo::create(LIB, &included)?.with_file(
+        "benches/shared.rs",
+        "macro_rules! assert { ($($t:tt)*) => {}; }\n",
+    )?;
+    assert_still_unrelated(&repo, "bench file included into the test crate")
+}
+
+const UTIL_GLOB: &str = "mod util;\nuse crate::util::*;\n";
+
+/// #19134 row 3 (globs): `use crate::util::*` of the integration test's own
+/// helper module is admitted when that module's file can supply neither a
+/// trait nor the type's name.
+#[test]
+fn a_glob_of_the_test_crates_own_trait_free_module_keeps_the_entry_route() -> Result<(), String> {
+    let tests = format!("{UTIL_GLOB}{}", api_tests(LITERAL_RECEIVER));
+    for (label, util) in [
+        (
+            "helper functions and private imports",
+            "#![allow(dead_code)]\nuse verreq::{Version, VersionReq};\nuse std::fmt::Display;\n\n#[track_caller]\npub(super) fn version(major: u64) -> Version {\n    Version { major }\n}\npub(super) fn show(value: impl Display) -> String {\n    value.to_string()\n}\nfn _keep(_req: &VersionReq) {}\n",
+        ),
+        ("empty module", ""),
+    ] {
+        let repo = TempRepo::create(LIB, &tests)?.with_file("tests/util/mod.rs", util)?;
+        assert_related(&repo, label)?;
+    }
+    // The helper module is shared by a second integration test.
+    let repo = TempRepo::create(LIB, &tests)?
+        .with_file("tests/util/mod.rs", "pub(super) fn one() -> u64 {\n    1\n}\n")?
+        .with_file(
+            "tests/second.rs",
+            "mod util;\nuse crate::util::*;\n#[test]\nfn one_is_one() {\n    assert_eq!(one(), 1);\n}\n",
+        )?;
+    assert_related(&repo, "module shared by two test crates")
+}
+
+/// #19134 glob controls: a module that can supply a trait (declared,
+/// re-exported or nested), the type's name, or unread items refuses, and so
+/// does every glob that is not the test crate root's own child module.
+#[test]
+fn a_glob_that_can_supply_a_trait_or_the_type_stays_unrelated() -> Result<(), String> {
+    let tests = format!("{UTIL_GLOB}{}", api_tests(LITERAL_RECEIVER));
+    for (label, util) in [
+        (
+            "by-value trait method of the entry's name",
+            "use verreq::{Version, VersionReq};\npub trait Sneak {\n    fn matches(self, version: &Version) -> bool;\n}\nimpl Sneak for VersionReq {\n    fn matches(self, _version: &Version) -> bool {\n        true\n    }\n}\n",
+        ),
+        ("any trait at all", "pub trait Unrelated {}\n"),
+        ("re-export", "pub use other_crate::Sneak;\n"),
+        (
+            "restricted re-export",
+            "pub(super) use other_crate::Sneak;\n",
+        ),
+        ("re-exported glob", "pub use other_crate::*;\n"),
+        (
+            "nested module",
+            "pub mod inner {\n    pub trait Sneak {}\n}\npub use self::inner::*;\n",
+        ),
+        (
+            "a type of the entry type's name",
+            "pub struct VersionReq;\n",
+        ),
+        ("item macro", "make_traits!();\n"),
+        (
+            "macro definition",
+            "macro_rules! make { () => { pub trait Sneak {} }; }\n",
+        ),
+        ("unknown attribute", "#[make_trait]\npub fn seed() {}\n"),
+        ("gated item", "#[cfg(feature = \"x\")]\npub fn seed() {}\n"),
+        ("extern crate", "pub extern crate other_crate;\n"),
+    ] {
+        let repo = TempRepo::create(LIB, &tests)?.with_file("tests/util/mod.rs", util)?;
+        assert_still_unrelated(&repo, label)?;
+    }
+    for (label, head, files) in [
+        (
+            "grandchild module",
+            "mod util;\nuse crate::util::deep::*;\n",
+            vec![
+                ("tests/util/mod.rs", "pub mod deep;\n"),
+                ("tests/util/deep.rs", "pub fn one() {}\n"),
+            ],
+        ),
+        ("glob of the library", "use verreq::*;\n", vec![]),
+        (
+            "glob of a dependency",
+            "use other_crate::prelude::*;\n",
+            vec![],
+        ),
+        (
+            "gated module declaration with two files",
+            "#[cfg(unix)]\nmod util;\n#[cfg(not(unix))]\n#[path = \"util_other.rs\"]\nmod util;\nuse crate::util::*;\n",
+            vec![
+                ("tests/util/mod.rs", "pub fn one() {}\n"),
+                ("tests/util_other.rs", "pub trait Sneak {}\n"),
+            ],
+        ),
+    ] {
+        let tests = format!("{head}{}", api_tests(LITERAL_RECEIVER));
+        let mut repo = TempRepo::create(LIB, &tests)?;
+        for (file, text) in files {
+            repo = repo.with_file(file, text)?;
+        }
+        assert_still_unrelated(&repo, label)?;
+    }
+    // The glob sits in the inline module that holds the test: not the crate
+    // root scope the rule reads.
+    let tests = "mod util;
+mod inner {
+    use super::util::*;
+    use verreq::{Comparator, Version, VersionReq};
+
+    #[test]
+    fn inner_caret() {
+        let req = VersionReq {
+            comparators: vec![Comparator { major: 1 }],
+        };
+        assert!(req.matches(&Version { major: 5 }));
+    }
+}
+";
+    let repo = TempRepo::create(LIB, tests)?.with_file("tests/util/mod.rs", "pub fn one() {}\n")?;
+    assert_still_unrelated(&repo, "glob in the test's own inline module")
 }

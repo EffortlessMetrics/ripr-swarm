@@ -765,15 +765,40 @@ the shared owner-pin prelude-method veto also applies. Visible imports must name
 unique unconditional data declarations in the owner's module, without competing
 declarations or imports. Source attributes must satisfy the shared source-item
 preservation rule (with the built-in `#[test]` admitted) widened by the entry
-allow-list (#19134): an attribute that provably cannot add, remove, rename or
-replace an item is admitted wherever it sits, namely a derive whose every path
-is a std builtin (`Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`,
-`PartialOrd`, `Ord`, `Hash`, bare or `core::`/`std::` qualified),
-`non_exhaustive`, `track_caller`, `repr(..)`, `inline`, `cold`, `must_use` and
-`automatically_derived`. Custom derives, any unknown (proc-macro) attribute,
-`cfg`, a `cfg_attr` introducing anything outside that list, `path` or
-`macro_use` still decline. An ancestor `cfg_attr` of the declaration (for
-example `#![cfg_attr(docsrs, feature(doc_cfg))]` or
+allow-list (#19134). The widened list admits, wherever the attribute sits, a
+derive whose every path is a std builtin (`Clone`, `Copy`, `Debug`, `Default`,
+`PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`, bare or `core::`/`std::`
+qualified), and the built-in attributes `non_exhaustive`, `track_caller`,
+`repr(..)`, `inline`, `cold`, `must_use` and `automatically_derived`. These are
+read as item-preserving by name, so the names must be the compiler's own:
+
+- A built-in attribute needs no binding check. rustc rejects a use of one
+  beside a same-named macro in scope (E0659), so a crate that compiles reads
+  `#[inline]` as the built-in.
+- `derive` and the derivable trait names are prelude macros that an import can
+  rebind to a procedural macro, which may emit a trait carrying the entry
+  method. A derive is admitted only when no indexed file binds `derive`, one of
+  the nine trait names or the path roots `std` and `core` to anything this scan
+  cannot show is std's own item: a `use` leaf that binds one of those names
+  unless it is the unrenamed std item itself (`use std::fmt::Debug;`,
+  `use core::hash::{Hash, Hasher};`), an `extern crate` that binds one or
+  renames a crate to `std`/`core`, a `mod std`/`mod core`/`mod alloc`, or a
+  `#[macro_use] extern crate` of a crate other than `std`, `core` and `alloc`.
+  The deriving file must also hold no glob import rooted outside `std`, `core`,
+  `crate`, `self` and `super`, and a `crate`/`self`/`super` glob in it is
+  admitted only while no indexed file holds a foreign glob it could relay. A
+  file with no syntax tree declines. A derive spelled or imported through
+  `alloc::` declines.
+
+Custom derives, any unknown (proc-macro) attribute, a `cfg_attr` introducing
+anything outside the list, `path` and `macro_use` still decline. A plain `cfg`
+declines except directly on an out-of-line module declaration
+(`#[cfg(feature = "serde")] mod serde;`): compiled or not, that module is
+another file, it cannot define the entry type's inherent method a second time,
+and a trait it declares reaches a call only through an import the test file's
+own checks read. A `cfg` on an inline module, on any other item, or as an inner
+attribute declines. An ancestor `cfg_attr` of the declaration (for example
+`#![cfg_attr(docsrs, feature(doc_cfg))]` or
 `#![cfg_attr(not(feature = "std"), no_std)]`) declines only when it can gate or
 remap the item; a plain `cfg` ancestor declines. A sibling `extern crate NAME
 [as ALIAS];` declines only when the name it binds equals the entry type's, or
@@ -784,12 +809,43 @@ trait carrying the entry method into scope: a non-glob import rooted at `std`,
 data type, or a listed std trait whose methods exclude the entry method
 (`Hash`, `Hasher`, `BuildHasher`, `Display`, `Debug`), with or without a
 non-`_` rename. Foreign imports, an import that binds the entry type's name
-(including by rename), `as _`, block-scoped imports, glob imports (even beside
-an explicit import of the type: the receiver is typed by value, so an imported
-trait method taking `self` would be probed before the inherent `&self` method),
-unresolved imports and local trait declarations decline. A feature-gated sibling
-module (`#[cfg(feature = "serde")] mod serde;`) still declines: the cfg
-authority does not establish a feature's state.
+(including by rename), `as _`, block-scoped imports, unresolved imports and
+local trait declarations decline.
+
+A glob import declines, even beside an explicit import of the type: the
+receiver is typed by value, so an imported trait method taking `self` would be
+probed before the inherent `&self` method. One glob form is admitted (#19134):
+`use crate::NAME::*` or `use self::NAME::*` at the root scope of an
+integration-test crate root file, where `mod NAME;` in that file resolves to
+exactly one indexed file and that file can supply neither a trait nor the entry
+type's name. It must declare no trait, no module, no `extern crate`, no macro,
+no item-position macro call, no `use` with a visibility and no item of the
+entry type's name, under attributes of the list above only. Its private imports
+are not visible to the parent's glob. A glob of the library, of a dependency,
+of a deeper path, or in any other scope declines.
+
+Receiver bindings (#19134). A receiver is a plain top-level `let` of the test
+body (or an established helper parameter) whose name no other pattern in the
+body binds. A `for`, `match`, `if let`, `while let`, tuple or nested `let` that
+does not bind the receiver's name therefore leaves the route open, and any
+pattern that binds it again declines, as does a closure. A `let`, `for` or
+`match` inside macro arguments is not in the syntax tree, so its binders cannot
+be read and it declines.
+
+Other targets (#19134). The macro-rebinding scan behind the receiver route
+reads only the files that can be compiled into a crate with the test file: those
+whose resolved module ancestry shares a crate root with it, plus every file
+whose ancestry is unresolved. The scan of module declarations behind the entry's
+module path reads only files under `src/`. A bench, an example, a fuzz target or
+a build script is its own crate, so its `macro_rules!`, imports and
+item-position macro calls (`criterion_group!`, `fuzz_target!`) cannot bind a
+name in the test's crate or declare a library module. Both narrowings are off
+(every indexed file is read, as before) when the package holds a `#[path]`
+remap or an `include!`, or when the test file's own ancestry is unresolved.
+
+Not covered (#19134 row 6): a type of the entry type's name in a module that a
+custom `cfg` disables in a plain `cargo test`, with imports gated on the same
+`cfg`, still declines.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
