@@ -1152,6 +1152,103 @@ fn repair_explicit_eligible_seam_starts_one_attempt() -> Result<(), String> {
     Ok(())
 }
 
+/// #17670: on a branch named `trunk` with no `origin/HEAD`, no default
+/// base resolves. The facade's handoff card must still render (without a
+/// changed-line witness) instead of exiting 3 after the attempt started.
+#[test]
+fn repair_explicit_seam_without_a_default_base_still_prints_its_card() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-no-default-base")?;
+    let root = &fixture.root;
+    run_git(root, &["branch", "-M", "trunk"])?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", &root_arg])?;
+    assert_exit(&repair, 0, "repair with no resolvable default base");
+    let ids = attempt_ids(root);
+    assert_eq!(ids.len(), 1, "exactly one attempt must be created");
+    assert_eq!(read_manifest(root, &ids[0])?["seam_id"], FIXTURE_SEAM);
+    let stdout = stdout_text(&repair);
+    assert!(
+        stdout.contains(FIXTURE_SEAM),
+        "the handoff card must still name the seam:\n{stdout}"
+    );
+    Ok(())
+}
+
+/// A topic branch whose production edit is two commits back and whose tip
+/// commit only adds a README, with `main` before the production edit. Against
+/// `main` the boundary seam is on changed lines; against `HEAD~1` nothing in
+/// Rust changed.
+fn populate_docs_tip_topic_fixture(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("Cargo.toml"), FIXTURE_CARGO_TOML).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        FIXTURE_LIB.replace(
+            "amount >= discount_threshold",
+            "amount > discount_threshold",
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("tests/pricing.rs"), FIXTURE_WEAK_TEST).map_err(|e| e.to_string())?;
+    init_repo(root)?;
+    run_git(root, &["add", "Cargo.toml", "src", "tests"])?;
+    git_commit(root, "fixture base")?;
+    run_git(root, &["branch", "-M", "main"])?;
+    run_git(root, &["checkout", "-q", "-b", "topic"])?;
+    std::fs::write(root.join("src/lib.rs"), FIXTURE_LIB).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "production edit")?;
+    std::fs::write(root.join("README.md"), "docs\n").map_err(|e| e.to_string())?;
+    run_git(root, &["add", "README.md"])?;
+    git_commit(root, "docs only")?;
+    Ok(())
+}
+
+/// The card line only a changed-line witness adds (its limits).
+const WITNESS_LIMITS_LINE: &str = "Limits: The producer did not provide an exact assertion";
+
+/// #17681 review: the handoff card compares against the base `ripr repair`
+/// was given, never silently against the default base. With `--base HEAD~1`
+/// (a docs-only change) the card binds no witness, on the first start and on
+/// the retry that resumes the same attempt; without `--base` the default
+/// base (`main`, which sees the production edit) gives the card its witness.
+#[test]
+fn repair_card_compares_against_the_requested_base_on_start_and_retry() -> Result<(), String> {
+    let requested = Fixture::dir("facade-card-requested-base")?;
+    populate_docs_tip_topic_fixture(&requested.root)?;
+    let root = &requested.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    let args = ["repair", "--root", root_arg.as_str(), "--base", "HEAD~1"];
+    for label in ["first start", "retry"] {
+        let repair = run_ripr(root, &args)?;
+        assert_exit(&repair, 0, label);
+        let stdout = stdout_text(&repair);
+        assert!(
+            stdout.contains(FIXTURE_SEAM),
+            "{label}: the card must name the seam:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains(WITNESS_LIMITS_LINE),
+            "{label}: a witness from a base other than HEAD~1 was shown:\n{stdout}"
+        );
+    }
+    assert_eq!(attempt_ids(root).len(), 1, "the retry resumes the attempt");
+
+    let default_base = Fixture::dir("facade-card-default-base")?;
+    populate_docs_tip_topic_fixture(&default_base.root)?;
+    let root = &default_base.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert_exit(&repair, 0, "control: default base");
+    let stdout = stdout_text(&repair);
+    assert!(
+        stdout.contains(WITNESS_LIMITS_LINE),
+        "control: against main the card must carry the witness:\n{stdout}"
+    );
+    Ok(())
+}
+
 /// #8166 Slice A: an explicit seam that is no longer repair-eligible
 /// (its boundary is already gripped, so it is not a headline repair
 /// target) must refuse as a Decision (exit 3) naming the ineligibility

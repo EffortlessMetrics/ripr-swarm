@@ -563,9 +563,13 @@ fn an_explicit_base_narrows_a_selection_to_the_changed_spot() -> Result<(), Stri
         .ok_or_else(|| format!("the unscoped list must offer the changed spot:\n{wide}"))?;
     let other_spot = start_offered_for(&wide, "src/lib.rs:2")
         .ok_or_else(|| format!("the unscoped list must offer the other spot:\n{wide}"))?;
-    let narrow = repo.ripr(&["repair", "--root", ".", "--base", "HEAD~1"])?;
+    // #17670: the start must also finish with its handoff card (exit 0),
+    // not stop after the attempt began.
+    let ran = repo.run(&["repair", "--root", ".", "--base", "HEAD~1"])?;
+    assert_eq!(ran.code, Some(0), "{}\n{}", ran.stdout, ran.stderr);
+    let narrow = format!("{}\n{}", ran.stdout, ran.stderr);
     assert!(
-        narrow.contains(&format!("for gap `{changed_spot}`")),
+        narrow.contains(&format!("Repair prepared for seam {changed_spot} ")),
         "the one start must be the changed spot's seam:\n{narrow}"
     );
     assert!(!narrow.contains(&other_spot), "{narrow}");
