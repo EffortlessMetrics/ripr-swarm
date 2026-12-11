@@ -1157,16 +1157,29 @@ fn copy_panel_authority(repository: &Path, root: &Path) -> Result<(), String> {
     copy_tree(&source.join("subjects"), &destination.join("subjects"))
 }
 
+/// A scratch root for an on-disk host fixture. The fixture nests subject Git
+/// repositories several levels deep under it, and Git for Windows without
+/// `core.longpaths` refuses object paths past 260 characters ("Filename too
+/// long", #18384). So the root carries a short fixed prefix and the
+/// unique suffix only, not the caller's label.
+fn host_scratch() -> Result<PathBuf, String> {
+    let suffix = crate::tests::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("rph-{suffix}"));
+    fs::create_dir_all(&root).map_err(|error| format!("create scratch root: {error}"))?;
+    Ok(root)
+}
+
 /// Materialize a complete validated host-run generation on disk for the three
 /// governed directions. Subject repositories are produced by the real
 /// deterministic materializer (identity checked against the committed
 /// expected base/head/tree); receipts, raw evidence, and the build identity
 /// carry real digests so `load_validated_current` accepts the artifact set.
-fn on_disk_host_fixture(name: &str) -> Result<HostDiskFixture, String> {
+/// `_label` names the scenario at the call site only; see [`host_scratch`].
+fn on_disk_host_fixture(_label: &str) -> Result<HostDiskFixture, String> {
     use crate::rust_judged_panel::subject::{self, ReplaySubjectFile};
 
     let repository = repository_root()?;
-    let root = TestRoot(scratch(name)?);
+    let root = TestRoot(host_scratch()?);
     copy_panel_authority(&repository, &root.0)?;
     let manifest = crate::rust_judged_panel::load_and_validate_at(
         &root.0,
