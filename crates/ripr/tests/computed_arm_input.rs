@@ -718,3 +718,112 @@ fn an_exact_assertion_on_state_beside_a_direct_call_is_not_an_owner_result_pin()
     );
     Ok(())
 }
+
+const PORT_HEAD: &str = "pub fn parse_port(value: &str) -> Result<u16, String> {
+    match value.parse::<u16>() {
+        Err(_) => Err(String::from(\"bad port\")),
+        Ok(port) => Ok(port),
+    }
+}
+";
+
+const PORT_PIN: &str = "    #[test]
+    fn non_numeric_port_is_rejected() {
+        assert_eq!(parse_port(\"abc\"), Err(String::from(\"bad port\")));
+    }
+";
+
+const PORT_ARM: &str = "Err(_) => Err(String::from(\"bad port\")),";
+
+fn assert_no_computed_arm_limit(output: &CheckOutput, case: &str) -> Result<(), String> {
+    let finding = arm_finding(output)?;
+    assert_ne!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::RustComputedArmInput),
+        "{case}: {:?}",
+        finding.probe
+    );
+    let agent = render_check(output, &OutputFormat::Agent)?;
+    assert!(
+        !agent.contains("is computed inside the function"),
+        "{case}: {agent}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_narrowed_arm_pattern_keeps_its_ordinary_gap() -> Result<(), String> {
+    // `Ok(0) | Err(_)` -> `Err(_)`: the input that no longer takes the arm
+    // (`"0"`) is the discriminator, so "use inputs that take this arm" would
+    // point at the wrong inputs. The exact pin on the owner is on another arm.
+    let source = with_tests(PORT_HEAD, PORT_PIN);
+    let diff = arm_diff(
+        &source,
+        "Ok(0) | Err(_) => Err(String::from(\"bad port\")),",
+        PORT_ARM,
+    )?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let finding = arm_finding(&output)?;
+    assert!(finding.exact_owner_pin().is_some(), "{:?}", finding.probe);
+    assert!(finding.probe.before.is_some(), "{:?}", finding.probe);
+    assert_no_computed_arm_limit(&output, "narrowed pattern")
+}
+
+#[test]
+fn a_binding_rename_with_a_body_change_names_the_limit() -> Result<(), String> {
+    let source = with_tests(SEMVER_HEAD, OTHER_ARM_PIN);
+    let diff = arm_diff(&source, "(Ok(_), Ok(_)) => y.cmp(&x),", CHANGED_ARM)?;
+    let fixture = Fixture::new(&source, &diff)?;
+    let output = fixture.check()?;
+    assert_eq!(
+        arm_finding(&output)?.probe.before.as_deref(),
+        Some("(Ok(_), Ok(_)) => y.cmp(&x),")
+    );
+    assert_computed_arm_limit(&output)
+}
+
+#[test]
+fn a_body_only_change_with_the_same_pattern_names_the_limit() -> Result<(), String> {
+    let source = with_tests(SEMVER_HEAD, OTHER_ARM_PIN);
+    let diff = arm_diff(&source, "(Ok(x), Ok(y)) => y.cmp(&x),", CHANGED_ARM)?;
+    assert_computed_arm_limit(&Fixture::new(&source, &diff)?.check()?)
+}
+
+#[test]
+fn a_newly_added_arm_names_the_limit() -> Result<(), String> {
+    let source = with_tests(SEMVER_HEAD, OTHER_ARM_PIN);
+    let line = source
+        .lines()
+        .position(|line| line.contains(CHANGED_ARM))
+        .ok_or("arm not found")?
+        + 1;
+    let diff = format!(
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{prev},0 +{line},1 @@\n+            {CHANGED_ARM}\n",
+        prev = line - 1
+    );
+    let output = Fixture::new(&source, &diff)?.check()?;
+    assert!(arm_finding(&output)?.probe.before.is_none());
+    assert_computed_arm_limit(&output)
+}
+
+#[test]
+fn a_new_arm_beside_a_removed_arm_line_is_not_named() -> Result<(), String> {
+    // The removed arm cannot be paired with the added one unambiguously.
+    let source = with_tests(SEMVER_HEAD, OTHER_ARM_PIN);
+    let line = source
+        .lines()
+        .position(|line| line.contains(CHANGED_ARM))
+        .ok_or("arm not found")?
+        + 1;
+    let diff = format!(
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},2 +{line},1 @@\n-            (Err(_), Err(_)) => Ordering::Less,\n-            (Err(_), Ok(_)) => Ordering::Less,\n+            {CHANGED_ARM}\n"
+    );
+    let output = Fixture::new(&source, &diff)?.check()?;
+    for finding in &output.findings {
+        assert_ne!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::RustComputedArmInput)
+        );
+    }
+    Ok(())
+}

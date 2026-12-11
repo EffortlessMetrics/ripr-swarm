@@ -8,4 +8,8 @@
   tell statically which arm a test selects and that further tests will not
   change that result, instead of a `missing=` row. An arm whose value is only
   logged or stored, and a scrutinee built from literals alone, keep their
-  ordinary gap (#15320).
+  ordinary gap. The name also needs the exact assertion to be on the owner call's own
+  result and the arm's pattern to be unchanged apart from binding names (or the
+  arm to be new); a narrowed or widened pattern such as `Ok(0) | Err(_)` ->
+  `Err(_)` keeps its ordinary gap, because the discriminating input no longer
+  takes the arm (#15320).

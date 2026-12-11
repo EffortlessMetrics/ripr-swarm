@@ -821,7 +821,7 @@ ordinary gap, as does a scrutinee built only from literals and constants.
 When a contributing related test calls the owner
 directly with a `strong` oracle (`Finding::exact_owner_pin`) and the finding is
 candidate-current with reach `yes`, discrimination `weak` and no input-boundary
-discriminator, the producer names `rust_computed_arm_input`. It is set last, so
+discriminator, the producer names `rust_computed_arm_input`. The limit needs all four of: (1) the exact assertion is on the owner call's own result (the pin's assertion contains the owner call, not an assertion on state beside a direct call); (2) the arm's pattern and guard are unchanged apart from binding names (`(Ok(_), Ok(_))` -> `(Ok(x), Ok(y))`), or the arm is new and the diff removed no arm line in the owner; a narrowed or widened pattern (`Ok(0) | Err(_)` -> `Err(_)`), a changed literal, constructor or guard, an old arm that cannot be paired unambiguously (more than one removed arm line in the owner) and an unavailable base-side text keep the ordinary gap, because the discriminating input is then the one that no longer takes the arm; (3) the match input is computed inside the owner from a parameter, `self` or a local; and (4) the arm's value reaches the owner's result. It is set last, so
 any other named limit wins. A parameter, field or local-name scrutinee, a
 guarded or removed arm, an owner with no input, an arm another test input
 positively leaves unselected, and an owner with no exact pin keep their

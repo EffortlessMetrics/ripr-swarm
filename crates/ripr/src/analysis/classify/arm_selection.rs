@@ -176,6 +176,131 @@ pub(in crate::analysis) fn computed_arm_input(
     .then_some(raw.scrutinee_source)
 }
 
+/// #15320: the arm line the diff removed for this changed arm, judged against
+/// the head arm, so a computed-arm limit never points a repair at inputs that
+/// no longer take the arm.
+///
+/// `removed_arm_lines` counts the removed lines holding `=>` inside the owner.
+/// - A replaced arm (`probe.before` is the old arm text) qualifies when its
+///   pattern and guard equal the head's apart from binding names
+///   ([`normalize_arm_pattern`]) and it is the only removed arm line in the
+///   owner, so the pairing is unambiguous. A narrowed or widened pattern
+///   (`Ok(0) | Err(_)` -> `Err(_)`) moves which inputs take the arm: the
+///   discriminating input is then not the one the arm still selects.
+/// - A newly added arm (`before` is `None`) qualifies only when the diff
+///   removed no arm line in the owner, so no old arm could have been renamed
+///   into it. Inputs that take the new arm are the changed behaviour.
+/// - Otherwise, or when the base text is unavailable, it does not qualify.
+pub(in crate::analysis) fn arm_pattern_unchanged(
+    probe: &Probe,
+    removed_arm_lines: Option<usize>,
+) -> bool {
+    let Some(removed) = removed_arm_lines else {
+        return false;
+    };
+    match (probe.before.as_deref(), probe.after.as_deref()) {
+        (None, Some(_)) => removed == 0,
+        (Some(before), Some(after)) => {
+            removed == 1 && normalize_arm_pattern(before) == normalize_arm_pattern(after)
+        }
+        _ => false,
+    }
+}
+
+/// The pattern and guard of an arm line (the text before its `=>`, or the whole
+/// text for a head with no arrow), whitespace collapsed, with every plain
+/// binding name replaced by `_`. A path segment, a name followed by `(`, `{`,
+/// `::` or `!`, a field name before `:`, a member after `.`, a literal and a
+/// keyword (`true`, `false`, `ref`, `mut`, `if`) keep their text, so only a
+/// rename of a binding compares equal. A guard keeps its own text exactly: its
+/// names may be outer values, not bindings.
+pub(in crate::analysis) fn normalize_arm_pattern(arm: &str) -> String {
+    let head = find_fat_arrow(arm).map_or(arm, |arrow| &arm[..arrow]);
+    let (pattern, guard) = split_guard(head);
+    let mut out = normalize_bindings(pattern);
+    if let Some(guard) = guard {
+        out.push_str(" if ");
+        out.push_str(&guard.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    out
+}
+
+/// Split `pattern if guard` at the first whole-word `if` outside literals.
+fn split_guard(head: &str) -> (&str, Option<&str>) {
+    let masked = mask_with_char_literals(&mask_comments_and_strings(head)).0;
+    match whole_word_offsets(&masked, "if").first() {
+        Some(at) => (&head[..*at], Some(&head[*at + 2..])),
+        None => (head, None),
+    }
+}
+
+fn normalize_bindings(pattern: &str) -> String {
+    let bytes = pattern.as_bytes();
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'"' || byte == b'\'' {
+            // A string or character literal stays verbatim.
+            let mut end = index + 1;
+            while end < bytes.len() && bytes[end] != byte {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let end = (end + 1).min(bytes.len());
+            if byte == b'\'' && end - index > 4 {
+                // A lifetime, not a character literal.
+                out.push('\'');
+                index += 1;
+                continue;
+            }
+            out.push_str(&pattern[index..end]);
+            index = end;
+        } else if byte.is_ascii_digit() {
+            let end = bytes[index..]
+                .iter()
+                .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+                .map_or(bytes.len(), |len| index + len);
+            out.push_str(&pattern[index..end]);
+            index = end;
+        } else if byte.is_ascii_alphabetic() || byte == b'_' {
+            let end = bytes[index..]
+                .iter()
+                .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+                .map_or(bytes.len(), |len| index + len);
+            let word = &pattern[index..end];
+            let before = pattern[..index].trim_end();
+            let after = pattern[end..].trim_start();
+            let member = before.ends_with('.') || before.ends_with("::");
+            let lowercase = word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+            let binding = lowercase
+                && !member
+                && !matches!(
+                    word,
+                    "true" | "false" | "ref" | "mut" | "if" | "box" | "in" | "as"
+                )
+                && !after.starts_with(['(', '{', '!'])
+                && !after.starts_with("::")
+                && !(after.starts_with(':') && !after.starts_with("::"));
+            if binding {
+                out.push('_');
+            } else {
+                out.push_str(word);
+            }
+            index = end;
+        } else if byte.is_ascii_whitespace() {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+            index += 1;
+        } else {
+            let ch = pattern[index..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            index += ch.len_utf8();
+        }
+    }
+    out.trim().to_string()
+}
+
 /// Identifiers a masked scrutinee reads as values: not a method or path
 /// segment (`.parse`, `std::env`), a macro, a turbofish type or a keyword.
 fn scrutinee_value_words(masked: &str) -> Vec<String> {

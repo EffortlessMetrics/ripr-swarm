@@ -9,6 +9,7 @@
 //! Mixed reach, index, and diff-pipeline helpers stay in `rust/mod.rs` until
 //! later RA slices.
 
+use crate::analysis::diff::ChangedFile;
 use crate::analysis::facts::RustIndex;
 use crate::analysis::probes::{
     BindingValueResolution, ChangedBindingPredicateUse, ChangedBindingReturnFlow, ReturnFlowKind,
@@ -309,6 +310,7 @@ pub(super) fn apply_rust_computed_arm_input_limit(
     finding: &mut Finding,
     probe: &Probe,
     index: &RustIndex,
+    changed: Option<&ChangedFile>,
 ) {
     use crate::domain::{SourceCurrentness, StageState};
     if finding.class != ExposureClass::WeaklyExposed
@@ -344,6 +346,24 @@ pub(super) fn apply_rust_computed_arm_input_limit(
         .and_then(|pin| pin.oracle.as_deref())
         .is_some_and(|oracle| oracle_calls_owner(oracle, &owner.name))
     {
+        return;
+    }
+    // The arm's pattern must still take the inputs the exact pin discriminates:
+    // a narrowed or widened pattern, or an ambiguous removed arm, is an
+    // ordinary gap. The removed arm lines come from the diff, `probe.before`
+    // is the paired old arm.
+    let owner_end = owner.start_line + owner.body.lines().count();
+    let removed_arm_lines = changed.map(|changed| {
+        changed
+            .removed_lines
+            .iter()
+            .filter(|line| {
+                (owner.start_line..=owner_end).contains(&line.new_side_line)
+                    && line.text.contains("=>")
+            })
+            .count()
+    });
+    if !crate::analysis::classify::arm_pattern_unchanged(probe, removed_arm_lines) {
         return;
     }
     let Some(scrutinee) = crate::analysis::classify::computed_arm_input(probe, owner) else {

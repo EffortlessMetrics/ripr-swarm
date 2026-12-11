@@ -1879,3 +1879,54 @@ fn computed_arm_input_needs_an_owner_input_and_a_returned_value() {
         Some("\"5\".parse::<u32>().and(a.len().checked_sub(1))")
     );
 }
+
+#[test]
+fn normalize_arm_pattern_equates_only_binding_renames() {
+    let n = normalize_arm_pattern;
+    // Binding names and `_` are one thing; whitespace collapses.
+    assert_eq!(n("(Ok(x), Ok(y)) => x"), n("(Ok(_),   Ok(_)) =>"));
+    assert_eq!(n("Some(count) =>"), "Some(_)");
+    assert_eq!(n("n @ 1..=5 =>"), n("m @ 1..=5 =>"));
+    // Literals, constructors, paths, keywords and field names are kept.
+    assert_ne!(n("Ok(0) | Err(_) =>"), n("Err(_) =>"));
+    assert_ne!(n("Ok(0) =>"), n("Ok(1) =>"));
+    assert_ne!(n("Ok(x) =>"), n("Err(x) =>"));
+    assert_ne!(n("Mode::Fast =>"), n("Mode::Slow =>"));
+    assert_ne!(n("true =>"), n("false =>"));
+    assert_ne!(n("Ok(ref x) =>"), n("Ok(x) =>"));
+    assert_ne!(n("P { x: a } =>"), n("P { y: a } =>"));
+    assert_ne!(n("\"a\" =>"), n("\"b\" =>"));
+    assert_eq!(n("Ok(x) =>"), "Ok(_)");
+    // A name before `(`, `{`, `::` or `!` is not a binding.
+    assert_eq!(n("foo(x) =>"), "foo(_)");
+    assert_eq!(n("a::B =>"), "a::B");
+    // A guard keeps its own text; an arm line's body is not part of the pattern.
+    assert_ne!(n("Ok(x) if x > 1 =>"), n("Ok(x) if x > 2 =>"));
+    assert_ne!(n("Ok(x) if x > 1 =>"), n("Ok(x) =>"));
+    assert_eq!(n("Ok(x) => x + 1,"), n("Ok(y) => y * 2,"));
+}
+
+#[test]
+fn arm_pattern_unchanged_pairs_one_removed_arm_or_a_clean_addition() {
+    let probe = |before: Option<&str>, after: &str| {
+        let mut probe = arm_probe(after, 3);
+        probe.before = before.map(str::to_string);
+        probe
+    };
+    let renamed = probe(Some("(Ok(_), Ok(_)) => a.cmp(b),"), "(Ok(x), Ok(y)) =>");
+    assert!(arm_pattern_unchanged(&renamed, Some(1)));
+    // Unknown removed lines, an ambiguous pairing and a narrowed pattern refuse.
+    assert!(!arm_pattern_unchanged(&renamed, None));
+    assert!(!arm_pattern_unchanged(&renamed, Some(2)));
+    assert!(!arm_pattern_unchanged(&renamed, Some(0)));
+    let narrowed = probe(Some("Ok(0) | Err(_) => Err(e),"), "Err(_) =>");
+    assert!(!arm_pattern_unchanged(&narrowed, Some(1)));
+    // A new arm needs a diff with no removed arm line.
+    let added = probe(None, "Ok(0) =>");
+    assert!(arm_pattern_unchanged(&added, Some(0)));
+    assert!(!arm_pattern_unchanged(&added, Some(1)));
+    assert!(!arm_pattern_unchanged(&added, None));
+    let mut removed_only = probe(Some("Ok(0) => 1,"), "Ok(0) =>");
+    removed_only.after = None;
+    assert!(!arm_pattern_unchanged(&removed_only, Some(1)));
+}
