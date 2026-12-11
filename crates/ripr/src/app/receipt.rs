@@ -311,12 +311,23 @@ pub(crate) fn check_receipt_report(
     if let Err(message) = validate_receipt_structure(&value, &path) {
         if crate::output::agent_receipt::is_agent_workflow_receipt(&value) {
             let next = "ripr agent review-summary";
-            return Err(ReceiptCheckError {
-                message: format!(
-                    "receipt at {displayed} is an agent workflow receipt; run `{next}` in the workflow root to review target/ripr/reports/agent-receipt.json"
-                ),
-                next_command: Some(next),
-            });
+            let default = crate::agent::loop_commands::WORKFLOW_AGENT_RECEIPT_ARTIFACT;
+            // `review-summary` reads only the default workflow receipt, so a
+            // receipt checked from another path gets the step that puts it
+            // there instead of a runnable route that would review a
+            // different (or missing) file.
+            if path.ends_with(Path::new(default)) {
+                return Err(ReceiptCheckError {
+                    message: format!(
+                        "receipt at {displayed} is an agent workflow receipt; run `{next}` in the workflow root to review {default}"
+                    ),
+                    next_command: Some(next),
+                });
+            }
+            return Err(format!(
+                "receipt at {displayed} is an agent workflow receipt; `{next}` reviews only {default} in the workflow root, so write this receipt there (`ripr agent receipt` without --out) before running it"
+            )
+            .into());
         }
         return Err(message.into());
     }

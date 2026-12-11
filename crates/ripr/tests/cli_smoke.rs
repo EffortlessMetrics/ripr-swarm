@@ -14230,6 +14230,30 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     assert!(stderr.contains("ripr agent review-summary"), "{stderr}");
     assert!(!stderr.contains("rewrite"), "{stderr}");
 
+    // #18231 review: `agent review-summary` reads only the default workflow
+    // receipt, so the same document checked from another path gets the step
+    // that puts it there, not a runnable route that reviews another file.
+    let custom = root.join("custom-agent-receipt.json");
+    std::fs::write(&custom, &text)?;
+    let custom_check = run_ripr(&[
+        "receipt",
+        "check",
+        "--path",
+        &custom.display().to_string(),
+        "--json",
+    ]);
+    assert_eq!(custom_check.status.code(), Some(2));
+    let custom_refusal: serde_json::Value = serde_json::from_slice(&custom_check.stdout)?;
+    assert_eq!(
+        custom_refusal["error"]["next"]["command"], "ripr receipt check --help",
+        "{custom_refusal}"
+    );
+    let custom_message = custom_refusal["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        custom_message.contains("reviews only target/ripr/reports/agent-receipt.json"),
+        "{custom_message}"
+    );
+
     let workflow: serde_json::Value = serde_json::from_str(&text)?;
     let mut foreign = workflow.clone();
     foreign["kind"] = "other".into();
