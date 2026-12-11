@@ -788,9 +788,11 @@ read as item-preserving by name, so the names must be the compiler's own:
   dependency as `std` or `core` (`core = { package = ".." }`). A `use` whose
   path holds anything but plain ASCII identifiers (a comment between its
   tokens, a non-ASCII segment) counts as such a binding, because the scan
-  cannot say what it binds. The scan covers every indexed file, including
-  benches, examples and other tests that could not reach the deriving crate;
-  that is wider than needed and only ever declines. The deriving file must
+  cannot say what it binds. This derive scan covers every indexed file,
+  including benches, examples and other tests that could not reach the
+  deriving crate; that is wider than needed and only ever declines. (The
+  macro scans under "Other targets" below are separate and are narrowed.)
+  A nearest manifest that cannot be read or parsed decides nothing here. The deriving file must
   also hold no glob import rooted outside `std`, `core`, `crate`, `self` and
   `super`, and a `crate`/`self`/`super` glob in it is admitted only while no
   indexed file holds a foreign glob it could relay. A file with no syntax
