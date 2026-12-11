@@ -2384,11 +2384,24 @@ fn shadowed_std_return_finding(
     extras: &str,
     head: &str,
 ) -> Result<Value, String> {
+    shadowed_std_return_finding_with(return_type, "", body, old_body, extras, head)
+}
+
+/// [`shadowed_std_return_finding`] with `generics` (`<String: From<Mode>>`)
+/// declared on the callee `mode`.
+fn shadowed_std_return_finding_with(
+    return_type: &str,
+    generics: &str,
+    body: &str,
+    old_body: &str,
+    extras: &str,
+    head: &str,
+) -> Result<Value, String> {
     let source = format!(
-        "{head}#[derive(Clone, PartialEq, Debug)]\npub struct Mode(u8);\n\nimpl std::fmt::Display for Mode {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        if self.0 == 1 {{ write!(f, \"fast\") }} else {{ write!(f, \"\") }}\n    }}\n}}\n\nfn mode() -> {return_type} {{\n    {body}\n}}\n\npub fn banner() -> std::string::String {{\n    format!(\"{{}}\", mode())\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn banner_check() {{\n        assert!(!banner().is_empty());\n    }}\n}}\n{extras}"
+        "{head}#[derive(Clone, PartialEq, Debug)]\npub struct Mode(u8);\n\nimpl std::fmt::Display for Mode {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        if self.0 == 1 {{ write!(f, \"fast\") }} else {{ write!(f, \"\") }}\n    }}\n}}\n\nfn mode{generics}() -> {return_type} {{\n    {body}\n}}\n\npub fn banner() -> std::string::String {{\n    format!(\"{{}}\", mode())\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn banner_check() {{\n        assert!(!banner().is_empty());\n    }}\n}}\n{extras}"
     );
     let diff = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,3 @@ impl std::fmt::Display for Mode {{\n fn mode() -> {return_type} {{\n-    {old_body}\n+    {body}\n }}\n"
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,3 @@ impl std::fmt::Display for Mode {{\n fn mode{generics}() -> {return_type} {{\n-    {old_body}\n+    {body}\n }}\n"
     );
     family_finding(&source, &diff, "return_value")
 }
@@ -2411,6 +2424,12 @@ fn shadowed_std_return_type_in_a_weak_oracle_hop_abstains() -> Result<(), String
             "\nmod other {\n    pub struct String;\n}\n",
             "",
         ),
+        (
+            "macro-generated alias",
+            "String",
+            "\nmacro_rules! alias {\n    ($n:ident) => {\n        type $n = Mode;\n    };\n}\nalias!(String);\n",
+            "",
+        ),
     ] {
         let finding =
             shadowed_std_return_finding(return_type, "Mode(2 - 1)", "Mode(1)", extras, head)?;
@@ -2420,21 +2439,44 @@ fn shadowed_std_return_type_in_a_weak_oracle_hop_abstains() -> Result<(), String
 }
 
 #[test]
+fn generic_parameter_named_like_std_in_a_weak_oracle_hop_abstains() -> Result<(), String> {
+    // #7666: `fn mode<String: From<Mode>>() -> String` returns the generic
+    // parameter, a user type, not std `String`.
+    let finding = shadowed_std_return_finding_with(
+        "String",
+        "<String: From<Mode>>",
+        "Mode(2 - 1).into()",
+        "Mode(1).into()",
+        "",
+        "",
+    )?;
+    assert_abstains_through_hop(&finding, "generic parameter");
+    Ok(())
+}
+
+#[test]
 fn unshadowed_std_return_type_in_a_weak_oracle_hop_keeps_its_gap() -> Result<(), String> {
     // Controls for #7666: a real std `String`, spelled bare or with an
     // explicit std/alloc path, still keeps the weak oracle's gap.
-    for (label, return_type) in [
-        ("bare String", "String"),
-        ("std path", "std::string::String"),
-        ("rooted std path", "::std::string::String"),
-        ("alloc path", "alloc::string::String"),
+    for (label, return_type, head, extras) in [
+        ("bare String", "String", "", ""),
+        ("std path", "std::string::String", "", ""),
+        ("rooted std path", "::std::string::String", "", ""),
+        ("alloc path", "alloc::string::String", "", ""),
+        (
+            "use of the real std item",
+            "String",
+            "use std::string::String; ",
+            "",
+        ),
+        ("std glob import", "String", "use std::collections::*; ", ""),
     ] {
         let finding = shadowed_std_return_finding(
             return_type,
             "format!(\"{}\", 2 - 1)",
             "format!(\"{}\", 1)",
-            "\nextern crate alloc;\n",
-            "",
+            &format!("\nextern crate alloc;\n{extras}"),
+            head,
         )?;
         assert_eq!(
             relation_of(&finding, "banner_check"),
