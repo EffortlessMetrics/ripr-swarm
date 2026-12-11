@@ -157,6 +157,12 @@ pub(crate) struct CallIdentityMemos {
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
+    /// #19001: the flat-bin placement of each `src/bin/<name>.rs` asked
+    /// about, so the manifest reads behind it run once per file per index
+    /// rather than once per layout or module-path query.
+    mounted_flat_bins: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<PathBuf, std::sync::Arc<Option<MountedFlatBin>>>,
+    >,
     /// RIPR-SPEC-0035: every workspace `const`/`static` by name with its
     /// file and masked initializer, built once per index on first use by
     /// the owner-return pin's self-computed expected-value check.
@@ -2071,6 +2077,7 @@ fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>
 
 /// A flat `src/bin/<name>.rs` read as a module of the one explicit `[[bin]]`
 /// root that declares it (#19001).
+#[derive(Clone)]
 struct MountedFlatBin {
     crate_class: String,
     segments: Vec<String>,
@@ -2092,6 +2099,19 @@ fn mounted_flat_bin(index: &RustIndex, file: &Path) -> Option<MountedFlatBin> {
     {
         return None;
     }
+    index
+        .call_identity_memos
+        .mounted_flat_bins
+        .get_or_build(&file.to_path_buf(), || {
+            mounted_flat_bin_uncached(index, file)
+        })
+        .as_ref()
+        .clone()
+}
+
+/// [`mounted_flat_bin`] for a `.rs` file directly in a `src/bin` directory,
+/// read from the module composition and the package manifest.
+fn mounted_flat_bin_uncached(index: &RustIndex, file: &Path) -> Option<MountedFlatBin> {
     let name = file.file_stem()?.to_str()?;
     let context = index.execution_context(file)?;
     let mut roots = context.roots.iter();

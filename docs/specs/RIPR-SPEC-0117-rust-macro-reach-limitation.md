@@ -859,8 +859,10 @@ open model/relational acceptance of #6643.
     `pricing::owner` and binds no input to it, as in the library crate; the
     same test calling `crate::pricing::owner(100)` keeps `direct_owner_call`.
     A file Cargo also roots as a bin target (`autobins` on, or a `[[bin]]`
-    named for it with an inferred path), declared by several roots or
-    remapped with `#[path]` keeps the prior reading. A nested module of a
+    named for it with an inferred path), named by another target, the
+    library or the build script, declared by several roots or remapped with
+    `#[path]` keeps the prior reading, as does any file whose root is not an
+    explicit `[[bin]] path` beside it. A nested module of a
     mounted file (`src/bin/pricing/sub.rs`) keeps its prior placement, which
     can only refuse credit.
 

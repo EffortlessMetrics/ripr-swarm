@@ -21,6 +21,8 @@ fn diff(file: &str) -> String {
 
 struct Scratch {
     root: PathBuf,
+    /// The changed file, which the one predicate finding must name.
+    changed: String,
 }
 
 impl Scratch {
@@ -31,7 +33,10 @@ impl Scratch {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        let this = Self { root };
+        let this = Self {
+            root,
+            changed: changed.to_string(),
+        };
         let write = |relative: &str, text: &str| -> Result<(), String> {
             let path = this.root.join(relative);
             if let Some(parent) = path.parent() {
@@ -63,8 +68,11 @@ impl Scratch {
             include_unchanged_tests: true,
             ..CheckInput::default()
         })?;
+        let changed = self.changed.clone();
         let mut found = output.findings.into_iter().filter(|finding| {
-            finding.probe.family == ProbeFamily::Predicate && finding.probe.location.line == 2
+            finding.probe.family == ProbeFamily::Predicate
+                && finding.probe.location.line == 2
+                && finding.probe.location.file.ends_with(&changed)
         });
         match (found.next(), found.next()) {
             (Some(finding), None) => Ok(finding),
@@ -198,8 +206,10 @@ type Files = Vec<(&'static str, String)>;
 
 /// Each guard keeps the earlier reading (the sibling call stays related as a
 /// direct owner call, as on main) instead of placing the file under `cli`:
-/// Cargo's own bin discovery on, a second root mounting the file, and a
-/// `[[bin]]` named for the file with an inferred path.
+/// Cargo's own bin discovery on, a second root mounting the file with a plain
+/// `mod`, a second root remapping it with `#[path]`, and a `[[bin]]` named for
+/// the file with an inferred path. Each differs from the placed `flat_bin`
+/// fixture by that one condition.
 #[test]
 fn ambiguous_flat_bin_layouts_keep_the_earlier_reading() -> Result<(), String> {
     let files = |cli: &str| -> Files {
@@ -210,7 +220,8 @@ fn ambiguous_flat_bin_layouts_keep_the_earlier_reading() -> Result<(), String> {
         ]
     };
     let sibling = test_source("crate::other::owner");
-    let second_root = "#[path = \"pricing.rs\"]\nmod pricing;\nfn main() {}\n";
+    let second_root = "mod pricing;\nfn main() {}\n";
+    let remapped_root = "#[path = \"pricing.rs\"]\nmod pricing;\nfn main() {}\n";
     let cases: Vec<(&str, String, Files)> = vec![
         ("autobins on", FLAT_BIN.to_string(), files(&sibling)),
         (
@@ -219,6 +230,15 @@ fn ambiguous_flat_bin_layouts_keep_the_earlier_reading() -> Result<(), String> {
             {
                 let mut all = files(&sibling);
                 all.push(("src/bin/two.rs", second_root.to_string()));
+                all
+            },
+        ),
+        (
+            "second root remapping the file with #[path]",
+            format!("{NO_AUTO}{FLAT_BIN}\n[[bin]]\nname = \"two\"\npath = \"src/bin/two.rs\"\n"),
+            {
+                let mut all = files(&sibling);
+                all.push(("src/bin/two.rs", remapped_root.to_string()));
                 all
             },
         ),
