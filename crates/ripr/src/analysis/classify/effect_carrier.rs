@@ -47,6 +47,7 @@
 //! expectations and snapshots are never refused.
 
 mod boolean_getter;
+mod handoffs;
 mod initializers;
 
 use self::initializers::TestBody;
@@ -673,11 +674,84 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
 }
 
 /// Whether every type name in `ty` is a std collection, wrapper or
-/// primitive, so field methods and operators run no user code.
-fn std_only_type(ty: &str) -> bool {
+/// primitive, so field methods and operators run no user code. A name the
+/// workspace also defines or imports from a non-std path (`type Vec<T> = ..`,
+/// `use my::HashMap`, `struct Vec`) is not the std item (#18001).
+fn std_only_type(ty: &str, shadowed: &BTreeSet<String>) -> bool {
     ty.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
         .filter(|segment| !segment.is_empty())
-        .all(|segment| STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
+        .all(|segment| {
+            (STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
+                && !shadowed.contains(segment)
+        })
+}
+
+/// The std-looking names some workspace file declares (`type`, `struct`,
+/// `enum`, `union`, `trait`, `mod`) or imports through a non-std `use` path.
+/// Workspace-wide and unscoped on purpose: a same-named item anywhere may be
+/// the one the field type resolves to. `None` when a file is read by the
+/// lexical fallback, since its declarations cannot be trusted (fail closed).
+fn shadowed_std_names(index: &RustIndex) -> Option<BTreeSet<String>> {
+    let mut shadowed = BTreeSet::new();
+    for facts in index.files().values() {
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        let tokens = tokenize(&facts.data().source);
+        let is_std_like = |name: &str| STD_FIELD_TYPES.contains(&name) || STD_ROOTS.contains(&name);
+        let mut at = 0;
+        while at < tokens.len() {
+            match ident(&tokens, at) {
+                Some("type" | "struct" | "enum" | "union" | "trait" | "mod") => {
+                    if let Some(name) = ident(&tokens, at + 1).filter(|name| is_std_like(name)) {
+                        shadowed.insert(name.to_string());
+                    }
+                }
+                Some("use") => {
+                    let end = tokens[at..]
+                        .iter()
+                        .position(|token| *token == Tok::Punct(';'))
+                        .map_or(tokens.len(), |offset| at + offset);
+                    let statement = &tokens[at + 1..end];
+                    // Each imported path is judged by its own root, so a
+                    // root-level group (`use {std::x::Vec, my::HashMap};`)
+                    // cannot hide a non-std name behind a std first path.
+                    let grouped_root = statement.first() == Some(&Tok::Punct('{'));
+                    let mut root: Option<&str> = None;
+                    let mut depth = 0usize;
+                    let mut path_start = true;
+                    for token in statement {
+                        match token {
+                            Tok::Punct('{') => {
+                                depth += 1;
+                                if grouped_root && depth == 1 {
+                                    path_start = true;
+                                }
+                            }
+                            Tok::Punct('}') => depth = depth.saturating_sub(1),
+                            Tok::Punct(',') if grouped_root && depth == 1 => path_start = true,
+                            Tok::Punct(_) => {}
+                            Tok::Ident(name) => {
+                                if path_start {
+                                    root = Some(name.as_str());
+                                    path_start = false;
+                                }
+                                if is_std_like(name)
+                                    && !matches!(root, Some("std" | "core" | "alloc"))
+                                {
+                                    shadowed.insert(name.clone());
+                                }
+                            }
+                        }
+                    }
+                    at = end;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    Some(shadowed)
 }
 
 /// Run-local method lookups. Each table is built on first use.
@@ -685,6 +759,7 @@ pub(in crate::analysis) struct EffectMethods<'a> {
     index: &'a RustIndex,
     names: OnceLock<Arc<BTreeSet<String>>>,
     census: OnceLock<MethodCensus<'a>>,
+    shadowed: OnceLock<Option<Arc<BTreeSet<String>>>>,
     #[cfg(test)]
     visits: std::sync::atomic::AtomicUsize,
 }
@@ -695,6 +770,7 @@ impl<'a> EffectMethods<'a> {
             index,
             names: OnceLock::new(),
             census: OnceLock::new(),
+            shadowed: OnceLock::new(),
             #[cfg(test)]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -705,6 +781,16 @@ impl<'a> EffectMethods<'a> {
             return self.collect_names(index);
         }
         Arc::clone(self.names.get_or_init(|| self.collect_names(self.index)))
+    }
+
+    /// `None` when shadowing cannot be resolved for `index`.
+    fn shadowed_std_names(&self, index: &RustIndex) -> Option<Arc<BTreeSet<String>>> {
+        if !std::ptr::eq(self.index, index) {
+            return shadowed_std_names(index).map(Arc::new);
+        }
+        self.shadowed
+            .get_or_init(|| shadowed_std_names(self.index).map(Arc::new))
+            .clone()
     }
 
     fn for_type(&self, self_ty: &str) -> SelfTypeMethods<'_> {
@@ -735,7 +821,8 @@ type TestBodyCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<TestBody>>>;
 
 /// The owner-side half: the fields the deleted call may write and the
 /// self-type methods that read one of them.
-pub(in crate::analysis) struct EffectStateCarrier {
+pub(in crate::analysis) struct EffectStateCarrier<'a> {
+    index: &'a RustIndex,
     self_ty: String,
     written_fields: BTreeSet<String>,
     reader_methods: BTreeSet<String>,
@@ -759,7 +846,7 @@ pub(in crate::analysis) struct EffectStateCarrier {
     test_body_cache: TestBodyCache,
 }
 
-impl EffectStateCarrier {
+impl<'a> EffectStateCarrier<'a> {
     /// #9766: read the trait double that retains a changed call's argument.
     pub(in crate::analysis) fn recording_double(
         probe: &Probe,
@@ -775,7 +862,7 @@ impl EffectStateCarrier {
     fn establish(
         probe: &Probe,
         owner: &FunctionSummary,
-        index: &RustIndex,
+        index: &'a RustIndex,
         workspace_complete: bool,
     ) -> Option<Self> {
         Self::establish_with_methods(
@@ -790,7 +877,7 @@ impl EffectStateCarrier {
     pub(in crate::analysis) fn establish_with_methods(
         probe: &Probe,
         owner: &FunctionSummary,
-        index: &RustIndex,
+        index: &'a RustIndex,
         workspace_complete: bool,
         effect_methods: &EffectMethods<'_>,
     ) -> Option<Self> {
@@ -857,10 +944,11 @@ impl EffectStateCarrier {
         // written field must be declared with std and primitive types only
         // (#7046 review).
         let field_types = self_type_field_types(self_ty, index)?;
+        let shadowed = effect_methods.shadowed_std_names(index)?;
         if !written_fields.iter().all(|field| {
             field_types
                 .get(field.as_str())
-                .is_some_and(|ty| std_only_type(ty))
+                .is_some_and(|ty| std_only_type(ty, &shadowed))
         }) {
             return None;
         }
@@ -922,6 +1010,7 @@ impl EffectStateCarrier {
             .collect();
         let any_method = effect_methods.names(index);
         Some(Self {
+            index,
             self_ty: self_ty.to_owned(),
             written_fields,
             reader_methods,
@@ -964,22 +1053,23 @@ impl EffectStateCarrier {
         if !matches!(assertion.kind, OracleKind::WholeObjectEquality) {
             return true;
         }
-        if !self.owner_binding_untouched_for_assertion(test, assertion) {
-            return false;
-        }
         let body = self.cached_test_body(test);
-        if self.calls_mutating_reader(&body.tokens) {
-            return true;
+        if self.owner_binding_untouched_for_assertion(test, assertion) {
+            // An inline format capture names its value inside the string
+            // literal masked by the tokenizer.
+            if self.calls_mutating_reader(&body.tokens)
+                || inline_format_captures(&assertion.text)
+                    .into_iter()
+                    .any(|name| self.may_carry(&[Tok::Ident(name)], &body, 0))
+                || self.may_carry(&tokenize(&assertion.text), &body, 0)
+            {
+                return true;
+            }
         }
-        // An inline format capture (`format!("{inv:?}")`) names its value only
-        // inside the string literal the tokenizer masks.
-        if inline_format_captures(&assertion.text)
-            .into_iter()
-            .any(|name| self.may_carry(&[Tok::Ident(name)], &body, 0))
-        {
-            return true;
-        }
-        self.may_carry(&tokenize(&assertion.text), &body, 0)
+        body.handoff_observers
+            .get_or_init(|| handoffs::observers(test, self))
+            .get(&assertion.line)
+            .is_some_and(|texts| texts.contains(assertion.text.trim().trim_end_matches(';')))
     }
 
     /// #6579 / #7688 review: refuse a whole-object equality when the test
@@ -1109,84 +1199,12 @@ impl EffectStateCarrier {
     /// `Inventory::reorder(&mut inv)`). The owner may be reached indirectly,
     /// so call order is not established and any such call admits.
     fn calls_mutating_reader(&self, test_body: &[Tok]) -> bool {
-        // A `&mut binding` argument hands the receiver to code this scan
-        // does not follow (`restock(&mut inv)` calling `inv.reorder()`),
-        // unless the call is a resolved non-reader of the self type.
-        // A `&mut` borrow anywhere (`let r = &mut inv;`, `vec![&mut inv]`)
-        // or a reassigned binding (`inv = restocked(inv);`) hands the
-        // receiver on the same way (#7046 review).
-        let lends_mut = test_body.iter().enumerate().any(|(index, token)| {
-            *token == Tok::Punct('&')
-                && ident(test_body, index + 1) == Some("mut")
-                && ident(test_body, index + 2).is_some()
-                && !self.lent_to_non_reader(test_body, index)
-        });
-        let reassigns = test_body.iter().enumerate().any(|(index, token)| {
-            matches!(token, Tok::Ident(name) if !KEYWORDS.contains(&name.as_str()))
-                && statement_start(test_body, index)
-                && punct(test_body, index + 1, '=')
-                && !punct(test_body, index + 2, '=')
-        });
-        // A binding passed by value or shared reference to a call
-        // (`publish(&inv)`, `audit.record(inv)`) may reach code that reads
-        // the written field and publishes it (#7046 review); only a resolved
-        // non-reader of the self type is known not to.
-        let passes_binding = test_body.iter().enumerate().any(|(index, token)| {
-            let Tok::Ident(name) = token else {
-                return false;
-            };
-            if KEYWORDS.contains(&name.as_str())
-                || name == "self"
-                || !name.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
-            {
-                return false;
-            }
-            let start = if index > 0 && punct(test_body, index - 1, '&') {
-                index - 1
-            } else {
-                index
-            };
-            start > 0
-                && (punct(test_body, start - 1, '(') || punct(test_body, start - 1, ','))
-                && (punct(test_body, index + 1, ')') || punct(test_body, index + 1, ','))
-                && enclosing_call_open(test_body, index).is_some_and(|open| {
-                    open > 0
-                        && ident(test_body, open - 1).is_some()
-                        && !self.lent_to_non_reader(test_body, index)
-                })
-        });
-        lends_mut
-            || reassigns
-            || passes_binding
-            || test_body.iter().enumerate().any(|(index, token)| {
-                matches!(token, Tok::Ident(name) if self.mutating_readers.contains(name))
-                    && index > 0
-                    && (punct(test_body, index - 1, '.') || punct(test_body, index - 1, ':'))
-                    && punct(test_body, index + 1, '(')
-            })
-    }
-
-    /// Whether the call whose argument list holds `index` is a resolved
-    /// non-reader of the self type (`Inventory::ship(&mut inv, ..)`).
-    fn lent_to_non_reader(&self, tokens: &[Tok], index: usize) -> bool {
-        let mut depth = 0usize;
-        let mut cursor = index;
-        while cursor > 0 {
-            cursor -= 1;
-            match tokens.get(cursor) {
-                Some(Tok::Punct(')')) => depth += 1,
-                Some(Tok::Punct('(')) if depth == 0 => {
-                    return cursor > 0
-                        && ident(tokens, cursor - 1)
-                            .is_some_and(|name| self.non_reader_methods.contains(name))
-                        && path_root(tokens, cursor - 1)
-                            .is_some_and(|root| root == self.self_ty || root == "Self");
-                }
-                Some(Tok::Punct('(')) => depth -= 1,
-                _ => {}
-            }
-        }
-        false
+        test_body.iter().enumerate().any(|(index, token)| {
+            matches!(token, Tok::Ident(name) if self.mutating_readers.contains(name))
+                && index > 0
+                && (punct(test_body, index - 1, '.') || punct(test_body, index - 1, ':'))
+                && punct(test_body, index + 1, '(')
+        })
     }
 
     fn may_carry(&self, tokens: &[Tok], test_body: &TestBody, depth: usize) -> bool {

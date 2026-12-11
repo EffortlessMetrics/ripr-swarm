@@ -1,0 +1,118 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/match_arm_literal_payload_selected/input
+
+Summary: 3 changed behavior(s) checked: 2 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+INFO ./src/lib.rs:3
+  id: probe:src_lib.rs:match_arm:9bb7ce4e
+
+Changed
+  before: Some(0) => Some(1),
+  after:  Some(0) =>
+          (arm head only; open the arm at ./src/lib.rs:3 to read its new body)
+
+Change type
+  a match arm changed
+  family: match_arm
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::retry_delay
+  gap id (for scripts): gap:rust:src/lib.rs:retry_delay:match_arm:match_arm:some_0
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach retry_delay: first_attempt_waits_five
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Changed behavior appears to influence match arm result: Some(5)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches match arm result: Some(5) (line 3)
+  - related test tests/delay.rs:2 first_attempt_waits_five uses strong exact value oracle: assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));
+  - source assertion argument value 5 at line 3
+  - source function argument value attempt = 0 at line 3
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_literal_payload_selected/input --diff <cwd>/fixtures/match_arm_literal_payload_selected/diff.patch --mode fast probe:src_lib.rs:match_arm:9bb7ce4e
+  ripr context --root <cwd>/fixtures/match_arm_literal_payload_selected/input --diff <cwd>/fixtures/match_arm_literal_payload_selected/diff.patch --mode fast --at probe:src_lib.rs:match_arm:9bb7ce4e
+
+INFO ./src/lib.rs:3
+  id: probe:src_lib.rs:match_arm:a1a2fadc
+
+Changed
+  before: Some(0) => Some(1),
+  expr:   Some(0) => Some(1),
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
+
+Change type
+  a match arm changed
+  family: match_arm
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::retry_delay
+  gap id (for scripts): gap:rust:src/lib.rs:retry_delay:match_arm:match_arm:some_0=>some_1
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach retry_delay: first_attempt_waits_five
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Changed behavior appears to influence match arm result: Some(1)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches match arm result: Some(1) (line 3)
+  - related test tests/delay.rs:2 first_attempt_waits_five uses strong exact value oracle: assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));
+  - source assertion argument value 5 at line 3
+  - source function argument value attempt = 0 at line 3
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_literal_payload_selected/input --diff <cwd>/fixtures/match_arm_literal_payload_selected/diff.patch --mode fast probe:src_lib.rs:match_arm:a1a2fadc
+  ripr context --root <cwd>/fixtures/match_arm_literal_payload_selected/input --diff <cwd>/fixtures/match_arm_literal_payload_selected/diff.patch --mode fast --at probe:src_lib.rs:match_arm:a1a2fadc
+
+WARNING ./src/lib.rs:3
+  id: probe:src_lib.rs:return_value:6922967d
+
+Changed
+  before: Some(1)
+  after:  Some(5)
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::retry_delay
+  gap id (for scripts): gap:rust:src/lib.rs:retry_delay:return_value:return_value:some_5
+
+Static exposure
+  weakly_exposed (warning, confidence 0.66)
+
+Evidence
+  - reach yes: Related tests appear to reach retry_delay: first_attempt_waits_five
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation weak: Propagation witness is incomplete for returned value: Some(0) => Some(5)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches returned value: Some(0) => Some(5) (line 3)
+  - related test tests/delay.rs:2 first_attempt_waits_five uses strong exact value oracle: assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source assertion argument value 5 at line 3
+  - source function argument value attempt = 0 at line 3
+
+Weakness
+  - No strong discriminator was detected
+
+Next step
+  The related test `first_attempt_waits_five` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_literal_payload_selected/input --diff <cwd>/fixtures/match_arm_literal_payload_selected/diff.patch --mode fast probe:src_lib.rs:return_value:6922967d
+  ripr context --root <cwd>/fixtures/match_arm_literal_payload_selected/input --diff <cwd>/fixtures/match_arm_literal_payload_selected/diff.patch --mode fast --at probe:src_lib.rs:return_value:6922967d

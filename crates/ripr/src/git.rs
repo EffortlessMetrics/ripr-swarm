@@ -255,6 +255,29 @@ pub(crate) fn dubious_ownership_message(
     stderr: &[u8],
     outcome: &str,
 ) -> Option<String> {
+    dubious_ownership_message_for_home(root, stderr, outcome, git_global_config_home_exists())
+}
+
+/// Whether Git has a home directory for `git config --global` to write
+/// (#17615). Containers and agent sandboxes often run with `HOME` unset or
+/// pointing at a directory that does not exist, where that command fails
+/// with "could not lock config file". Windows Git does not read `HOME` alone
+/// (it falls back to `USERPROFILE`), so it is always treated as present there.
+fn git_global_config_home_exists() -> bool {
+    cfg!(windows)
+        || std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .is_some_and(|home| Path::new(&home).is_dir())
+}
+
+/// [`dubious_ownership_message`] with the home-directory fact passed in, so
+/// both repairs are testable on any host.
+fn dubious_ownership_message_for_home(
+    root: &Path,
+    stderr: &[u8],
+    outcome: &str,
+    home_exists: bool,
+) -> Option<String> {
     let stderr = String::from_utf8_lossy(stderr);
     let line = stderr
         .lines()
@@ -267,10 +290,29 @@ pub(crate) fn dubious_ownership_message(
     // command to paste: a space splits the `--add` value, and `$()` or a
     // quote would run or break in the user's shell (#4606 review). Any other
     // path names the setting instead of a command.
-    let repair = if repository
+    let pasteable = repository
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | ':'))
-    {
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | ':'));
+    // Without a home directory `git config --global` cannot write, so name
+    // Git's per-process configuration instead: it trusts the path for the
+    // one ripr run and changes no file.
+    let repair = if !home_exists {
+        let value = if pasteable {
+            repository.as_str()
+        } else {
+            "<path>"
+        };
+        format!(
+            "put `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0={value}` \
+             before the ripr command{} (`git config --global` cannot write here: HOME is unset \
+             or not a directory)",
+            if pasteable {
+                ""
+            } else {
+                ", with that exact path quoted for your shell"
+            }
+        )
+    } else if pasteable {
         format!("run `git config --global --add safe.directory {repository}`")
     } else {
         "add that exact path to Git's `safe.directory` setting (`git config --global --add \
