@@ -9004,6 +9004,17 @@ fn a_field_rewritten_after_the_owner_is_judged_from_the_rewrite() {
     assert!(bad(
         "    let mut d = Bag::new();\n    d.add(20);\n    d.items = c.items.clone();"
     ));
+    // A snapshot taken before the rewrite carries the owner's effect back.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    d.items.clear();\n    d.items.extend(snap);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    let kept = snap;\n    d.items.clear();\n    d.items.extend(kept);"
+    ));
+    // A value declared independently after the rewrite is not a snapshot.
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    let x = 20;\n    d.items.push(x);"
+    ));
     // Owner work without a rewrite stays dependent.
     assert!(bad(
         "    let mut d = Bag::new();\n    d.add(20);\n    d.items.sort();"

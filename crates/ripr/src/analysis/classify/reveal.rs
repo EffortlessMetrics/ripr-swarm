@@ -1219,6 +1219,90 @@ fn twin_std_name(word: &str) -> bool {
     )
 }
 
+/// #18003: whether `text` (from the twin's declaration; the field rewrite at
+/// `rewrite_at`) carries a value derived from `binding` before the rewrite
+/// into a statement after it that touches `binding`. Every identifier in a
+/// statement that mentions `binding` before the rewrite, or that mentions an
+/// already derived name anywhere, is derived (an over-approximation that only
+/// withholds credit).
+fn twin_snapshot_restored(text: &str, rewrite_at: usize, binding: &str) -> bool {
+    let mut derived: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut at = 0usize;
+    let statements: Vec<(usize, &str)> = text
+        .split(';')
+        .map(|stmt| {
+            let start = at;
+            at += stmt.len() + 1;
+            (start, stmt)
+        })
+        .collect();
+    // Propagate to a fixed point: a later statement can feed an earlier
+    // derived name only through a loop, which the text order cannot show,
+    // so iterate until no new name appears.
+    loop {
+        let before = derived.len();
+        for &(start, stmt) in &statements {
+            let tokens: Vec<&str> = twin_tokens(stmt)
+                .into_iter()
+                .filter(|&(from, to)| {
+                    let after = stmt[to..].trim_start();
+                    !twin_path_step(stmt[..from].trim_end())
+                        && !after.starts_with(['(', '!'])
+                        && !after.starts_with("::")
+                        && !matches!(
+                            &stmt[from..to],
+                            "let"
+                                | "mut"
+                                | "ref"
+                                | "move"
+                                | "if"
+                                | "else"
+                                | "match"
+                                | "for"
+                                | "in"
+                                | "while"
+                                | "loop"
+                                | "return"
+                                | "true"
+                                | "false"
+                                | "as"
+                                | "self"
+                                | "std"
+                                | "core"
+                                | "alloc"
+                                | "crate"
+                                | "super"
+                        )
+                })
+                .map(|(from, to)| &stmt[from..to])
+                .collect();
+            let touches_binding = tokens.contains(&binding);
+            let pre_rewrite = start < rewrite_at;
+            if (touches_binding && pre_rewrite) || tokens.iter().any(|t| derived.contains(t)) {
+                for token in tokens {
+                    if token != binding
+                        && token.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
+                    {
+                        derived.insert(token);
+                    }
+                }
+            }
+        }
+        if derived.len() == before {
+            break;
+        }
+    }
+    statements.iter().any(|&(start, stmt)| {
+        start >= rewrite_at && {
+            let tokens: Vec<&str> = twin_tokens(stmt)
+                .into_iter()
+                .map(|(from, to)| &stmt[from..to])
+                .collect();
+            tokens.contains(&binding) && tokens.iter().any(|t| derived.contains(t))
+        }
+    })
+}
+
 /// Std methods that dispatch to a crate trait impl under another name
 /// (`collect` runs `FromIterator::from_iter`, `into` runs `From::from`).
 /// A crate body under that name must also be owner-free.
@@ -1458,7 +1542,15 @@ impl TwinIndependence<'_> {
             .then(|| self.field_rewrite(window, live_at, binding))
             .flatten()
         {
-            Some((at, field_rhs)) => (at, field_rhs.unwrap_or_else(|| "Vec::new()".to_string())),
+            Some((at, field_rhs)) => {
+                // A value taken from the twin before the rewrite
+                // (`let snap = d.items.clone(); d.items.clear();
+                // d.items.extend(snap)`) may carry the owner's effect back.
+                if twin_snapshot_restored(&window[live_at..], at - live_at, binding) {
+                    return false;
+                }
+                (at, field_rhs.unwrap_or_else(|| "Vec::new()".to_string()))
+            }
             None => (live_at, rhs),
         };
         let after_decl = &window[live_at..];
