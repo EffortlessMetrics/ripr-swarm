@@ -917,6 +917,28 @@ impl EffectStateCarrier {
         {
             return None;
         }
+        Some(Self::from_written_fields(
+            owner,
+            self_ty,
+            &methods,
+            written_fields,
+            reader_methods,
+            effect_methods,
+            index,
+        ))
+    }
+
+    /// A bounded carrier for `written_fields` of `self_ty`: which methods
+    /// read them, which never do, and the fields its methods touch.
+    fn from_written_fields(
+        owner: &FunctionSummary,
+        self_ty: &str,
+        methods: &SelfTypeMethods<'_>,
+        written_fields: BTreeSet<String>,
+        reader_methods: BTreeSet<String>,
+        effect_methods: &EffectMethods<'_>,
+        index: &RustIndex,
+    ) -> Self {
         let self_fields = methods
             .by_name
             .values()
@@ -952,7 +974,7 @@ impl EffectStateCarrier {
             .cloned()
             .collect();
         let any_method = effect_methods.names(index);
-        Some(Self {
+        Self {
             self_ty: self_ty.to_owned(),
             written_fields,
             reader_methods,
@@ -963,7 +985,7 @@ impl EffectStateCarrier {
             owner_name: owner.name.clone(),
             unbounded: false,
             test_body_cache: RefCell::new(BTreeMap::new()),
-        })
+        }
     }
 
     /// The fail-closed reading when `establish_with_methods` could not bound a
@@ -1001,6 +1023,29 @@ impl EffectStateCarrier {
             return Some(carrier);
         }
         let self_ty = container_self_type(&owner.item.container)?;
+        // A call that lends only fields (`std::mem::take(&mut self.log)`,
+        // `set_low(&mut self.low, ..)`) can write nothing else of the
+        // receiver, so its written state is bounded by those fields whatever
+        // the callee is (#6753 review).
+        if workspace_complete && let Some(fields) = lent_receiver_fields(&probe.expression) {
+            let local;
+            let methods = if std::ptr::eq(effect_methods.index, index) {
+                effect_methods.for_type(self_ty)
+            } else {
+                local = MethodCensus::collect(index);
+                local.for_type(self_ty)
+            };
+            let readers = reader_methods(&methods, &fields);
+            return Some(Self::from_written_fields(
+                owner,
+                self_ty,
+                &methods,
+                fields,
+                readers,
+                effect_methods,
+                index,
+            ));
+        }
         Some(Self {
             self_ty: self_ty.to_owned(),
             written_fields: BTreeSet::new(),
@@ -1588,7 +1633,8 @@ fn free_self_argument_call(expression: &str) -> Option<(String, Vec<String>)> {
     let mut path = Vec::new();
     loop {
         let segment = ident(&tokens, index)?;
-        if segment == "self" && index == 0 {
+        // `self.callee(..)` is a method call; `self::callee(..)` is a path.
+        if segment == "self" && index == 0 && !punct(&tokens, index + 1, ':') {
             return None;
         }
         if punct(&tokens, index + 1, ':') && punct(&tokens, index + 2, ':') {
@@ -1612,20 +1658,37 @@ fn free_self_argument_call(expression: &str) -> Option<(String, Vec<String>)> {
 /// mutation: a bare `self` argument, `&mut self`, `&mut *self` or
 /// `&mut self.field`, anywhere in its argument list.
 fn hands_receiver_mutably(expression: &str) -> bool {
+    receiver_lends(expression).is_some_and(|lends| !lends.is_empty())
+}
+
+/// The fields a call lends when every receiver lend is `&mut self.field`
+/// (`None` when it lends the whole receiver or is no lending call).
+fn lent_receiver_fields(expression: &str) -> Option<BTreeSet<String>> {
+    let lends = receiver_lends(expression)?;
+    if lends.is_empty() {
+        return None;
+    }
+    lends.into_iter().collect()
+}
+
+/// Every receiver lend of a non-method call: `Some(field)` for
+/// `&mut self.field` and `None` for the whole receiver (`self`, `&mut self`,
+/// `&mut *self`, `&mut self.method()`). `None` overall for no call.
+fn receiver_lends(expression: &str) -> Option<Vec<Option<String>>> {
     let trimmed = expression.trim().trim_end_matches(';').trim_end();
     let tokens = tokenize(trimmed);
-    if ident(&tokens, 0) == Some("self") || tokens.contains(&Tok::Punct('?')) {
-        return false;
+    let method_on_self = ident(&tokens, 0) == Some("self") && !punct(&tokens, 1, ':');
+    if method_on_self || tokens.contains(&Tok::Punct('?')) {
+        return None;
     }
-    let Some(open) = tokens.iter().position(|token| *token == Tok::Punct('(')) else {
-        return false;
-    };
+    let open = tokens.iter().position(|token| *token == Tok::Punct('('))?;
     if open == 0 || !matches!(tokens.first(), Some(Tok::Ident(_))) {
-        return false;
+        return None;
     }
-    tokens.iter().enumerate().skip(open + 1).any(|(at, token)| {
+    let mut lends = Vec::new();
+    for (at, token) in tokens.iter().enumerate().skip(open + 1) {
         if *token != Tok::Ident("self".to_string()) {
-            return false;
+            continue;
         }
         let mut before = at;
         while before > 0 && punct(&tokens, before - 1, '*') {
@@ -1637,8 +1700,17 @@ fn hands_receiver_mutably(expression: &str) -> bool {
         let bare = before > 0
             && (punct(&tokens, before - 1, '(') || punct(&tokens, before - 1, ','))
             && (punct(&tokens, at + 1, ',') || punct(&tokens, at + 1, ')'));
-        borrowed_mut || bare
-    })
+        if bare {
+            lends.push(None);
+        } else if borrowed_mut {
+            let field = (punct(&tokens, at + 1, '.') && !punct(&tokens, at + 3, '('))
+                .then(|| ident(&tokens, at + 2))
+                .flatten()
+                .map(str::to_string);
+            lends.push(field);
+        }
+    }
+    Some(lends)
 }
 
 /// Whether the first argument is the receiver itself: `self`, `&mut self` or

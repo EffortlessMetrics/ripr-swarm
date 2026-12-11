@@ -1360,6 +1360,8 @@ mod tests {
                 "util::refresh_store(self);",
                 "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }",
             ),
+            ("self::refresh_store(self);", SETTER),
+            ("crate::refresh_store(self);", SETTER),
         ] {
             let (strict, _, index) = carriers(call, extra);
             assert!(
@@ -1407,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn field_borrow_and_shadowed_callee_stay_unbounded() {
+    fn field_borrow_is_bounded_by_the_lent_field_and_shadowed_callee_stays_unresolved() {
         let (strict, open, index) = carriers(
             "set_low(&mut self.low, self.stock);",
             "pub fn set_low(l: &mut bool, st: u32) { *l = st < 5; }",
@@ -1420,7 +1422,13 @@ mod tests {
         let Some(open) = open else {
             return;
         };
-        assert!(!open.admits(the_test(&index), &projection(HISTORY)));
+        assert!(!open.unbounded, "a field lend writes only that field");
+        let test = the_test(&index);
+        assert!(!open.admits(test, &projection(HISTORY)));
+        assert!(
+            open.admits(test, &projection("assert_eq!(s.is_low(), true);")),
+            "a reader of the lent field still carries"
+        );
 
         // A local closure named like the workspace function is not that function.
         let lib = source(
@@ -1491,14 +1499,51 @@ mod tests {
     }
 
     #[test]
+    fn std_field_lend_keeps_a_projection_of_the_lent_field() {
+        // #6753 review: `std::mem::replace` writes exactly the lent field, so
+        // a projection reading it keeps credit and another field's does not.
+        let call = "std::mem::replace(&mut self.log, vec![Event::Received { qty: 5 }]);";
+        let (_, open, index) = carriers(call, "");
+        assert!(open.is_some(), "a field lend must get a carrier");
+        let Some(open) = open else {
+            return;
+        };
+        assert!(!open.unbounded);
+        let test = the_test(&index);
+        assert!(open.admits(test, &projection(HISTORY)));
+        assert!(!open.admits(test, &projection("assert_eq!(s.is_low(), true);")));
+    }
+
+    #[test]
     fn receiver_lending_shapes() {
         for call in [
             "f(self);",
             "f(&mut *self);",
             "f(&mut self.low, 1);",
             "util::f(1, self);",
+            "self::f(self);",
         ] {
             assert!(hands_receiver_mutably(call), "{call}");
+        }
+        for (call, fields) in [
+            ("f(&mut self.low, 1);", Some(vec!["low"])),
+            (
+                "std::mem::swap(&mut self.a, &mut self.b);",
+                Some(vec!["a", "b"]),
+            ),
+            ("f(&mut self.log.items);", Some(vec!["log"])),
+            ("f(&mut self.low, self);", None),
+            ("f(&mut *self);", None),
+            ("f(&mut self.get_mut());", None),
+            ("f(self.stock);", None),
+        ] {
+            let expected = fields.map(|fields| {
+                fields
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<std::collections::BTreeSet<_>>()
+            });
+            assert_eq!(lent_receiver_fields(call), expected, "{call}");
         }
         for call in [
             "self.f(self);",
