@@ -48,7 +48,7 @@ Write a test for it:
 
 Hidden:
   2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).
-    - ./src/internal.rs:2 (unknown: propagation unclear, base-side); kind: predicate; reason: Missing check value: x == 100
+    - ./src/internal.rs (old line 2) (unknown: propagation unclear, base-side); kind: predicate; reason: Missing check value: x == 100
     - ./src/internal.rs:2 (weak, lower-priority candidate); kind: return_value; reason: No strong assertion was detected
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check

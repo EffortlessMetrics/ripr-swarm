@@ -94,6 +94,46 @@ fn docs_only_diff_is_not_reported_clean_on_stdout() -> TestResult {
         !github.contains("No static exposure findings found"),
         "{github}"
     );
+    // #17736: missed-txt must not print zero bytes, the clean-run shape.
+    let missed = run("missed-txt")?;
+    assert_eq!(
+        missed,
+        "# ripr: nothing analyzed: No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n",
+        "{missed}"
+    );
+    Ok(())
+}
+
+/// #17736: an empty `--diff` has no analysis scope. missed-txt says so in a
+/// comment line instead of printing zero bytes, the fully analyzed clean shape.
+#[test]
+fn empty_diff_missed_txt_is_not_zero_bytes() -> TestResult {
+    let root = unique_external_workspace("diff-empty-missed-txt")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::create_dir_all(&root)?;
+    let diff = root.join("empty.diff");
+    fs::write(&diff, "")?;
+    let diff = diff.to_string_lossy().into_owned();
+    let run = |format: &str| -> TestResult<String> {
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &["check", "--diff", &diff, "--format", format, "--quiet"],
+        )?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    // Pin the stimulus: the producer reports no analysis scope.
+    let json: serde_json::Value = serde_json::from_str(&run("json")?)?;
+    assert_eq!(
+        json["analysis_outcome"]["outcome"]["kind"], "no_scope",
+        "{json}"
+    );
+    let missed = run("missed-txt")?;
+    assert_eq!(
+        missed,
+        "# ripr: nothing analyzed: Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.\n",
+        "{missed}"
+    );
     Ok(())
 }
 
@@ -357,8 +397,8 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
         ))
     };
     for (name, section) in [
-        ("diff-mode-only-label", MODE_ONLY_LIB),
         ("diff-binary-patch-label", BINARY_PATCH_LOGO),
+        ("diff-binary-sentinel-label", BINARY_LOGO),
     ] {
         let (human, stderr, json) = run(name, &[section])?;
         let detail = &json["analysis_outcome"]["outcome"]["limitations"][0]["bounded_detail"];
@@ -402,5 +442,168 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
             "{name}: {stderr}"
         );
     }
+    Ok(())
+}
+
+/// #17359: a `chmod +x` changes no byte, so a mode-only diff is a complete
+/// empty scope that exits 0 with its own stderr note, never `unsupported_input`
+/// and never the "not a valid unified diff" hedge. A changed binary asset keeps
+/// the non-text refusal (#8831).
+#[test]
+fn a_mode_only_diff_is_a_complete_empty_scope() -> TestResult {
+    for (name, section, complete, exit) in [
+        ("diff-mode-only-complete", MODE_ONLY_LIB, true, 0),
+        (
+            "diff-binary-patch-refused-control",
+            BINARY_PATCH_LOGO,
+            false,
+            2,
+        ),
+    ] {
+        let (root, diff) = intake_workspace(name, &[section])?;
+        let _cleanup = DeclaredHunkScratch(root.clone());
+        let run = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &["check", "--diff", &diff, "--format", "json"],
+        )?;
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let json: serde_json::Value = serde_json::from_slice(&run.stdout)?;
+        assert_eq!(run.status.code(), Some(exit), "{name}: {stderr}");
+        assert_eq!(
+            json["analysis_outcome"]["analysis_complete"], complete,
+            "{name}: {json}"
+        );
+        let limitations = json["analysis_outcome"]["outcome"]["limitations"]
+            .as_array()
+            .ok_or("limitations missing")?;
+        assert_eq!(limitations.is_empty(), complete, "{name}: {json}");
+        if complete {
+            assert_eq!(
+                json["analysis_outcome"]["outcome"]["kind"], "no_scope",
+                "{name}: {json}"
+            );
+        }
+        assert!(
+            stderr.contains("only binary files or file modes"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("not a valid unified diff"),
+            "{name}: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+// Git's zero-context patch for an edit to an LFS-tracked source file: only the
+// pointer's `oid` and `size` lines change (#17383).
+const LFS_LIB_EDIT: &str = "diff --git a/src/lib.rs b/src/lib.rs\nindex fdd656f..1a1cc38 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-oid sha256:8b03bb91bf9f1ae9c0121beb8e9f14d23f562002bd3ba6857f8629e30fd3ff99\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n";
+// A new LFS-tracked source file: the whole pointer is added.
+const LFS_NEW_SOURCE: &str = "diff --git a/src/fee.rs b/src/fee.rs\nnew file mode 100644\nindex 0000000..1a1cc38\n--- /dev/null\n+++ b/src/fee.rs\n@@ -0,0 +1,3 @@\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n+size 183\n";
+// An LFS-tracked asset ripr never routes; its pointer is not a source change.
+const LFS_ASSET: &str = "diff --git a/model.bin b/model.bin\nindex fdd656f..1a1cc38 100644\n--- a/model.bin\n+++ b/model.bin\n@@ -2 +2 @@\n-oid sha256:8b03bb91bf9f1ae9c0121beb8e9f14d23f562002bd3ba6857f8629e30fd3ff99\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n";
+// A source edit that quotes a pointer line inside a raw string: real code, so
+// it must stay analyzed.
+const QUOTED_POINTER_EDIT: &str = "diff --git a/src/price.rs b/src/price.rs\nindex 1111111..2222222 100644\n--- a/src/price.rs\n+++ b/src/price.rs\n@@ -2 +2,4 @@\n-    if qty > 10 { qty * 2 } else { qty }\n+    if qty >= 10 { qty * 2 } else { qty }\n+}\n+pub const POINTER: &str = r#\"\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n";
+const PRICE_EDIT: &str = "diff --git a/src/price.rs b/src/price.rs\nindex 1111111..2222222 100644\n--- a/src/price.rs\n+++ b/src/price.rs\n@@ -2 +2 @@\n-    if qty > 10 { qty * 2 } else { qty }\n+    if qty >= 10 { qty * 2 } else { qty }\n";
+
+/// #17383: a source file stored in Git LFS reaches the diff as pointer lines.
+/// Analyzing them credited an actionable finding on `oid sha256:...`; the file
+/// is now named as unread, the outcome is incomplete, and no finding or probe
+/// comes from the pointer. A real edit beside it is still analyzed, and an
+/// LFS asset in no routed language changes nothing.
+#[test]
+fn a_git_lfs_pointer_source_is_named_unread_not_analyzed() -> TestResult {
+    let run = |name: &str, sections: &[&str]| -> TestResult<(serde_json::Value, String, i32)> {
+        let (root, diff) = intake_workspace(name, sections)?;
+        let _cleanup = DeclaredHunkScratch(root.clone());
+        fs::write(
+            root.join("src/lib.rs"),
+            "// note\npub mod price;\npub fn keep(x: u32) -> u32 {\n    x + 1\n}\n",
+        )?;
+        fs::write(
+            root.join("src/price.rs"),
+            "pub fn price(qty: u32) -> u32 {\n    if qty >= 10 { qty * 2 } else { qty }\n}\n",
+        )?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &["check", "--diff", &diff, "--format", "json"],
+        )?;
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        Ok((json, stderr, output.status.code().unwrap_or(-1)))
+    };
+    let lfs_limitation = |json: &serde_json::Value| {
+        json["analysis_outcome"]["outcome"]["limitations"]
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| {
+                        item["bounded_detail"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("Git LFS"))
+                    })
+                    .cloned()
+            })
+    };
+
+    for (name, section, path) in [
+        ("diff-lfs-pointer-edit", LFS_LIB_EDIT, "src/lib.rs"),
+        ("diff-lfs-pointer-new", LFS_NEW_SOURCE, "src/fee.rs"),
+    ] {
+        let (json, stderr, exit) = run(name, &[section])?;
+        assert_eq!(exit, 0, "{name}: {stderr}");
+        assert!(!json.to_string().contains("oid sha256"), "{name}: {json}");
+        assert_eq!(json["summary"]["probes"], 0, "{name}: {json}");
+        assert_eq!(
+            json["analysis_outcome"]["analysis_complete"], false,
+            "{name}: {json}"
+        );
+        let limitation = lfs_limitation(&json).ok_or("an LFS pointer source must be named")?;
+        assert_eq!(
+            limitation["kind"], "language_scope_unsupported",
+            "{limitation}"
+        );
+        assert_eq!(limitation["producer_stage"], "diff_parse", "{limitation}");
+        assert_eq!(limitation["affected_items"], 1, "{limitation}");
+        assert!(
+            limitation["bounded_detail"]
+                .as_str()
+                .is_some_and(|text| text.ends_with(path)),
+            "{name}: {limitation}"
+        );
+        assert!(
+            !stderr.contains("no parseable file changes"),
+            "{name}: {stderr}"
+        );
+    }
+
+    // A real edit beside the pointer is still analyzed.
+    let (json, stderr, exit) = run("diff-lfs-pointer-beside-edit", &[LFS_LIB_EDIT, PRICE_EDIT])?;
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(lfs_limitation(&json).is_some(), "{json}");
+    assert_eq!(json["summary"]["changed_rust_files"], 1, "{json}");
+    let findings = json["findings"].as_array().ok_or("findings missing")?;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["probe"]["file"].as_str() == Some("./src/price.rs")),
+        "the real edit must still seed a finding: {json}"
+    );
+    assert!(!json.to_string().contains("oid sha256"), "{json}");
+
+    // A source edit that quotes a pointer line is real code (control).
+    let (json, stderr, exit) = run("diff-lfs-quoted-pointer-control", &[QUOTED_POINTER_EDIT])?;
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(lfs_limitation(&json).is_none(), "{json}");
+    assert_eq!(json["summary"]["changed_rust_files"], 1, "{json}");
+
+    // An LFS asset in no routed language adds no limitation (control).
+    let (json, stderr, exit) = run("diff-lfs-asset-control", &[PRICE_EDIT, LFS_ASSET])?;
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(lfs_limitation(&json).is_none(), "{json}");
     Ok(())
 }

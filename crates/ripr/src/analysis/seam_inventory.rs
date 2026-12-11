@@ -53,6 +53,7 @@ use crate::config::RiprConfig;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -294,6 +295,8 @@ fn disclose_seam_facts_cache_miss(compact: bool) {
 /// answer for its inputs, so a loaded entry carrying the stand-in is a miss and
 /// the walk recomputes (and overwrites it). Only the full classified family
 /// needs this: the compact family derives evidence without an `EvidencePass`.
+/// Evidence withdrawn because the tree moved during the pass (#4292) is the
+/// same kind of one-run fact, so an entry holding it is a miss too.
 fn reject_stand_in_entry(
     load: CacheLoad<(
         Vec<ClassifiedSeam>,
@@ -307,9 +310,10 @@ fn reject_stand_in_entry(
 )> {
     match load {
         CacheLoad::Hit((seams, ..))
-            if seams
-                .iter()
-                .any(|seam| test_grip_evidence::is_incomplete_stand_in(&seam.evidence)) =>
+            if seams.iter().any(|seam| {
+                test_grip_evidence::is_incomplete_stand_in(&seam.evidence)
+                    || test_grip_evidence::is_currentness_withdrawn(&seam.evidence)
+            }) =>
         {
             CacheLoad::Miss
         }
@@ -745,6 +749,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
+    let pre_read_fingerprint = fingerprint.clone();
     store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
@@ -866,8 +871,23 @@ fn inventory_classified_seams_report_collect(
     // the fail-closed stand-in. That is one run's transient fault, not a
     // property of the inputs the key names, so it is never stored: the next
     // run recomputes instead of replaying the stand-in as the cached result.
+    //
+    // The evidence pass reads the tree again after the hashing read (target
+    // digests, filesystem currentness), so an edit during the walk can shape
+    // the result while the key still names the bytes hashed before it. Such a
+    // result answers neither tree: store it only when the corpus still reads
+    // as hashed and no evidence was withdrawn for currentness; otherwise the
+    // next stable run recomputes instead of replaying this run's timing.
+    #[cfg(test)]
+    between_passes::run_before_store(root);
     let (store_status, classified_store_stored) = if !evidence_limitations.is_empty() {
         ("skipped_evidence_incomplete".to_owned(), false)
+    } else if classified
+        .iter()
+        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
+        || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
+    {
+        ("skipped_corpus_changed".to_owned(), false)
     } else {
         match cache.store_classified_seams_with_limit_and_fallback(
             &key,
@@ -1344,6 +1364,10 @@ pub(crate) fn inventory_seam_grip_class_counts_at_with_config(
 /// not the full related-test/evidence payload carried by repo exposure. This
 /// mirrors the compact repo-badge count path while retaining the seam records
 /// needed to deduplicate canonical repair items.
+///
+/// Test-only since #18294: every production format, the repo-exposure summary
+/// included, reads the complete classified report.
+#[cfg(test)]
 pub(crate) fn inventory_compact_classified_seams_at_with_config(
     root: &Path,
     config: &RiprConfig,
@@ -1538,6 +1562,7 @@ fn build_index_timed(
     Ok((cached, build_started.elapsed()))
 }
 
+#[cfg(test)]
 fn inventory_compact_classified_seams_from_state_with_config(
     state: &OwnedWorkspaceState,
     mut cached: super::facts::CachedRustIndex,
@@ -3524,6 +3549,81 @@ impl<'a> DiffScopeInputs<'a> {
     }
 }
 
+/// The identity a shared complete-scope preparation is reused under: the
+/// root, the workspace key (corpus bytes, configuration, providers) and the
+/// build mode.
+#[derive(PartialEq, Eq)]
+struct SharedPreparationKey {
+    root: PathBuf,
+    workspace: super::seam_cache::RepoSeamCacheKey,
+    single_pass: bool,
+}
+
+/// An open sharing scope: `None` until its first complete-scope lookup
+/// prepares a workspace.
+type SharedPreparationSlot = Option<(
+    SharedPreparationKey,
+    Rc<PreparedDiffScopedClassifiedWorkspace>,
+)>;
+
+thread_local! {
+    /// `Some` while [`with_shared_complete_preparation`] runs on this thread.
+    static SHARED_COMPLETE_PREPARATION: std::cell::RefCell<Option<SharedPreparationSlot>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body` with one complete-workspace preparation shared by every
+/// complete-scope inventory it requests on this thread (the `--at` entry,
+/// stub-choice and file-guidance lookups). Each of those lookups otherwise
+/// rebuilt the whole-workspace index and evidence memos for the same corpus:
+/// on a large workspace a `check` with stub routes paid that build once per
+/// lookup. A lookup reuses the preparation only when its root, workspace key
+/// and build mode equal the stored one, so it evaluates against the same
+/// immutable index it would have built; the shared index's own memos are
+/// pure in their keys, as in the multi-scope rerun (#3862). The preparation
+/// is dropped when `body` returns. A nested call joins the open scope.
+pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            SHARED_COMPLETE_PREPARATION.with(|slot| slot.borrow_mut().take());
+        }
+    }
+    let opened = SHARED_COMPLETE_PREPARATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let opened = slot.is_none();
+        if opened {
+            *slot = Some(None);
+        }
+        opened
+    });
+    let _close = opened.then_some(Close);
+    body()
+}
+
+fn shared_complete_preparation(
+    key: &SharedPreparationKey,
+) -> Option<Rc<PreparedDiffScopedClassifiedWorkspace>> {
+    SHARED_COMPLETE_PREPARATION.with(|slot| {
+        let slot = slot.borrow();
+        let (stored, prepared) = slot.as_ref()?.as_ref()?;
+        (stored == key).then(|| Rc::clone(prepared))
+    })
+}
+
+/// Keep `prepared` for the open scope, replacing an earlier preparation (a
+/// changed corpus or configuration makes that one unusable anyway).
+fn store_shared_complete_preparation(
+    key: SharedPreparationKey,
+    prepared: &Rc<PreparedDiffScopedClassifiedWorkspace>,
+) {
+    SHARED_COMPLETE_PREPARATION.with(|slot| {
+        if let Some(open) = slot.borrow_mut().as_mut() {
+            *open = Some((key, Rc::clone(prepared)));
+        }
+    });
+}
+
 pub(crate) fn prepare_diff_scoped_classified_workspace(
     root: &Path,
     config: &RiprConfig,
@@ -3849,9 +3949,48 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
         bound_inventory_reuse::store(key, identity, &persisted);
         return Ok(persisted);
     }
-    let prepared =
-        prepare_diff_scoped_classified_workspace_from_state(state, config, !reuse_requested)?;
-    let inventory = evaluate_diff_scoped_classified_seams_from_prepared(
+    // A complete-scope lookup inside `with_shared_complete_preparation`
+    // evaluates against the one preparation of this exact corpus key that
+    // an earlier lookup in the same pass built, instead of rebuilding it.
+    let share_key = reuse_identity
+        .filter(|_| complete_scope_reuse.is_some())
+        .and(workspace_cache_key.as_ref())
+        .map(|key| SharedPreparationKey {
+            root: root.to_path_buf(),
+            workspace: key.clone(),
+            single_pass: !reuse_requested,
+        });
+    let shared = share_key.as_ref().and_then(shared_complete_preparation);
+    let (prepared, cache_stats, own_observation) = match shared {
+        Some(prepared) => {
+            // As for a reused result: the preparation is for the hashed
+            // corpus; confirm it is still those bytes, and carry this
+            // invocation's own observation of that corpus.
+            state.verify_corpus_unchanged()?;
+            trace_latency_phase(
+                "diff_scoped_inventory",
+                "shared_preparation_reused",
+                Duration::ZERO,
+            );
+            (
+                prepared,
+                DiffScopedCacheStatsAttribution::Omit,
+                Some(state.consumed.clone()),
+            )
+        }
+        None => {
+            let prepared = Rc::new(prepare_diff_scoped_classified_workspace_from_state(
+                state,
+                config,
+                !reuse_requested,
+            )?);
+            if let Some(key) = share_key {
+                store_shared_complete_preparation(key, &prepared);
+            }
+            (prepared, DiffScopedCacheStatsAttribution::Preparation, None)
+        }
+    };
+    let mut inventory = evaluate_diff_scoped_classified_seams_from_prepared(
         &prepared,
         PreparedDiffScopedEvaluationInput {
             changed_files,
@@ -3860,9 +3999,12 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
             with_repo_seam_limit,
             stages,
             consumer,
-            cache_stats: DiffScopedCacheStatsAttribution::Preparation,
+            cache_stats,
         },
     )?;
+    if let Some(consumed) = own_observation {
+        inventory.consumed_sources = consumed;
+    }
     if let Some(identity) = reuse_identity {
         bound_inventory_reuse::store(&inventory.workspace_cache_key, identity, &inventory);
         if let Some(cache) = persisted_cache.as_ref() {
@@ -4765,6 +4907,19 @@ impl OwnedWorkspaceState {
     /// same check here, over the same file set and hash, before it is
     /// accepted. A moved source is refused exactly as on the cold path.
     fn verify_corpus_unchanged(&self) -> Result<(), String> {
+        if self.corpus_bytes_match_hash()? {
+            Ok(())
+        } else {
+            Err(format!(
+                "workspace Rust sources under {} changed during analysis; retry the run",
+                self.workspace_root.display()
+            ))
+        }
+    }
+
+    /// Whether every corpus file still reads as the bytes `files_content_hash`
+    /// names. A file that cannot be read is an error, as for the hashing read.
+    fn corpus_bytes_match_hash(&self) -> Result<bool, String> {
         let mut builder = FilesContentHashBuilder::new();
         for path in &self.files {
             cancellation::checkpoint()?;
@@ -4772,13 +4927,32 @@ impl OwnedWorkspaceState {
                 .map_err(|err| format!("read {} failed: {err}", path.display()))?;
             builder.push(path, &bytes);
         }
-        if builder.finish() == self.files_content_hash {
-            Ok(())
-        } else {
-            Err(format!(
-                "workspace Rust sources under {} changed during analysis; retry the run",
-                self.workspace_root.display()
-            ))
+        Ok(builder.finish() == self.files_content_hash)
+    }
+
+    /// Whether the corpus is still the one hashed into this state's key, so a
+    /// result computed from it may be stored under that key. Where discovery
+    /// took a stat signature (Unix, #3848) the signature must be unchanged:
+    /// its ctime also catches an edit that was undone before the walk ended.
+    /// Elsewhere the files are read again and must hash as before. A file
+    /// that can no longer be read counts as changed.
+    fn corpus_still_reads_as_hashed(
+        &self,
+        pre_read_fingerprint: Option<&str>,
+    ) -> Result<bool, String> {
+        match pre_read_fingerprint {
+            Some(before) => {
+                let after = corpus_fingerprint(&self.workspace_root, &self.files);
+                cancellation::checkpoint()?;
+                Ok(after.as_deref() == Some(before))
+            }
+            None => match self.corpus_bytes_match_hash() {
+                Ok(matches) => Ok(matches),
+                Err(_) => {
+                    cancellation::checkpoint()?;
+                    Ok(false)
+                }
+            },
         }
     }
 

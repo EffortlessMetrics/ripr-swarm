@@ -401,3 +401,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — owner_return_pin_json_real_literal (34)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_real_literal --reason "..."`
+
+Updated:
+- `expected/human.txt`

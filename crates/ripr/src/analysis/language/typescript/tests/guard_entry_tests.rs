@@ -1568,3 +1568,32 @@ fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// Fuzz finding: a CRLF checkout of the same files must read like the LF
+/// one. The unentered-guard witness refuses `\r` text, so before sources were
+/// folded to LF a skipped guard kept the ladder's `exposed`.
+#[test]
+fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
+    let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "skipped",
+            "{ kind: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
+    ] {
+        let test = test_with(&[(&format!("price({argument})"), expected)]);
+        let finding = finding_at(
+            &format!("crlf-{label}"),
+            &source.replace('\n', "\r\n"),
+            3,
+            "    return opts.kind.length;\r",
+            "    return opts.kind.length + 1;\r",
+            &test.replace('\n', "\r\n"),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}

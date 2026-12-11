@@ -395,8 +395,21 @@ fn committed_source_capped(
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
     String::from_utf8(bytes)
+        .map(without_utf8_bom)
         .map(crate::analysis::source_text::lf_string)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))
+}
+
+/// Drop a leading UTF-8 byte-order mark. It is encoding metadata, not source:
+/// CPython ignores it, and the diff parser already drops it from line-1
+/// changed text, so keeping it here made line-1 statements unmatchable
+/// (`\u{feff}LIMIT = 12` is not an assignment to text readers) and silently
+/// lost or mis-credited their findings (#18305).
+fn without_utf8_bom(text: String) -> String {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
 }
 
 /// Bounded read mirroring `edit_cage.rs` and the TypeScript adapter:
@@ -407,9 +420,9 @@ fn committed_source_capped(
 /// grow between that check and this read, and an unclamped read would cache
 /// an over-budget source as a success.
 pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
-    // `expected` is in the LF reading; a CRLF file holding the same text is
-    // one byte longer per line on disk (#14230).
-    let limit = expected.len() + expected.matches('\n').count();
+    // `expected` is the BOM-free LF reading; the file on disk may carry the
+    // three BOM bytes (#18305) and one `\r` per line (#14230).
+    let limit = expected.len() + '\u{feff}'.len_utf8() + expected.matches('\n').count();
     read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
@@ -456,6 +469,7 @@ fn read_source_capped(
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
     let text = String::from_utf8(bytes)
+        .map(without_utf8_bom)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))?;
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(text.len() as u64);

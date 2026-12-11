@@ -90,6 +90,11 @@ impl Fixture {
     fn root(&self) -> &Path {
         &self.0
     }
+
+    /// Replace one fixture file.
+    fn write(&self, file: &str, text: &str) -> Result<(), String> {
+        fs::write(self.0.join(file), text).map_err(|error| format!("write {file}: {error}"))
+    }
 }
 
 impl Drop for Fixture {
@@ -321,4 +326,46 @@ fn venv_with_unreadable_pytest_fact_is_medium_on_every_surface() -> Result<(), S
         return assert_surfaces_agree(&fixture, &venv_command("python"), "high");
     }
     assert_surfaces_agree(&fixture, &venv_command(".venv/bin/python"), "medium")
+}
+
+/// The same smoke test in a module that imports Django (#17400).
+const DJANGO_TEST: &str = "from django.test import SimpleTestCase\nfrom src.discount import apply_discount\n\n\ndef test_apply_discount_smoke():\n    result = apply_discount(100, 50)\n    if result is None:\n        raise AssertionError(\"missing result\")\n";
+
+/// #17400: a Django test module fails with `ImproperlyConfigured` under the
+/// printed command unless settings are configured, so with no static
+/// settings evidence every surface carries `low` and the reason line.
+#[test]
+fn django_test_without_settings_is_low_on_every_surface() -> Result<(), String> {
+    let fixture = Fixture::new(Venv::None)?;
+    fixture.write("tests/test_discount.py", DJANGO_TEST)?;
+    assert_surfaces_agree(&fixture, &venv_command("python"), "low")?;
+    let output = run_check(fixture.root())?;
+    let reason = "suggested_verify_django_settings: unconfigured".to_string();
+    assert!(
+        weak_finding(&output)?.evidence.contains(&reason),
+        "the cap names its reason"
+    );
+    Ok(())
+}
+
+/// #17400 control: pytest-django settings in the project's pytest config
+/// keep the route `high` and add no reason line.
+#[test]
+fn django_test_with_pytest_django_settings_keeps_high() -> Result<(), String> {
+    let fixture = Fixture::new(Venv::None)?;
+    fixture.write("tests/test_discount.py", DJANGO_TEST)?;
+    fixture.write(
+        "pytest.ini",
+        "[pytest]\nDJANGO_SETTINGS_MODULE = tests.settings\n",
+    )?;
+    assert_surfaces_agree(&fixture, &venv_command("python"), "high")?;
+    let output = run_check(fixture.root())?;
+    assert!(
+        !weak_finding(&output)?
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("suggested_verify_django_settings: ")),
+        "configured settings add no reason line"
+    );
+    Ok(())
 }

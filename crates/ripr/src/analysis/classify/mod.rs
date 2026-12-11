@@ -25,6 +25,7 @@ mod context;
 mod custom_eq;
 mod decision;
 mod diff_touched;
+mod discarded_owner_value;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
@@ -58,6 +59,7 @@ mod mask_pin;
 mod match_transfer;
 mod nested_record_read;
 mod operand_pin;
+mod other_receiver_method;
 mod out_parameter;
 mod owner_baseline;
 mod owner_pin;
@@ -107,7 +109,7 @@ pub(in crate::analysis) use arm_selection::{
     match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
-    BindingReturnFlow, evaluate_binding_return_flow, same_file_binding_helpers,
+    BindingReturnFlow, TupleFlowContext, evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
@@ -251,7 +253,7 @@ pub(in crate::analysis) use reach::{
     is_trait_impl_method, names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
-    relation_establishes_reach,
+    reach_evidence_with_diff, relation_establishes_reach,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,

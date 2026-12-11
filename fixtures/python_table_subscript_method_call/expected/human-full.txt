@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `<module>`; relation is uncertain
-  - infection unknown: Static limit `missing_import_graph` prevents a safe Python infection claim
-  - propagation unknown: Static limit `missing_import_graph` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (imports not followed) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Static limit `missing_import_graph` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (imports not followed) prevents a safe Python discriminator claim
   - related test tests/test_table.py:5 test_silver_price_after_import uses no oracle
 
 Weakness
-  - Static limit `missing_import_graph`: the changed line is a module-level statement (a constant, decorator argument or conditional definition) that runs when a test imports the module; related tests are linked only by a name heuristic and the preview adapter does not follow top-level values into their use sites, so it does not grade this edit as a gap
+  - Analysis limit (imports not followed): the changed line is a module-level statement (a constant, decorator argument or conditional definition) that runs when a test imports the module; related tests are linked only by a name heuristic and the preview adapter does not follow top-level values into their use sites, so it does not grade this edit as a gap
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

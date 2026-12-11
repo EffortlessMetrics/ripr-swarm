@@ -20,6 +20,7 @@ mod boundary_input;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
+mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
 mod proof_harness;
@@ -846,7 +847,9 @@ pub(crate) const PARTIAL_DIFF_LINE_BUDGET_ENV: &str = "RIPR_PARTIAL_DIFF_LINE_BU
 /// Selection-algorithm version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps only on a contract revision of the
 /// selection algorithm.
-pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v2";
+/// `partial-diff-v3` (#17396): within a language tier, files the language
+/// adapter names test files sort after production files.
+pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v3";
 
 /// Language-tier ordering version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps if language tiers are added or
@@ -1371,6 +1374,10 @@ struct PartitionCandidate {
     normalized_path: String,
     package: String,
     language_tier: usize,
+    /// `1` for a file its language adapter names a test file (#17396): it
+    /// sorts after the tier's production files, so the budget reaches the
+    /// changed behavior first.
+    test_tier: usize,
     changed_lines: usize,
     /// Whether the language adapter for this file is enabled for the run.
     /// Disabled-language files are never selected, but still count toward the
@@ -1658,6 +1665,7 @@ fn select_admitted_partial_diff_partition(
                 return None;
             }
             let language_tier = if language == LanguageId::Rust { 0 } else { 1 };
+            let test_tier = partial_test_tier::partial_selection_test_tier(&file.path, language);
             let normalized_path = normalize_changed_path(&file.path);
             let enabled = language_adapter_enabled(enabled_languages, language);
             let (limit, limit_env) = budgets.file_line_limit(language);
@@ -1665,6 +1673,7 @@ fn select_admitted_partial_diff_partition(
                 package: workspace::package_root(&file.path).unwrap_or_default(),
                 normalized_path,
                 language_tier,
+                test_tier,
                 changed_lines,
                 enabled,
                 over_limit: enabled && changed_lines > limit,
@@ -1683,6 +1692,7 @@ fn select_admitted_partial_diff_partition(
     candidates.sort_by(|left, right| {
         left.language_tier
             .cmp(&right.language_tier)
+            .then_with(|| left.test_tier.cmp(&right.test_tier))
             .then_with(|| left.package.cmp(&right.package))
             .then_with(|| left.normalized_path.cmp(&right.normalized_path))
     });
@@ -2577,14 +2587,25 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
         || name.ends_with(".gen.rs")
         || name.ends_with("_generated.rs")
         || name.starts_with("generated_");
+    // A `gen`, `generated` or `out` directory marks generated code only inside
+    // a source tree (below a `src` directory). The same names at other depths
+    // are ordinary hand-written layout in real workspaces: a test tree such as
+    // `regex-automata/tests/gen/`, or a tool crate at `tools/gen/` (#17527).
+    // Matching them anywhere silently dropped those tests as evidence and
+    // made a crate's verdict depend on which directory the run started from.
+    let mut below_source_tree = false;
     let generated_directory = path.components().any(|component| {
         let std::path::Component::Normal(value) = component else {
             return false;
         };
-        matches!(
-            value.to_string_lossy().as_ref(),
-            "gen" | "generated" | "out"
-        )
+        let value = value.to_string_lossy();
+        if below_source_tree && matches!(value.as_ref(), "gen" | "generated" | "out") {
+            return true;
+        }
+        if value == "src" {
+            below_source_tree = true;
+        }
+        false
     });
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
@@ -3446,12 +3467,15 @@ impl RustAdapter {
         // limitation.
         let mut files_with_findings = std::collections::BTreeSet::new();
         let mut seeded_probes = Vec::new();
+        // Index of each seeded probe's changed file in `analyzable_changed_files`.
+        let mut seeded_file_indices: Vec<usize> = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
-        for changed in analyzable_changed_files
+        for (changed_index, changed) in analyzable_changed_files
             .iter()
-            .filter(|file| self.accepts_path(&file.path))
-            .filter(|file| {
+            .enumerate()
+            .filter(|(_, file)| self.accepts_path(&file.path))
+            .filter(|(_, file)| {
                 partial_scope
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
@@ -3521,6 +3545,7 @@ impl RustAdapter {
                 ));
                 cancellation::checkpoint()?;
                 seeded_probes.push((changed, seeded));
+                seeded_file_indices.push(changed_index);
             }
         }
 
@@ -3677,7 +3702,50 @@ impl RustAdapter {
         cancellation::checkpoint()?;
 
         {
-            for ((changed, seeded), classified) in seeded_probes.into_iter().zip(classified) {
+            // #18014: identical-text removed lines of one run are named by
+            // probe order, per file/family/coordinate/text group. This relies
+            // on the seeder emitting at most one probe per removed line per
+            // family, so a group's probe count equals its identical-line
+            // count exactly when position determines the pairing; otherwise
+            // `resolve_probe_base_line` withholds `base_line`.
+            let mut twin_totals: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let twin_key = |file_index: usize, seeded: &analysis_probes::SeededProbe| {
+                let probe = &seeded.probe;
+                match (&probe.after, &probe.before) {
+                    (None, Some(before)) => Some((
+                        file_index,
+                        probe.family.as_str().to_string(),
+                        probe.location.line,
+                        before.trim().to_string(),
+                    )),
+                    _ => None,
+                }
+            };
+            for (file_index, (_, seeded)) in seeded_file_indices.iter().zip(&seeded_probes) {
+                if let Some(key) = twin_key(*file_index, seeded) {
+                    *twin_totals.entry(key).or_default() += 1;
+                }
+            }
+            let mut twin_ranks: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let positions: Vec<(usize, usize)> = seeded_file_indices
+                .iter()
+                .zip(&seeded_probes)
+                .map(
+                    |(file_index, (_, seeded))| match twin_key(*file_index, seeded) {
+                        Some(key) => {
+                            let total = twin_totals.get(&key).copied().unwrap_or(1);
+                            let rank = twin_ranks.entry(key).or_default();
+                            let at = *rank;
+                            *rank += 1;
+                            (at, total)
+                        }
+                        None => (0, 1),
+                    },
+                )
+                .collect();
+            for (((changed, seeded), classified), (rank, twins)) in
+                seeded_probes.into_iter().zip(classified).zip(positions)
+            {
                 let (mut finding, pre_cap_syntax_only) = match classified {
                     ClassifiedProbe::Classified(finding) => *finding,
                     ClassifiedProbe::Dropped => {
@@ -3700,8 +3768,12 @@ impl RustAdapter {
                                 changed,
                                 &seeded.probe,
                             );
-                        finding.base_line =
-                            analysis_probes::resolve_probe_base_line(changed, &seeded.probe);
+                        finding.base_line = analysis_probes::resolve_probe_base_line(
+                            changed,
+                            &seeded.probe,
+                            rank,
+                            twins,
+                        );
                         panicked_files.insert(changed.path.clone());
                         push_retained_finding(&mut findings, finding);
                         continue;
@@ -3717,7 +3789,8 @@ impl RustAdapter {
                 finding.source_currentness =
                     analysis_probes::resolve_probe_source_currentness(changed, &probe);
                 // #15335: the old-file line of a removed line, read from the diff.
-                finding.base_line = analysis_probes::resolve_probe_base_line(changed, &probe);
+                finding.base_line =
+                    analysis_probes::resolve_probe_base_line(changed, &probe, rank, twins);
                 // `language_status` is omitted for Rust per RIPR-SPEC-0026.
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded
@@ -4131,7 +4204,7 @@ fn unresolved_route_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "{named} is reached only through the `mod` at {declaration}, whose \
                          `#[path]` target ripr cannot resolve (a `cfg_attr` or non-literal \
@@ -4176,7 +4249,7 @@ fn unreached_module_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "No `mod`, `#[path]` or `include!` from a Cargo target reaches \
                          {named}, so rustc does not compile it and its change was not \
@@ -4227,7 +4300,7 @@ fn non_utf8_name_limitations<'a>(
             let (kind, recovery_kind, template, detail) = if present {
                 (
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     "The changed Rust file {name} has a name that is not valid UTF-8 \
                      ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
                      and its change was not analyzed. Rename the file to a UTF-8 name and \
@@ -4375,7 +4448,7 @@ fn verification_only_limitation(
             AnalysisLimitationKind::VerificationOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "Verification contract or proof text changed. ripr does not evaluate contracts, \
                  proofs or ghost code and a test cannot observe them; re-run the verifier \
                  (for example cargo kani, cargo creusot or cargo prusti) on the affected items.",

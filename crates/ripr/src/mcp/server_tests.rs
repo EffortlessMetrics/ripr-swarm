@@ -2373,8 +2373,8 @@ async fn refresh_wire(
 /// #13196: the emitted post-edit `verify.mcp` arguments follow the retained
 /// snapshot's analysed scope, never a later request's. A default-base snapshot
 /// followed by a failed other-base request keeps the base-less route; an
-/// explicit-base snapshot keeps its own base; with no snapshot at all the
-/// requested base is the only scope there is.
+/// explicit-base snapshot keeps its own base; a failed request with no
+/// snapshot at all offers no verify route (#17486).
 #[tokio::test(flavor = "current_thread")]
 async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(), String> {
     let root = verify_route_fixture("verify-base")?;
@@ -2433,10 +2433,18 @@ async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(),
         serde_json::json!(true),
         "{no_snapshot}"
     );
-    assert_eq!(
-        verify_arguments(&no_snapshot),
-        serde_json::json!({ "source": "worktree", "base": "no-such-revision-13196" }),
-        "with no snapshot the requested base is the only scope"
+    // #17486: with no snapshot a failed attempt analyzed nothing, so it
+    // offers no post-edit re-check of the base that just failed; the
+    // failure's recovery is the route.
+    assert!(
+        no_snapshot["structuredContent"].get("verify").is_none(),
+        "a failed first refresh must not offer a verify route: {no_snapshot}"
+    );
+    assert!(
+        no_snapshot["structuredContent"]["attempt"]["failure"]["recovery"]
+            .as_str()
+            .is_some_and(|recovery| recovery.contains("base")),
+        "the failure's own recovery still names the base route: {no_snapshot}"
     );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
