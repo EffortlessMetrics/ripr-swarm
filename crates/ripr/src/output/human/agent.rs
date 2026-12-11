@@ -214,7 +214,6 @@ fn render_report(
                 repair_start
                     .as_ref()
                     .and_then(|start| start.command.as_deref()),
-                triage.selected.is_some_and(is_computed_arm_input),
             );
         }
         if incomplete {
@@ -918,7 +917,6 @@ fn render_limited_records(
     drill_in: Option<&FindingDrillIn>,
     terminal: &str,
     repair_command: Option<&str>,
-    computed_arm_stop: bool,
 ) -> String {
     // #13594: a record with `missing=-` names nothing to fix, so only a
     // finding carrying a concrete producer discriminator earns one. The rest
@@ -929,6 +927,9 @@ fn render_limited_records(
     // the owner. It is printed only when `stop=` is about that limit (the
     // selected finding carries it): under another finding's `stop=` a
     // `missing=-` record would be left unexplained.
+    // Both computed-arm `stop=` texts (one finding, several) say the input
+    // "is computed inside" its function; no other terminal line does.
+    let computed_arm_stop = terminal.contains("is computed inside");
     let records: Vec<&Finding> = limited
         .iter()
         .copied()
