@@ -3568,9 +3568,10 @@ impl RustAdapter {
                 // `None` when the pipeline set a section aside before this
                 // adapter ran: its per-file counts would read that file as
                 // unchanged.
-                .with_changed_line_counts(diff_is_whole.then(|| {
-                    classify::ChangedLineCounts::from_changed_files(changed_files)
-                }))
+                .with_changed_line_counts(
+                    diff_is_whole
+                        .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
+                )
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))

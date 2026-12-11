@@ -707,12 +707,7 @@ fn display_credit_refuses_when_the_scope_dropped_the_changed_display_file() -> R
 #[test]
 fn display_credit_survives_a_scope_that_drops_nothing() -> Result<(), String> {
     let scope = DiffScopeFilter::new(Vec::new(), vec!["docs/**".to_string()])?;
-    let finding = multi_finding(
-        &multi_display("{}.{}.{}"),
-        MULTI_FIELD_DIFF,
-        "1.2.3",
-        scope,
-    )?;
+    let finding = multi_finding(&multi_display("{}.{}.{}"), MULTI_FIELD_DIFF, "1.2.3", scope)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
