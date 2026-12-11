@@ -76,7 +76,13 @@ fn nested_python_packages_if_unclaimed(
 pub(crate) fn detect_languages(root: &Path) -> Vec<LanguageId> {
     let mut found = Vec::new();
     let rust = crate::domain::rust_markers_at(root);
-    let mut typescript = has_typescript_config(root);
+    // #17787: only `tsconfig.json` says the project is TypeScript. A
+    // `package.json` (or Deno manifest) with JavaScript source and no
+    // TypeScript source is a JavaScript project; with no source found it
+    // keeps reading as TypeScript, as before.
+    let tsconfig = shallow_has_file(root, "tsconfig.json");
+    let web_manifest = has_typescript_config(root);
+    let mut typescript = tsconfig;
     let mut javascript = false;
     let mut python = ["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"]
         .iter()
@@ -93,6 +99,10 @@ pub(crate) fn detect_languages(root: &Path) -> Vec<LanguageId> {
             }
             typescript && python
         });
+    }
+
+    if web_manifest && !javascript {
+        typescript = true;
     }
 
     if rust {
@@ -173,5 +183,7 @@ fn has_perl_project_markers(root: &Path) -> bool {
         .any(|marker| root.join(marker).is_file())
 }
 
+#[cfg(test)]
+mod javascript_project_tests;
 #[cfg(test)]
 mod nested_python_tests;

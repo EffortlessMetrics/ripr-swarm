@@ -168,6 +168,7 @@ mod object_rows;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
+mod owner_export_line;
 #[cfg(test)]
 mod owner_path_tests;
 mod owners;
@@ -217,6 +218,7 @@ mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
 mod static_limit;
+mod static_require_binding;
 mod switch_return_witness;
 mod table_loop_rows;
 mod table_rows;
