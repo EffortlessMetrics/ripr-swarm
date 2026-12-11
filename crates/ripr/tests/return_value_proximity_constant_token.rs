@@ -309,13 +309,19 @@ fn a_return_value_probe_with_an_asserted_boundary_stays_exposed() -> Result<(), 
 /// `owner_suffix` in the `is_at_least_mib` crate with `smoke` as its smoke
 /// test body (#19151).
 fn repo_seam_grip(owner_suffix: &str, smoke: &str) -> Result<String, String> {
+    let lib = format!(
+        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    pub const fn mib(n: u64) -> Size {{\n        Size(n * MIB)\n    }}\n\n    pub const fn is_at_least_mib(&self) -> bool {{\n        self.0 >= MIB\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn is_at_least_mib_smoke() {{\n        {smoke}\n    }}\n}}\n"
+    );
+    repo_seam_grip_in(owner_suffix, &lib)
+}
+
+/// The repo-exposure `grip_class` of the one `return_value` seam whose owner
+/// ends with `owner_suffix`, over a one-file crate whose `src/lib.rs` is `lib`.
+fn repo_seam_grip_in(owner_suffix: &str, lib: &str) -> Result<String, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
-    let lib = format!(
-        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    pub const fn mib(n: u64) -> Size {{\n        Size(n * MIB)\n    }}\n\n    pub const fn is_at_least_mib(&self) -> bool {{\n        self.0 >= MIB\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn is_at_least_mib_smoke() {{\n        {smoke}\n    }}\n}}\n"
-    );
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
     let output = ripr::app::repo_seam_inventory_input(CheckInput {
         root: scratch.0.clone(),
@@ -386,5 +392,41 @@ fn an_owner_calling_test_comparing_with_the_constant_still_grips_the_constructor
     match repo_seam_grip("Size::mib", smoke)?.as_str() {
         "strongly_gripped" => Ok(()),
         other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// The repo `grip_class` of the `clamp` seam (`x.min(LIMIT)`) with `helpers`
+/// beside it, a `direct` test that calls the owner and asserts nothing, and a
+/// `beside` test with body `body`.
+fn repo_clamp_grip(helpers: &str, body: &str) -> Result<String, String> {
+    let lib = format!(
+        "pub const LIMIT: u32 = 10;\n\npub fn clamp(x: u32) -> u32 {{\n    x.min(LIMIT)\n}}\n\n{helpers}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn direct() {{\n        let _ = clamp(30);\n    }}\n\n    #[test]\n    fn beside() {{\n        {body}\n    }}\n}}\n"
+    );
+    repo_seam_grip_in("clamp", &lib)
+}
+
+/// #19151 on the #18943 review's allowance: a same-file test that runs the
+/// owner through an indexed helper has a named call path to it, so the repo
+/// seam keeps the grip its assertion on the helper's result gave it, as the
+/// `check` finding keeps `exposed`.
+#[test]
+fn a_same_file_test_reaching_the_owner_through_a_helper_keeps_the_repo_grip() -> Result<(), String>
+{
+    let helpers = "fn capped(x: u32) -> u32 {\n    clamp(x)\n}\n";
+    match repo_clamp_grip(helpers, "assert_eq!(capped(30), LIMIT);")?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// The discriminating negative: a helper with no name path to the owner is not
+/// a call path, so the same constant assertion beside it cannot grip the seam.
+#[test]
+fn a_same_file_helper_that_does_not_reach_the_owner_does_not_grip_the_repo_seam()
+-> Result<(), String> {
+    let helpers = "fn doubled(x: u32) -> u32 {\n    x * 2\n}\n";
+    match repo_clamp_grip(helpers, "assert_eq!(doubled(5), LIMIT);")?.as_str() {
+        "strongly_gripped" => Err("a helper that never runs the owner gripped it".to_string()),
+        _ => Ok(()),
     }
 }

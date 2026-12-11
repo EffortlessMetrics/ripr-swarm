@@ -1504,7 +1504,10 @@ only by proximity (or by assertion affinity, a name match for a function owner)
 whose operands share only upper-case constant names with the seam's expression
 is not credited to the seam's stages. It applies the same constant-like rule as
 the check path (`argument_fold::is_const_like`, the same assertion operand
-text) and the same opaque-macro allowances; the owner's own parameters and
+text), the same opaque-macro allowances and the same named-call-path
+allowance (a proximity-only test that calls the owner or an indexed function
+with a name path to it, as in `assert_eq!(capped(30), LIMIT)` where `capped`
+calls the owner, keeps its oracle); the owner's own parameters and
 digit literals do not count as a confirming name (they confirm only an
 assertion bound to the owner, which a proximity-only test is not). `mib_constant`
 calls neither `is_at_least_mib` nor `Size::mib` and compares a value built from

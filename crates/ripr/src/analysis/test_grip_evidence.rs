@@ -1280,7 +1280,9 @@ fn credited_related_tests<'a>(
     // match, not a call) whose assertion shares nothing but a crate-constant
     // name with the changed return expression does not show it observes the
     // owner's result while another related test reaches the owner by a call.
-    // Opaque macros keep the established allowance, as in `ripr check`.
+    // Opaque macros keep the established allowance, as in `ripr check`, and
+    // so does a test with a named call path to the owner (it calls the owner
+    // or an indexed helper that reaches it, the #18943 review's allowance).
     let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
         && owner_reach.is_some()
         && !related.iter().any(|(test, reason)| {
@@ -1324,6 +1326,9 @@ fn credited_related_tests<'a>(
                 && (reason.is_proximity_only()
                     || *reason == RelationReason::AssertionTargetAffinity)
                 && !super::classify::invokes_opaque_macro(&test.body)
+                && !owner_reach
+                    .as_ref()
+                    .is_some_and(|(_, reach)| reach.test_calls_owner_reaching(test))
             {
                 let keep: Vec<bool> = view
                     .assertions
