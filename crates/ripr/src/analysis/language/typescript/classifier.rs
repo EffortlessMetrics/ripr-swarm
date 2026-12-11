@@ -11326,6 +11326,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         missing,
+        next_step: None,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -11551,6 +11552,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         mut missing,
+        next_step: post_ladder_next_step,
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
@@ -11854,6 +11856,10 @@ fn classify_resolved_owner_once(
             limit.kind.as_str(),
             limit.repair_route
         )
+    } else if let Some(step) =
+        post_ladder_next_step.filter(|_| matches!(class, ExposureClass::WeaklyExposed))
+    {
+        step
     } else {
         match &class {
         ExposureClass::Exposed => {
@@ -12236,6 +12242,9 @@ struct TsLadderVerdict {
     observe_state: StageState,
     discriminate_state: StageState,
     missing: Vec<String>,
+    /// A post-ladder rule's own next step, used when no static limit names
+    /// one; `None` keeps the shared selection.
+    next_step: Option<String>,
 }
 
 /// What the post-ladder rules read besides the verdict.
@@ -12479,9 +12488,13 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` edits the symbol-keyed property `[{key}]`, and every related assertion observes `{}` through `structuredClone(...)`, which does not copy symbol-keyed properties, so no assertion can see the field. Assert the result without cloning it, or read `result[{key}]` directly.",
+            "The change to `{}` edits the value of the symbol-keyed property `[{key}]`, and every related assertion observes `{}` through `structuredClone(...)`, which does not copy symbol-keyed properties, so no related assertion can see that value. Assert the result without cloning it, or read `result[{key}]` directly.",
             context.owner.name, context.owner.name
         )];
+        verdict.next_step = Some(format!(
+            "TypeScript preview advisory: the related test compares a `structuredClone(...)` copy of the result, which leaves out the symbol-keyed property `[{key}]`; assert the uncloned result of `{}` or read `[{key}]` from it with an exact-value assertion. No actionable repair packet is emitted.",
+            context.owner.name
+        ));
         return;
     }
     if matches!(
@@ -14935,6 +14948,7 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         return None;
     }
     let mut observed_through_clone = false;
+    let mut clone_checked_files: Vec<&PathBuf> = Vec::new();
     for candidate in context
         .candidates
         .iter()
@@ -14955,6 +14969,24 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
                 .any(|import| import.local == "structuredClone")
         {
             return None;
+        }
+        // A file-level declaration, a global assignment or a stubbed global
+        // can make `structuredClone` keep symbol keys.
+        if !clone_checked_files.contains(&&test.file) {
+            let source = super::bounded_read::normalize_crlf(
+                String::from_utf8(
+                    crate::analysis::committed_source::read_source_bytes(
+                        context.workspace_root?,
+                        &test.file,
+                    )
+                    .ok()??,
+                )
+                .ok()?,
+            );
+            if ts_file_may_rebind_structured_clone(&source) {
+                return None;
+            }
+            clone_checked_files.push(&test.file);
         }
         let names =
             ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);

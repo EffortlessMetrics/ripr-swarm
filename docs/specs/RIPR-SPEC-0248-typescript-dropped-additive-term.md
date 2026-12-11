@@ -311,8 +311,14 @@ assertion on `structuredClone(parseURL(input))` cannot notice an edit to a
 property keyed by a `Symbol`. On a `return_value` or `field_construction`
 probe, an `exposed` result reads `weakly_exposed` when all of these hold:
 
-- the changed line and the old line are each one `[key]: <value>,` property,
-  `key` the same plain identifier, the value balanced on the line;
+- the changed line and the old line are each exactly one `[key]: <value>,`
+  property, `key` the same plain identifier, and each value a plain
+  expression: names, literals and operators only, with no call, member
+  access, index, object, array, template, spread, comma, assignment, update,
+  arrow, `??`, `await`, `yield`, `new`, `delete`, `in` or `instanceof`. Such
+  a value cannot run other code or throw on an ordinary operand, so the
+  clone hides everything the edit changes; a second property on the line
+  (`[key]: a, host: b,`) is refused with the rest;
 - the owner's source mentions `key` only as such a computed property key, so
   no read, parameter, local binding or alias exists in the owner;
 - that property sits directly in the object literal of a `return {` that is at
@@ -324,7 +330,16 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   import, and every assertion naming the owner observes it as
   `structuredClone(<whole owner call>)`, with every owner call in the test body
   inside such an assertion, and `structuredClone` neither imported nor
-  declared in the test.
+  declared in the test;
+- the test file's source spells `structuredClone` only as the callee of a
+  plain call: a file-level declaration, an assignment, a parameter, a member
+  such as `globalThis.structuredClone`, or the name inside a string or
+  comment (`vi.stubGlobal("structuredClone", ...)`) refuses, since any of
+  them can stand for a copy that keeps symbol keys.
+
+A replacement installed outside the test file (a setup file that stubs the
+global) is not read. The finding's next step names the clone and the key
+instead of asking for an input that flips a branch.
 
 Any other shape keeps the credit: a string or expression key, a property that
 continues on another line, one direct assertion on the owner among the clones

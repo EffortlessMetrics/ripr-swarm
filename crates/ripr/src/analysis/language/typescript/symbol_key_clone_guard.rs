@@ -10,10 +10,12 @@
 
 use super::*;
 
-/// The identifier of a one-line computed property `[ident]: <value>,` (the
-/// value balanced on the line, ended by a comma), or `None` for any other
-/// shape: a literal or expression key, a method, a shorthand, a value that
-/// continues on the next line, or a last property without a trailing comma.
+/// The identifier of a one-line computed property `[ident]: <value>,` whose
+/// value is a plain expression ended by a comma, or `None` for any other
+/// shape: a literal or expression key, a method, a shorthand, a second
+/// property on the line, a value that continues on the next line, a last
+/// property without a trailing comma, or a value that can run code of its
+/// own (see [`value_is_plain`]).
 pub(crate) fn ts_symbol_key_property(line_text: &str) -> Option<String> {
     let masked = ts_mask_literals_and_comments(line_text.trim());
     let rest = masked.strip_prefix('[')?;
@@ -22,19 +24,96 @@ pub(crate) fn ts_symbol_key_property(line_text: &str) -> Option<String> {
     if !is_plain_identifier(key) {
         return None;
     }
-    let value = rest[close + 1..].trim_start().strip_prefix(':')?.trim();
-    if !value.ends_with(',') || value.starts_with(',') {
-        return None;
+    let value = rest[close + 1..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim()
+        .strip_suffix(',')?
+        .trim();
+    value_is_plain(value).then(|| key.to_string())
+}
+
+/// `true` when the masked `value` only reads names and literals through
+/// operators that cannot call, write or throw on an ordinary value: no call,
+/// index, member access, object, array, template, spread, comma, assignment,
+/// update or arrow, and none of the words that run or test an object
+/// (`await`, `yield`, `new`, `delete`, `in`, `instanceof`). Evaluating such a
+/// value has no effect a test could see other than the value itself, so a
+/// property nothing reads stays unseen. A second property on the line
+/// (`[tag]: a, host: b,`) carries a comma or a colon outside `? :` and is
+/// refused with the rest.
+fn value_is_plain(value: &str) -> bool {
+    if value.is_empty() {
+        return false;
     }
-    let mut depth = 0usize;
-    for ch in value.chars() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
-            _ => {}
+    let chars: Vec<char> = value.chars().collect();
+    let mut ternaries = 0usize;
+    for (at, ch) in chars.iter().enumerate() {
+        let previous = at.checked_sub(1).and_then(|i| chars.get(i)).copied();
+        let next = chars.get(at + 1).copied();
+        let allowed = match ch {
+            '(' | ')' | '[' | ']' | '{' | '}' | '`' | ',' | ';' | '\\' | '#' | '@' => false,
+            '.' => {
+                previous.is_some_and(|c| c.is_ascii_digit())
+                    && next.is_some_and(|c| c.is_ascii_digit())
+            }
+            '+' => next != Some('+') && next != Some('='),
+            '-' => next != Some('-') && next != Some('='),
+            '=' => matches!(previous, Some('=' | '!' | '<' | '>')) || next == Some('='),
+            '?' => {
+                ternaries += 1;
+                !matches!(next, Some('.' | '?')) && previous != Some('?')
+            }
+            ':' => match ternaries.checked_sub(1) {
+                Some(open) => {
+                    ternaries = open;
+                    true
+                }
+                None => false,
+            },
+            _ => true,
+        };
+        if !allowed {
+            return false;
         }
     }
-    (depth == 0).then(|| key.to_string())
+    // `a === b`, `a !== b`, `a <= b` and `a >= b` pass the `=` arm; a compound
+    // assignment (`a ||= b`, `a *= b`, `a <<= b`) keeps an operator before
+    // its `=`.
+    let compound = ["*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+        .iter()
+        .any(|operator| value.contains(operator));
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let runs_code = value.split(|c: char| !is_word(c)).any(|word| {
+        matches!(
+            word,
+            "await" | "yield" | "new" | "delete" | "in" | "instanceof"
+        )
+    });
+    ternaries == 0 && !compound && !runs_code
+}
+
+/// `true` when the test file's source can give `structuredClone` another
+/// meaning: the name appears anywhere other than as the callee of a plain
+/// call (a declaration, an assignment, a parameter, a member such as
+/// `globalThis.structuredClone` or `utils.structuredClone`), or inside a
+/// string or comment (`vi.stubGlobal("structuredClone", ...)`). Fail closed:
+/// a harmless mention in a comment also answers `true`.
+pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> bool {
+    const NAME: &str = "structuredClone";
+    let masked = ts_mask_literals_and_comments(test_file_source);
+    let calls = word_positions(&masked, NAME);
+    if calls.len() != test_file_source.matches(NAME).count() {
+        return true;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    calls.iter().any(|at| {
+        let before = masked[..*at].trim_end();
+        let previous_word = before.rsplit(|c: char| !is_word(c)).next().unwrap_or("");
+        !masked[at + NAME.len()..].trim_start().starts_with('(')
+            || before.ends_with('.')
+            || matches!(previous_word, "function" | "class" | "new")
+    })
 }
 
 /// `true` when the module declares `ident` exactly once, at column zero, as

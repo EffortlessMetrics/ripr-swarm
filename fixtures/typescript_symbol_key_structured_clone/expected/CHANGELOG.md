@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_symbol_key_structured_clone (2)
+
+Reason:
+RIPR-SPEC-0248: rule 5 review repair (#18938), reworded missing check and its own next step
+
+Command:
+`cargo xtask goldens bless typescript_symbol_key_structured_clone --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

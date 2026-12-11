@@ -1,4 +1,4 @@
-//! RIPR-SPEC-0248 rule 4 readers: the changed property, the module symbol
+//! RIPR-SPEC-0248 rule 5 readers: the changed property, the module symbol
 //! declaration, the owner's returned object and the clone wrapper.
 
 use super::*;
@@ -13,8 +13,34 @@ const OWNER: &str = "export function parse(input: string): Parsed {\n  const pro
 fn reads_only_a_one_line_computed_identifier_property() {
     let read = ts_symbol_key_property;
     assert_eq!(read("    [tag]: !protocol,").as_deref(), Some("tag"));
-    assert_eq!(read("[ tag ] : f(a, b),").as_deref(), Some("tag"));
+    assert_eq!(
+        read("[ tag ] : a === \"x,y\" ? 1 : 2.5,").as_deref(),
+        Some("tag")
+    );
+    assert_eq!(
+        read("    [tag]: typeof a !== b && c <= d,").as_deref(),
+        Some("tag")
+    );
     for refused in [
+        // A second property on the line is visible to the clone.
+        "    [tag]: !protocol, host: input,",
+        "    [tag]: !protocol, ...rest,",
+        // A value that can run code or throw is observable without the key.
+        "    [tag]: f(a),",
+        "    [tag]: a.b,",
+        "    [tag]: a?.b,",
+        "    [tag]: a ?? b,",
+        "    [tag]: a[0],",
+        "    [tag]: n++,",
+        "    [tag]: (n = 1),",
+        "    [tag]: a ||= b,",
+        "    [tag]: a <<= b,",
+        "    [tag]: a => a,",
+        "    [tag]: `${a}`,",
+        "    [tag]: await a,",
+        "    [tag]: new A,",
+        "    [tag]: a in b,",
+        "    [tag]: a ? b,",
         "    [tag]: !protocol",
         "    [tag]: {",
         "    [tag]: f(",
@@ -81,4 +107,23 @@ fn clone_argument_is_the_whole_wrapped_expression() {
     assert_eq!(ts_structured_clone_argument("structuredClone(a)(b)"), None);
     assert_eq!(ts_structured_clone_argument("parse(x)"), None);
     assert_eq!(ts_structured_clone_argument("structuredClone(a).b"), None);
+}
+
+#[test]
+fn any_other_use_of_the_clone_name_in_the_test_file_refuses() {
+    let rebinds = ts_file_may_rebind_structured_clone;
+    assert!(!rebinds(
+        "test('a', () => {\n  expect(structuredClone(parse(1))).toEqual({});\n});\n"
+    ));
+    for refused in [
+        "const structuredClone = (x) => ({ ...x });\nexpect(structuredClone(parse(1)));\n",
+        "function structuredClone(x) { return x; }\nexpect(structuredClone(parse(1)));\n",
+        "vi.stubGlobal(\"structuredClone\", keep);\nexpect(structuredClone(parse(1)));\n",
+        "globalThis.structuredClone = keep;\nexpect(structuredClone(parse(1)));\n",
+        "expect(utils.structuredClone(parse(1)));\n",
+        "const run = (structuredClone) => structuredClone(parse(1));\n",
+        "// structuredClone drops symbols\nexpect(structuredClone(parse(1)));\n",
+    ] {
+        assert!(rebinds(refused), "{refused}");
+    }
 }
