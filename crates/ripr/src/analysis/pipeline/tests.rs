@@ -748,6 +748,12 @@ fn unsupported_language_diff_is_a_non_claim_not_a_complete_analysis() -> Result<
         detail.contains("Go: 1") && detail.contains("pkg/calc.go"),
         "{detail}"
     );
+    // #17623: nothing failed, so the recovery names another check rather
+    // than `inspect_failure`.
+    assert_eq!(
+        limitation.recovery.kind,
+        crate::analysis_outcome::AnalysisRecoveryKind::VerifySeparately
+    );
     Ok(())
 }
 
