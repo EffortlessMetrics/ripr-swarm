@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_tsc_outdir_committed_emit_control (3)
+
+Reason:
+RIPR-SPEC-0099: main now renders an empty TypeScript package/workspace root as '.' in human-full limitations
+
+Command:
+`cargo xtask goldens bless typescript_tsc_outdir_committed_emit_control --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
