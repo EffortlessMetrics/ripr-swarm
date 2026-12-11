@@ -1428,3 +1428,109 @@ fn withheld_unknown_finding_gets_a_passive_file_marker_under_the_actionable_prof
     }
     Ok(())
 }
+
+/// A committed Python package whose only change is `total < base` to `<=`,
+/// reached by a pytest loop with an exact-value assertion: a preview
+/// `weakly_exposed` finding with related tests but no resolved missing
+/// discriminator and no named static limit (the humanize shape, #17414).
+fn python_weak_boundary_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unique_fixture_root(name)?;
+    let package = fixture.path.join("src").join("sizes");
+    fs::create_dir_all(&package).map_err(|err| format!("create package: {err}"))?;
+    fs::create_dir_all(fixture.path.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(
+        fixture.path.join("pyproject.toml"),
+        "[project]\nname = \"sizes\"\nversion = \"0.1.0\"\n",
+    )
+    .map_err(|err| format!("write pyproject: {err}"))?;
+    fs::write(package.join("__init__.py"), "").map_err(|err| format!("write init: {err}"))?;
+    let core = "def label(value, base):\n    total = value * 2\n    if total < base:\n        return \"small\"\n    return \"large\"\n";
+    fs::write(package.join("core.py"), core).map_err(|err| format!("write core: {err}"))?;
+    fs::write(
+        fixture.path.join("tests").join("test_core.py"),
+        "from sizes.core import label\n\n\ndef test_label():\n    for value, base, expected in [(1, 10, \"small\"), (9, 10, \"large\")]:\n        assert label(value, base) == expected\n",
+    )
+    .map_err(|err| format!("write test: {err}"))?;
+    fixture_git_ok(&fixture.path, &["init", "-q"])?;
+    fixture_git_ok(&fixture.path, &["add", "-A"])?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture baseline",
+        ],
+    )?;
+    fs::write(
+        package.join("core.py"),
+        core.replace("total < base", "total <= base"),
+    )
+    .map_err(|err| format!("write changed core: {err}"))?;
+    Ok(fixture)
+}
+
+/// #17414: a finding whose fix instruction is withheld only because ripr did
+/// not resolve the exact missing check must not be labelled a "static
+/// limitation" in hover while the same hover lists its related tests. The
+/// hover goes through the real `ripr lsp --stdio` refresh and hover path.
+#[test]
+fn hover_does_not_call_an_unresolved_discriminator_a_static_limitation() -> Result<(), String> {
+    let fixture = python_weak_boundary_fixture_root("hover-fix-instruction")?;
+    let root_uri = file_uri_for_fixture(&fixture.path)?;
+    let core_uri = file_uri_for_fixture(&fixture.path.join("src").join("sizes").join("core.py"))?;
+    let mut session = SpawnSession::spawn(None)?;
+    handshake(&mut session, &root_uri)?;
+    let (notifications, refresh) = collect_refresh(&mut session)?;
+    expect_result(&refresh, "ripr.refresh")?;
+    let diagnostics = last_lib_publish(&core_uri, &notifications)
+        .and_then(|message| message["params"]["diagnostics"].as_array().cloned())
+        .unwrap_or_default();
+    let Some(finding) = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"].as_str() == Some("weakly_exposed"))
+    else {
+        return Err(format!(
+            "the fixture must publish a weakly_exposed finding on core.py: {diagnostics:?}"
+        ));
+    };
+    if finding["data"]
+        .get("static_limit_kind")
+        .is_some_and(|kind| !kind.is_null())
+    {
+        return Err(format!(
+            "the fixture must not name a static limit: {finding}"
+        ));
+    }
+    let hover = session.request(
+        "textDocument/hover",
+        serde_json::json!({
+            "textDocument": {"uri": core_uri},
+            "position": finding["range"]["start"].clone(),
+        }),
+    )?;
+    let markdown = expect_result(&hover, "textDocument/hover")?["contents"]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shutdown_exit_and_wait(&mut session)?;
+    if !markdown.contains("## Related Tests") {
+        return Err(format!("the hover must list the related test: {markdown}"));
+    }
+    if markdown.contains("limit of static analysis") {
+        return Err(format!(
+            "an unresolved discriminator is not a static limitation: {markdown}"
+        ));
+    }
+    if !markdown.contains(
+        "**Fix instruction:** none — ripr could not work out exactly which check is missing; compare the related tests below",
+    ) {
+        return Err(format!("the hover must name the unresolved check: {markdown}"));
+    }
+    Ok(())
+}
