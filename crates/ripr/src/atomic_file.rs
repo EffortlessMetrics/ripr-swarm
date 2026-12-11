@@ -740,6 +740,7 @@ fn publish_staged(
                 .map_err(|err| fail(Stage::Sync, tmp_path, err))?;
         }
         drop(file);
+        pause_in_publish_window_for_test();
         match publish {
             Publish::Replace => {
                 // A synced publish is a file the user asked for, so it rides
@@ -766,6 +767,35 @@ fn publish_staged(
     }
     result
 }
+
+/// Environment variable naming a marker file for the interrupted-run chaos
+/// tests (#17994). Honored only in builds with debug assertions.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_AFTER_TEMP_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP";
+
+/// How long a paused publish waits before carrying on, so a leaked paused
+/// process cannot hang forever.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Test-only window opener: after the temporary file is complete and before it
+/// is published, create the marker file named by
+/// `RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP` and wait so a test can terminate the
+/// process inside the publish window. Compiled out of release builds; with the
+/// variable unset it does nothing.
+#[cfg(debug_assertions)]
+fn pause_in_publish_window_for_test() {
+    let Some(marker) = std::env::var_os(TEST_PAUSE_AFTER_TEMP_ENV) else {
+        return;
+    };
+    if std::fs::write(&marker, b"paused").is_err() {
+        return;
+    }
+    std::thread::sleep(TEST_PAUSE_LIMIT);
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_in_publish_window_for_test() {}
 
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on
