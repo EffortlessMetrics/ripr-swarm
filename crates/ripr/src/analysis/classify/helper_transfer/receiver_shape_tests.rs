@@ -330,7 +330,7 @@ fn wrapped_list_still_open_past_the_line_bound_is_not_a_call_site() -> Result<()
     // the file.)
     let long = format!(
         "    unit(\n{}    )",
-        "        1,\n".repeat(super::MAX_CALL_ARGUMENT_LINES + 1)
+        "        1,\n".repeat(super::MAX_CALL_ARGUMENT_LINES)
     );
     let (names, chain) = hops_above_unit(&[("src/lib.rs", &free_chain(&long))])?;
     assert!(!names.contains(&"go".to_string()), "{chain:?}");
