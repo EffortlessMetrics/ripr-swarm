@@ -1,0 +1,18 @@
+{
+  "id": "python_protocol_entry_literal_expectation_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_protocol_entry_literal_expectation_control",
+  "vector": "builtin_protocol_entry_compared_with_the_same_builtin_over_a_literal",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
