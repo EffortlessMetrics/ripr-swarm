@@ -416,28 +416,37 @@ impl PointerReturnChange {
         }) else {
             return false;
         };
-        let Some(open) = call.find('(') else {
+        let Some(callee) = call.find('(').map(|open| call[..open].trim()) else {
             return false;
         };
-        let Some(inside) = super::delimited_contents_at(call, open) else {
-            return false;
-        };
-        let environment = BTreeMap::new();
-        let mut values = Vec::new();
-        for argument in super::split_top_level_commas(&inside) {
-            let Some(value) = fold_expression(&argument, &environment) else {
-                return false;
-            };
-            values.push(value);
-        }
         match (
-            fold_function_text(&self.current, &values),
-            fold_function_text(baseline, &values),
+            fold_call_text(&self.current, call, callee),
+            fold_call_text(baseline, call, callee),
         ) {
             (Some(changed), Some(unchanged)) => changed == unchanged,
             _ => false,
         }
     }
+}
+
+/// #19069: the value `body` returns at the call `call`, whose arguments are
+/// literals the fold reads or nested calls to the same `callee`, folded first
+/// through the same `body`. `None` when any part does not complete.
+fn fold_call_text(body: &str, call: &str, callee: &str) -> Option<i128> {
+    let open = call.find('(')?;
+    if call[..open].trim() != callee {
+        return None;
+    }
+    let inside = super::delimited_contents_at(call, open)?;
+    let environment = BTreeMap::new();
+    let mut values = Vec::new();
+    for argument in super::split_top_level_commas(&inside) {
+        values.push(match fold_expression(&argument, &environment) {
+            Some(value) => value,
+            None => fold_call_text(body, argument.trim(), callee)?,
+        });
+    }
+    fold_function_text(body, &values)
 }
 
 /// Whether the changed expression is invisible to every call the related
@@ -617,8 +626,16 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             })
             .map(|operand| count_name_tokens(&operand.text, &owner.name))
             .sum();
+        // #19069: an owner call whose value is discarded for certain is not a
+        // call an assertion reads, and cannot separate the versions unless it
+        // panics on one of them; the fold must complete on both at its inputs.
+        let discarded_mentions = if discriminants.is_none() && !current_fold.has_receiver() {
+            discarded_owner_call_mentions(test, &owner.name, &current_fold, &baseline_fold)
+        } else {
+            0
+        };
         if count_name_tokens(test.body.as_str(), &owner.name)
-            != resolved_mentions + relational_mentions
+            != resolved_mentions + relational_mentions + discarded_mentions
         {
             return None;
         }
@@ -630,7 +647,22 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             let (Some(actual), None) = (holding.next(), holding.next()) else {
                 return false;
             };
-            if count_name_tokens(actual, &owner.name) != 1 {
+            let mentions = count_name_tokens(actual, &owner.name);
+            if mentions > 1 && discriminants.is_none() && !current_fold.has_receiver() {
+                // #19069: a nested owner call (`owner(owner(0))`) folds the
+                // inner call first, each version through its own body.
+                return match (
+                    fold_nested_owner_call(actual, &owner.name, &current_fold),
+                    fold_nested_owner_call(actual, &owner.name, &baseline_fold),
+                ) {
+                    (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => {
+                        false
+                    }
+                    (Some(changed), Some(unchanged)) => changed == unchanged,
+                    _ => false,
+                };
+            }
+            if mentions != 1 {
                 return false;
             }
             // Invisibility only: equal owner values at the literal arguments
@@ -2113,6 +2145,103 @@ fn owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<String>> 
         return None;
     }
     Some(super::split_top_level_commas(&inside))
+}
+
+/// The arguments of the one owner call `operand` spells, bare, wrapped or
+/// path-qualified, as the invisibility fold reads it.
+fn invisible_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<String>> {
+    owner_call_arguments(operand, owner_name)
+        .or_else(|| wrapped_owner_call_arguments(operand, owner_name))
+        .or_else(|| qualified_owner_call_arguments(operand, owner_name))
+}
+
+/// #19069: the value one version of the owner returns at the call `operand`
+/// spells, where an argument that is itself an owner call (`owner(owner(0))`)
+/// folds first through the same version and enters as its integer value.
+/// Anything the fold cannot complete is `None`, which keeps the caller's
+/// reading. Receiver-less owners only: the callers gate on that.
+fn fold_nested_owner_call(operand: &str, owner_name: &str, fold: &OwnerFold) -> Option<Folded> {
+    let mut arguments = invisible_call_arguments(operand, owner_name)?;
+    for argument in &mut arguments {
+        if count_name_tokens(argument, owner_name) > 0 {
+            match fold_nested_owner_call(argument, owner_name, fold)? {
+                Folded::Scalar(Value::Int(inner)) => *argument = inner.to_string(),
+                _ => return None,
+            }
+        }
+    }
+    let values = fold.call_values(&arguments)?;
+    fold.at(None, &values)
+}
+
+/// #19069: how many owner-name tokens sit in top-level statements of `test`
+/// whose value is discarded for certain: `let _ = owner(lits);`, a `let _name =
+/// owner(lits);` whose name is never mentioned again, or the expression
+/// statement `owner(lits);`. Each must be exactly one owner call at literal
+/// arguments that both versions fold to a scalar there (an overflow or an
+/// unread shape is a possible panic on one version, and is not counted).
+fn discarded_owner_call_mentions(
+    test: &TestSummary,
+    owner_name: &str,
+    current: &OwnerFold,
+    baseline: &OwnerFold,
+) -> usize {
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(test.body.as_str())
+    else {
+        return 0;
+    };
+    let Some(statements) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.body())
+        .and_then(|body| body.stmt_list())
+    else {
+        return 0;
+    };
+    let completes = |call: &str| {
+        count_name_tokens(call, owner_name) == 1
+            && owner_call_arguments(call, owner_name)
+                .or_else(|| qualified_owner_call_arguments(call, owner_name))
+                .is_some_and(|arguments| {
+                    let scalar = |fold: &OwnerFold| {
+                        fold.call_values(&arguments)
+                            .and_then(|values| fold.at(None, &values))
+                            .is_some_and(|folded| matches!(folded, Folded::Scalar(_)))
+                    };
+                    scalar(current) && scalar(baseline)
+                })
+    };
+    statements
+        .statements()
+        .filter_map(|statement| match statement {
+            ast::Stmt::LetStmt(binding) => {
+                let discarded = match binding.pat()? {
+                    ast::Pat::WildcardPat(_) => true,
+                    ast::Pat::IdentPat(ident) => {
+                        let name = ident.name()?.text().to_string();
+                        ident.pat().is_none()
+                            && ident.ref_token().is_none()
+                            && name.len() > 1
+                            && name.starts_with('_')
+                            && count_name_tokens(test.body.as_str(), &name) == 1
+                    }
+                    _ => false,
+                };
+                if !discarded || binding.let_else().is_some() {
+                    return None;
+                }
+                let initializer = binding.initializer()?;
+                completes(&initializer.syntax().text().to_string()).then_some(1)
+            }
+            ast::Stmt::ExprStmt(expression) => {
+                let call = ast::CallExpr::cast(expression.expr()?.syntax().clone())?;
+                completes(&call.syntax().text().to_string()).then_some(1)
+            }
+            _ => None,
+        })
+        .sum()
 }
 
 /// The owner call's arguments when `operand` is `owner(..).await` or

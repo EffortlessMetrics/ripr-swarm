@@ -2390,6 +2390,21 @@ versions and refuses, as `assert_eq!(weight(0), 0)` does; a separating input
 literals the fold reads, or an owner it cannot fold, keeps the pin: the check
 only withholds credit.
 
+Discarded and nested owner calls (#19069). The same-value fold of #8659
+(`change_is_invisible_to_every_assertion`) and its pin form
+(`PointerReturnChange::is_invisible_at_call`) read two more shapes. A
+top-level statement `let _ = owner(lits);`, `let _name = owner(lits);` with
+`_name` mentioned nowhere else, or `owner(lits);` holds a value no assertion
+reads, so it is not an input the test separates the versions with; it is
+skipped when the call's literal arguments fold to a scalar on both versions
+(an overflow or unread shape may panic on one version and keeps the owner
+mention counted). Any other second call (bound and read, passed to a helper,
+stored in a vec or struct) keeps its credit. A nested call `owner(owner(0))`
+folds the inner call through each version's own body, then the outer: the
+reading is invisible only when both versions complete and agree, so
+`owner(owner(1))` (4 against 9) stays `exposed`. Float arguments are not
+folded (the fold is integer-only), so `owner(0.0)` is unchanged. Withhold-only.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one
