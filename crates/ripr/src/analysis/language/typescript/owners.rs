@@ -92,6 +92,10 @@ pub(crate) fn owners_from_program(
         );
     }
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
+    // `Ctor.prototype.name = function ...` instance methods (#17565).
+    owners.extend(super::prototype_methods::prototype_method_owners(
+        program, file, source, &imports,
+    ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
     mark_default_object_members(&program.body, &mut owners);
@@ -1049,6 +1053,13 @@ fn mark_commonjs_default_binding(
             && owner.name == name
         {
             owner.exported_as_default = true;
+            owner.commonjs_default_export = true;
+        } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
+        {
+            // A prototype method of the whole-export constructor (#17565):
+            // `require()` hands back the constructor, exactly like a
+            // whole-export class.
+            owner.class_default_export = true;
             owner.commonjs_default_export = true;
         }
     }
@@ -2862,6 +2873,21 @@ pub(crate) fn phase_two_facts_from_program(
     let text = SourceText::new(source);
     let mut facts = PhaseTwoFacts::default();
     collect_gap_shapes(&program.body, &text, &mut facts.gap_shapes);
+    // A prototype method the extractor owns (#17565) is no gap.
+    let owned: Vec<(usize, usize)> = super::prototype_methods::prototype_methods(program)
+        .iter()
+        .map(|method| {
+            (
+                method.function.span.start as usize,
+                method.function.span.end as usize,
+            )
+        })
+        .collect();
+    if !owned.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "member-assigned function" || !owned.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }
