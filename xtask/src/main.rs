@@ -23328,6 +23328,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
+        return Some(
+            "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
+        );
+    }
+
     if path.starts_with("examples/")
         && (path.ends_with(".ts") || path.ends_with(".py"))
         && (path.contains("/project/") || path.contains("/strengthened/"))

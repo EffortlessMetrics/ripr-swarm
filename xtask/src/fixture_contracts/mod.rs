@@ -21,6 +21,7 @@ mod denominator_floor;
 mod editor_validators;
 mod gap_validators;
 mod general_validators;
+mod go_judged;
 mod installed_journey;
 mod installed_journey_recipe;
 mod installed_journey_refresh;
@@ -89,6 +90,15 @@ pub(crate) fn check_fixture_contracts() -> Result<(), String> {
     }
 
     let mut violations = floor.violations;
+    let go_pack = fixtures_dir.join("go-judged-corpus");
+    if go_pack.exists() {
+        match go_judged::check(&go_pack) {
+            Ok(selected) => println!(
+                "Go synthetic inputs: selected={selected}, judged=0, unjudged={selected}, inconclusive=0, invalid=0, omitted=0; quality unavailable"
+            ),
+            Err(error) => violations.push(format!("Go synthetic inputs: {error}")),
+        }
+    }
     validate_evidence_record_contract_fixture_corpus(&mut violations)?;
     validate_lane1_evidence_quality_failure_fixture_corpus(&mut violations)?;
     let benchmark_disclosure = validate_evidence_quality_benchmark_fixture_corpus(&mut violations)?;
