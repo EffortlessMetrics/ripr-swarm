@@ -89,6 +89,75 @@ fn comparison_edit_refuses_everything_but_one_bare_condition() {
     }
 }
 
+fn operand_edit(old: &str, new: &str) -> Option<(String, String, String)> {
+    ts_operand_comparison_edit(old, new).map(|e| (e.parameter, e.old_text, e.new_text))
+}
+
+#[test]
+fn operand_comparison_edit_reads_one_whole_operand_comparison() {
+    for (old, new) in [
+        ("  return ok && a >= 18;", "  return ok && a > 18;"),
+        (
+            "  return a >= 18 && a < 100;",
+            "  return a > 18 && a < 100;",
+        ),
+        ("  return flag || a >= 18;", "  return flag || a > 18;"),
+        ("  return !(a >= 18);", "  return !(a > 18);"),
+        ("  return Boolean(a >= 18);", "  return Boolean(a > 18);"),
+        ("  return [a >= 18];", "  return [a > 18];"),
+        ("    adult: a >= 18,", "    adult: a > 18,"),
+        (
+            "  return { adult: a >= 18 };",
+            "  return { adult: a > 18 };",
+        ),
+        ("  return a >= 18;", "  return a > 18;"),
+        // The ternary form stays readable here too.
+        ("  return a >= 18 ? x : y;", "  return a > 18 ? x : y;"),
+        (
+            "export function f(a: number): boolean { return a >= 18 && a < 100; }",
+            "export function f(a: number): boolean { return a > 18 && a < 100; }",
+        ),
+    ] {
+        assert_eq!(
+            operand_edit(old, new),
+            Some(("a".to_string(), "a >= 18".to_string(), "a > 18".to_string())),
+            "{old} -> {new}"
+        );
+    }
+}
+
+#[test]
+fn operand_comparison_edit_refuses_a_comparison_that_is_not_a_whole_operand() {
+    for (old, new) in [
+        // Something that binds tighter sits on one side.
+        ("return k + a >= 18;", "return k + a > 18;"),
+        // A bare operand that opens the line: the line above may end in
+        // `base +`, which would bind tighter.
+        ("    a >= 18;", "    a > 18;"),
+        ("    a >= 18 &&", "    a > 18 &&"),
+        ("return ok && a >= 18 + k;", "return ok && a > 18 + k;"),
+        ("return ok && a >= 18 * k;", "return ok && a > 18 * k;"),
+        ("return !a >= 18;", "return !a > 18;"),
+        ("return o.a >= 18;", "return o.a > 18;"),
+        ("return ok & a >= 18;", "return ok & a > 18;"),
+        ("return ok | a >= 18;", "return ok | a > 18;"),
+        // An arrow parameter may shadow the name.
+        (
+            "return xs.filter((x) => x >= 18);",
+            "return xs.filter((x) => x > 18);",
+        ),
+        // Another part of the line changed, or two comparisons did.
+        ("return ok && a >= 18;", "return no && a > 18;"),
+        ("return a >= 18 && b >= 18;", "return a > 18 && b > 18;"),
+        // A non-literal right side, text in a string, a nullish chain.
+        ("return ok && a >= b;", "return ok && a > b;"),
+        ("return \"ok && a >= 18\";", "return \"ok && a > 18\";"),
+        ("return a >= 18 ?? k;", "return a > 18 ?? k;"),
+    ] {
+        assert_eq!(operand_edit(old, new), None, "{old} -> {new}");
+    }
+}
+
 const PLURAL: &str = "export function plural(n: number): string {\n  return `${n} item${n <= 1 ? \"\" : \"s\"}`;\n}\n";
 const PLURAL_OLD: &str = "  return `${n} item${n === 1 ? \"\" : \"s\"}`;";
 const PLURAL_NEW: &str = "  return `${n} item${n <= 1 ? \"\" : \"s\"}`;";
