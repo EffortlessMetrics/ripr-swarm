@@ -1,0 +1,268 @@
+//! Runner-config include patterns name test files (#17394). Each case pins
+//! the patterns read, or the files added, from in-memory sources.
+
+use super::runner_test_include::{expand_pattern, runner_included_test_files};
+use super::*;
+use std::collections::HashMap;
+
+fn added(config: (&str, &str), files: &[(&str, &str)]) -> Vec<String> {
+    let mut workspace: Vec<PathBuf> = vec![PathBuf::from(config.0)];
+    let mut sources: HashMap<PathBuf, String> = HashMap::new();
+    sources.insert(PathBuf::from(config.0), config.1.to_string());
+    for (path, source) in files {
+        workspace.push(PathBuf::from(path));
+        sources.insert(PathBuf::from(path), (*source).to_string());
+    }
+    runner_included_test_files(&workspace, &sources, discovery::is_test_file)
+        .into_iter()
+        .collect()
+}
+
+const TEST_SOURCE: &str = "import { it } from 'vitest';\nit('t', () => {});\n";
+const PRODUCT_SOURCE: &str = "export const x = 1;\n";
+
+#[test]
+fn patterns_expand_to_plain_globs() {
+    for (raw, expected) in [
+        ("src/**/tests.ts", vec!["src/**/tests.ts"]),
+        ("./test/**/*.test.ts", vec!["test/**/*.test.ts"]),
+        ("<rootDir>/src/**/tests.ts", vec!["src/**/tests.ts"]),
+        ("**/*.{test,spec}.ts", vec!["**/*.test.ts", "**/*.spec.ts"]),
+        ("**/tests.[jt]s", vec!["**/tests.js", "**/tests.ts"]),
+        (
+            "**/tests.?(c|m)ts",
+            vec!["**/tests.ts", "**/tests.cts", "**/tests.mts"],
+        ),
+        ("**/tests.@(ts|js)", vec!["**/tests.ts", "**/tests.js"]),
+    ] {
+        assert_eq!(
+            expand_pattern(raw),
+            Some(expected.into_iter().map(str::to_string).collect()),
+            "{raw}"
+        );
+    }
+    // Syntax this reader does not expand is skipped, never guessed.
+    for raw in [
+        "!**/skip.ts",
+        "/abs/**/tests.ts",
+        "../other/**/tests.ts",
+        "**/*.+(ts|js)",
+        "**/*.*(ts)",
+        "**/[!a]*.ts",
+        "**/{a,{b,c}}.ts",
+        "**/[a-z][a-z].ts",
+        "",
+    ] {
+        assert_eq!(expand_pattern(raw), None, "{raw}");
+    }
+}
+
+#[test]
+fn a_vitest_include_adds_matching_test_files_only() {
+    let config = (
+        "pkgs/tz/vitest.config.ts",
+        "export default { test: { include: ['src/**/tests.ts'] } };",
+    );
+    assert_eq!(
+        added(
+            config,
+            &[
+                ("pkgs/tz/src/tzOffset/tests.ts", TEST_SOURCE),
+                // Outside the config's directory.
+                ("pkgs/other/src/tzOffset/tests.ts", TEST_SOURCE),
+                // Matches, but registers no test.
+                ("pkgs/tz/src/fake/tests.ts", PRODUCT_SOURCE),
+                // Production code the pattern does not name.
+                ("pkgs/tz/src/tzOffset/index.ts", PRODUCT_SOURCE),
+                // Already a test by convention: not added again.
+                ("pkgs/tz/src/tzOffset/index.test.ts", TEST_SOURCE),
+            ],
+        ),
+        vec!["pkgs/tz/src/tzOffset/tests.ts".to_string()]
+    );
+}
+
+#[test]
+fn a_project_dir_narrows_its_patterns_and_jest_test_match_is_read() {
+    let projects = (
+        "vitest.config.ts",
+        "export default { test: { projects: [{ test: { dir: 'src', include: ['**/test.tp.ts'] } }] } };",
+    );
+    assert_eq!(
+        added(
+            projects,
+            &[
+                ("src/a/test.tp.ts", TEST_SOURCE),
+                ("other/a/test.tp.ts", TEST_SOURCE),
+            ],
+        ),
+        vec!["src/a/test.tp.ts".to_string()]
+    );
+    let jest = (
+        "jest.config.js",
+        "module.exports = { testMatch: ['<rootDir>/src/**/tests.[jt]s?(x)'] };",
+    );
+    assert_eq!(
+        added(
+            jest,
+            &[
+                ("src/a/tests.ts", TEST_SOURCE),
+                ("src/a/tests.tsx", TEST_SOURCE),
+            ],
+        ),
+        vec!["src/a/tests.ts".to_string(), "src/a/tests.tsx".to_string()]
+    );
+}
+
+#[test]
+fn configs_whose_matching_cannot_be_bounded_add_nothing() {
+    for config in [
+        // Not a test-file pattern.
+        "export default { test: { coverage: { include: ['src/**/tests.ts'] } } };",
+        "export default { test: { typecheck: { include: ['src/**/tests.ts'] } } };",
+        "export default { optimizeDeps: { include: ['src/**/tests.ts'] } };",
+        // A narrowing or a moved base.
+        "export default { test: { include: ['src/**/tests.ts'], exclude: ['src/a/**'] } };",
+        "export default { root: './pkg', test: { include: ['src/**/tests.ts'] } };",
+        "export default { test: { dir: base, include: ['src/**/tests.ts'] } };",
+        // A pattern list that is not literal.
+        "export default { test: { include: patterns } };",
+        "export default { test: { include: [`src/${dir}/tests.ts`] } };",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    for config in [
+        "module.exports = { testMatch: ['**/tests.ts'], testPathIgnorePatterns: ['/a/'] };",
+        "module.exports = { testMatch: ['**/tests.ts'], rootDir: 'src' };",
+    ] {
+        assert_eq!(
+            added(
+                ("jest.config.js", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+}
+
+#[test]
+fn a_broad_include_does_not_turn_production_code_into_tests() {
+    let config = (
+        "vitest.config.ts",
+        "export default { test: { include: ['src/**/*.ts'] } };",
+    );
+    assert_eq!(
+        added(
+            config,
+            &[
+                // Letters of `it(`/`test(` inside other calls and names.
+                (
+                    "src/split.ts",
+                    "export const parts = (s: string) => s.split(',');\n"
+                ),
+                (
+                    "src/init.ts",
+                    "export function init() { emit(); wait(); submit(); }\n"
+                ),
+                ("src/latest.ts", "export const v = latest(attest(1));\n"),
+                // A member named like a registration, and a declaration.
+                ("src/member.ts", "export const r = runner.it('x');\n"),
+                (
+                    "src/decl.ts",
+                    "export function test(x: number) { return x; }\n"
+                ),
+                // Real registrations in several spellings.
+                ("src/a.ts", "it('a', () => {});\n"),
+                ("src/b.ts", "test.each([1])('b %d', () => {});\n"),
+                ("src/c.ts", "describe.only('c', () => {});\n"),
+                ("src/d.ts", "test.each`\n  a\n  ${1}\n`('d', () => {});\n"),
+            ],
+        ),
+        vec![
+            "src/a.ts".to_string(),
+            "src/b.ts".to_string(),
+            "src/c.ts".to_string(),
+            "src/d.ts".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_composed_config_adds_nothing() {
+    // #17866: another config may narrow what runs, so a composed config does
+    // not name test files.
+    for config in [
+        "import base from './vitest.shared';\nexport default mergeConfig(base, defineConfig({ test: { include: ['src/**/tests.ts'] } }));",
+        "import base from './vitest.shared';\nconst own = defineConfig({ test: { include: ['src/**/tests.ts'] } });\nexport default mergeConfig(base, own);",
+        "import shared from './vitest.shared';\nexport default defineConfig({ test: { ...shared, include: ['src/**/tests.ts'] } });",
+        "import base from './vitest.shared';\nexport default defineConfig({ ...base, test: { include: ['src/**/tests.ts'] } });",
+        "import merge from 'lodash/merge';\nexport default merge(base, { test: { include: ['src/**/tests.ts'] } });",
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'], testNamePattern: 'fast' } });",
+        "export default defineProject({ extends: './vitest.shared.ts', test: { include: ['src/**/tests.ts'] } });",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    for config in [
+        "module.exports = { ...require('./jest.base'), testMatch: ['**/tests.ts'] };",
+        "module.exports = { testMatch: ['**/tests.ts'], modulePathIgnorePatterns: ['/a/'] };",
+    ] {
+        assert_eq!(
+            added(
+                ("jest.config.js", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    // The wrappers that only hold the config keep reading it.
+    for config in [
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'] } });",
+        "export default defineProject({ plugins: [react()], test: { include: ['src/**/tests.ts'] } });",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            vec!["src/a/tests.ts".to_string()],
+            "{config}"
+        );
+    }
+}
+
+#[test]
+fn a_vite_config_beside_a_vitest_config_is_not_read() {
+    let vite = "export default defineConfig({ test: { include: ['src/**/tests.ts'] } });";
+    let files = [("src/a/tests.ts", TEST_SOURCE)];
+    assert_eq!(
+        added(("vite.config.ts", vite), &files),
+        vec!["src/a/tests.ts".to_string()]
+    );
+    let with_vitest = [
+        (
+            "vitest.config.ts",
+            "export default defineConfig({ test: {} });",
+        ),
+        ("src/a/tests.ts", TEST_SOURCE),
+    ];
+    assert_eq!(
+        added(("vite.config.ts", vite), &with_vitest),
+        Vec::<String>::new()
+    );
+}
