@@ -108,6 +108,8 @@ crates/ripr/src/cli/commands/completions.rs
 crates/ripr/src/cli/commands/completions_tests.rs
 crates/ripr/src/cli/commands/config.rs
 crates/ripr/src/cli/commands/config/declared_paths_tests.rs
+crates/ripr/src/cli/commands/config/spelling.rs
+crates/ripr/src/cli/commands/config/spelling_tests.rs
 crates/ripr/src/cli/commands/config/suppressions_manifest_tests.rs
 crates/ripr/src/cli/commands/config_tests.rs
 crates/ripr/src/cli/commands/context.rs
