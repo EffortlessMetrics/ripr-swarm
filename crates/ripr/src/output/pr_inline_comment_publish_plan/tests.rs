@@ -739,6 +739,88 @@ fn a_placeholder_comment_from_an_older_run_is_planned_as_stale_delete() {
     assert_eq!(report.skipped[0].skip_reason, "not_publishable");
 }
 
+fn planned(report: &CommentPublishPlanReport) -> Vec<(&str, &str, Option<u64>)> {
+    report
+        .operations
+        .iter()
+        .map(|operation| {
+            (
+                operation.operation.as_str(),
+                operation.dedupe_key.as_str(),
+                operation.existing_comment_id,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_comment_github_moved_with_the_code_is_updated_not_duplicated() {
+    // A line inserted above the seam changes its key (the key carries the
+    // line), while GitHub moves the posted comment to the seam's new line.
+    // Found on a live PR (#2379): the plan created a second, identical
+    // comment on line 5 and listed the moved one as stale.
+    let guidance = r#"{"comments":[
+            {"id":"new","gap_state":"actionable","dedupe_key":"ripr:new:src/a.rs:5","missing_discriminator":"90","placement":{"path":"src/a.rs","line":5}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let existing = r#"{"comments":[{"comment_id":42,"dedupe_key":"ripr:old:src/a.rs:3","path":"src/a.rs","line":5,"side":"RIGHT","outdated":false}]}"#;
+    let report = plan_for_guidance(guidance, Some(existing));
+    assert_eq!(
+        planned(&report),
+        [("update", "ripr:new:src/a.rs:5", Some(42))]
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|warning| warning.kind != "stale_existing_comment"),
+        "{:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn an_outdated_or_differently_placed_comment_is_not_taken_over() {
+    // GitHub could not follow comment 42's line (outdated), and comment 43
+    // sits on another line, so neither is the same comment moved: the
+    // recommendation is created and both stay stale.
+    let guidance = r#"{"comments":[
+            {"id":"new","gap_state":"actionable","dedupe_key":"ripr:new:src/a.rs:5","missing_discriminator":"90","placement":{"path":"src/a.rs","line":5}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let existing = r#"{"comments":[
+            {"comment_id":42,"dedupe_key":"ripr:old:src/a.rs:3","path":"src/a.rs","line":5,"side":"RIGHT","outdated":true},
+            {"comment_id":43,"dedupe_key":"ripr:other:src/a.rs:9","path":"src/a.rs","line":9,"side":"RIGHT","outdated":false},
+            {"comment_id":44,"dedupe_key":"ripr:moved:src/b.rs:5","path":"src/b.rs","line":5,"side":"RIGHT","outdated":false}
+        ]}"#;
+    let report = plan_for_guidance(guidance, Some(existing));
+    assert_eq!(
+        planned(&report),
+        [
+            ("create", "ripr:new:src/a.rs:5", None),
+            ("delete", "ripr:moved:src/b.rs:5", Some(44)),
+            ("delete", "ripr:old:src/a.rs:3", Some(42)),
+            ("delete", "ripr:other:src/a.rs:9", Some(43)),
+        ]
+    );
+}
+
+#[test]
+fn a_comment_matched_by_key_is_never_taken_over_by_another_on_its_line() {
+    // Two recommendations share line 5. The second still has its posted
+    // comment (same key); the first is new and must be created rather than
+    // take that comment over, even though it is planned first.
+    let guidance = r#"{"comments":[
+            {"id":"first","gap_state":"actionable","dedupe_key":"ripr:first:src/a.rs:5","missing_discriminator":"90","placement":{"path":"src/a.rs","line":5}},
+            {"id":"second","gap_state":"actionable","dedupe_key":"ripr:second:src/a.rs:5","missing_discriminator":"91","placement":{"path":"src/a.rs","line":5}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let existing = r#"{"comments":[{"comment_id":42,"dedupe_key":"ripr:second:src/a.rs:5","path":"src/a.rs","line":5,"side":"RIGHT","outdated":false}]}"#;
+    let report = plan_for_guidance(guidance, Some(existing));
+    let operations = planned(&report);
+    assert_eq!(operations[0], ("create", "ripr:first:src/a.rs:5", None));
+    assert_eq!(operations[1].1, "ripr:second:src/a.rs:5");
+    assert_eq!(operations[1].2, Some(42));
+    assert_eq!(operations.len(), 2);
+}
+
 #[test]
 fn inline_comment_publish_plan_blocks_missing_dedupe_and_placement() -> Result<(), String> {
     let report = build_comment_publish_plan_report(CommentPublishPlanInput {
@@ -1235,4 +1317,38 @@ fn review_verify_is_atomic_at_the_published_body_budget() -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+#[test]
+fn the_default_off_line_is_printed_only_outside_inline_mode() {
+    // #17809: `Mode: inline` followed by "default: inline comments are
+    // off" read as a contradiction on an all-skipped inline plan.
+    let guidance = r#"{"comments":[
+            {"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:a","reason":"RIPR has no test to suggest here.","placement":{"path":"src/parse.rs","line":2}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let inline = plan_for_guidance(guidance, None);
+    assert_eq!(inline.summary.publishable, 0);
+    assert_eq!(inline.summary.skipped, 1);
+    assert_eq!(inline.summary.blocked, 0);
+    let markdown = render_comment_publish_plan_markdown(&inline);
+    assert!(markdown.contains("Mode: inline\n"), "{markdown}");
+    assert!(
+        markdown.contains("- blocked: 0\n\nSkipped:\n"),
+        "{markdown}"
+    );
+    assert!(
+        !markdown.contains("default: inline comments are off"),
+        "{markdown}"
+    );
+
+    let plan = CommentPublishPlanReport {
+        mode: CommentMode::Plan,
+        ..inline
+    };
+    let markdown = render_comment_publish_plan_markdown(&plan);
+    assert!(markdown.contains("Mode: plan\n"), "{markdown}");
+    assert!(
+        markdown.contains("- blocked: 0\n- default: inline comments are off\n\nSkipped:\n"),
+        "{markdown}"
+    );
 }

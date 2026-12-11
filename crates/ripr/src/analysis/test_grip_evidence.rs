@@ -40,10 +40,11 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
+    change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -407,6 +408,14 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
     ]
     .iter()
     .all(|stage| stage.summary == SEAM_EVIDENCE_INCOMPLETE)
+}
+
+/// Whether `evidence` was withdrawn because a file the pass read changed
+/// before the pass finished (#4292). Like the stand-in, that describes one
+/// run's filesystem timing, not the inputs a cache key names, so a result
+/// holding it is never stored or replayed as a later stable run's answer.
+pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
+    evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
 }
 
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built

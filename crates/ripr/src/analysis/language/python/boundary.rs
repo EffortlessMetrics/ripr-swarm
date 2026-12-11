@@ -2950,6 +2950,8 @@ mod call_line_text_tests;
 /// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value
 /// assertion. The loop element and accumulator are not owner arguments, so a
 /// literal list alone does not place either operand at the changed boundary.
+/// An `owner([]) is None` (or `== None`) assertion on an empty literal input
+/// may sit beside those pins: the empty input never enters the loop (#12954).
 /// Identity assertions and other test shapes retain their existing treatment.
 pub(super) fn unresolved_loop_list_boundary(
     line: usize,
@@ -3169,7 +3171,7 @@ pub(super) fn unresolved_loop_list_boundary(
             // not disappear behind the selected stronger numeric assertion.
             !candidate.test.assertions.is_empty()
                 && candidate.test.assertions.iter().all(|assertion| {
-                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                         && rows.iter().any(|row| {
                             row.file == candidate.test.file
                                 && ((row.line == assertion.line
@@ -3177,9 +3179,80 @@ pub(super) fn unresolved_loop_list_boundary(
                                     || is_indirect_integer_sequence_assertion(
                                         row, owner, candidate, assertion,
                                     ))
-                        })
+                        }))
+                        || is_empty_input_none_assertion(&assertion.gate_text, owner, candidate)
                 })
         })
+        // At least one real value pin: empty-input `None` checks alone are
+        // not this rule's evidence.
+        && oracle_candidates.iter().any(|candidate| {
+            candidate
+                .test
+                .assertions
+                .iter()
+                .any(|assertion| !is_empty_input_none_assertion(&assertion.gate_text, owner, candidate))
+        })
+}
+
+/// #12954: `assert owner([]) is None` (or `== None`, or `()` for the input)
+/// on a one-parameter owner. The empty input never enters the selection
+/// loop, so the assertion cannot observe a changed loop comparison either
+/// way, whatever its oracle strength. A `None` check on a non-empty input, an
+/// `is not None` check, a message, another callee or a rebound owner name is
+/// outside the rule.
+fn is_empty_input_none_assertion(
+    text: &str,
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+) -> bool {
+    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+    if owner.parameters.len() != 1 {
+        return false;
+    }
+    let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
+        std::path::Path::new("<loop-boundary-empty-none>"),
+        text.trim(),
+    ) else {
+        return false;
+    };
+    let test = match module.body.as_slice() {
+        [Stmt::Assert(assertion)] if assertion.msg.is_none() => assertion.test.as_ref(),
+        [Stmt::Expr(expression)] => expression.value.as_ref(),
+        _ => return false,
+    };
+    let Expr::Compare(compare) = test else {
+        return false;
+    };
+    let ([ast::CmpOp::Is | ast::CmpOp::Eq], [right]) =
+        (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return false;
+    };
+    if !matches!(right, Expr::Constant(value) if matches!(value.value, ast::Constant::None)) {
+        return false;
+    }
+    let Expr::Call(call) = compare.left.as_ref() else {
+        return false;
+    };
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return false;
+    };
+    let callee = callee.id.to_string();
+    let bindings = &candidate.test.constant_rebinding;
+    if !owner_module_callees(candidate.test, owner).contains(&callee)
+        || bindings.assigns_attribute(&owner.name)
+        || bindings.rebinds(&callee)
+        || !call.keywords.is_empty()
+    {
+        return false;
+    }
+    matches!(
+        call.args.as_slice(),
+        [Expr::List(list)] if list.elts.is_empty()
+    ) || matches!(
+        call.args.as_slice(),
+        [Expr::Tuple(tuple)] if tuple.elts.is_empty()
+    )
 }
 
 /// A literal a selection loop can compare and a value pin can check: an
