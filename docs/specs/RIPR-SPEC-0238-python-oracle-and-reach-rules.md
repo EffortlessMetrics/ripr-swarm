@@ -1147,7 +1147,9 @@ contents, because its replacement fields are code. A keyword argument name
 (`dict(render=...)`) names a parameter of the called function and is not a
 reference. For the bound-receiver branch the method name must also stand as
 an attribute (`.render`) or a call (`render(`); a same-named local
-(`render == "string"`) is neither. An exception assertion's body-scoped
+(`render == "string"`) is neither. An attribute read of that name is
+judged like a call (#8247, #19180): `other.render == "string"` on a receiver
+not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
 read (#14267) is unchanged.
 
 A name, alias or changed-sink credit also requires that the asserted value can

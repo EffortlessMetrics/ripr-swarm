@@ -4244,8 +4244,11 @@ fn instance_bound_receivers(
 /// statically bound to the owner class (#8247). The relation-level evidence
 /// ([`strong_test_calls_owner_method_on_bound_receiver`]) reads the whole test
 /// body, so a test that calls the owner on `c = Cart()` and asserts a different
-/// object's `.total(...)` borrows the owner's identity. An assertion with no
-/// `.method(` call (it reads a result local, say) is not judged here.
+/// object's `.total(...)` borrows the owner's identity. A read of the name as
+/// an attribute without a call (`other.total == 3`) is judged the same way
+/// (#19180): a property owner is read like that, and so is a same-named
+/// attribute of an unrelated object. An assertion that names the method
+/// neither way (it reads a result local, say) is not judged here.
 pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     test: &PythonTest,
     owner: &PythonOwner,
@@ -4253,11 +4256,19 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     method: &str,
     assertion_text: &str,
 ) -> bool {
-    let needle = format!(".{method}(");
+    let needle = format!(".{method}");
     let class_locals = owner_class_locals(test, owner, class);
     let bound_locals = owner_method_bound_locals(test, owner, class, method);
     let mut saw_call = false;
     for (dot, _) in assertion_text.match_indices(&needle) {
+        // `.total` must end the attribute name: `.totals` is another one.
+        if assertion_text[dot + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(is_python_identifier_char)
+        {
+            continue;
+        }
         if line_prefix_looks_like_comment_or_string(assertion_text, dot) {
             continue;
         }
