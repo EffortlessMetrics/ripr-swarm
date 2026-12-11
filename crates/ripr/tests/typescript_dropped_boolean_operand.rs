@@ -318,3 +318,81 @@ fn an_unrelated_import_of_the_owner_name_is_no_witness() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn type_only_syntax_on_the_kept_operand_still_drops_the_conjunct() -> Result<(), String> {
+    // #18980: `typeof id === 'string' && REGEX.test(id)` becoming
+    // `REGEX.test(id as string)` admits a `String` object; the suite
+    // passes. The cast, `satisfies` and a non-null `!` have no runtime
+    // effect, so each reads like the no-cast edit.
+    let limitation = "only adds or drops the `&&` conjunct `typeof id === 'string'`";
+    let old = (4, "  return typeof id === 'string' && REGEX.test(id);");
+    let calls: &[(&str, &str)] = &[
+        ("validate('abcd')", "true"),
+        ("validate('zzzz')", "false"),
+        ("validate(123)", "false"),
+        ("validate(null)", "false"),
+    ];
+    // A `String` object passes the new regex test and fails the old guard,
+    // but the literal evaluator does not fold `new String(...)`, so this
+    // control reads the same with and without the cast.
+    let boxed: &[(&str, &str)] = &[("validate(new String('abcd'))", "false")];
+    for (label, kept) in [
+        ("no-cast", "REGEX.test(id)"),
+        ("as-cast", "REGEX.test(id as string)"),
+        ("satisfies", "REGEX.test(id satisfies unknown)"),
+        ("non-null", "REGEX.test(id!)"),
+    ] {
+        let owner = format!(
+            "const REGEX = /^[0-9a-f]{{4}}$/i;\n\nexport function validate(id: unknown) {{\n  return {kept};\n}}\n"
+        );
+        assert_rows(
+            "validate",
+            &owner,
+            old,
+            limitation,
+            &[
+                (label, calls, "weakly_exposed"),
+                (&format!("{label}-boxed"), boxed, "weakly_exposed"),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cast_on_the_kept_operand_keeps_credit_with_a_deciding_literal_input() -> Result<(), String> {
+    // The witness evaluates both sides with type syntax erased, so a
+    // deciding literal call still credits the edit.
+    let limitation = "only adds or drops the `&&` conjunct `inStock`";
+    for (label, kept) in [("as-cast", "paid as boolean"), ("non-null", "paid!")] {
+        let owner = format!(
+            "export function canShip(paid: boolean, inStock: boolean): boolean {{\n  return {kept};\n}}\n"
+        );
+        assert_rows(
+            "canShip",
+            &owner,
+            (2, "  return paid && inStock;"),
+            limitation,
+            &[
+                (
+                    &format!("{label}-deciding"),
+                    &[
+                        ("canShip(true, true)", "true"),
+                        ("canShip(true, false)", "false"),
+                    ],
+                    "exposed",
+                ),
+                (
+                    &format!("{label}-undecided"),
+                    &[
+                        ("canShip(true, true)", "true"),
+                        ("canShip(false, true)", "false"),
+                    ],
+                    "weakly_exposed",
+                ),
+            ],
+        )?;
+    }
+    Ok(())
+}
