@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_jest_testmatch_excluded_test_name (2)
+
+Reason:
+RIPR-SPEC-0085: the Jest verify command carries --coverage=false after merging main's #17391 (#17346)
+
+Command:
+`cargo xtask goldens bless typescript_jest_testmatch_excluded_test_name --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

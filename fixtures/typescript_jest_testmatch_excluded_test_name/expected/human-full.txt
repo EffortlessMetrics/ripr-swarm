@@ -69,7 +69,7 @@ JavaScript preview card (advisory)
   related test: src/__tests__/script.test.js:3 does not watch with --updateSnapshot
   oracle: exact_value (strong)
   suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
-  verify: npx --no-install jest src/__tests__/script.test.js
+  verify: npx --no-install jest --coverage=false src/__tests__/script.test.js
   repair packet ready: false
   why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
