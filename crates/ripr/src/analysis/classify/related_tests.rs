@@ -40,6 +40,7 @@ mod drop_dispatch;
 mod equality_dispatch;
 mod generic_sibling;
 mod implicit_dispatch;
+mod instantiation_sibling;
 mod into_dispatch;
 mod iterator_dispatch;
 mod operator_dispatch;
@@ -3345,8 +3346,15 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     let Some(facts) = index.files().get(file) else {
         return false;
     };
+    // A macro the file defines or calls in item position may splice an item
+    // that rebinds the crate name, unless every such macro is in view and
+    // none can emit a type-namespace binder (#17827).
     if facts.source.contains("include!")
-        || super::call_identity::source_may_splice_items(&facts.source, true)
+        || (super::call_identity::source_may_splice_items(&facts.source, true)
+            && !super::call_identity::local_macros_cannot_rebind_path_root(
+                &facts.source,
+                crate_name,
+            ))
     {
         return false;
     }
@@ -7291,10 +7299,31 @@ fn inherent_receiver_call_resolves_with(
                 && index.is_some_and(|index| !file_rebinds_type(index, &test.file, impl_type))
         })
     };
+    // #17944: a literal receiver (`"ab".shout()`, `14i32.avg(16)`) names a
+    // primitive type by its spelling, so it can type a call to a trait impl
+    // on that primitive. The impl's `str` must be the primitive itself: no
+    // workspace type of that name, and no `use .. as str` in the impl's file.
+    let literal_self = index.zip(owner).is_some_and(|(index, owner)| {
+        matches!(owner.item.container, FunctionContainer::TraitImpl { .. })
+            && is_primitive_type_qualifier(impl_type)
+            && super::owner_pin::workspace_type_name_count(impl_type, index) == 0
+            && !file_rebinds_type(index, &owner.file, impl_type)
+    });
     // #15277: the one `Deref` wrapper of the owner's type, read only when a
     // call is not otherwise resolved.
     let deref_wrapper = std::cell::OnceCell::new();
+    // #17959: `impl Conn<Closed>` defines the method too, so the receiver's
+    // generic arguments select it and the name `Conn` alone does not.
+    let instantiation = index.zip(owner).and_then(|(index, owner)| {
+        instantiation_sibling::InstantiationGate::for_owner(owner, index, &test.file)
+    });
     let resolve = |node: SyntaxNode, scope: Option<&SyntaxNode>, variant: &dyn Fn(&str) -> bool| {
+        if instantiation
+            .as_ref()
+            .is_some_and(|gate| !gate.admits(&node, scope))
+        {
+            return false;
+        }
         inherent_call_node_resolves(
             node.clone(),
             scope,
@@ -7302,7 +7331,7 @@ fn inherent_receiver_call_resolves_with(
             impl_type,
             (&unit_struct, variant),
             &factory,
-            &owner_unrebound,
+            (&owner_unrebound, literal_self),
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -7725,7 +7754,7 @@ fn inherent_call_node_resolves(
     impl_type: &str,
     (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
+    (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -7752,7 +7781,7 @@ fn inherent_call_node_resolves(
                     unit_struct,
                     unit_variant,
                     factory,
-                    owner_unrebound,
+                    (owner_unrebound, literal_self),
                 )
             });
     }
@@ -7777,7 +7806,7 @@ fn inherent_call_node_resolves(
                     unit_struct,
                     unit_variant,
                     factory,
-                    owner_unrebound,
+                    (owner_unrebound, literal_self),
                 )
             })
 }
@@ -7813,7 +7842,7 @@ fn deref_wrapper_call_resolves(
             wrapper,
             (&refuse, &refuse),
             &constructor,
-            &|| false,
+            (&|| false, false),
         )
 }
 
@@ -7988,6 +8017,25 @@ fn assertion_arguments_resolve_with(
     all_named_calls.is_some() && named_call_seen
 }
 
+/// The primitive type a literal receiver has by its spelling alone: a string
+/// literal is a `str`, a char a `char`, `true` a `bool`, `b'a'` a `u8`, and a
+/// numeric literal only with a type suffix (`14i32`). An unsuffixed number,
+/// whose type inference picks, and a byte or C string, an array or `CStr`,
+/// name none.
+fn literal_receiver_type(literal: &ast::Literal) -> Option<String> {
+    match literal.kind() {
+        ast::LiteralKind::String(_) => Some("str".to_string()),
+        ast::LiteralKind::Char(_) => Some("char".to_string()),
+        ast::LiteralKind::Bool(_) => Some("bool".to_string()),
+        ast::LiteralKind::Byte(_) => Some("u8".to_string()),
+        ast::LiteralKind::IntNumber(_) | ast::LiteralKind::FloatNumber(_) => {
+            suffixed_numeric_literal_type(literal.syntax().text().to_string().trim())
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
 fn scoped_receiver_names_type(
     mut receiver: ast::Expr,
     call: &SyntaxNode,
@@ -7995,7 +8043,7 @@ fn scoped_receiver_names_type(
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
+    (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -8030,6 +8078,12 @@ fn scoped_receiver_names_type(
                     owner_unrebound,
                 );
             }
+        }
+        // A literal's type is fixed by its own spelling (#17944): `"ab"` is
+        // a `str`, `14i32` an `i32`. Only a caller that established the owner
+        // is a trait impl on that primitive passes `literal_self`.
+        ast::Expr::Literal(literal) => {
+            return literal_self && literal_receiver_type(literal).as_deref() == Some(impl_type);
         }
         ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_) => {}
         _ => return false,
@@ -9260,7 +9314,10 @@ fn owner_call_relation_reason_gated(
     // #16040: a standard trait's method of the name is indexed nowhere, so
     // the unique-name credit below cannot see it take the call first.
     if !fmt_dispatch_resolved
-        && std_trait_rival::a_standard_trait_method_may_take_the_call(test, owner, owner_name)
+        && (std_trait_rival::a_standard_trait_method_may_take_the_call(test, owner, owner_name)
+            || std_trait_rival::a_primitive_inherent_method_may_take_the_call(
+                test, owner, owner_name,
+            ))
     {
         return RelationReason::WeakTokenSubstring;
     }

@@ -491,7 +491,7 @@ fn is_single_operand(operand: &str) -> bool {
 /// `true` when `operand` has an identifier outside its literals; the `x` of
 /// `0x10` continues a number, and `true`, `false`, `null` and `undefined`
 /// are literals.
-fn names_something(operand: &str) -> bool {
+pub(crate) fn names_something(operand: &str) -> bool {
     ts_mask_literals_and_comments(operand)
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .any(|word| {
@@ -552,7 +552,7 @@ fn closes_operand(after: &str) -> bool {
 
 /// The text before a leading operand opens an operand position whose
 /// operator binds no tighter than `&&`.
-fn opens_operand(before: &str) -> bool {
+pub(crate) fn opens_operand(before: &str) -> bool {
     let trimmed = before.trim_end();
     if trimmed.is_empty()
         || trimmed.ends_with("&&")

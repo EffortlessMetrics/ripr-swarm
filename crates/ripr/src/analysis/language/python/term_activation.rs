@@ -211,8 +211,7 @@ pub(super) fn term_facts(
                     return None;
                 }
                 if code_mentions(text, &parameter.name) {
-                    let start = usize::from(statement.range().start());
-                    let line = source.get(..start)?.matches('\n').count() + 1;
+                    let line = line_for_range_start(source, statement.range());
                     first = Some((parameter.name.clone(), line));
                     break;
                 }

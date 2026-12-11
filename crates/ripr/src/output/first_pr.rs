@@ -139,7 +139,10 @@ impl ProofPathLabels {
 
 mod freshness;
 mod options;
+mod pilot_snapshot;
 mod preflight;
+#[cfg(test)]
+pub(crate) use preflight::preflight_project_check_text;
 mod rendering;
 mod run_chain;
 mod validation;
@@ -3703,8 +3706,9 @@ fn regenerate_gap_ledger_command(root: &Path, options: &FirstPrOptions) -> Strin
 
 /// The repo-exposure report the gap ledger is built from: the default report
 /// when present, else (only while the ledger itself is still missing) the
-/// report `ripr pilot` wrote (#3905) when it parses and carries the producer
-/// `artifact` identity, else `None`. Pilot writes an identity-less snapshot
+/// report `ripr pilot` wrote (#3905) when it parses, carries the producer
+/// `artifact` identity and was written for the current `HEAD` (#17727), else
+/// `None`. Pilot writes an identity-less snapshot
 /// when its seam budget truncated the population, which is not comparable
 /// with the default report, so that one stays missing. A ledger that already
 /// exists is stale, timed out, wrong-rooted or malformed, and regenerating it
@@ -3715,13 +3719,11 @@ fn available_repo_exposure(root: &Path, options: &FirstPrOptions) -> Option<&'st
         return Some(DEFAULT_REPO_EXPOSURE);
     }
     (!resolve_path(root, &options.gap_ledger).exists()
-        && pilot_repo_exposure_is_identified(&resolve_path(root, PILOT_REPO_EXPOSURE)))
+        && pilot_snapshot::pilot_repo_exposure_is_current(
+            root,
+            &resolve_path(root, PILOT_REPO_EXPOSURE),
+        ))
     .then_some(PILOT_REPO_EXPOSURE)
-}
-
-fn pilot_repo_exposure_is_identified(path: &Path) -> bool {
-    path.is_file()
-        && read_json(path).is_ok_and(|report| report.get("artifact").is_some_and(Value::is_object))
 }
 
 /// A blocked ledger could not use its input, so regenerating the ledger
