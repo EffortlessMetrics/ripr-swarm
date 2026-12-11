@@ -79,9 +79,8 @@ fn a_receiver_used_as_more_than_a_field_base_is_not_read() {
         "fn bump(mut self) -> u64 { self.base * 3 }",
         // Reads through another type.
         "fn boxed(self: Box<Self>) -> u64 { self.base * 3 }",
-        // The receiver itself, a tuple field, a method and macro tokens.
+        // The receiver itself, a method and macro tokens.
         "fn whole(&self) -> u64 { helper(self) }",
-        "fn first(&self) -> u64 { self.0 * 3 }",
         "fn via(&self) -> u64 { self.base() * 3 }",
         "fn logged(&self) -> u64 { trace!(self.base); self.base * 3 }",
         // A parameter spelled like a generated one would take the
@@ -263,4 +262,66 @@ fn record_field_parameters_are_named_by_position() -> Result<(), String> {
         .ok_or("literals read")?;
     assert_eq!(fold.at(None, &values), Some(Folded::Scalar(Value::Int(12))));
     Ok(())
+}
+
+#[test]
+fn a_tuple_field_is_read_from_a_tuple_struct_literal_receiver() -> Result<(), String> {
+    // #19009: `2 * 2 == 2 + 2`, so the two versions agree at `Unicode(2)`
+    // and differ at `Unicode(5)`.
+    let product = OwnerFold::read("fn doubled(&self) -> u32 { self.0 * 2 }")
+        .ok_or("the product version is not read")?;
+    let sum = OwnerFold::read("fn doubled(&self) -> u32 { self.0 + 2 }")
+        .ok_or("the sum version is not read")?;
+    assert_eq!(product.receiver_fields(), ["0"]);
+    let (two, arguments) = literal_receiver_call("Unicode(2).doubled()", "Unicode", "doubled")
+        .ok_or("the tuple-struct literal receiver is not read")?;
+    assert_eq!(two, receiver(&[("0", 2)]));
+    assert!(arguments.is_empty());
+    assert_eq!(product.at(Some(&two), &[]), sum.at(Some(&two), &[]));
+    assert_eq!(
+        product.at(Some(&two), &[]),
+        Some(Folded::Scalar(Value::Int(4)))
+    );
+    let (five, _) = literal_receiver_call("(Unicode(5)).doubled()", "Unicode", "doubled")
+        .ok_or("the parenthesized receiver is not read")?;
+    assert_eq!(
+        product.at(Some(&five), &[]),
+        Some(Folded::Scalar(Value::Int(10)))
+    );
+    assert_eq!(
+        sum.at(Some(&five), &[]),
+        Some(Folded::Scalar(Value::Int(7)))
+    );
+    // A second field is keyed by its own position.
+    let (pair, _) = literal_receiver_call("Pair(1, 1 + 2).sum()", "Pair", "sum")
+        .ok_or("the two-field receiver is not read")?;
+    assert_eq!(pair, receiver(&[("0", 1), ("1", 3)]));
+    Ok(())
+}
+
+#[test]
+fn only_a_tuple_struct_literal_of_the_self_type_is_a_read_receiver() {
+    for operand in [
+        // Another type, a qualified path, a generic call.
+        "Twin(2).doubled()",
+        "other::Unicode(2).doubled()",
+        "Unicode::<u32>(2).doubled()",
+        // A field value the operand does not show.
+        "Unicode(n).doubled()",
+        "Unicode(two()).doubled()",
+        "Unicode(2.0).doubled()",
+        // More than the call.
+        "Unicode(2).doubled() + 1",
+        "wrap(Unicode(2).doubled())",
+    ] {
+        assert_eq!(
+            literal_receiver_call(operand, "Unicode", "doubled"),
+            None,
+            "{operand}"
+        );
+    }
+    // A field the receiver does not spell leaves the call unread.
+    let second = OwnerFold::read("fn second(&self) -> u32 { self.1 * 2 }");
+    let one_field = receiver(&[("0", 2)]);
+    assert_eq!(second.and_then(|fold| fold.at(Some(&one_field), &[])), None);
 }

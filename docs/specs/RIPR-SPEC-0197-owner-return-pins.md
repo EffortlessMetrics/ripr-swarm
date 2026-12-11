@@ -4457,8 +4457,8 @@ Two readings close them. Both only downgrade.
   type, unqualified, each field the owner reads spelled with an integer
   expression the fold evaluates. A binding, a constructor call, a field
   shorthand, another type's literal, `&mut self`, `mut self`, a typed receiver
-  (`self: Box<Self>`), `self.0`, `self.method()` or a `self` among a macro's
-  tokens keeps today's reading. A tail that is a tuple of two or more
+  (`self: Box<Self>`), `self.method()` or a `self` among a macro's
+  tokens keeps today's reading (`self.0` did too until #19009, below). A tail that is a tuple of two or more
   components under a declared tuple return type of the same arity is folded
   one component at a time, each at its declared type. Condition 1's fold reads
   both this way; a receiver field counts as a parameter of condition 4's grid.
@@ -4482,6 +4482,24 @@ own first line, so the second reading has no established base side for it;
 the first still reads a `return_value` probe there. An equivalent rewrite
 (`if x > 50 { 50 } else { x }` to `x >= 50`) keeps today's reading, as in
 condition 4.
+
+#### Tuple fields on a tuple-struct literal receiver (#19009)
+
+`self.0 * 2` changed to `self.0 + 2` under
+`assert_eq!(Unicode(2).doubled(), 4)` read `exposed`, although `2 * 2` and
+`2 + 2` are both `4`. The #15272 receiver reading left `self.0` and a
+`Type(2)` receiver unread.
+
+A tuple field read (`self.0`) is now an input keyed by its position, and the
+test may spell the receiver as `Type(literal, ..).name(args)`: the owner's
+self type by its unqualified name, without generic arguments, each argument
+an integer expression the fold evaluates. A binding, a constructor function,
+a named value (`Unicode(n)`), a qualified path or another type's literal
+keeps today's reading. The callee is matched by name: an owner that reads
+`self.0` has a tuple-struct self type whose constructor is that name, and a
+test scope that rebinds the name calls something other than the owner. Like
+the record-literal reading, this one only downgrades: a receiver at which the
+versions differ is left unread and grants nothing.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 

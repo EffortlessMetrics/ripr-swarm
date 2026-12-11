@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 225539c..19dbcbf 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,6 @@ pub struct Unicode(pub u32);
+ 
+ impl Unicode {
+     pub fn doubled(&self) -> u32 {
+-        self.0 * 2
++        self.0 + 2
+     }
+ }

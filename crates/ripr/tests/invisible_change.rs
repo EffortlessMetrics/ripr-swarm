@@ -616,6 +616,72 @@ fn a_record_literal_of_another_type_is_not_read_as_the_receiver() -> Result<(), 
     Ok(())
 }
 
+// #19009: a tuple field read (`self.0`) on a tuple-struct literal receiver.
+
+const TUPLE_DOUBLE: &str = "pub struct Unicode(pub u32);\n\nimpl Unicode {\n    pub fn doubled(&self) -> u32 {\n        self.0 + 2\n    }\n}\n";
+const TUPLE_DOUBLE_LINE: usize = 5;
+const TUPLE_DOUBLE_OLD: &str = "        self.0 * 2";
+
+fn tuple_double_test(body: &str) -> String {
+    format!("use invisible::Unicode;\n\n#[test]\nfn pinned() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_tuple_receiver_at_which_both_operators_agree_does_not_expose_the_swap() -> Result<(), String> {
+    // `2 * 2 == 2 + 2`: the one asserted receiver cannot tell `*` from `+`.
+    for body in [
+        "    assert_eq!(Unicode(2).doubled(), 4);",
+        "    assert_eq!((Unicode(1 + 1)).doubled(), 4);",
+    ] {
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(), String> {
+    // Control: `5 * 2` is 10 before and `5 + 2` is 7 changed.
+    let findings = findings_at(
+        TUPLE_DOUBLE,
+        TUPLE_DOUBLE_LINE,
+        TUPLE_DOUBLE_OLD,
+        &tuple_double_test("    assert_eq!(Unicode(5).doubled(), 7);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
+    // Controls: a binding, a constructor fn and a named field value each
+    // hold a receiver value the assertion does not show.
+    for body in [
+        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
+        "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
+        "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
+    ] {
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert!(!reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
 const LARGEST: &str = "pub fn largest<T: PartialOrd>(a: T, b: T) -> T {\n    if a > b { b } else { a }\n}\n\npub fn tail() {}\n";
 const LARGEST_OLD: &str = "    if a > b { a } else { b }";
 
