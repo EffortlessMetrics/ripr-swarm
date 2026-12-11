@@ -1910,6 +1910,30 @@ fn a_use_binding_a_builtin_integer_name_or_a_glob_is_found() -> Result<(), Strin
             file_use_binds_name("use super::*;\nfn f() {}\n", "i64", &index),
             "{other}"
         );
+        // A `use super::*` inside an inline `mod` of the file names a module
+        // of this same file, so another file's binding or external glob does
+        // not reach it; a glob that climbs past the file's modules still may.
+        for stays in [
+            "fn f() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            "mod a {\n    mod b {\n        use super::super::*;\n    }\n}\n",
+            "mod a {\n    fn g() {\n        use self::*;\n    }\n}\n",
+        ] {
+            assert!(
+                !file_use_binds_name(stays, "i64", &index),
+                "{other}: {stays}"
+            );
+        }
+        for escapes in [
+            "mod tests {\n    use super::super::*;\n}\n",
+            "mod tests {\n    use crate::*;\n}\n",
+            "mod tests {\n    use super::m::*;\n}\n",
+            "fn g() {\n    use super::*;\n}\n",
+        ] {
+            assert!(
+                file_use_binds_name(escapes, "i64", &index),
+                "{other}: {escapes}"
+            );
+        }
     }
     Ok(())
 }

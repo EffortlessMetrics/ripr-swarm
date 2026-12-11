@@ -50,9 +50,27 @@ fn predicate_finding(source: &str, diff: &str) -> Result<Value, String> {
 }
 
 fn family_finding(source: &str, diff: &str, family: &str) -> Result<Value, String> {
+    family_finding_with_files(source, diff, family, &[])
+}
+
+/// [`family_finding`] with `files` (relative path, contents) written beside
+/// `src/lib.rs`.
+fn family_finding_with_files(
+    source: &str,
+    diff: &str,
+    family: &str,
+    files: &[(&str, &str)],
+) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+    for (path, contents) in files {
+        let path = scratch.0.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, contents).map_err(|error| error.to_string())?;
+    }
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -2397,13 +2415,26 @@ fn shadowed_std_return_finding_with(
     extras: &str,
     head: &str,
 ) -> Result<Value, String> {
+    shadowed_std_return_finding_in(return_type, generics, body, old_body, extras, head, &[])
+}
+
+/// [`shadowed_std_return_finding_with`] with other workspace `files`.
+fn shadowed_std_return_finding_in(
+    return_type: &str,
+    generics: &str,
+    body: &str,
+    old_body: &str,
+    extras: &str,
+    head: &str,
+    files: &[(&str, &str)],
+) -> Result<Value, String> {
     let source = format!(
         "{head}#[derive(Clone, PartialEq, Debug)]\npub struct Mode(u8);\n\nimpl std::fmt::Display for Mode {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        if self.0 == 1 {{ write!(f, \"fast\") }} else {{ write!(f, \"\") }}\n    }}\n}}\n\nfn mode{generics}() -> {return_type} {{\n    {body}\n}}\n\npub fn banner() -> std::string::String {{\n    format!(\"{{}}\", mode())\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn banner_check() {{\n        assert!(!banner().is_empty());\n    }}\n}}\n{extras}"
     );
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,3 @@ impl std::fmt::Display for Mode {{\n fn mode{generics}() -> {return_type} {{\n-    {old_body}\n+    {body}\n }}\n"
     );
-    family_finding(&source, &diff, "return_value")
+    family_finding_with_files(&source, &diff, "return_value", files)
 }
 
 #[test]
@@ -2486,6 +2517,34 @@ fn unshadowed_std_return_type_in_a_weak_oracle_hop_keeps_its_gap() -> Result<(),
         assert_eq!(
             finding["classification"], "weakly_exposed",
             "{label}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_external_glob_elsewhere_keeps_the_std_return_gap() -> Result<(), String> {
+    // #7666 review: the test module's `use super::*` names this file's own
+    // root, so an external prelude glob in another workspace file cannot bind
+    // `String` for the callee and the real std return keeps its gap.
+    for other in ["use proptest::prelude::*;\n", "use rstest::*;\n"] {
+        let finding = shadowed_std_return_finding_in(
+            "String",
+            "",
+            "format!(\"{}\", 2 - 1)",
+            "format!(\"{}\", 1)",
+            "",
+            "",
+            &[("tests/other.rs", other)],
+        )?;
+        assert_eq!(
+            relation_of(&finding, "banner_check"),
+            Some("helper_owner_call"),
+            "{other}: {finding}"
+        );
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{other}: {finding}"
         );
     }
     Ok(())

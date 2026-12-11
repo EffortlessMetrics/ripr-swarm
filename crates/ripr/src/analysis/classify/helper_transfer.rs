@@ -2632,20 +2632,23 @@ fn returns_unshadowed_std_scalar_or_string(function: &FunctionSummary, index: &R
         return false;
     }
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&file.source);
-    let scopes = scopes_enclosing_fn(&masked, function.start_line, &function.name);
-    let generic_shadows = |name: &str| {
-        generic_param_names(&function.body)
-            .iter()
-            .any(|param| param == name)
-            || scopes.iter().flatten().any(|scope| match scope {
-                BlockScope::Impl(header) | BlockScope::Trait(_, header) => {
-                    generic_param_names(&format!("{header} {{}}"))
-                        .iter()
-                        .any(|param| param == name)
-                }
-                _ => false,
-            })
+    // Unreadable enclosing scopes or generic lists could hide an `impl<String>`
+    // or `fn f<String>` parameter, so they fail closed.
+    let Some(scopes) = scopes_enclosing_fn(&masked, function.start_line, &function.name) else {
+        return false;
     };
+    let Some(mut generics) = generic_param_names(&function.body) else {
+        return false;
+    };
+    for scope in &scopes {
+        if let BlockScope::Impl(header) | BlockScope::Trait(_, header) = scope {
+            let Some(names) = generic_param_names(&format!("{header} {{}}")) else {
+                return false;
+            };
+            generics.extend(names);
+        }
+    }
+    let generic_shadows = |name: &str| generics.iter().any(|param| param == name);
     let bound_in_file = |name: &str| {
         super::owner_pin::workspace_type_name_count(name, index) != 0
             || file_use_binds_name(&file.source, name, index)
@@ -2686,13 +2689,12 @@ const MACRO_ITEM_NAME: &str = "$";
 const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
 
 /// The names of the type parameters declared on the first `fn` / `impl` / `trait` item
-/// of `text` (`fn mode<String: From<Mode>>()` -> `String`).
-fn generic_param_names(text: &str) -> Vec<String> {
+/// of `text` (`fn mode<String: From<Mode>>()` -> `String`); `None` when `text`
+/// does not parse cleanly, so its parameters cannot be read.
+fn generic_param_names(text: &str) -> Option<Vec<String>> {
     use ra_ap_syntax::AstNode;
     use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(text) else {
-        return Vec::new();
-    };
+    let parse = crate::analysis::syntax::parse_clean_source_file(text)?;
     let tree = parse.tree();
     let list = tree.syntax().children().find_map(|node| {
         ast::Fn::cast(node.clone())
@@ -2700,16 +2702,20 @@ fn generic_param_names(text: &str) -> Vec<String> {
             .or_else(|| ast::Impl::cast(node.clone()).and_then(|item| item.generic_param_list()))
             .or_else(|| ast::Trait::cast(node).and_then(|item| item.generic_param_list()))
     });
-    list.into_iter()
-        .flat_map(|list| list.generic_params().collect::<Vec<_>>())
-        .filter_map(|param| match param {
-            ast::GenericParam::TypeParam(param) => param.name().map(|name| name.text().to_string()),
-            ast::GenericParam::ConstParam(param) => {
-                param.name().map(|name| name.text().to_string())
-            }
-            ast::GenericParam::LifetimeParam(_) => None,
-        })
-        .collect()
+    Some(
+        list.into_iter()
+            .flat_map(|list| list.generic_params().collect::<Vec<_>>())
+            .filter_map(|param| match param {
+                ast::GenericParam::TypeParam(param) => {
+                    param.name().map(|name| name.text().to_string())
+                }
+                ast::GenericParam::ConstParam(param) => {
+                    param.name().map(|name| name.text().to_string())
+                }
+                ast::GenericParam::LifetimeParam(_) => None,
+            })
+            .collect(),
+    )
 }
 
 /// Whether an `extern crate X as std;` (or `core`/`alloc`) in `masked`
@@ -2732,17 +2738,16 @@ fn extern_crate_rebinds_std_root(masked: &str) -> bool {
 /// as <root>` / `use x::<root>` import, or by `extern crate x as <root>`, so a
 /// `std::` path or use in it may not name the real std.
 fn std_root_rebound(source: &str, masked: &str) -> bool {
+    let imports = super::reveal::flattened_use_paths(source);
     STD_ROOTS.iter().any(|root| {
         file_declares_module(masked, root)
-            || super::reveal::flattened_use_paths(source)
-                .iter()
-                .any(|import| {
-                    import
-                        .alias
-                        .as_deref()
-                        .unwrap_or_else(|| import.path.rsplit("::").next().unwrap_or(""))
-                        == *root
-                })
+            || imports.iter().any(|import| {
+                import
+                    .alias
+                    .as_deref()
+                    .unwrap_or_else(|| import.path.rsplit("::").next().unwrap_or(""))
+                    == *root
+            })
     }) || extern_crate_rebinds_std_root(masked)
 }
 
@@ -3352,26 +3357,74 @@ fn file_use_binds_name(source: &str, name: &str, index: &RustIndex) -> bool {
     // that this file's own text does not show.
     let std_rebound = std_root_rebound(source, &masked)
         || (local_glob_present && workspace_rebinds_std_root(index));
-    let mut local_glob = false;
     for import in super::reveal::flattened_use_paths(source) {
-        match use_effect(&import, name, std_rebound) {
-            UseEffect::Binds => return true,
-            UseEffect::LocalGlob => local_glob = true,
-            UseEffect::None => {}
+        if matches!(use_effect(&import, name, std_rebound), UseEffect::Binds) {
+            return true;
         }
     }
-    local_glob && workspace_may_bind_name(name, index)
+    // Only a local glob that may reach past this file can forward a binding
+    // that this file's own `use` items and the workspace type count miss.
+    local_glob_present && workspace_may_bind_name(name, index)
 }
 
 /// Whether some `use` item of `source` is a `crate::`, `super::` or `self::`
-/// glob (or a bare `*`), the only globs whose target the file text hides.
+/// glob (or a bare `*`) whose target may lie outside this file, the only
+/// globs whose target the file text hides. A glob made only of `self` /
+/// `super` segments that climbs no higher than the inline `mod` blocks
+/// enclosing it (`mod tests { use super::*; }`) names a module of this same
+/// file, whose own `use` items and types the caller already reads; any other
+/// local glob, or one whose enclosing modules cannot be read, may escape.
 fn file_has_local_glob(source: &str) -> bool {
-    super::reveal::flattened_use_paths(source)
-        .iter()
-        .any(|import| {
-            // `std_rebound` is irrelevant to the glob's class for a non-std root.
-            matches!(use_effect(import, "", false), UseEffect::LocalGlob)
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
+    use_statement_offsets(&masked)
+        .into_iter()
+        .any(|(offset, statement)| {
+            super::reveal::flattened_use_paths(&statement)
+                .iter()
+                .filter(|import| matches!(use_effect(import, "", false), UseEffect::LocalGlob))
+                .any(|import| !glob_stays_in_file(&masked, offset, &import.path))
         })
+}
+
+/// Whether the local glob `path` (`super::*`, `self::*`, `super::super::*`)
+/// of the `use` at byte `offset` of `masked` names a module of this file.
+fn glob_stays_in_file(masked: &str, offset: usize, path: &str) -> bool {
+    let Some(prefix) = path.strip_suffix("::*") else {
+        return false;
+    };
+    let mut climbs = 0usize;
+    for segment in prefix.split("::") {
+        match segment {
+            "self" => {}
+            "super" => climbs += 1,
+            _ => return false,
+        }
+    }
+    let Some(scopes) = scopes_before(masked, offset) else {
+        return false;
+    };
+    let depth = scopes
+        .iter()
+        .filter(|scope| matches!(scope, BlockScope::Module(_)))
+        .count();
+    climbs <= depth
+}
+
+/// Every `use` declaration of the masked source with its byte offset, the
+/// statement text running through its `;` (a raw `r#use` is not the keyword).
+fn use_statement_offsets(masked: &str) -> Vec<(usize, String)> {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '#';
+    super::owner_pin::whole_word_offsets(masked, "use")
+        .into_iter()
+        .filter(|offset| {
+            !masked[..*offset].chars().next_back().is_some_and(is_word)
+                && masked[offset + 3..].starts_with(char::is_whitespace)
+        })
+        .filter_map(|offset| {
+            let end = masked[offset..].find(';')?;
+            Some((offset, masked[offset..=offset + end].to_string()))
+        })
+        .collect()
 }
 
 /// Whether an `extern crate x as <name>;` in `masked` binds `name` (`extern
@@ -3422,9 +3475,10 @@ fn workspace_may_bind_name_uncached(name: &str, index: &RustIndex) -> bool {
         || index.files().values().any(|file| {
             let masked = crate::analysis::language::mask_rust_comments_and_strings(&file.source);
             let std_rebound = std_root_rebound(&file.source, &masked);
-            super::reveal::flattened_use_paths(&file.source)
-                .iter()
-                .any(|import| matches!(use_effect(import, name, std_rebound), UseEffect::Binds))
+            extern_crate_binds_name(&masked, name)
+                || super::reveal::flattened_use_paths(&file.source)
+                    .iter()
+                    .any(|import| matches!(use_effect(import, name, std_rebound), UseEffect::Binds))
         })
 }
 
