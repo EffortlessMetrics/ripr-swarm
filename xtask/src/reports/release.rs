@@ -4666,9 +4666,11 @@ mod tests {
             pilot_binary_for_harness(&exe, debug, || Ok(None), cargo)?,
             "cargo-selected"
         );
-        let refused =
+        let Err(refused) =
             pilot_binary_for_harness(&exe, debug, || Err("invalid current product".into()), cargo)
-                .expect_err("invalid configured custody must not fall back to Cargo");
+        else {
+            return Err("invalid configured custody must not fall back to Cargo".into());
+        };
         assert_eq!(refused, "invalid current product");
         assert_eq!(cargo_calls.get(), 3);
         assert_eq!(
