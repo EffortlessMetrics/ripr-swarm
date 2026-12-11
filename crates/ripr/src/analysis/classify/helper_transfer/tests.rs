@@ -1843,43 +1843,99 @@ fn a_bare_call_binds_only_within_one_plain_module_scope() {
     ));
 }
 
+/// A `RustIndex` over the given `(path, source)` files.
+fn index_of(files: &[(&str, &str)]) -> Result<RustIndex, String> {
+    use crate::analysis::facts::OwnedRustIndex;
+    let mut owned = OwnedRustIndex::default();
+    for (path, source) in files {
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
+            std::path::Path::new(path),
+            source,
+        )?;
+        owned.functions.extend(facts.functions.clone());
+        owned.files.insert(PathBuf::from(path), facts);
+    }
+    Ok(RustIndex::from_owned(owned))
+}
+
 #[test]
-fn a_use_binding_a_builtin_integer_name_or_a_glob_is_found() {
+fn a_use_binding_a_builtin_integer_name_or_a_glob_is_found() -> Result<(), String> {
+    let empty = index_of(&[])?;
     for source in [
         "use ext::Wide as i64;\n",
         "use ext::i64;\n",
         "use ext::{a, i64};\n",
         "use ext::*;\n",
         "pub use ext::prelude::*;\n",
-        "use std::io::*;\n",
+        "use std::fmt::Result as i64;\n",
+        "use std::collections::Foo as i64;\n",
+        "use crate::m as std;\nuse std::io::i64;\n",
     ] {
-        assert!(file_use_binds_name(source, "i64", Some(&[])), "{source}");
+        assert!(file_use_binds_name(source, "i64", &empty), "{source}");
     }
     for source in [
         "use ext::Wide as Other;\n",
         "use ext::{a, b};\n",
         "use ext::i32;\n",
         "fn f() {}\n",
-    ] {
-        assert!(!file_use_binds_name(source, "i64", Some(&[])), "{source}");
-    }
-    // A parent glob is exempt only beside, never around, the function.
-    let tests_glob = "fn f() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n";
-    assert!(!file_use_binds_name(tests_glob, "i64", Some(&[])));
-    assert!(file_use_binds_name(tests_glob, "i64", None));
-    for source in [
+        // The real std item and std globs cannot bind a user type (#7666).
+        "use std::io::*;\n",
+        "use std::collections::*;\n",
+        "use ::core::fmt::*;\n",
+        "use alloc::string::*;\n",
+        "use std::primitive::i64;\n",
+        // A parent glob binds nothing when the workspace never names `i64`.
         "use super::*;\nfn f() {}\n",
         "use self::*;\nfn f() {}\n",
-        "mod m {\n    use super::*;\n    fn f() {}\n}\n",
+        "use crate::m::*;\nfn f() {}\n",
+        "fn f() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
     ] {
-        let masked = crate::analysis::language::mask_rust_comments_and_strings(source);
-        let line = source.lines().position(|l| l.contains("fn f")).unwrap_or(0) + 1;
-        let scopes = scopes_enclosing_fn(&masked, line, "f");
-        assert!(
-            file_use_binds_name(source, "i64", scopes.as_deref()),
-            "{source}"
-        );
+        assert!(!file_use_binds_name(source, "i64", &empty), "{source}");
     }
+    // A local glob does bind where the workspace defines, aliases or imports
+    // the name (or generates item names from a macro), and an external glob
+    // elsewhere may export it.
+    for other in [
+        "pub struct i64;\n",
+        "use ext::Wide as i64;\n",
+        "use ext::*;\n",
+        "macro_rules! m { ($n:ident) => { type $n = u8; }; }\n",
+    ] {
+        let index = index_of(&[
+            ("src/lib.rs", "use super::*;\nfn f() {}\n"),
+            ("src/other.rs", other),
+        ]);
+        let index = index?;
+        assert!(
+            file_use_binds_name("use super::*;\nfn f() {}\n", "i64", &index),
+            "{other}"
+        );
+        // A `use super::*` inside an inline `mod` of the file names a module
+        // of this same file, so another file's binding or external glob does
+        // not reach it; a glob that climbs past the file's modules still may.
+        for stays in [
+            "fn f() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            "mod a {\n    mod b {\n        use super::super::*;\n    }\n}\n",
+            "mod a {\n    fn g() {\n        use self::*;\n    }\n}\n",
+        ] {
+            assert!(
+                !file_use_binds_name(stays, "i64", &index),
+                "{other}: {stays}"
+            );
+        }
+        for escapes in [
+            "mod tests {\n    use super::super::*;\n}\n",
+            "mod tests {\n    use crate::*;\n}\n",
+            "mod tests {\n    use super::m::*;\n}\n",
+            "fn g() {\n    use super::*;\n}\n",
+        ] {
+            assert!(
+                file_use_binds_name(escapes, "i64", &index),
+                "{other}: {escapes}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -1960,4 +2016,219 @@ fn enclosing_scopes_distinguish_one_line_modules() {
         Some(vec![BlockScope::Module("a".to_string())])
     );
     assert_eq!(scopes(source, 1, "grow"), Some(Vec::new()));
+}
+
+/// #7666: a generic parameter of the callee or of its `impl` named like the
+/// std type makes the return type that parameter, not std.
+#[test]
+fn std_return_rule_fails_closed_on_a_generic_parameter_named_like_std() -> Result<(), String> {
+    let std_return = |source: &str| -> Result<bool, String> {
+        let index = index_of(&[("src/lib.rs", source)])?;
+        let function = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    for source in [
+        "pub struct Mode(u8);\nfn mode() -> String {\n    todo!()\n}\n",
+        "pub struct Mode(u8);\nfn mode<T: Copy>() -> u32 {\n    todo!()\n}\n",
+        "pub struct Mode(u8);\nimpl<T> W<T> {\n    fn mode() -> String {\n        todo!()\n    }\n}\n",
+    ] {
+        if !std_return(source)? {
+            return Err(format!("expected std for {source}"));
+        }
+    }
+    for source in [
+        "pub struct Mode(u8);\nfn mode<String: From<Mode>>() -> String {\n    todo!()\n}\n",
+        "pub struct Mode(u8);\nfn mode<'a, u32: From<Mode>>() -> u32 {\n    todo!()\n}\n",
+        "pub struct Mode(u8);\nimpl<String> W<String> {\n    fn mode() -> String {\n        todo!()\n    }\n}\n",
+    ] {
+        if std_return(source)? {
+            return Err(format!("expected shadow for {source}"));
+        }
+    }
+    Ok(())
+}
+
+/// #7666: the std string/scalar return rule fails closed when the matched std
+/// name resolves to a workspace item, and keeps explicit std paths.
+#[test]
+fn std_return_rule_fails_closed_on_a_shadowed_std_name() -> Result<(), String> {
+    use crate::analysis::facts::OwnedRustIndex;
+    let std_return = |return_type: &str, extras: &str| -> Result<bool, String> {
+        let source = format!(
+            "pub struct Mode(u8);\nfn mode() -> {return_type} {{\n    todo!()\n}}\n{extras}"
+        );
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
+            std::path::Path::new("src/lib.rs"),
+            &source,
+        )?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        let index = RustIndex::from_owned(OwnedRustIndex {
+            functions: facts.functions.clone(),
+            files: [(PathBuf::from("src/lib.rs"), facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    for (return_type, extras) in [
+        ("String", ""),
+        ("&str", ""),
+        ("u32", ""),
+        ("std::string::String", ""),
+        ("::std::string::String", ""),
+        ("alloc::string::String", ""),
+        ("String", "use std::string::String;\n"),
+        ("String", "mod tests { use super::*; }\n"),
+        ("String", "use std::collections::*;\n"),
+        ("String", "use core::fmt::*;\nuse alloc::string::*;\n"),
+        ("String", "use super::*;\n"),
+        ("String", "use crate::m::*;\n"),
+        ("String", "use ::std::string::String;\n"),
+        ("String", "use alloc::string::String;\n"),
+        ("String", "use std::string::String as String;\n"),
+        ("u32", "use std::primitive::u32;\n"),
+        ("String", "extern crate alloc;\n"),
+        ("String", "extern crate alloc as alloc2;\n"),
+    ] {
+        if !std_return(return_type, extras)? {
+            return Err(format!("expected std for {return_type} | {extras}"));
+        }
+    }
+    for (return_type, extras) in [
+        ("String", "type String = Mode;\n"),
+        ("String", "use crate::m::Mode as String;\n"),
+        ("String", "use crate::m::String;\n"),
+        ("String", "use ext::*;\n"),
+        ("String", "struct String;\n"),
+        ("String", "enum String {}\n"),
+        ("&str", "type str = Mode;\n"),
+        ("&'static str", "type str = Mode;\n"),
+        ("u32", "type u32 = Mode;\n"),
+        ("std::string::String", "use crate::m as std;\n"),
+        (
+            "std::string::String",
+            "mod std { pub type String = super::Mode; }\n",
+        ),
+        ("alloc::string::String", "mod alloc {}\n"),
+        ("::std::string::String", "mod std {}\n"),
+        // The std path is only the real item while the std roots are not
+        // rebound (`extern crate`, `mod`, or a renaming `use`).
+        ("std::string::String", "extern crate x as std;\n"),
+        ("::std::string::String", "extern crate core as std;\n"),
+        (
+            "String",
+            "extern crate core as std;\nuse std::string::String;\n",
+        ),
+        ("String", "use crate::m as std;\nuse std::string::String;\n"),
+        // A rename of anything else to the name, or of std's item away from it.
+        ("String", "use std::fmt::Result as String;\n"),
+        (
+            "String",
+            "use std::string::String as Other;\nuse ext::String;\n",
+        ),
+        // `extern crate x as String;` binds the bare name file-wide.
+        ("String", "extern crate x as String;\n"),
+        ("u32", "extern crate x as u32;\n"),
+        // A local glob when the workspace defines or imports the name.
+        ("String", "use super::*;\nuse ext::Mode as String;\n"),
+        ("String", "use crate::m::*;\ntype String = Mode;\n"),
+        ("String", "use ext::*;\nuse super::*;\n"),
+        // A macro body generating `type $n` hides the generated names.
+        (
+            "String",
+            "macro_rules! alias { ($n:ident) => { type $n = Mode; }; }\nalias!(String);\n",
+        ),
+        (
+            "String",
+            "macro_rules! alias { ($n:ident) => { struct $n; }; }\n",
+        ),
+    ] {
+        if std_return(return_type, extras)? {
+            return Err(format!("expected shadow for {return_type} | {extras}"));
+        }
+    }
+    Ok(())
+}
+
+/// #7666: a trait's generic parameter named like the std type shadows it in a
+/// default method; a differently named parameter does not.
+#[test]
+fn std_return_rule_fails_closed_on_a_trait_generic_named_like_std() -> Result<(), String> {
+    let std_return = |source: &str| -> Result<bool, String> {
+        let index = index_of(&[("src/lib.rs", source)])?;
+        let function = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    let trait_source = |param: &str| {
+        format!(
+            "pub struct Mode(u8);\ntrait W<{param}> {{\n    fn mode() -> String {{\n        todo!()\n    }}\n}}\n"
+        )
+    };
+    if !std_return(&trait_source("T"))? {
+        return Err("expected std for a trait generic named T".to_string());
+    }
+    if std_return(&trait_source("String"))? {
+        return Err("expected shadow for a trait generic named String".to_string());
+    }
+    Ok(())
+}
+
+/// #7666: an explicit `std::` path in a file with a local glob fails closed
+/// when another workspace file declares `mod std` or imports a name as `std`,
+/// since the glob may carry that binding in.
+#[test]
+fn std_path_with_a_local_glob_fails_closed_on_a_workspace_std_rebind() -> Result<(), String> {
+    let std_return = |glob: &str, other: &str| -> Result<bool, String> {
+        let lib = format!(
+            "pub struct Mode(u8);\nfn mode() -> std::string::String {{\n    todo!()\n}}\n{glob}"
+        );
+        let index = index_of(&[("src/lib.rs", lib.as_str()), ("src/other.rs", other)])?;
+        let function = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "mode")
+            .cloned()
+            .ok_or("fixture lost `mode`")?;
+        Ok(returns_unshadowed_std_scalar_or_string(&function, &index))
+    };
+    let glob = "use crate::other::*;\n";
+    // Controls: no local glob, no workspace std rebind, or a glob that names
+    // only a module of this file (the test module's `use super::*`) keeps std.
+    for (glob, other) in [
+        (glob, "fn f() {}\n"),
+        ("mod tests { use super::*; }\n", "mod std {}\n"),
+        ("mod tests { use super::*; }\n", "extern crate x as std;\n"),
+        ("", "mod std {}\n"),
+        ("", "use crate::m as std;\n"),
+        ("use std::collections::*;\n", "mod std {}\n"),
+    ] {
+        if !std_return(glob, other)? {
+            return Err(format!("expected std for {glob} | {other}"));
+        }
+    }
+    for other in [
+        "mod std { pub type String = u8; }\n",
+        "use crate::m as std;\n",
+        "use ext::std;\n",
+        "extern crate x as std;\n",
+    ] {
+        if std_return(glob, other)? {
+            return Err(format!("expected shadow for {other}"));
+        }
+    }
+    Ok(())
 }
