@@ -79,6 +79,55 @@ fn index_searches_read_only_an_appended_element() {
 }
 
 #[test]
+fn callback_searches_read_only_an_input_holding_test() {
+    // Each row's existing test already tells the versions apart: the
+    // callback tests the element against the input, so the added element
+    // can win for an input that does not hold it.
+    for (old, new) in [
+        (
+            r#"return ["abc", "x"].findLastIndex((p) => p.startsWith(s));"#,
+            r#"return ["abc", "x", "abd"].findLastIndex((p) => p.startsWith(s));"#,
+        ),
+        (
+            r#"return ["abc", "x"].findLast((p) => p.startsWith(s));"#,
+            r#"return ["abc", "x", "abd"].findLast((p) => p.startsWith(s));"#,
+        ),
+        (
+            r#"return ["abc", "x"].find((p) => p.startsWith(s));"#,
+            r#"return ["abd", "abc", "x"].find((p) => p.startsWith(s));"#,
+        ),
+        (
+            r#"return ["x"].some((p) => p.startsWith(s));"#,
+            r#"return ["x", "abd"].some((p) => p.startsWith(s));"#,
+        ),
+        // A call on the input changes which inputs hold the element.
+        (
+            r#"return ["a"].some((p) => s.toLowerCase().includes(p));"#,
+            r#"return ["a", "b"].some((p) => s.toLowerCase().includes(p));"#,
+        ),
+    ] {
+        assert_eq!(ts_added_alternative(old, new), None, "{new}");
+    }
+    // Forms that test the input against the element stay readable.
+    for (old, new) in [
+        (
+            r#"return ["a"].some(p => s.endsWith(p));"#,
+            r#"return ["a", "b"].some(p => s.endsWith(p));"#,
+        ),
+        (
+            r#"return ["a"].find((p: string) => { return opts.name === p; });"#,
+            r#"return ["a", "b"].find((p: string) => { return opts.name === p; });"#,
+        ),
+        (
+            r#"return ["a"].findLast((p) => p === s);"#,
+            r#"return ["a", "b"].findLast((p) => p === s);"#,
+        ),
+    ] {
+        assert_eq!(needles(old, new), Some(vec!["b".to_string()]), "{new}");
+    }
+}
+
+#[test]
 fn unsearched_or_non_literal_arrays_are_not_alternatives() {
     // A returned array changes every result: any exact assertion sees it.
     assert_eq!(

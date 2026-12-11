@@ -106,6 +106,9 @@ const SEARCH_METHODS: [&str; 8] = [
 /// The [`SEARCH_METHODS`] that return a position, not a value or a boolean.
 const INDEX_METHODS: [&str; 4] = ["findIndex", "findLastIndex", "indexOf", "lastIndexOf"];
 
+/// The [`SEARCH_METHODS`] that compare each element with one argument value.
+const VALUE_METHODS: [&str; 3] = ["includes", "indexOf", "lastIndexOf"];
+
 /// The alternative `new_line` adds to `old_line`, when `new_line` is
 /// `old_line` with one inserted span that is a string element of a searched
 /// array literal or a whole appended `.replace(...)` / `.replaceAll(...)`.
@@ -214,6 +217,18 @@ fn added_array_element(
     if INDEX_METHODS.contains(method) && !appended_last {
         return None;
     }
+    // A callback search activates the added element for an input holding
+    // it only when the callback tests the input against the element. A
+    // reversed test (`(p) => p.startsWith(s)`) can pick the added element
+    // for an input that does not hold it, so an existing assertion may
+    // already tell the versions apart (#17417 review).
+    if !VALUE_METHODS.contains(method) {
+        let arguments = tail[method.len()..].trim_start().strip_prefix('(')?;
+        let close = balanced_close_offset(arguments)?;
+        if !callback_tests_input_holding_element(&arguments[..close]) {
+            return None;
+        }
+    }
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ArrayElement {
             method: (*method).to_string(),
@@ -222,6 +237,65 @@ fn added_array_element(
         needles: Some(vec![content]),
         case_insensitive: false,
     })
+}
+
+/// A one-parameter arrow callback whose body is `X.startsWith(p)`,
+/// `X.endsWith(p)`, `X.includes(p)`, `X === p` or `p === X`, where `p` is the
+/// parameter and `X` is a name or member path that does not mention it: the
+/// callback is true for an element only when the input holds that element.
+fn callback_tests_input_holding_element(callback: &str) -> bool {
+    let Some((param, body)) = callback.split_once("=>") else {
+        return false;
+    };
+    let param = param.trim();
+    let param = param
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(param);
+    let param = param.split(':').next().unwrap_or("").trim();
+    if !is_identifier(param) {
+        return false;
+    }
+    let body = body.trim();
+    let body = match body.strip_prefix('{') {
+        Some(block) => {
+            let Some(block) = block.trim_end().strip_suffix('}') else {
+                return false;
+            };
+            let Some(returned) = block.trim().strip_prefix("return ") else {
+                return false;
+            };
+            returned.trim().trim_end_matches(';').trim()
+        }
+        None => body,
+    };
+    let other = ["startsWith", "endsWith", "includes"]
+        .iter()
+        .find_map(|method| {
+            body.strip_suffix(&format!(".{method}({param})"))
+                .or_else(|| body.strip_suffix(&format!(".{method}( {param} )")))
+        })
+        .or_else(|| body.strip_suffix(&format!(" === {param}")))
+        .or_else(|| body.strip_prefix(&format!("{param} === ")));
+    other.is_some_and(|other| {
+        // A plain name or member path: a call such as `s.toLowerCase()`
+        // changes which inputs hold the element.
+        let other = other.trim();
+        other.split('.').all(is_identifier) && !mentions_identifier(other, param)
+    })
+}
+
+fn is_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
+        && chars.all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+}
+
+fn mentions_identifier(text: &str, name: &str) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+        .any(|token| token == name)
 }
 
 /// `s.replace(/&/g, "&amp;")` -> `s.replace(/&/g, "&amp;").replace(/~/g,
