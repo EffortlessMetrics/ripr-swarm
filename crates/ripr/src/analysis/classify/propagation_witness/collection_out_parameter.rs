@@ -23,6 +23,7 @@
 //!   `b` is `b.len()` or `b.is_empty()`, and the body's tail expression
 //!   does not mention `b`. Any other read may already check the contents,
 //!   so it is not a count witness.
+//!
 //! #17496 also admits an independent exact literal-vector comparison for
 //! a nonempty sequence of unconditional pushes into a primitive integer vector.
 
