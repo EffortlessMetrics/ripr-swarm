@@ -305,21 +305,11 @@ Updated:
 ## Pending — python_assertion_helper_wrong_field (25)
 
 Reason:
-RIPR-SPEC-0238: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0122: #17795 Python repair route on SARIF and GitHub
 
 Command:
 `cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
 
 Updated:
-- `expected/human.txt`
-
-## Pending — python_assertion_helper_wrong_field (26)
-
-Reason:
-RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
-
-Command:
-`cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
-
-Updated:
-- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
