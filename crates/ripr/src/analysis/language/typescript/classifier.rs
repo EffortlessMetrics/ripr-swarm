@@ -15149,9 +15149,10 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
     // `const r = parse(x)`, an alias (`const p = parse`), `m.parse` or a
     // destructured `require` lets another test assert the uncloned result
     // without naming the owner in its own body.
-    if clone_checked_files.iter().any(|(_, source, names, accounted)| {
-        ts_file_owner_mentions(source, names) != *accounted
-    }) {
+    if clone_checked_files
+        .iter()
+        .any(|(_, source, names, accounted)| ts_file_owner_mentions(source, names) != *accounted)
+    {
         return None;
     }
     observed_through_clone.then_some(key)
