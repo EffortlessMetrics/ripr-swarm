@@ -531,6 +531,128 @@ fn seam_without_any_proposal_still_refuses() -> Result<(), String> {
     assert_refused_not_started(&fixture.root, "no proposal", NO_SAFE_TEST_REASON)
 }
 
+const CLONE_LIB: &str = "#[derive(Debug, PartialEq)]\npub struct Ident {\n    pub head: u32,\n    pub tail: Vec<u8>,\n}\n\nimpl Ident {\n    pub fn new(head: u32) -> Self {\n        Ident { head, tail: Vec::new() }\n    }\n\n    pub fn is_inline(&self) -> bool {\n        self.tail.is_empty()\n    }\n}\n\nimpl Clone for Ident {\n    fn clone(&self) -> Self {\n        if self.is_inline() {\n            Ident {\n                head: self.head,\n                tail: Vec::new(),\n            }\n        } else {\n            Ident {\n                head: self.head,\n                tail: self.tail.clone(),\n            }\n        }\n    }\n}\n";
+
+const CLONE_TEST: &str = "use proposal_fixture::Ident;\n\n#[test]\nfn test_new() {\n    let ident = Ident::new(7);\n    assert_eq!(ident.is_inline(), true);\n    assert_eq!(ident, ident.clone());\n}\n";
+
+/// The `field_construction` seam on the first `head: self.head` line of
+/// [`CLONE_LIB`], and that 1-based line.
+fn clone_head_seam(root: &Path, root_arg: &str) -> Result<(String, u64), String> {
+    let line = CLONE_LIB
+        .lines()
+        .position(|text| text.trim() == "head: self.head,")
+        .map(|index| index as u64 + 1)
+        .ok_or("fixture has no `head: self.head` line")?;
+    let output = run_ripr(
+        root,
+        &[
+            "check",
+            "--root",
+            root_arg,
+            "--mode",
+            "draft",
+            "--format",
+            "repo-exposure-json",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(format!("repo-exposure failed: {}", combined(&output)));
+    }
+    let report = stdout_json(&output)?;
+    let seam = report
+        .pointer("/seams")
+        .and_then(Value::as_array)
+        .and_then(|seams| {
+            seams.iter().find(|seam| {
+                seam.get("line").and_then(Value::as_u64) == Some(line)
+                    && seam.get("kind").and_then(Value::as_str) == Some("field_construction")
+            })
+        })
+        .and_then(|seam| seam.get("seam_id").and_then(Value::as_str))
+        .ok_or_else(|| format!("no field_construction seam on line {line}: {report}"))?;
+    Ok((seam.to_owned(), line))
+}
+
+/// #19156: a `tests/` file already calls the owner, so "found no test in
+/// `tests/`" is not why the start is refused. The refusal names the check the
+/// route still needs and the calling test, and does not pre-fill a stub
+/// command that would itself refuse (the changed field sits in a branch
+/// literal).
+#[test]
+fn refusal_beside_a_calling_test_names_the_missing_check_not_a_missing_file() -> Result<(), String>
+{
+    let fixture = fixture_with("calling-test-refusal", CLONE_LIB, false)?;
+    write(&fixture.root, "tests/test_ident.rs", CLONE_TEST)?;
+    commit_all(&fixture.root, "calling test")?;
+    let root_arg = fixture.root.display().to_string();
+    let (seam, line) = clone_head_seam(&fixture.root, &root_arg)?;
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--seam-id",
+            &seam,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let text = combined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(NOT_STARTED_TEXT), "{text}");
+    assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
+    assert!(
+        text.contains(&format!("the change at `src/lib.rs:{line}`: it cannot shape the test yet: it still needs a test assertion that checks the changed field value.")),
+        "{text}"
+    );
+    assert!(
+        text.contains("Write the test by hand beside `test_new` (tests/test_ident.rs:4), which already calls this code; no repair attempt was started."),
+        "{text}"
+    );
+    assert!(!text.contains(NO_SAFE_TEST_REASON), "{text}");
+    assert!(!text.contains("ripr agent stub"), "{text}");
+    // The command the old text pre-filled refuses for this seam.
+    let stub = run_ripr(
+        &fixture.root,
+        &["agent", "stub", "--root", &root_arg, "--seam-id", &seam],
+    )?;
+    let stub_text = combined(&stub);
+    assert!(!stub.status.success(), "{stub_text}");
+    assert!(stub_text.contains("field_not_returned"), "{stub_text}");
+    Ok(())
+}
+
+/// The control for the test above: the same library with no test that calls
+/// the owner keeps the layout sentence, whatever the readiness still needs.
+#[test]
+fn refusal_without_a_calling_test_keeps_the_layout_reason() -> Result<(), String> {
+    let fixture = fixture_with("no-calling-test-refusal", CLONE_LIB, true)?;
+    let root_arg = fixture.root.display().to_string();
+    let (seam, _) = clone_head_seam(&fixture.root, &root_arg)?;
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--seam-id",
+            &seam,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let text = combined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
+    assert!(text.contains(NO_SAFE_TEST_REASON), "{text}");
+    assert!(!text.contains("it still needs"), "{text}");
+    assert!(!text.contains("which already calls this code"), "{text}");
+    Ok(())
+}
+
 /// Two governed inline test modules: the insertion anchor is ambiguous, so the
 /// producer admits nothing and the start still refuses.
 #[test]
