@@ -183,9 +183,57 @@ name is not evidence. Histories compare source text, so equivalent spellings
 of an argument (`10 + 10` against `20`) read as different and keep the
 credit; chained sides refuse whatever their arguments. The owner call is
 found as a
-`binding.owner(..)` statement by method name only: a twin built through another
-helper or builder, or fed by a same-named method of another type, is not
-recognised as fed (a missed refusal or a missed credit respectively).
+`binding.owner(..)` statement by method name only, so a twin cannot be shown
+fed when it is built any other way. Fail closed (#18003): when one compared
+side is owner-fed and the other side is a binding that is not, the comparison
+refuses and the credit is withheld unless ripr can show that other side
+independent of the owner. The binding is judged by its live `let` and by any
+later plain reassignment (`d = make_bag(20)`). It is independent only when
+that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
+`0..n`), a struct literal, `vec![..]` or a call whose callee
+is resolvable and owner-free: every same-named same-crate body (a same-file
+fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
+bare path (a function pointer such as `Bag::add`) naming the owner and calls
+only owner-free callees (two levels deep; beyond that it is unresolved). A
+callee with no body in the crate (an import alias `use pa::make_bag as mb`, an
+external or trait-provided function) is unresolved, except an explicit std
+allow-list (`new`, `default`, `from`, `with_capacity`, `from_iter`, `Some`,
+`Ok`, `Err`, `to_string`, `to_owned`, `into`, `to_vec`, `clone`, `expect`,
+`unwrap_or`, `parse` and common collection mutators); a call through a local
+closure is unresolved too, also when it receives a `&mut` borrow of the twin.
+A std method that dispatches to a crate trait impl under another name
+(`collect` runs `from_iter`, `into` runs `from`, `parse` runs `from_str`) is
+owner-free only when every same-crate body of that name is. An operator that
+touches the twin, in the test or in a helper body (`d += 20`,
+`Bag::new() << 20`), is judged by every same-crate body of its operator-trait
+method (`add_assign`, `shl`, ...). A macro other than a std macro (`vec!`,
+`format!`, `assert*!`, ...) in the right-hand side, in a statement that touches
+the twin or in a helper body hides its expansion and refuses. A right-hand side
+holding a closure or a value read from a string literal (`"20".parse()`)
+refuses too (an over-narrowing that never credits). Every argument
+and receiver binding and every alias (`let e = d;`) must itself be
+independent, transitively, and not owner-fed. Any later statement that mentions the twin together with an owner-fed binding
+(`std::mem::swap(&mut d, &mut c)`, `mem::replace`, `d.items.extend(c.items..)`,
+`d.items = c.items.clone()`) or with the owner's name makes it dependent, and
+a struct update `Bag { ..c.clone() }` or field `items: c` is a use of `c` (only
+a single `.` or `::` path or field step is skipped). A pattern `let` that binds it
+(`let (d, _k) = ..`), a declaration without a value, a block, `if`/`match`, a
+closure or a `&mut` borrow handed to a call that reaches the owner (or to no
+call) refuses. A later shadowing `let` replaces an earlier owner-fed one, so
+`let d = Bag::with_items(..)` after an owner-fed `d` is judged by the new
+declaration. A call resolves by its path qualifier: a std-type path (`Vec::new()`,
+`String::from`, `Box::new`) is the std function and never a same-named crate body,
+a crate-type path (`Bag::new()`) resolves to that type's associated function, and
+a call already being judged adds nothing; a method call resolves by name, and a
+method called in a statement that touches the twin must itself never reach the
+owner. The owner is matched by method name, not by type: a same-named
+method of another type (`Other::add`) is a call of the owner's name inside a
+helper, so a helper that calls it refuses, and a binding of that type driven by
+`d.add(..)` is owner-fed by name (a pre-existing name-based limit; the class is
+pinned weak, never exposed). Argument values are compared as text: a
+variable argument (`d.add(n)`) or a looped driving statement keeps the
+pre-existing textual-history limits of #7135 and is not claimed to fail
+closed. A parameter or loop binding with no `let` in the test is not judged.
 
 A read of a sibling field keeps a `FieldValue` missing discriminator for `f`,
 as for constructed fields (RIPR-SPEC-0005). A test that reaches the owner and
