@@ -1854,7 +1854,10 @@ fn owner_bare_self_only_hands_to_callee(owner: &FunctionSummary, callee_name: &s
         None => return false,
     };
     for (index, token) in body.iter().enumerate() {
-        if !matches!(token, Tok::Ident(name) if name == "self") || punct(&body, index + 1, '.') {
+        if !matches!(token, Tok::Ident(name) if name == "self")
+            || punct(&body, index + 1, '.')
+            || (punct(&body, index + 1, ':') && punct(&body, index + 2, ':'))
+        {
             continue;
         }
         if !self_argument_hands_to_callee(&body, index, callee_name) {
