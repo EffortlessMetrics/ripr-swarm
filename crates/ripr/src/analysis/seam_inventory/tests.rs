@@ -3743,6 +3743,164 @@ fn diff_scoped_shared_preparation_serves_two_rust_scopes_once() -> Result<(), St
     Ok(())
 }
 
+/// A `check` stub-route pass runs several complete-scope lookups (the
+/// `--at` entry facts, the stub choices of each file) against one corpus.
+/// Inside `with_shared_complete_preparation` they share one workspace
+/// preparation and classify exactly as unshared lookups do; a changed corpus
+/// prepares again, and the preparation does not outlive the scope.
+#[test]
+fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let root = make_tempdir("shared-complete-prep")?;
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"sharedprep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub mod fees;\n\npub fn discount(total: i32) -> i32 {\n    if total >= 100 { total / 10 } else { 0 }\n}\n",
+    )?;
+    write_file(
+        &root.join("src/fees.rs"),
+        "pub fn fee(total: i32) -> i32 {\n    if total > 5 { total + 1 } else { total }\n}\n\npub fn waived(total: i32) -> bool {\n    total == 0\n}\n",
+    )?;
+    write_file(
+        &root.join("tests/it.rs"),
+        "use sharedprep::{discount, fees};\n\n#[test]\nfn integration() {\n    assert_eq!(discount(200), 20);\n    assert_eq!(fees::fee(6), 7);\n    assert!(fees::waived(0));\n}\n",
+    )?;
+    let config = RiprConfig::default();
+    let lib = PathBuf::from("src/lib.rs");
+    let fees = PathBuf::from("src/fees.rs");
+    let entries = |inventory: &ScopedClassifiedSeamInventory| {
+        inventory
+            .classified
+            .iter()
+            .map(|entry| format!("{}:{entry:?}", entry.seam.id().as_str()))
+            .collect::<BTreeSet<_>>()
+    };
+    let limits = |inventory: &ScopedClassifiedSeamInventory| {
+        format!(
+            "{:?}/{}",
+            inventory.evidence_limitations, inventory.unevaluated_seams
+        )
+    };
+    // Unshared references: the canonical diff-scoped route requests no reuse,
+    // so it neither reads nor seeds the result stores the lookups below use.
+    let lib_reference = inventory_diff_scoped_classified_seams_at_with_config(
+        &root,
+        &config,
+        std::slice::from_ref(&lib),
+        &[],
+    )?;
+    let fees_reference = inventory_diff_scoped_classified_seams_at_with_config(
+        &root,
+        &config,
+        std::slice::from_ref(&fees),
+        &[],
+    )?;
+    let fee_ids = fees_reference
+        .classified
+        .iter()
+        .map(|entry| entry.seam.id().as_str().to_string())
+        .collect::<BTreeSet<_>>();
+    let Some(first_fee_id) = fee_ids.first().cloned() else {
+        return Err("the fixture's fees.rs must hold seams".into());
+    };
+    if fee_ids.len() < 2 || entries(&lib_reference).is_empty() {
+        return Err(format!(
+            "the fixture must hold seams in both files, got {} in fees.rs",
+            fee_ids.len()
+        ));
+    }
+
+    let (shared, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            let lib_guidance = inventory_file_guidance_at_with_config(&root, &config, &lib)?;
+            let one_fee = inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )?;
+            let fee_choices = inventory_stub_choices(&root, &config, &fees, &fee_ids)?;
+            Ok::<_, String>((lib_guidance, one_fee, fee_choices))
+        })
+    });
+    let (lib_guidance, one_fee, fee_choices) = shared?;
+    if preparations != 1 {
+        return Err(format!(
+            "three complete-scope lookups in one scope must prepare once, got {preparations}"
+        ));
+    }
+    // Whole entries (seam, evidence, class) and the pass limitations, not
+    // only ids and classes: the shared index must change nothing.
+    if limits(&lib_guidance) != limits(&lib_reference)
+        || limits(&fee_choices) != limits(&fees_reference)
+    {
+        return Err("shared lookups must report the unshared limitations".into());
+    }
+    if format!("{:?}", one_fee.consumed_sources) != format!("{:?}", lib_guidance.consumed_sources) {
+        return Err("a reused lookup must carry an observation of the same corpus".into());
+    }
+    if entries(&lib_guidance) != entries(&lib_reference) {
+        return Err("shared file guidance must classify as the unshared route".into());
+    }
+    let first_reference = entries(&fees_reference)
+        .into_iter()
+        .filter(|entry| entry.starts_with(&format!("{first_fee_id}:")))
+        .collect::<BTreeSet<_>>();
+    if entries(&one_fee) != first_reference || entries(&fee_choices) != entries(&fees_reference) {
+        return Err("shared seam lookups must classify as the unshared route".into());
+    }
+    if lib_guidance.file_fact_cache == FileFactCacheStats::zero_work()
+        || one_fee.file_fact_cache != FileFactCacheStats::zero_work()
+    {
+        return Err("only the preparing lookup reports file-fact work".into());
+    }
+
+    // Negative control: the scope closed, so a new complete lookup prepares.
+    let (closed, preparations) = diff_scoped_preparation_probe::observe(|| {
+        inventory_file_guidance_at_with_config(&root, &config, &fees)
+    });
+    closed?;
+    if preparations != 1 {
+        return Err(format!(
+            "a lookup after the scope must prepare its own workspace, got {preparations}"
+        ));
+    }
+
+    // A corpus edit inside the scope changes the workspace key: the next
+    // lookup prepares again instead of reading the stale index.
+    let (edited, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            let lib_choices = inventory_stub_choices(
+                &root,
+                &config,
+                &lib,
+                &lib_reference
+                    .classified
+                    .iter()
+                    .map(|entry| entry.seam.id().as_str().to_string())
+                    .collect(),
+            )?;
+            write_file(
+                &root.join("tests/extra.rs"),
+                "use sharedprep::fees;\n\n#[test]\nfn extra() {\n    assert!(!fees::waived(1));\n}\n",
+            )?;
+            let fees_guidance = inventory_file_guidance_at_with_config(&root, &config, &fees)?;
+            Ok::<_, String>((lib_choices, fees_guidance))
+        })
+    });
+    edited?;
+    if preparations != 2 {
+        return Err(format!(
+            "a changed corpus must prepare again inside the scope, got {preparations}"
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn optional_prepared_streamed_inventory_skips_second_preparation() -> Result<(), String> {
     let root = make_tempdir("optional-prepared-streamed")?;

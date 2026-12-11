@@ -1522,13 +1522,13 @@ fn hover_does_not_call_an_unresolved_discriminator_a_static_limitation() -> Resu
     if !markdown.contains("## Related Tests") {
         return Err(format!("the hover must list the related test: {markdown}"));
     }
-    if markdown.contains("**Fix instruction:** static limitation") {
+    if markdown.contains("limit of static analysis") {
         return Err(format!(
             "an unresolved discriminator is not a static limitation: {markdown}"
         ));
     }
     if !markdown.contains(
-        "**Fix instruction:** no bounded repair instruction — ripr did not resolve the exact missing check; compare the related tests below",
+        "**Fix instruction:** none — ripr could not work out exactly which check is missing; compare the related tests below",
     ) {
         return Err(format!("the hover must name the unresolved check: {markdown}"));
     }

@@ -14,6 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
+use crate::output::markdown::code_span;
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -259,10 +260,10 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
     let mut lines = vec!["## Other removed code at this position".to_string()];
     for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: `{}` (`{}`, finding `{}`)",
-            finding.probe.expression,
-            finding.class.as_str(),
-            finding.id
+            "- old line {line}: {} ({}, finding {})",
+            code_span(&finding.probe.expression),
+            code_span(finding.class.as_str()),
+            code_span(&finding.id)
         ));
     }
     if removed.len() > MAX_LINE_HOVER_FINDINGS {
@@ -910,32 +911,35 @@ fn fix_instruction_label(
 ) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
+        // #17835: plain words. These lines are read by editor users, so they
+        // say what to do, not which internal state produced the line.
         FixInstructionState::FixSiteReady => {
-            "fix site ready — navigate to the test and inspect the oracle"
+            "test location found — open the related test and check what it asserts"
         }
         // `from_witness` also files an unresolved missing discriminator under
         // this state, which keeps repair actions fail-closed. Only a finding
-        // that names a static limit is one; calling the rest a "static
-        // limitation" contradicted the fix site and related tests the same
-        // hover lists (#17414, a Python weakly_exposed finding). A finding
-        // that is not a candidate edit target (base-side or unresolved
-        // source) keeps the limitation label: pointing it at related tests
-        // would offer a repair route the other surfaces withhold (#11821).
+        // that names a static limit is one; calling the rest a limit of
+        // static analysis contradicted the fix site and related tests the
+        // same hover lists (#17414, a Python weakly_exposed finding). A
+        // finding that is not a candidate edit target (base-side or
+        // unresolved source) keeps the limitation label: pointing it at
+        // related tests would offer a repair route the other surfaces
+        // withhold (#11821).
         FixInstructionState::StaticLimitation
             if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
         {
-            "static limitation — no bounded repair instruction available"
+            "none — this is a limit of static analysis, so ripr offers no repair step"
         }
         FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
-            "no bounded repair instruction — ripr did not resolve the exact missing check"
+            "none — ripr could not work out exactly which check is missing"
         }
         FixInstructionState::StaticLimitation => {
-            "no bounded repair instruction — ripr did not resolve the exact missing check; \
+            "none — ripr could not work out exactly which check is missing; \
              compare the related tests below with the changed behavior"
         }
-        FixInstructionState::Stale => "stale — refresh analysis before acting",
-        FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
-        FixInstructionState::Unavailable => "unavailable — no producer-owned witness",
+        FixInstructionState::Stale => "out of date — refresh the analysis before acting",
+        FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
+        FixInstructionState::Unavailable => "none — ripr has no evidence to base a fix on",
     }
     .to_string()
 }
