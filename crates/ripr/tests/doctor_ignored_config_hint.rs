@@ -122,6 +122,17 @@ fn existing_ripr_toml_suppresses_the_hint() -> Result<(), String> {
 #[test]
 fn a_fifo_project_manifest_does_not_block_the_doctor() -> Result<(), String> {
     let dir = workspace("fifo-manifest", &[])?;
+
+    /// Removes the scratch root on both the success and the failure path, so
+    /// the planted FIFOs do not outlive the test.
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
     plant_fifo(&dir.join("pyproject.toml"))?;
     plant_fifo(&dir.join("package.json"))?;
     let out = doctor(&dir)?;
