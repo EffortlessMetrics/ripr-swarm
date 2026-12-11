@@ -868,3 +868,36 @@ fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Resu
     }
     Ok(())
 }
+
+/// #19221: a committed source is a file the checkout controls, so the drift
+/// rule reads it only when it is a regular file. A FIFO planted at a captured
+/// source must read as unreadable — the drift this rule already reports for a
+/// captured path it cannot read — instead of blocking the editor session on
+/// `open` forever.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_committed_source_is_refused_instead_of_blocking() -> Result<(), String> {
+    let root = temp_root("fifo-source")?;
+    let analyzed = b"pub fn f() -> bool { true }\n";
+    write(&root.0, "src/lib.rs", analyzed)?;
+    let sources = consumed(&[("src/lib.rs", analyzed)]);
+    let changed = [event(&root.0, "src/lib.rs", FileChangeType::CHANGED)?];
+    std::fs::remove_file(root.0.join("src/lib.rs")).map_err(|err| format!("remove: {err}"))?;
+    let fifo = root.0.join("src/lib.rs");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    // Run on a thread so a regression fails instead of hanging the suite.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = root.0.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(drifts(&probe, &sources, &[], &changed, &[]));
+    });
+    let drifted = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|err| format!("the committed-source read blocked on the FIFO: {err}"))?;
+    assert!(drifted, "a FIFO at a committed source must read as drift");
+    Ok(())
+}
